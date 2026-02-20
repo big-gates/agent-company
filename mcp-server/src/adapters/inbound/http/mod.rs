@@ -363,6 +363,7 @@ async fn save_agent_layout(
     let layout = RuntimeUserLayout {
         positions: request.positions,
         sizes: request.sizes,
+        zoom: request.zoom,
     };
     let saved = state
         .runtime_service

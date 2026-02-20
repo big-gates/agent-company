@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
   getRuntimeOrgChart,
   validateRuntimeApproval,
 } from "@/features/runtime-control/api/runtime-api";
+import { updateAgent } from "@/features/agent-management/api/agents-api";
+import type { Agent } from "@/features/agent-management/model/types";
 import type {
   RuntimeApprovalValidateResult,
   RuntimeOperatingMode,
@@ -130,6 +132,23 @@ export function OrganizationPage() {
       setValidationResult(response);
     },
   });
+
+  const queryClient = useQueryClient();
+  const updateMutation = useMutation({
+    mutationFn: (args: { agentId: string; updates: Partial<Agent> }) => 
+      updateAgent(normalizedWorkdir, args.agentId, args.updates),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.runtime.orgChart(normalizedWorkdir) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.agents.list(normalizedWorkdir) });
+    },
+  });
+
+  const handleUpdateSupervisor = (agentId: string, supervisorId: string) => {
+    updateMutation.mutate({ 
+      agentId, 
+      updates: { reportsTo: supervisorId === "none" ? null : supervisorId } 
+    });
+  };
 
   const handleValidate = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -289,7 +308,31 @@ export function OrganizationPage() {
                                 gap: "4px"
                               }}>
                                 <span style={{ fontSize: "11px", color: "var(--ac-ref-color-slate500)" }}>Reports to</span>
-                                <span style={{ fontSize: "12px", color: "var(--ac-ref-color-slate300)" }}>{managerName}</span>
+                                <select 
+                                  style={{
+                                    fontSize: "12px",
+                                    padding: "4px 8px",
+                                    background: "rgba(15, 23, 42, 0.5)",
+                                    color: "var(--ac-ref-color-slate200)",
+                                    border: "1px solid rgba(255, 255, 255, 0.1)",
+                                    borderRadius: "6px",
+                                    width: "100%",
+                                    cursor: "pointer"
+                                  }}
+                                  value={node.reportsTo || "none"}
+                                  onChange={(e) => handleUpdateSupervisor(node.agentId, e.target.value)}
+                                  disabled={updateMutation.isPending}
+                                >
+                                  <option value="none">CEO (No Parent)</option>
+                                  {nodes
+                                    .filter(n => n.agentId !== node.agentId)
+                                    .map(n => (
+                                      <option key={n.agentId} value={n.agentId}>
+                                        {n.displayName} ({n.roleName})
+                                      </option>
+                                    ))
+                                  }
+                                </select>
                               </div>
                             </li>
                           );

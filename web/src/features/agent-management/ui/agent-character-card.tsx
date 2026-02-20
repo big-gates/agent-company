@@ -1,7 +1,12 @@
+import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { deleteAgent, updateAgent } from "@/features/agent-management/api/agents-api";
+import {
+  deleteAgent,
+  listAgents,
+  updateAgent,
+} from "@/features/agent-management/api/agents-api";
 import type { Agent, AgentType } from "@/features/agent-management/model/types";
 import { useTerminalStore } from "@/features/agent-management/store/terminal-store";
 import { AgentWindow } from "@/features/agent-management/ui/agent-window";
@@ -46,7 +51,19 @@ export function AgentCharacterCard({ agent, latestEvent, branchColor, isReceivin
   const { workdir } = useRuntimeControlStore();
   const { toggleWindow, agentPositions, updateAgentPosition, agentSizes, updateAgentSize, zoom, openWindows } = useTerminalStore();
 
+  // 조직 개편용 Drag & Drop 설정
+  const { setNodeRef: setDroppableRef, isOver } = useDroppable({
+    id: agent.id,
+    data: { type: "agent-card", agent },
+  });
+
+  const { attributes, listeners, setNodeRef: setDraggableRef, isDragging: isOrgDragging } = useDraggable({
+    id: `org-${agent.id}`,
+    data: { type: "org-reorder", agentId: agent.id },
+  });
+
   const [isEditingRole, setEditingRole] = useState(false);
+  const [isEditingSupervisor, setEditingSupervisor] = useState(false);
   const [newRole, setNewRole] = useState(agent.roleName);
   const [isDragging, setIsDragging] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
@@ -57,11 +74,18 @@ export function AgentCharacterCard({ agent, latestEvent, branchColor, isReceivin
   const size = agentSizes[agent.id] || DEFAULT_CARD_SIZE;
   const logs = openWindows[agent.id]?.logs ?? [];
 
+  const allAgentsQuery = useQuery({
+    queryKey: queryKeys.agents.list(workdir.trim() || "none"),
+    queryFn: () => listAgents(workdir),
+    enabled: !!workdir.trim() && isEditingSupervisor,
+  });
+
   const handleMouseDown = (e: React.MouseEvent) => {
     if (isEditingRole) return;
     if ((e.target as HTMLElement).closest(".icon-button")) return;
     if ((e.target as HTMLElement).closest(".resize-handle")) return;
     if ((e.target as HTMLElement).closest(".agent-window")) return;
+    if ((e.target as HTMLElement).closest(".character-avatar")) return; // 아바타(핸들) 클릭 시에는 카드 이동 무시
     e.preventDefault();
 
     setIsDragging(true);
@@ -162,12 +186,13 @@ export function AgentCharacterCard({ agent, latestEvent, branchColor, isReceivin
   });
 
   const updateMutation = useMutation({
-    mutationFn: (role: string) => updateAgent(workdir, agent.id, { roleName: role }),
+    mutationFn: (updates: Partial<Agent>) => updateAgent(workdir, agent.id, updates),
     onSuccess: () => {
       void queryClient.invalidateQueries({
         queryKey: queryKeys.agents.list(workdir.trim() || "none"),
       });
       setEditingRole(false);
+      setEditingSupervisor(false);
     },
   });
 
@@ -178,14 +203,20 @@ export function AgentCharacterCard({ agent, latestEvent, branchColor, isReceivin
     }
 
     if (newRole.trim() && newRole !== agent.roleName) {
-      updateMutation.mutate(newRole);
+      updateMutation.mutate({ roleName: newRole });
     } else {
       setEditingRole(false);
     }
   };
 
+  const handleUpdateSupervisor = (supervisorId: string) => {
+    if (!workdir.trim()) return;
+    updateMutation.mutate({ reportsTo: supervisorId === "none" ? null : supervisorId });
+  };
+
   return (
     <article
+      ref={setDroppableRef}
       className={cn(
         "agent-character-card", 
         isActive && "is-active", 
@@ -215,14 +246,39 @@ export function AgentCharacterCard({ agent, latestEvent, branchColor, isReceivin
         backgroundColor: "var(--ac-component-dashboard-card-bg, rgba(30, 41, 59, 0.6))",
         backdropFilter: "blur(20px)",
         borderRadius: "20px",
-        border: `1px solid ${isActive ? theme.color : "rgba(255, 255, 255, 0.05)"}`,
-        boxShadow: isActive 
-          ? `0 0 30px ${theme.color}33, 0 10px 40px rgba(0, 0, 0, 0.4)`
-          : "0 10px 40px rgba(0, 0, 0, 0.3)",
+        border: isOver 
+          ? `2px solid ${theme.color}` 
+          : `1px solid ${isActive ? theme.color : "rgba(255, 255, 255, 0.05)"}`,
+        boxShadow: isOver
+          ? `0 0 60px ${theme.color}aa, 0 0 20px ${theme.color}`
+          : isActive 
+            ? `0 0 30px ${theme.color}33, 0 10px 40px rgba(0, 0, 0, 0.4)`
+            : "0 10px 40px rgba(0, 0, 0, 0.3)",
         padding: "20px",
         gap: "16px",
+        scale: isOver ? "1.02" : "1",
       } as any}
     >
+      {/* 드롭 안내 오버레이 */}
+      {isOver && (
+        <div style={{
+          position: "absolute",
+          inset: 0,
+          backgroundColor: `${theme.color}22`,
+          zIndex: 50,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          borderRadius: "20px",
+          backdropFilter: "blur(4px)",
+          border: `2px solid ${theme.color}`,
+          pointerEvents: "none"
+        }}>
+          <span style={{ color: theme.color, fontWeight: "800", fontSize: "14px", textShadow: "0 0 10px rgba(0,0,0,0.5)" }}>
+            MAKE {agent.displayName.toUpperCase()} SUPERVISOR
+          </span>
+        </div>
+      )}
       {/* 부서별 액센트 바 */}
       {branchColor && (
         <div 
@@ -240,17 +296,60 @@ export function AgentCharacterCard({ agent, latestEvent, branchColor, isReceivin
       )}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
         <div style={{ display: "flex", gap: "14px", alignItems: "center" }}>
-          <div className="character-avatar" style={{ backgroundColor: `${theme.color}15`, width: "56px", height: "56px", borderRadius: "14px", border: `1px solid ${theme.color}44` }}>
-            <span className="character-icon" style={{ fontSize: "28px" }}>{theme.icon}</span>
+          <div 
+            ref={setDraggableRef}
+            {...listeners}
+            {...attributes}
+            onPointerDown={(e) => {
+              e.stopPropagation(); // 부모 카드 이동 및 캔버스 드래그 차단
+              // listeners?.onPointerDown(e); // dnd-kit이 이미 연결되어 있으므로 수동 호출 불필요
+            }}
+            className="character-avatar" 
+            style={{ 
+              backgroundColor: "rgba(30, 41, 59, 0.8)", // 안전한 다크 배경
+              width: "56px", 
+              height: "56px", 
+              borderRadius: "14px", 
+              border: `2px solid ${isActive ? theme.color : "rgba(255, 255, 255, 0.1)"}`,
+              cursor: "grab",
+              touchAction: "none",
+              position: "relative",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              zIndex: 10,
+              boxShadow: isActive ? `0 0 15px ${theme.color}44` : "none"
+            }}
+            title="드래그하여 상급자에게 배정"
+          >
+            {/* 드래그 핸들 도트 아이콘 */}
+            <div style={{ 
+              position: "absolute", 
+              top: "-10px", 
+              left: "50%", 
+              transform: "translateX(-50%)",
+              fontSize: "12px",
+              color: theme.color,
+              filter: `drop-shadow(0 0 5px ${theme.color})`,
+              opacity: 0.9,
+              pointerEvents: "none"
+            }}>⠿</div>
+            
+            <span className="character-icon" style={{ fontSize: "32px", pointerEvents: "none", display: "block", lineHeight: 1 }}>{theme.icon}</span>
             <div
               className={cn("status-indicator", isActive ? "online" : "offline")}
               title={isActive ? "Working" : "Idle"}
               style={{
-                width: "14px",
-                height: "14px",
+                position: "absolute",
+                bottom: "-4px",
+                right: "-4px",
+                width: "16px",
+                height: "16px",
                 border: "2px solid var(--ac-ref-color-navy950, #020617)",
-                backgroundColor: isActive ? theme.color : "var(--ac-ref-color-slate600)",
+                backgroundColor: isActive ? theme.color : "#475569",
                 boxShadow: isActive ? `0 0 10px ${theme.color}` : "none",
+                borderRadius: "50%",
+                zIndex: 20
               }}
             />
           </div>
@@ -330,6 +429,49 @@ export function AgentCharacterCard({ agent, latestEvent, branchColor, isReceivin
                 {agent.roleName}
               </p>
             )}
+
+            {/* 상급자 변경 (그룹 이동) UI */}
+            <div style={{ marginTop: "6px", display: "flex", alignItems: "center", gap: "6px" }}>
+              <span style={{ fontSize: "11px", color: "var(--ac-ref-color-slate500)", textTransform: "uppercase", fontWeight: "600" }}>Reports to:</span>
+              {isEditingSupervisor ? (
+                <select
+                  autoFocus
+                  style={{ 
+                    fontSize: "12px", 
+                    padding: "2px 4px", 
+                    background: "rgba(15, 23, 42, 0.8)", 
+                    color: "var(--ac-ref-color-slate100)",
+                    border: "1px solid var(--md-sys-color-primary)",
+                    borderRadius: "4px"
+                  }}
+                  value={agent.reportsTo || "none"}
+                  onChange={(e) => handleUpdateSupervisor(e.target.value)}
+                  onBlur={() => setEditingSupervisor(false)}
+                >
+                  <option value="none">None (CEO)</option>
+                  {allAgentsQuery.data
+                    ?.filter(a => a.id !== agent.id)
+                    .map(a => (
+                      <option key={a.id} value={a.id}>{a.displayName} ({a.roleName})</option>
+                    ))
+                  }
+                </select>
+              ) : (
+                <span 
+                  onClick={() => setEditingSupervisor(true)}
+                  style={{ 
+                    fontSize: "12px", 
+                    color: "var(--ac-ref-color-slate300)", 
+                    cursor: "pointer",
+                    textDecoration: "underline",
+                    textDecorationStyle: "dotted"
+                  }}
+                  title="클릭하여 상급자 변경 (그룹 이동)"
+                >
+                  {agent.reportsTo ? allAgentsQuery.data?.find(a => a.id === agent.reportsTo)?.displayName || "Loading..." : "CEO"}
+                </span>
+              )}
+            </div>
           </div>
         </div>
 

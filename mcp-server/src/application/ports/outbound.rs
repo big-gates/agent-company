@@ -28,11 +28,6 @@ pub struct RuntimePaths {
     pub live_state_path: PathBuf,
 }
 
-#[derive(Debug, Clone)]
-pub struct InitWorkspaceResult {
-    pub paths: RuntimePaths,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeUserSettings {
@@ -78,6 +73,8 @@ pub struct RuntimeUserLayout {
     pub positions: BTreeMap<String, RuntimeUserLayoutPoint>,
     #[serde(default)]
     pub sizes: BTreeMap<String, RuntimeUserLayoutSize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -109,11 +106,7 @@ pub struct LlmGenerationInput {
 
 #[async_trait]
 pub trait RuntimeRepository: Send + Sync {
-    async fn init_workspace(
-        &self,
-        workdir: PathBuf,
-        reset: bool,
-    ) -> Result<InitWorkspaceResult, ApplicationError>;
+    async fn init_workspace(&self, workdir: PathBuf, reset: bool) -> Result<(), ApplicationError>;
     async fn workspace_exists(&self, workdir: &Path) -> bool;
     async fn read_tasks(&self, paths: &RuntimePaths) -> Result<Vec<WorkTask>, ApplicationError>;
     async fn write_tasks(

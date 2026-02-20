@@ -17,6 +17,7 @@ export type AgentLayoutSize = {
 export type AgentLayout = {
   positions: Record<string, AgentLayoutPoint>;
   sizes: Record<string, AgentLayoutSize>;
+  zoom?: number;
 };
 
 function normalizeRequiredWorkdir(workdir: string) {
@@ -130,6 +131,7 @@ export async function saveAgentLayout(
       workdir: normalized,
       positions: layout.positions,
       sizes: layout.sizes,
+      zoom: layout.zoom,
     }),
   });
 }

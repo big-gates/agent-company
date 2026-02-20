@@ -126,6 +126,7 @@ pub struct RuntimeSaveAgentLayoutRequest {
     pub positions: BTreeMap<String, RuntimeUserLayoutPoint>,
     #[serde(default)]
     pub sizes: BTreeMap<String, RuntimeUserLayoutSize>,
+    pub zoom: Option<f64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -1,11 +1,28 @@
+import {
+  DndContext,
+  DragOverlay,
+  type DragEndEvent,
+  type DragStartEvent,
+  useSensor,
+  useSensors,
+  PointerSensor,
+  MouseSensor,
+  TouchSensor,
+  defaultDropAnimationSideEffects,
+  type DropAnimation,
+  closestCorners,
+  useDroppable,
+  type CollisionDetection,
+} from "@dnd-kit/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLoaderData } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
   getAgentLayout,
   listAgents,
   saveAgentLayout,
+  updateAgent,
 } from "@/features/agent-management/api/agents-api";
 import { AgentCharacterCard } from "@/features/agent-management/ui/agent-character-card";
 import { AgentConnectionMap } from "@/features/agent-management/ui/agent-connection-map";
@@ -97,6 +114,69 @@ export function DashboardPage() {
   const [loadedLayoutWorkdir, setLoadedLayoutWorkdir] = useState("");
   const { workdir } = useRuntimeControlStore();
   const normalizedWorkdir = workdir.trim();
+  const [activeDragId, setActiveDragId] = useState<string | null>(null);
+  
+  const sensors = useSensors(
+    useSensor(MouseSensor, {
+      activationConstraint: {
+        distance: 5,
+      },
+    }),
+    useSensor(TouchSensor, {
+      activationConstraint: {
+        delay: 250,
+        tolerance: 5,
+      },
+    })
+  );
+
+  const { setNodeRef: setCanvasDroppableRef } = useDroppable({
+    id: "canvas-background",
+    data: { type: "background" },
+  });
+
+  const updateMutation = useMutation({
+    mutationFn: (args: { agentId: string; reportsTo: string | null }) => 
+      updateAgent(normalizedWorkdir, args.agentId, { reportsTo: args.reportsTo }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.agents.list(normalizedWorkdir) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.runtime.orgChart(normalizedWorkdir) });
+    },
+  });
+
+  const handleDragStart = (event: DragStartEvent) => {
+    if (event.active.data.current?.type === "org-reorder") {
+      setActiveDragId(event.active.data.current.agentId);
+    }
+  };
+
+  const handleDragEnd = (event: DragEndEvent) => {
+    setActiveDragId(null);
+    const { active, over } = event;
+
+    if (!over || !active.data.current || active.data.current.type !== "org-reorder") {
+      return;
+    }
+
+    const sourceAgentId = active.data.current.agentId;
+    const targetId = over.id as string;
+
+    // 1. 배경에 드롭한 경우 -> 상급자 해제 (CEO 소속으로)
+    if (targetId === "canvas-background") {
+      updateMutation.mutate({ agentId: sourceAgentId, reportsTo: null });
+      return;
+    }
+
+    // 2. 다른 에이전트 카드 위에 드롭한 경우
+    if (sourceAgentId !== targetId) {
+      const sourceAgent = agentsQuery.data?.find(a => a.id === sourceAgentId);
+      // 이미 해당 상급자 소속이면 무시
+      if (sourceAgent?.reportsTo === targetId) return;
+
+      updateMutation.mutate({ agentId: sourceAgentId, reportsTo: targetId });
+    }
+  };
+
   const [agentActivityMap, setAgentActivityMap] = useState<Record<string, RuntimeEvent>>({});
   const [reportingPulses, setReportingPulses] = useState<Array<{ from: string; to: string; id: string }>>([]);
   const [receivingState, setReceivingState] = useState<Record<string, boolean>>({});
@@ -129,6 +209,51 @@ export function DashboardPage() {
     updateAgentSize,
     registerAgentAliases,
   } = useTerminalStore();
+
+  // 줌을 고려한 커스텀 충돌 감지 로직
+  const zoomAwareCollisionDetection: CollisionDetection = ({
+    active,
+    collisionTimes,
+    droppableContainers,
+    pointerCoordinates,
+  }) => {
+    if (!pointerCoordinates) return [];
+
+    // 배경 드롭(CEO 복귀) 우선 확인
+    const backgroundContainer = droppableContainers.find(c => c.id === "canvas-background");
+    
+    // 에이전트 카드들만 필터링
+    const agentContainers = droppableContainers.filter(c => 
+      c.id !== "canvas-background" && c.id !== active.id
+    );
+
+    // 마우스 포인터 아래에 있는 카드 찾기
+    const collisions = agentContainers.map(container => {
+      const rect = container.rect.current;
+      if (!rect) return { id: container.id, data: 0 };
+
+      // dnd-kit이 이미 Viewport rect를 제공하므로, 
+      // 포인터가 해당 사각형 안에 있는지 확인
+      const isHit = 
+        pointerCoordinates.x >= rect.left &&
+        pointerCoordinates.x <= rect.right &&
+        pointerCoordinates.y >= rect.top &&
+        pointerCoordinates.y <= rect.bottom;
+
+      return {
+        id: container.id,
+        data: isHit ? 1 : 0, // 겹치면 우선순위 1
+      };
+    }).filter(c => c.data > 0);
+
+    // 겹치는 카드가 있다면 가장 위에 있는 것(또는 첫 번째 것) 반환
+    if (collisions.length > 0) {
+      return collisions;
+    }
+
+    // 카드와 겹치지 않으면 배경(CEO 복귀용) 반환
+    return backgroundContainer ? [{ id: backgroundContainer.id }] : [];
+  };
   const canvasRef = useRef<HTMLDivElement>(null);
 
   const agentsQuery = useQuery({
@@ -152,12 +277,14 @@ export function DashboardPage() {
     if (!normalizedWorkdir) {
       setLoadedLayoutWorkdir("");
       storedPositionIdsRef.current = new Set();
+      setZoom(1);
       return;
     }
 
     const requestSeq = layoutFetchSeqRef.current + 1;
     layoutFetchSeqRef.current = requestSeq;
     setLoadedLayoutWorkdir("");
+    setZoom(1);
 
     void getAgentLayout(normalizedWorkdir)
       .then((layout) => {
@@ -166,6 +293,9 @@ export function DashboardPage() {
         }
 
         storedPositionIdsRef.current = new Set(Object.keys(layout.positions));
+        if (typeof layout.zoom === "number" && Number.isFinite(layout.zoom)) {
+          setZoom(layout.zoom);
+        }
         Object.entries(layout.positions).forEach(([agentId, position]) => {
           updateAgentPosition(agentId, position);
         });
@@ -187,7 +317,7 @@ export function DashboardPage() {
 
         setLoadedLayoutWorkdir(normalizedWorkdir);
       });
-  }, [normalizedWorkdir, updateAgentPosition, updateAgentSize]);
+  }, [normalizedWorkdir, setZoom, updateAgentPosition, updateAgentSize]);
 
   useEffect(() => {
     if (!normalizedWorkdir || loadedLayoutWorkdir !== normalizedWorkdir) {
@@ -254,7 +384,7 @@ export function DashboardPage() {
       }
     });
 
-    const payload = { positions, sizes };
+    const payload = { positions, sizes, zoom };
     const timeout = window.setTimeout(() => {
       void saveAgentLayout(normalizedWorkdir, payload).catch(() => {
         // no-op
@@ -268,6 +398,7 @@ export function DashboardPage() {
     agentsQuery.data,
     agentPositions,
     agentSizes,
+    zoom,
   ]);
 
   useEffect(() => {
@@ -438,25 +569,18 @@ export function DashboardPage() {
     previousActivityRef.current = currentActivity;
   }, [agentEventsMap, agentsQuery.data]);
 
-  // 브랜치 컬러 매핑 계산 (Chief 기준 부서별 색상)
+  // 브랜치 컬러 매핑 계산 (groupId별 색상)
   const branchColorMap = useMemo(() => {
     const agents = agentsQuery.data ?? [];
-    const chiefs = agents.filter(a => a.orgLevel === "chief");
+    const groupIds = Array.from(new Set(agents.map(a => a.groupId).filter(Boolean)));
     const colorMap: Record<string, string> = {};
     const BRANCH_COLORS = ["#818cf8", "#34d399", "#fbbf24", "#f87171", "#60a5fa", "#a78bfa"];
     
-    chiefs.forEach((chief, index) => {
+    groupIds.forEach((groupId, index) => {
       const color = BRANCH_COLORS[index % BRANCH_COLORS.length];
-      colorMap[chief.id] = color;
-      
-      const assignColorToDescendants = (parentId: string) => {
-        const children = agents.filter(a => a.reportsTo === parentId);
-        children.forEach(child => {
-          colorMap[child.id] = color;
-          assignColorToDescendants(child.id);
-        });
-      };
-      assignColorToDescendants(chief.id);
+      agents.filter(a => a.groupId === groupId).forEach(agent => {
+        colorMap[agent.id] = color;
+      });
     });
     return colorMap;
   }, [agentsQuery.data]);
@@ -499,47 +623,57 @@ export function DashboardPage() {
 
       <div 
         className="canvas-container" 
-        ref={canvasRef}
+        ref={(el) => {
+          canvasRef.current = el;
+          setCanvasDroppableRef(el);
+        }}
         onMouseDown={handleMouseDown}
         style={{ width: "100%", height: "100%", position: "absolute", top: 0, left: 0 }}
       >
-        <div 
-          className="canvas-content"
-          style={{ 
-            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-          }}
-        >
-          {/* 에이전트 간 지휘 계통 연결선 */}
-          <AgentConnectionMap 
-            agents={agentsQuery.data ?? []} 
-            positions={agentPositions} 
-            sizes={agentSizes} 
-            reportingPulses={reportingPulses}
-          />
+                        <DndContext 
+                          sensors={sensors} 
+                          collisionDetection={zoomAwareCollisionDetection}
+                          onDragStart={handleDragStart}
+                          onDragEnd={handleDragEnd}
+                        >
+                          <div 
+            className="canvas-content"
+            style={{ 
+              transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+            }}
+          >
+            {/* 에이전트 간 지휘 계통 연결선 */}
+            <AgentConnectionMap 
+              agents={agentsQuery.data ?? []} 
+              positions={agentPositions} 
+              sizes={agentSizes} 
+              reportingPulses={reportingPulses}
+            />
 
-          {/* 에이전트 캐릭터 목록 (자유 드래그 가능) */}
-          <div style={{ pointerEvents: "auto", position: "relative", padding: "40px" }}>
+            {/* 에이전트 캐릭터 목록 (자유 드래그 가능) */}
+            <div style={{ pointerEvents: "auto", position: "relative", padding: "40px" }}>
+              {agentsQuery.data?.map((agent) => (
+                <AgentCharacterCard 
+                  key={agent.id} 
+                  agent={agent} 
+                  latestEvent={agentEventsMap[agent.id] ?? agentEventsMap[agent.roleName]}
+                  branchColor={branchColorMap[agent.id]}
+                  isReceivingReport={receivingState[agent.id]}
+                />
+              ))}
+            </div>
+
+            {/* 열려있는 터미널 윈도우들 */}
             {agentsQuery.data?.map((agent) => (
-              <AgentCharacterCard 
-                key={agent.id} 
+              <AgentWindow 
+                key={`window-${agent.id}`} 
                 agent={agent} 
-                latestEvent={agentEventsMap[agent.id] ?? agentEventsMap[agent.roleName]}
-                branchColor={branchColorMap[agent.id]}
-                isReceivingReport={receivingState[agent.id]}
+                logs={openWindows[agent.id]?.logs ?? []}
               />
             ))}
+
           </div>
-
-          {/* 열려있는 터미널 윈도우들 */}
-          {agentsQuery.data?.map((agent) => (
-            <AgentWindow 
-              key={`window-${agent.id}`} 
-              agent={agent} 
-              logs={openWindows[agent.id]?.logs ?? []}
-            />
-          ))}
-
-        </div>
+        </DndContext>
 
         {/* Action Button Group (우상단 고정) */}
         <div
@@ -648,6 +782,27 @@ export function DashboardPage() {
           <button className="button secondary" style={{ padding: "4px 8px" }} onClick={() => setZoom(zoom - 0.1)}>-</button>
           <button className="button secondary" style={{ padding: "4px 8px" }} onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}>초기화</button>
         </div>
+
+        {/* 최상위 드래그 오버레이 (캔버스 밖) */}
+        <DragOverlay zIndex={9999}>
+          {activeDragId ? (
+            <div style={{ 
+              width: "80px", 
+              height: "80px", 
+              borderRadius: "20px", 
+              background: "rgba(129, 140, 248, 0.5)",
+              border: "2px solid #818cf8",
+              boxShadow: "0 0 40px rgba(129, 140, 248, 0.8)",
+              display: "flex", 
+              alignItems: "center", 
+              justifyContent: "center",
+              backdropFilter: "blur(12px)",
+              cursor: "grabbing"
+            }}>
+              <span style={{ fontSize: "40px" }}>👤</span>
+            </div>
+          ) : null}
+        </DragOverlay>
       </div>
     </div>
   );

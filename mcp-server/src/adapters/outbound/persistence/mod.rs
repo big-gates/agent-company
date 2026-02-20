@@ -16,9 +16,8 @@ use crate::{
     application::{
         errors::ApplicationError,
         ports::outbound::{
-            InitWorkspaceResult, RuntimePaths, RuntimeRepository, RuntimeUserAgent,
-            RuntimeUserAgents, RuntimeUserLayout, RuntimeUserLayoutPoint, RuntimeUserLayoutSize,
-            RuntimeUserSettings,
+            RuntimePaths, RuntimeRepository, RuntimeUserAgent, RuntimeUserAgents,
+            RuntimeUserLayout, RuntimeUserLayoutPoint, RuntimeUserLayoutSize, RuntimeUserSettings,
         },
     },
     domain::runtime::{
@@ -366,6 +365,14 @@ impl LocalRuntimeRepository {
         Some(value)
     }
 
+    fn normalize_layout_zoom(value: Option<f64>) -> Option<f64> {
+        let zoom = value?;
+        if !zoom.is_finite() {
+            return None;
+        }
+        Some(zoom.clamp(0.1, 3.0))
+    }
+
     fn normalize_layout(layout: RuntimeUserLayout) -> RuntimeUserLayout {
         let mut positions = BTreeMap::new();
         layout.positions.into_iter().for_each(|(agent_id, point)| {
@@ -395,7 +402,11 @@ impl LocalRuntimeRepository {
             sizes.insert(normalized_agent_id, normalized_size);
         });
 
-        RuntimeUserLayout { positions, sizes }
+        RuntimeUserLayout {
+            positions,
+            sizes,
+            zoom: Self::normalize_layout_zoom(layout.zoom),
+        }
     }
 
     fn normalize_user_agents(agents: RuntimeUserAgents) -> RuntimeUserAgents {
@@ -463,11 +474,7 @@ impl LocalRuntimeRepository {
 
 #[async_trait]
 impl RuntimeRepository for LocalRuntimeRepository {
-    async fn init_workspace(
-        &self,
-        workdir: PathBuf,
-        reset: bool,
-    ) -> Result<InitWorkspaceResult, ApplicationError> {
+    async fn init_workspace(&self, workdir: PathBuf, reset: bool) -> Result<(), ApplicationError> {
         let paths = self.resolve_paths(workdir.clone());
 
         if reset && paths.company_dir.exists() {
@@ -550,7 +557,7 @@ impl RuntimeRepository for LocalRuntimeRepository {
                 .await?;
         }
 
-        Ok(InitWorkspaceResult { paths })
+        Ok(())
     }
 
     async fn workspace_exists(&self, workdir: &Path) -> bool {

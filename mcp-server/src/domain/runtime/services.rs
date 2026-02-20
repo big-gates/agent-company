@@ -1,19 +1,7 @@
-use crate::domain::errors::DomainError;
-
 use super::entities::WorkTask;
 
 pub const ROLE_PROMPT_VERSION: &str = "2026-02-20-r1";
 pub const STAGES: [&str; 4] = ["PLAN", "WORK", "REVIEW", "COMPOUND"];
-
-pub fn stage_agent(stage: &str) -> Result<&'static str, DomainError> {
-    match stage {
-        "PLAN" => Ok("chief-tech"),
-        "WORK" => Ok("implementation-engineer"),
-        "REVIEW" => Ok("lead"),
-        "COMPOUND" => Ok("chief-integration"),
-        _ => Err(DomainError::UnsupportedStage(stage.to_string())),
-    }
-}
 
 pub fn stage_level(stage: &str) -> &'static str {
     if stage == "REVIEW" { "warning" } else { "info" }
@@ -32,23 +20,6 @@ pub fn transition_task_status(task: &mut WorkTask, stage: &str) {
 
 pub fn default_stage_message(task: &WorkTask, stage: &str) -> String {
     format!("{} {} 단계 진행", task.work_id, stage)
-}
-
-pub fn role_from_agent(agent: &str) -> &'static str {
-    match agent {
-        "chief-tech" | "chief-integration" => "chief",
-        "lead" => "lead",
-        "implementation-engineer" => "member",
-        _ => {
-            if agent.contains("chief") {
-                "chief"
-            } else if agent.contains("lead") {
-                "lead"
-            } else {
-                "member"
-            }
-        }
-    }
 }
 
 pub fn role_prompt(role: &str) -> &'static str {

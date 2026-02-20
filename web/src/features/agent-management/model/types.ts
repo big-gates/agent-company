@@ -10,7 +10,14 @@ export type Agent = {
   roleName: string;
   primaryGoal: string;
   reportsTo?: string | null;
+  groupId: string;
+  teamId?: string | null;
   createdAt: string;
 };
 
-export type CreateAgentInput = Omit<Agent, "id" | "createdAt">;
+export type CreateAgentInput = Pick<
+  Agent,
+  "type" | "displayName" | "personaSummary" | "orgLevel" | "roleName" | "primaryGoal"
+> & {
+  reportsTo?: string | null;
+};

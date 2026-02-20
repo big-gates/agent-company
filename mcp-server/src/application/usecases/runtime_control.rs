@@ -46,11 +46,11 @@ use crate::{
     },
 };
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct ApprovalRuleDef {
-    from_stage: &'static str,
-    to_stage: &'static str,
-    required_org_levels: &'static [&'static str],
+    from_stage: String,
+    to_stage: String,
+    required_org_levels: Vec<String>,
     requires_user_approval: bool,
 }
 
@@ -158,90 +158,24 @@ const CHANNEL_WORK: &str = "work";
 const CHANNEL_REVIEW: &str = "review";
 const CHANNEL_RISK: &str = "risk";
 const TRANSITION_COMPOUND_TO_CYCLE_END: &str = "COMPOUND->CYCLE_END";
+const TRANSITION_PLAN_TO_WORK: &str = "PLAN->WORK";
+const TRANSITION_WORK_TO_REVIEW: &str = "WORK->REVIEW";
+const TRANSITION_REVIEW_TO_ADDITIONAL_WORK: &str = "REVIEW->ADDITIONAL_WORK";
+const TRANSITION_ADDITIONAL_WORK_TO_REVIEW: &str = "ADDITIONAL_WORK->REVIEW";
+const TRANSITION_REVIEW_TO_COMPOUND: &str = "REVIEW->COMPOUND";
+const APPROVAL_MATRIX_KEYS: [&str; 6] = [
+    TRANSITION_PLAN_TO_WORK,
+    TRANSITION_WORK_TO_REVIEW,
+    TRANSITION_REVIEW_TO_ADDITIONAL_WORK,
+    TRANSITION_ADDITIONAL_WORK_TO_REVIEW,
+    TRANSITION_REVIEW_TO_COMPOUND,
+    TRANSITION_COMPOUND_TO_CYCLE_END,
+];
 const COMMAND_LEVELS_PLAN: [&str; 2] = ["chief", "lead"];
 const COMMAND_LEVELS_WORK: [&str; 2] = ["lead", "member"];
 const COMMAND_LEVELS_REVIEW_GOVERNED: [&str; 2] = ["chief", "lead"];
 const COMMAND_LEVELS_REVIEW_SILICON_VALLEY: [&str; 3] = ["chief", "lead", "member"];
 const COMMAND_LEVELS_COMPOUND: [&str; 2] = ["chief", "lead"];
-const REQUIRED_CHIEF: [&str; 1] = ["chief"];
-const REQUIRED_LEAD: [&str; 1] = ["lead"];
-const REQUIRED_LEAD_OR_MEMBER: [&str; 2] = ["lead", "member"];
-const APPROVAL_RULES_GOVERNED: [ApprovalRuleDef; 6] = [
-    ApprovalRuleDef {
-        from_stage: "PLAN",
-        to_stage: "WORK",
-        required_org_levels: &REQUIRED_CHIEF,
-        requires_user_approval: false,
-    },
-    ApprovalRuleDef {
-        from_stage: "WORK",
-        to_stage: "REVIEW",
-        required_org_levels: &REQUIRED_LEAD,
-        requires_user_approval: false,
-    },
-    ApprovalRuleDef {
-        from_stage: "REVIEW",
-        to_stage: "ADDITIONAL_WORK",
-        required_org_levels: &REQUIRED_CHIEF,
-        requires_user_approval: false,
-    },
-    ApprovalRuleDef {
-        from_stage: "ADDITIONAL_WORK",
-        to_stage: "REVIEW",
-        required_org_levels: &REQUIRED_LEAD,
-        requires_user_approval: false,
-    },
-    ApprovalRuleDef {
-        from_stage: "REVIEW",
-        to_stage: "COMPOUND",
-        required_org_levels: &REQUIRED_CHIEF,
-        requires_user_approval: false,
-    },
-    ApprovalRuleDef {
-        from_stage: "COMPOUND",
-        to_stage: "CYCLE_END",
-        required_org_levels: &REQUIRED_CHIEF,
-        requires_user_approval: true,
-    },
-];
-const APPROVAL_RULES_SILICON_VALLEY: [ApprovalRuleDef; 6] = [
-    ApprovalRuleDef {
-        from_stage: "PLAN",
-        to_stage: "WORK",
-        required_org_levels: &REQUIRED_LEAD,
-        requires_user_approval: false,
-    },
-    ApprovalRuleDef {
-        from_stage: "WORK",
-        to_stage: "REVIEW",
-        required_org_levels: &REQUIRED_LEAD_OR_MEMBER,
-        requires_user_approval: false,
-    },
-    ApprovalRuleDef {
-        from_stage: "REVIEW",
-        to_stage: "ADDITIONAL_WORK",
-        required_org_levels: &REQUIRED_LEAD,
-        requires_user_approval: false,
-    },
-    ApprovalRuleDef {
-        from_stage: "ADDITIONAL_WORK",
-        to_stage: "REVIEW",
-        required_org_levels: &REQUIRED_LEAD,
-        requires_user_approval: false,
-    },
-    ApprovalRuleDef {
-        from_stage: "REVIEW",
-        to_stage: "COMPOUND",
-        required_org_levels: &REQUIRED_LEAD,
-        requires_user_approval: false,
-    },
-    ApprovalRuleDef {
-        from_stage: "COMPOUND",
-        to_stage: "CYCLE_END",
-        required_org_levels: &REQUIRED_CHIEF,
-        requires_user_approval: true,
-    },
-];
 
 #[derive(Debug, Clone)]
 pub struct CreateAgentInput {
@@ -534,14 +468,14 @@ impl RuntimeControlService {
                     .to_string(),
             ));
         }
-        let from_agent_entity = resolve_runtime_agent(&workdir_agents, &normalized_from_agent)
+        let from_agent_entity = resolve_runtime_agent(&workdir_agents, &normalized_from_agent)?
             .ok_or_else(|| {
                 ApplicationError::Validation(format!(
                     "fromAgent가 현재 workdir 에이전트 목록에 없습니다: {}",
                     normalized_from_agent
                 ))
             })?;
-        let to_agent_entity = resolve_runtime_agent(&workdir_agents, &normalized_to_agent)
+        let to_agent_entity = resolve_runtime_agent(&workdir_agents, &normalized_to_agent)?
             .ok_or_else(|| {
                 ApplicationError::Validation(format!(
                     "toAgent가 현재 workdir 에이전트 목록에 없습니다: {}",
@@ -670,9 +604,10 @@ impl RuntimeControlService {
         let key = normalized.to_string_lossy().to_string();
         let paths = self.repository.resolve_paths(normalized.clone());
         let operating_mode = read_operating_mode_from_config(&paths).await?;
+        let rules = load_approval_rules(&paths, &operating_mode).await?;
         let settings = self.repository.read_user_agents().await?;
         let agents = settings.workdirs.get(&key).cloned().unwrap_or_default();
-        let rules = build_approval_rules(&operating_mode);
+        let response_rules = build_approval_rules(&rules);
         let reports_to_map = build_effective_reports_to_map(&agents);
         let org_level_by_id: HashMap<String, String> = agents
             .iter()
@@ -691,7 +626,7 @@ impl RuntimeControlService {
                 let approvable_transitions = rules
                     .iter()
                     .filter(|rule| rule.required_org_levels.contains(&agent.org_level))
-                    .map(|rule| rule.transition_key.clone())
+                    .map(|rule| build_transition_key(&rule.from_stage, &rule.to_stage))
                     .collect();
 
                 RuntimeOrgChartNodeItem {
@@ -726,7 +661,7 @@ impl RuntimeControlService {
                 .collect(),
             nodes,
             groups,
-            approval_rules: rules,
+            approval_rules: response_rules,
         })
     }
 
@@ -743,6 +678,7 @@ impl RuntimeControlService {
         let key = normalized.to_string_lossy().to_string();
         let paths = self.repository.resolve_paths(normalized.clone());
         let operating_mode = read_operating_mode_from_config(&paths).await?;
+        let rules = load_approval_rules(&paths, &operating_mode).await?;
         let normalized_risk_level = normalize_risk_level(risk_level)?;
         let normalized_work_id = normalize_agent_field(&work_id, "workId")?;
         let policy_hash = read_policy_hash_for_paths(&paths).await?;
@@ -750,8 +686,7 @@ impl RuntimeControlService {
         let normalized_to = normalize_stage_name(&to_stage)?;
         let normalized_approver_id = normalize_agent_field(&approver_agent_id, "approverAgentId")?;
 
-        let Some(rule) = find_approval_rule(&operating_mode, &normalized_from, &normalized_to)
-        else {
+        let Some(rule) = find_approval_rule(&rules, &normalized_from, &normalized_to) else {
             return Err(ApplicationError::Validation(format!(
                 "지원하지 않는 전결 전환입니다: {} -> {}",
                 normalized_from, normalized_to
@@ -779,7 +714,7 @@ impl RuntimeControlService {
         let required_levels: Vec<String> = rule
             .required_org_levels
             .iter()
-            .map(|value| (*value).to_string())
+            .map(|value| value.to_string())
             .collect();
 
         let approver_payload = RuntimeApprovalValidateApprover {
@@ -801,7 +736,7 @@ impl RuntimeControlService {
                 reason: format!(
                     "전결 권한 불충분: 승인자 레벨={}, 필요 레벨={}",
                     approver.org_level,
-                    rule.required_org_levels.join("|")
+                    required_levels.join("|")
                 ),
             };
 
@@ -1502,7 +1437,7 @@ impl RuntimeControlService {
                     .to_string(),
             ));
         }
-        let resolved_agent = resolve_runtime_agent(&agents, &agent_id)
+        let resolved_agent = resolve_runtime_agent(&agents, &agent_id)?
             .cloned()
             .ok_or_else(|| {
                 ApplicationError::Validation(format!(
@@ -1513,8 +1448,8 @@ impl RuntimeControlService {
 
         let operating_mode = read_operating_mode_from_config(&paths).await?;
         let live_state = self.repository.read_live_state_value(&paths).await?;
-        let current_stage = infer_runtime_stage(live_state.as_ref());
-        let allowed_levels = allowed_command_org_levels(&current_stage, &operating_mode);
+        let current_stage = infer_runtime_stage(live_state.as_ref())?;
+        let allowed_levels = allowed_command_org_levels(&current_stage, &operating_mode)?;
         if !allowed_levels
             .iter()
             .any(|level| *level == resolved_agent.org_level)
@@ -1602,7 +1537,7 @@ impl RuntimeControlService {
             .get(workdir_key.as_str())
             .cloned()
             .unwrap_or_default();
-        let resolved_agent_id = resolve_runtime_agent(&agents, &normalized_agent)
+        let resolved_agent_id = resolve_runtime_agent(&agents, &normalized_agent)?
             .map(|agent| agent.id.clone())
             .ok_or_else(|| {
                 ApplicationError::NotFound(format!(
@@ -2139,7 +2074,7 @@ fn build_org_chart_groups(nodes: &[RuntimeOrgChartNodeItem]) -> Vec<RuntimeOrgCh
     groups
 }
 
-fn sorted_agent_refs<'a>(agents: &'a [RuntimeUserAgent]) -> Vec<&'a RuntimeUserAgent> {
+fn sorted_agent_refs(agents: &[RuntimeUserAgent]) -> Vec<&RuntimeUserAgent> {
     let mut values: Vec<&RuntimeUserAgent> = agents.iter().collect();
     values.sort_by(|a, b| {
         a.display_name
@@ -2173,7 +2108,7 @@ fn resolve_stage_executor(
         ));
     }
 
-    let assignee = resolve_runtime_agent(agents, active_task.assignee.as_str());
+    let assignee = resolve_runtime_agent(agents, active_task.assignee.as_str())?;
     let assignee_id = assignee.map(|agent| agent.id.clone());
 
     if stage == "PLAN" {
@@ -2259,9 +2194,9 @@ fn resolve_stage_executor(
     })
 }
 
-fn infer_runtime_stage(live_state: Option<&Value>) -> String {
+fn infer_runtime_stage(live_state: Option<&Value>) -> Result<String, ApplicationError> {
     let Some(live_state) = live_state else {
-        return "PLAN".to_string();
+        return Ok("PLAN".to_string());
     };
 
     let status = live_state
@@ -2272,34 +2207,43 @@ fn infer_runtime_stage(live_state: Option<&Value>) -> String {
     normalize_runtime_stage_from_status(status)
 }
 
-fn normalize_runtime_stage_from_status(status: &str) -> String {
+fn normalize_runtime_stage_from_status(status: &str) -> Result<String, ApplicationError> {
     let normalized = status.trim().to_lowercase();
     if normalized.is_empty() {
-        return "PLAN".to_string();
+        return Ok("PLAN".to_string());
     }
 
     match normalized.as_str() {
-        "planning" | "draft" | "planned" | "pending" => "PLAN".to_string(),
-        "working" | "in-progress" | "work" => "WORK".to_string(),
-        "reviewing" | "review" => "REVIEW".to_string(),
-        "done" | "completed" | "compound" | "archived" => "COMPOUND".to_string(),
-        _ => "PLAN".to_string(),
+        "planning" | "draft" | "planned" | "pending" => Ok("PLAN".to_string()),
+        "working" | "in-progress" | "work" => Ok("WORK".to_string()),
+        "reviewing" | "review" => Ok("REVIEW".to_string()),
+        "done" | "completed" | "compound" | "archived" => Ok("COMPOUND".to_string()),
+        _ => Err(ApplicationError::Validation(format!(
+            "지원하지 않는 runtime task status입니다: {}",
+            status
+        ))),
     }
 }
 
-fn allowed_command_org_levels(stage: &str, operating_mode: &str) -> &'static [&'static str] {
+fn allowed_command_org_levels(
+    stage: &str,
+    operating_mode: &str,
+) -> Result<&'static [&'static str], ApplicationError> {
     match stage {
-        "PLAN" => &COMMAND_LEVELS_PLAN,
-        "WORK" => &COMMAND_LEVELS_WORK,
+        "PLAN" => Ok(&COMMAND_LEVELS_PLAN),
+        "WORK" => Ok(&COMMAND_LEVELS_WORK),
         "REVIEW" => {
             if operating_mode == OPERATING_MODE_SILICON_VALLEY {
-                &COMMAND_LEVELS_REVIEW_SILICON_VALLEY
+                Ok(&COMMAND_LEVELS_REVIEW_SILICON_VALLEY)
             } else {
-                &COMMAND_LEVELS_REVIEW_GOVERNED
+                Ok(&COMMAND_LEVELS_REVIEW_GOVERNED)
             }
         }
-        "COMPOUND" => &COMMAND_LEVELS_COMPOUND,
-        _ => &ORG_LEVELS,
+        "COMPOUND" => Ok(&COMMAND_LEVELS_COMPOUND),
+        _ => Err(ApplicationError::Validation(format!(
+            "지원하지 않는 runtime stage입니다: {}",
+            stage
+        ))),
     }
 }
 
@@ -2398,14 +2342,6 @@ fn normalize_risk_level(value: Option<String>) -> Result<String, ApplicationErro
     }
 }
 
-fn approval_rules_for_mode(operating_mode: &str) -> &'static [ApprovalRuleDef] {
-    if operating_mode == OPERATING_MODE_SILICON_VALLEY {
-        return &APPROVAL_RULES_SILICON_VALLEY;
-    }
-
-    &APPROVAL_RULES_GOVERNED
-}
-
 async fn read_operating_mode_from_config(paths: &RuntimePaths) -> Result<String, ApplicationError> {
     if !paths.config_path.exists() {
         return Ok(OPERATING_MODE_GOVERNED.to_string());
@@ -2475,6 +2411,150 @@ async fn read_runtime_guideline_content(paths: &RuntimePaths) -> Result<String, 
     }
 
     Ok(content)
+}
+
+fn approval_matrix_section_marker(operating_mode: &str) -> &'static str {
+    if operating_mode == OPERATING_MODE_SILICON_VALLEY {
+        "### 4-2)"
+    } else {
+        "### 4-1)"
+    }
+}
+
+fn normalize_markdown_table_cells(line: &str) -> Vec<String> {
+    line.split('|')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.trim_matches('`').trim().to_string())
+        .collect()
+}
+
+fn extract_required_org_levels(raw: &str) -> Vec<String> {
+    let normalized = raw.to_lowercase();
+    let mut levels = Vec::new();
+    for level in ORG_LEVELS {
+        if normalized.contains(level) {
+            levels.push(level.to_string());
+        }
+    }
+    levels
+}
+
+fn parse_matrix_transition(raw: &str) -> Result<(String, String), ApplicationError> {
+    let normalized_key = normalize_transition_key(&raw.replace('`', ""))?;
+    let mut parts = normalized_key.split("->");
+    let Some(from_stage) = parts.next() else {
+        return Err(ApplicationError::Validation(
+            "전결 매트릭스 전환 파싱에 실패했습니다.".to_string(),
+        ));
+    };
+    let Some(to_stage) = parts.next() else {
+        return Err(ApplicationError::Validation(
+            "전결 매트릭스 전환 파싱에 실패했습니다.".to_string(),
+        ));
+    };
+    Ok((from_stage.to_string(), to_stage.to_string()))
+}
+
+fn parse_approval_rules_from_guideline(
+    content: &str,
+    operating_mode: &str,
+) -> Result<Vec<ApprovalRuleDef>, ApplicationError> {
+    let marker = approval_matrix_section_marker(operating_mode);
+    let mut in_section = false;
+    let mut parsed = Vec::<ApprovalRuleDef>::new();
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("### ") {
+            if in_section {
+                break;
+            }
+
+            in_section = trimmed.contains(marker);
+            continue;
+        }
+
+        if !in_section || !trimmed.starts_with('|') {
+            continue;
+        }
+
+        let cells = normalize_markdown_table_cells(trimmed);
+        if cells.len() < 2 {
+            continue;
+        }
+
+        if cells[0].contains("전환")
+            || cells.iter().all(|cell| {
+                cell.chars()
+                    .all(|ch| ch == '-' || ch == ':' || ch.is_whitespace())
+            })
+        {
+            continue;
+        }
+
+        let (from_stage, to_stage) = parse_matrix_transition(&cells[0])?;
+        let required_org_levels = extract_required_org_levels(&cells[1]);
+        if required_org_levels.is_empty() {
+            return Err(ApplicationError::Validation(format!(
+                "전결 매트릭스 파싱 실패: 필요 orgLevel을 찾지 못했습니다. row={}",
+                trimmed
+            )));
+        }
+        let requires_user_approval = cells.iter().any(|cell| cell.contains("사용자"));
+
+        parsed.push(ApprovalRuleDef {
+            from_stage,
+            to_stage,
+            required_org_levels,
+            requires_user_approval,
+        });
+    }
+
+    if parsed.is_empty() {
+        return Err(ApplicationError::Validation(format!(
+            "전결 매트릭스 섹션을 찾지 못했습니다: mode={}, marker={}",
+            operating_mode, marker
+        )));
+    }
+
+    let mut by_transition = HashMap::<String, ApprovalRuleDef>::new();
+    for rule in parsed {
+        let key = build_transition_key(&rule.from_stage, &rule.to_stage);
+        if by_transition.contains_key(&key) {
+            return Err(ApplicationError::Validation(format!(
+                "전결 매트릭스에 중복 전환이 있습니다: {}",
+                key
+            )));
+        }
+        by_transition.insert(key, rule);
+    }
+
+    let mut ordered = Vec::<ApprovalRuleDef>::new();
+    for key in APPROVAL_MATRIX_KEYS {
+        let Some(rule) = by_transition.remove(key) else {
+            return Err(ApplicationError::Validation(format!(
+                "전결 매트릭스에 필수 전환이 누락되었습니다: {}",
+                key
+            )));
+        };
+        if key == TRANSITION_COMPOUND_TO_CYCLE_END && !rule.requires_user_approval {
+            return Err(ApplicationError::Validation(
+                "COMPOUND->CYCLE_END 전환에는 사용자 승인 요구가 포함되어야 합니다.".to_string(),
+            ));
+        }
+        ordered.push(rule);
+    }
+
+    Ok(ordered)
+}
+
+async fn load_approval_rules(
+    paths: &RuntimePaths,
+    operating_mode: &str,
+) -> Result<Vec<ApprovalRuleDef>, ApplicationError> {
+    let guideline = read_runtime_guideline_content(paths).await?;
+    parse_approval_rules_from_guideline(&guideline, operating_mode)
 }
 
 async fn read_runtime_policy_context(
@@ -2692,28 +2772,27 @@ async fn append_metrics_event(
     Ok(())
 }
 
-fn find_approval_rule(
-    operating_mode: &str,
+fn find_approval_rule<'a>(
+    rules: &'a [ApprovalRuleDef],
     from_stage: &str,
     to_stage: &str,
-) -> Option<ApprovalRuleDef> {
-    approval_rules_for_mode(operating_mode)
+) -> Option<&'a ApprovalRuleDef> {
+    rules
         .iter()
-        .copied()
         .find(|rule| rule.from_stage == from_stage && rule.to_stage == to_stage)
 }
 
-fn build_approval_rules(operating_mode: &str) -> Vec<RuntimeApprovalRuleItem> {
-    approval_rules_for_mode(operating_mode)
+fn build_approval_rules(rules: &[ApprovalRuleDef]) -> Vec<RuntimeApprovalRuleItem> {
+    rules
         .iter()
         .map(|rule| RuntimeApprovalRuleItem {
-            from_stage: rule.from_stage.to_string(),
-            to_stage: rule.to_stage.to_string(),
-            transition_key: build_transition_key(rule.from_stage, rule.to_stage),
+            from_stage: rule.from_stage.clone(),
+            to_stage: rule.to_stage.clone(),
+            transition_key: build_transition_key(&rule.from_stage, &rule.to_stage),
             required_org_levels: rule
                 .required_org_levels
                 .iter()
-                .map(|level| (*level).to_string())
+                .map(|level| level.to_string())
                 .collect(),
             requires_user_approval: rule.requires_user_approval,
         })
@@ -2745,17 +2824,53 @@ async fn ensure_mode_change_cycle_boundary(
 fn resolve_runtime_agent<'a>(
     agents: &'a [RuntimeUserAgent],
     value: &str,
-) -> Option<&'a RuntimeUserAgent> {
+) -> Result<Option<&'a RuntimeUserAgent>, ApplicationError> {
     let needle = value.trim();
     if needle.is_empty() {
-        return None;
+        return Ok(None);
     }
 
-    agents.iter().find(|agent| {
-        agent.id.eq_ignore_ascii_case(needle)
-            || agent.role_name.eq_ignore_ascii_case(needle)
+    let id_matches: Vec<&RuntimeUserAgent> = agents
+        .iter()
+        .filter(|agent| agent.id.eq_ignore_ascii_case(needle))
+        .collect();
+    if id_matches.len() > 1 {
+        return Err(ApplicationError::Validation(format!(
+            "agent 식별이 모호합니다(id 중복): {}",
+            needle
+        )));
+    }
+    if let Some(agent) = id_matches.first() {
+        return Ok(Some(*agent));
+    }
+
+    let mut alias_matches: Vec<&RuntimeUserAgent> = Vec::new();
+    let mut seen_ids: HashSet<&str> = HashSet::new();
+    for agent in agents.iter().filter(|agent| {
+        agent.role_name.eq_ignore_ascii_case(needle)
             || agent.display_name.eq_ignore_ascii_case(needle)
-    })
+    }) {
+        if seen_ids.insert(agent.id.as_str()) {
+            alias_matches.push(agent);
+        }
+    }
+
+    if alias_matches.is_empty() {
+        return Ok(None);
+    }
+    if alias_matches.len() > 1 {
+        let candidates = alias_matches
+            .iter()
+            .map(|agent| format!("{}({}/{})", agent.id, agent.display_name, agent.role_name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(ApplicationError::Validation(format!(
+            "agent 식별이 모호합니다: {} (candidates: {})",
+            needle, candidates
+        )));
+    }
+
+    Ok(alias_matches.first().copied())
 }
 
 fn normalize_agent_field(value: &str, field: &str) -> Result<String, ApplicationError> {
@@ -3629,6 +3744,92 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     }
                 }
                 last_policy_hash = Some(policy_hash.clone());
+                let approval_rules = match load_approval_rules(&args.paths, &operating_mode).await {
+                    Ok(value) => {
+                        if last_blocked_transition.as_deref() == Some("SYSTEM::APPROVAL_RULES") {
+                            last_blocked_transition = None;
+                        }
+                        value
+                    }
+                    Err(err) => {
+                        let blocked_key = "SYSTEM::APPROVAL_RULES";
+                        let error_line = format!("approval rules read error: {}", err);
+                        push_stderr(&args.logs, error_line.clone()).await;
+                        push_log_message(&args.push_tx, &workdir_string, "stderr", &error_line);
+
+                        if last_blocked_transition.as_deref() != Some(blocked_key) {
+                            let blocked_event = RuntimeEvent {
+                                timestamp: now.clone(),
+                                level: "warning".to_string(),
+                                stage: "BLOCKED".to_string(),
+                                agent: "policy-gate".to_string(),
+                                workdir: workdir_string.clone(),
+                                work_id: "-".to_string(),
+                                operating_mode: operating_mode.clone(),
+                                risk_level: RISK_LEVEL_HIGH.to_string(),
+                                policy_hash: policy_hash.clone(),
+                                title: None,
+                                message: format!("approval matrix unavailable: {}", err),
+                                source: Some("approval-matrix".to_string()),
+                            };
+
+                            if let Some(processed) = runtime_state.processed_events.as_mut() {
+                                *processed += 1;
+                            }
+                            runtime_state.updated_at = now.clone();
+
+                            recent_events.insert(0, blocked_event.clone());
+                            recent_events.truncate(20);
+
+                            let live_state = LiveStateFile {
+                                active_task: None,
+                                last_event: Some(blocked_event.clone()),
+                                recent_events: recent_events.clone(),
+                            };
+
+                            let _ = args.repository.append_event(&args.paths, &blocked_event).await;
+                            let _ = args
+                                .repository
+                                .write_runtime_state(&args.paths, &runtime_state)
+                                .await;
+                            let _ = args.repository.write_live_state(&args.paths, &live_state).await;
+                            let _ = append_metrics_event(
+                                &args.paths,
+                                json!({
+                                    "eventType": "policy.blocked",
+                                    "timestamp": blocked_event.timestamp,
+                                    "workdir": blocked_event.workdir,
+                                    "workId": blocked_event.work_id,
+                                    "operatingMode": blocked_event.operating_mode,
+                                    "riskLevel": blocked_event.risk_level,
+                                    "policyHash": blocked_event.policy_hash,
+                                    "reason": blocked_event.message,
+                                    "blockedType": "approval-matrix",
+                                }),
+                                args.config.metrics_max_entries,
+                            )
+                            .await;
+
+                            let log_line = format!(
+                                "[{}] [{}] {}",
+                                blocked_event.timestamp, blocked_event.agent, blocked_event.message
+                            );
+                            push_stdout(&args.logs, log_line.clone()).await;
+                            push_log_message(&args.push_tx, &workdir_string, "stdout", &log_line);
+                            push_snapshot(
+                                &args.push_tx,
+                                &workdir_string,
+                                &args.repository,
+                                &args.paths,
+                                &args.logs,
+                                true,
+                            )
+                            .await;
+                        }
+                        last_blocked_transition = Some(blocked_key.to_string());
+                        continue;
+                    }
+                };
 
                 let Some(active_task) = tasks.get_mut(task_index) else {
                     let idle_event = RuntimeEvent {
@@ -3792,7 +3993,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                 if waiting_cycle_end_approval {
                     let from_stage = STAGES[STAGES.len() - 1];
                     let to_stage = "CYCLE_END";
-                    if find_approval_rule(&operating_mode, from_stage, to_stage).is_some() {
+                    if find_approval_rule(&approval_rules, from_stage, to_stage).is_some() {
                         let transition_key = build_transition_key(from_stage, to_stage);
                         let blocked_key = format!("{}::{}", active_task.work_id, transition_key);
                         let approved = match has_approved_transition(
@@ -4033,7 +4234,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
 
                 if stage_index > 0 {
                     let from_stage = STAGES[stage_index - 1];
-                    if find_approval_rule(&operating_mode, from_stage, stage).is_some() {
+                    if find_approval_rule(&approval_rules, from_stage, stage).is_some() {
                         let transition_key = build_transition_key(from_stage, stage);
                         let blocked_key = format!("{}::{}", active_task.work_id, transition_key);
                         let approved = match has_approved_transition(

@@ -19,56 +19,94 @@ const BRANCH_COLORS = [
 ];
 
 export function AgentConnectionMap({ agents, positions, sizes, reportingPulses = [] }: AgentConnectionMapProps) {
-  // 1. 각 Chief(Root)별로 브랜치 컬러 할당
+  // 1. groupId별로 브랜치 컬러 할당
   const branchColorMap = useMemo(() => {
-    const chiefs = agents.filter(a => a.orgLevel === "chief");
+    const groupIds = Array.from(new Set(agents.map(a => a.groupId).filter(Boolean)));
     const colorMap: Record<string, string> = {};
     
-    chiefs.forEach((chief, index) => {
+    groupIds.forEach((groupId, index) => {
       const color = BRANCH_COLORS[index % BRANCH_COLORS.length];
-      colorMap[chief.id] = color;
-      
-      // 해당 Chief의 모든 후손(Leads, Members) 찾기
-      const assignColorToDescendants = (parentId: string) => {
-        const children = agents.filter(a => a.reportsTo === parentId);
-        children.forEach(child => {
-          colorMap[child.id] = color;
-          assignColorToDescendants(child.id);
-        });
-      };
-      
-      assignColorToDescendants(chief.id);
+      agents.filter(a => a.groupId === groupId).forEach(agent => {
+        colorMap[agent.id] = color;
+      });
     });
     
     return colorMap;
   }, [agents]);
 
   // 2. 연결선(Path) 데이터 생성
-  const connections = useMemo(() => {
-    return agents
-      .filter(agent => agent.reportsTo && positions[agent.reportsTo] && positions[agent.id])
-      .map(agent => {
-        const parentId = agent.reportsTo!;
+  const { hierarchyConnections, peerConnections } = useMemo(() => {
+    const hConns: any[] = [];
+    const pConns: any[] = [];
+
+    // 계층 구조 그룹화 (동료 찾기용)
+    const teamGroups: Record<string, Agent[]> = {};
+    agents.forEach(agent => {
+      if (agent.reportsTo) {
+        if (!teamGroups[agent.reportsTo]) teamGroups[agent.reportsTo] = [];
+        teamGroups[agent.reportsTo].push(agent);
+      }
+    });
+
+    agents.forEach(agent => {
+      const pos = positions[agent.id];
+      const size = sizes[agent.id] || { width: 453, height: 553 };
+      if (!pos) return;
+
+      // A. 지휘 계통 연결 (자식 -> 부모)
+      if (agent.reportsTo && positions[agent.reportsTo]) {
+        const parentId = agent.reportsTo;
         const parentPos = positions[parentId];
         const parentSize = sizes[parentId] || { width: 453, height: 553 };
-        const childPos = positions[agent.id];
-        const childSize = sizes[agent.id] || { width: 453, height: 553 };
 
-        // 부모의 하단 중앙 -> 자식의 상단 중앙 연결
         const startX = parentPos.x + parentSize.width / 2;
         const startY = parentPos.y + parentSize.height;
-        const endX = childPos.x + childSize.width / 2;
-        const endY = childPos.y;
+        const endX = pos.x + size.width / 2;
+        const endY = pos.y;
 
         const color = branchColorMap[agent.id] || "rgba(255, 255, 255, 0.1)";
-        
-        // 부드러운 베지어 곡선 계산
         const midY = (startY + endY) / 2;
-        const path = `M ${startX} ${startY} C ${startX} ${midY}, ${endX} ${midY}, ${endX} ${endY}`;
-        const reversePath = `M ${endX} ${endY} C ${endX} ${midY}, ${startX} ${midY}, ${startX} ${startY}`;
+        
+        hConns.push({
+          id: `h-${parentId}-${agent.id}`,
+          path: `M ${startX} ${startY} C ${startX} ${midY}, ${endX} ${midY}, ${endX} ${endY}`,
+          reversePath: `M ${endX} ${endY} C ${endX} ${midY}, ${startX} ${midY}, ${startX} ${startY}`,
+          color,
+          parentId,
+          childId: agent.id
+        });
+      }
+    });
 
-        return { id: `${parentId}-${agent.id}`, path, reversePath, color, parentId, childId: agent.id };
-      });
+    // B. 동료 간 협업망 연결 (Peer-to-Peer)
+    Object.values(teamGroups).forEach(members => {
+      for (let i = 0; i < members.length; i++) {
+        for (let j = i + 1; j < members.length; j++) {
+          const m1 = members[i]!;
+          const m2 = members[j]!;
+          if (positions[m1.id] && positions[m2.id]) {
+            const p1 = positions[m1.id]!;
+            const s1 = sizes[m1.id] || { width: 453, height: 553 };
+            const p2 = positions[m2.id]!;
+            const s2 = sizes[m2.id] || { width: 453, height: 553 };
+
+            // 각 카드의 중앙끼리 연결
+            const x1 = p1.x + s1.width / 2;
+            const y1 = p1.y + s1.height / 2;
+            const x2 = p2.x + s2.width / 2;
+            const y2 = p2.y + s2.height / 2;
+
+            pConns.push({
+              id: `p-${m1.id}-${m2.id}`,
+              path: `M ${x1} ${y1} L ${x2} ${y2}`,
+              color: branchColorMap[m1.id] || "rgba(255, 255, 255, 0.1)"
+            });
+          }
+        }
+      }
+    });
+
+    return { hierarchyConnections: hConns, peerConnections: pConns };
   }, [agents, positions, sizes, branchColorMap]);
 
   return (
@@ -85,36 +123,72 @@ export function AgentConnectionMap({ agents, positions, sizes, reportingPulses =
       }}
     >
       <defs>
+        {/* 강한 네온 글로우 필터 */}
+        <filter id="neural-glow" x="-100%" y="-100%" width="300%" height="300%">
+          <feGaussianBlur stdDeviation="4" result="blur" />
+          <feFlood floodColor="white" floodOpacity="0.3" result="flood" />
+          <feComposite in="flood" in2="blur" operator="in" result="softGlow" />
+          <feMerge>
+            <feMergeNode in="softGlow" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+        
         <filter id="packet-glow" x="-50%" y="-50%" width="200%" height="200%">
-          <feGaussianBlur stdDeviation="2" result="blur" />
+          <feGaussianBlur stdDeviation="3" result="blur" />
           <feComposite in="SourceGraphic" in2="blur" operator="over" />
         </filter>
       </defs>
-      {connections.map(conn => (
+
+      {/* 동료 협업망 (Peer-to-Peer) - 투명도 상향 */}
+      {peerConnections.map(conn => (
+        <path
+          key={conn.id}
+          d={conn.path}
+          fill="none"
+          stroke={conn.color}
+          strokeWidth="1.5"
+          strokeOpacity="0.15"
+          strokeDasharray="3,6"
+        />
+      ))}
+
+      {/* 지휘 계통 연결선 (Hierarchy) - 네온 효과 강화 */}
+      {hierarchyConnections.map(conn => (
         <g key={conn.id}>
-          {/* 외곽 글로우 라인 */}
+          {/* 1. 배경 글로우 (가장 넓게 퍼지는 빛) */}
           <path
             d={conn.path}
             fill="none"
             stroke={conn.color}
-            strokeWidth="4"
+            strokeWidth="8"
             strokeOpacity="0.1"
+            filter="blur(6px)"
           />
-          {/* 메인 연결선 */}
+          {/* 2. 메인 네온 라인 */}
           <path
             id={`path-${conn.id}`}
             d={conn.path}
             fill="none"
             stroke={conn.color}
-            strokeWidth="1"
-            strokeOpacity="0.3"
-            strokeDasharray="4,4"
+            strokeWidth="2.5"
+            strokeOpacity="0.6"
+            filter="url(#neural-glow)"
+          />
+          {/* 3. 흐르는 데이터 입자 (점선) */}
+          <path
+            d={conn.path}
+            fill="none"
+            stroke="white"
+            strokeWidth="1.2"
+            strokeOpacity="0.4"
+            strokeDasharray="2,10"
           >
             <animate
               attributeName="stroke-dashoffset"
               from="100"
               to="0"
-              dur="15s"
+              dur="3s"
               repeatCount="indefinite"
             />
           </path>
