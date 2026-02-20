@@ -1,5 +1,5 @@
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     env,
     path::{Path, PathBuf},
     sync::Arc,
@@ -22,11 +22,12 @@ use crate::{
             envelope::build_envelope,
             runtime::{
                 ProviderStatusItem, RuntimeAgentStreamPayload, RuntimeCommandResponse,
-                RuntimeErrorPayload, RuntimeLogPayload, RuntimeProvidersResponse, RuntimeSnapshot,
+                RuntimeErrorPayload, RuntimeLogPayload, RuntimeProvidersResponse, RuntimeSettingsResponse,
+                RuntimeSnapshot,
             },
         },
         errors::ApplicationError,
-        ports::outbound::{LlmGenerationInput, LlmPort, RuntimePaths, RuntimeRepository},
+        ports::outbound::{LlmGenerationInput, LlmPort, RuntimePaths, RuntimeRepository, RuntimeUserSettings},
     },
     domain::runtime::{
         entities::{LiveStateFile, RuntimeEvent, RuntimeStateFile, WorkTask},
@@ -143,6 +144,36 @@ impl RuntimeControlService {
         }
     }
 
+    pub async fn settings(&self) -> Result<RuntimeSettingsResponse, ApplicationError> {
+        let settings_path = self.repository.user_settings_path()?;
+        let loaded = self.repository.read_user_settings().await?;
+        let normalized = normalize_runtime_user_settings(loaded);
+
+        self.repository.write_user_settings(&normalized).await?;
+
+        Ok(RuntimeSettingsResponse {
+            workdir: normalized.workdir,
+            workdirs: normalized.workdirs,
+            settings_path: settings_path.to_string_lossy().to_string(),
+        })
+    }
+
+    pub async fn save_settings(
+        &self,
+        workdir: Option<String>,
+        workdirs: Vec<String>,
+    ) -> Result<RuntimeSettingsResponse, ApplicationError> {
+        let settings_path = self.repository.user_settings_path()?;
+        let normalized = normalize_runtime_user_settings(RuntimeUserSettings { workdir, workdirs });
+        self.repository.write_user_settings(&normalized).await?;
+
+        Ok(RuntimeSettingsResponse {
+            workdir: normalized.workdir,
+            workdirs: normalized.workdirs,
+            settings_path: settings_path.to_string_lossy().to_string(),
+        })
+    }
+
     pub async fn current_workdir(&self) -> Option<String> {
         let state = self.state.lock().await;
         state
@@ -151,9 +182,9 @@ impl RuntimeControlService {
             .map(|active| active.workdir.to_string_lossy().to_string())
     }
 
-    pub async fn init(&self, workdir: String) -> Result<RuntimeSnapshot, ApplicationError> {
+    pub async fn init(&self, workdir: String, reset: bool) -> Result<RuntimeSnapshot, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
-        let init_result = self.repository.init_workspace(normalized.clone()).await?;
+        let init_result = self.repository.init_workspace(normalized.clone(), reset).await?;
         let snapshot = self.snapshot_for_workdir(
             normalized.clone(),
             &init_result.paths,
@@ -201,7 +232,7 @@ impl RuntimeControlService {
             }
         }
 
-        let init_result = self.repository.init_workspace(normalized.clone()).await?;
+        let init_result = self.repository.init_workspace(normalized.clone(), false).await?;
         let tasks = self.repository.read_tasks(&init_result.paths).await?;
 
         let runtime_state = RuntimeStateFile {
@@ -842,6 +873,39 @@ fn normalize_workdir(raw: &str) -> Result<PathBuf, ApplicationError> {
     })?;
 
     Ok(current_dir.join(parsed))
+}
+
+fn normalize_runtime_user_settings(settings: RuntimeUserSettings) -> RuntimeUserSettings {
+    let mut seen = HashSet::new();
+    let mut workdirs = Vec::new();
+
+    settings.workdirs.into_iter().for_each(|value| {
+        let trimmed = value.trim();
+        if trimmed.is_empty() || seen.contains(trimmed) {
+            return;
+        }
+
+        let normalized = trimmed.to_string();
+        seen.insert(normalized.clone());
+        workdirs.push(normalized);
+    });
+
+    let workdir = settings.workdir.and_then(|value| {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    });
+
+    if let Some(active) = workdir.as_ref()
+        && !seen.contains(active)
+    {
+        workdirs.insert(0, active.clone());
+    }
+
+    RuntimeUserSettings { workdir, workdirs }
 }
 
 struct RuntimeLoopArgs {

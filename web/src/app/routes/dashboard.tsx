@@ -10,10 +10,8 @@ import { useTerminalStore } from "@/features/agent-management/store/terminal-sto
 import { listCommunicationLogs } from "@/features/communication-log/api/logs-api";
 import { listGoalCards } from "@/features/goal-board/api/goals-api";
 import { getRuntimeStatus } from "@/features/runtime-control/api/runtime-api";
-import { RuntimeControlPanel } from "@/features/runtime-control/ui/runtime-control-panel";
 import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
 import { queryKeys } from "@/shared/api/query-keys";
-import { PageShell } from "@/shared/ui/components/page-shell";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
 
 export async function dashboardLoader() {
@@ -150,8 +148,6 @@ export function DashboardPage() {
             />
           ))}
 
-          {/* 런타임 컨트롤 패널 (드래그 가능 버전) */}
-          <RuntimeControlPanel />
         </div>
 
         {/* 에이전트 추가 버튼 (우상단 고정) */}
@@ -174,13 +170,24 @@ export function DashboardPage() {
               fontWeight: "600",
               padding: "10px 20px"
             }} 
-            onClick={() => setAddPanelOpen(!isAddPanelOpen)}
+            onClick={() => setAddPanelOpen(true)}
           >
-            {isAddPanelOpen ? "닫기" : "＋ 에이전트 추가"}
+            ＋ 에이전트 추가
           </button>
 
           {isAddPanelOpen && (
-            <section className="section-card" style={{ width: "400px", maxWidth: "calc(100vw - 48px)" }}>
+            <section className="section-card add-agent-popover" style={{ width: "400px", maxWidth: "calc(100vw - 48px)" }}>
+              <div className="add-agent-popover-header">
+                <h3>새 에이전트</h3>
+                <button
+                  type="button"
+                  className="add-agent-popover-close"
+                  onClick={() => setAddPanelOpen(false)}
+                  aria-label="에이전트 추가 닫기"
+                >
+                  ×
+                </button>
+              </div>
               <AgentCreateForm onSuccess={() => setAddPanelOpen(false)} />
             </section>
           )}

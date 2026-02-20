@@ -8,6 +8,7 @@ pub struct AppConfig {
     pub port: u16,
     pub loop_interval_ms: u64,
     pub events_tail_limit: usize,
+    pub events_max_entries: usize,
     pub ws_heartbeat_interval_ms: u64,
     pub ws_idle_timeout_ms: u64,
     pub guideline_source_path: Option<PathBuf>,
@@ -33,6 +34,12 @@ impl AppConfig {
             .and_then(|value| value.parse::<usize>().ok())
             .unwrap_or(30);
 
+        let events_max_entries = env::var("AGENT_COMPANY_EVENTS_MAX_ENTRIES")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(1_000);
+
         let ws_heartbeat_interval_ms = env::var("AGENT_COMPANY_WS_HEARTBEAT_INTERVAL_MS")
             .ok()
             .and_then(|value| value.parse::<u64>().ok())
@@ -52,6 +59,7 @@ impl AppConfig {
             port,
             loop_interval_ms,
             events_tail_limit,
+            events_max_entries,
             ws_heartbeat_interval_ms,
             ws_idle_timeout_ms,
             guideline_source_path,

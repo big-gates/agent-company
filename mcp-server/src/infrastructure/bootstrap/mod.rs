@@ -31,6 +31,7 @@ pub fn build_app(config: &AppConfig) -> BootstrapResult {
     let repository = Arc::new(LocalRuntimeRepository::new(LocalRuntimeRepositoryConfig {
         guideline_candidates: config.guideline_candidates(),
         guideline_excerpt_len: 2_500,
+        events_max_entries: config.events_max_entries,
     }));
 
     let llm = Arc::new(OpenAiLlmAdapter::from_env());

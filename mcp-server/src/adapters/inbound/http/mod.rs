@@ -13,7 +13,7 @@ use crate::{
     application::{
         dto::runtime::{
             RuntimeCommandRequest, RuntimeCommandResponse, RuntimeProvidersResponse,
-            RuntimeSnapshot, WorkdirRequest,
+            RuntimeSettingsRequest, RuntimeSettingsResponse, RuntimeSnapshot, WorkdirRequest,
         },
         errors::ApplicationError,
     },
@@ -28,6 +28,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/runtime/start", post(start))
         .route("/api/runtime/stop", post(stop))
         .route("/api/runtime/providers", get(providers))
+        .route("/api/runtime/settings", get(settings).post(save_settings))
         .route("/api/runtime/command", post(command))
 }
 
@@ -98,8 +99,11 @@ async fn init(
     State(state): State<AppState>,
     Json(request): Json<WorkdirRequest>,
 ) -> Result<Json<RuntimeSnapshot>, ApiError> {
-    let workdir = extract_required_workdir(request)?;
-    let snapshot = state.runtime_service.init(workdir).await?;
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let snapshot = state
+        .runtime_service
+        .init(workdir, request.reset.unwrap_or(false))
+        .await?;
     Ok(Json(snapshot))
 }
 
@@ -122,6 +126,22 @@ async fn stop(
 
 async fn providers(State(state): State<AppState>) -> Json<RuntimeProvidersResponse> {
     Json(state.runtime_service.providers())
+}
+
+async fn settings(State(state): State<AppState>) -> Result<Json<RuntimeSettingsResponse>, ApiError> {
+    let settings = state.runtime_service.settings().await?;
+    Ok(Json(settings))
+}
+
+async fn save_settings(
+    State(state): State<AppState>,
+    Json(request): Json<RuntimeSettingsRequest>,
+) -> Result<Json<RuntimeSettingsResponse>, ApiError> {
+    let settings = state
+        .runtime_service
+        .save_settings(request.workdir, request.workdirs)
+        .await?;
+    Ok(Json(settings))
 }
 
 async fn command(

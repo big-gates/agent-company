@@ -32,6 +32,12 @@ export type RuntimeProvidersResponse = {
   providers: RuntimeProviderItem[];
 };
 
+export type RuntimeSettings = {
+  workdir: string | null;
+  workdirs: string[];
+  settingsPath: string;
+};
+
 export type RuntimeSocketMessage =
   | {
       type: "runtime:connected" | "runtime:subscribed";

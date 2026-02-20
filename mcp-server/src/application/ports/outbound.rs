@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
@@ -26,6 +27,14 @@ pub struct InitWorkspaceResult {
     pub guideline_excerpt: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeUserSettings {
+    pub workdir: Option<String>,
+    #[serde(default)]
+    pub workdirs: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct LlmGenerationInput {
     pub guideline_excerpt: String,
@@ -42,7 +51,11 @@ pub struct LlmGenerationInput {
 
 #[async_trait]
 pub trait RuntimeRepository: Send + Sync {
-    async fn init_workspace(&self, workdir: PathBuf) -> Result<InitWorkspaceResult, ApplicationError>;
+    async fn init_workspace(
+        &self,
+        workdir: PathBuf,
+        reset: bool,
+    ) -> Result<InitWorkspaceResult, ApplicationError>;
     async fn workspace_exists(&self, workdir: &Path) -> bool;
     async fn read_tasks(&self, paths: &RuntimePaths) -> Result<Vec<WorkTask>, ApplicationError>;
     async fn write_tasks(&self, paths: &RuntimePaths, tasks: &[WorkTask]) -> Result<(), ApplicationError>;
@@ -67,6 +80,9 @@ pub trait RuntimeRepository: Send + Sync {
         paths: &RuntimePaths,
         limit: usize,
     ) -> Result<Vec<RuntimeEvent>, ApplicationError>;
+    async fn read_user_settings(&self) -> Result<RuntimeUserSettings, ApplicationError>;
+    async fn write_user_settings(&self, settings: &RuntimeUserSettings) -> Result<(), ApplicationError>;
+    fn user_settings_path(&self) -> Result<PathBuf, ApplicationError>;
     fn resolve_paths(&self, workdir: PathBuf) -> RuntimePaths;
 }
 

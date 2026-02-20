@@ -1,4 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashSet,
+    env,
+    path::{Path, PathBuf},
+};
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -11,7 +15,7 @@ use tokio::{
 use crate::{
     application::{
         errors::ApplicationError,
-        ports::outbound::{InitWorkspaceResult, RuntimePaths, RuntimeRepository},
+        ports::outbound::{InitWorkspaceResult, RuntimePaths, RuntimeRepository, RuntimeUserSettings},
     },
     domain::runtime::{
         entities::{LiveStateFile, RuntimeEvent, RuntimeStateFile, WorkTask},
@@ -26,6 +30,7 @@ const COMPANY_GITIGNORE_CONTENT: &str = "# Runtime artifacts\n*\n!.gitignore\n";
 pub struct LocalRuntimeRepositoryConfig {
     pub guideline_candidates: Vec<PathBuf>,
     pub guideline_excerpt_len: usize,
+    pub events_max_entries: usize,
 }
 
 impl Default for LocalRuntimeRepositoryConfig {
@@ -33,6 +38,7 @@ impl Default for LocalRuntimeRepositoryConfig {
         Self {
             guideline_candidates: vec![],
             guideline_excerpt_len: 2_500,
+            events_max_entries: 1_000,
         }
     }
 }
@@ -79,12 +85,105 @@ impl LocalRuntimeRepository {
         fs::write(path, format!("{encoded}\n")).await?;
         Ok(())
     }
+
+    fn resolve_user_home_dir() -> Result<PathBuf, ApplicationError> {
+        if let Some(home) = env::var_os("HOME")
+            && !home.is_empty()
+        {
+            return Ok(PathBuf::from(home));
+        }
+
+        if let Some(user_profile) = env::var_os("USERPROFILE")
+            && !user_profile.is_empty()
+        {
+            return Ok(PathBuf::from(user_profile));
+        }
+
+        if let (Some(home_drive), Some(home_path)) =
+            (env::var_os("HOMEDRIVE"), env::var_os("HOMEPATH"))
+            && !home_drive.is_empty()
+            && !home_path.is_empty()
+        {
+            let mut path = PathBuf::from(home_drive);
+            path.push(home_path);
+            return Ok(path);
+        }
+
+        Err(ApplicationError::Runtime(
+            "사용자 홈 디렉토리를 확인할 수 없습니다.".to_string(),
+        ))
+    }
+
+    fn resolve_user_settings_path() -> Result<PathBuf, ApplicationError> {
+        Ok(Self::resolve_user_home_dir()?
+            .join(".agentCompany")
+            .join("settings.json"))
+    }
+
+    fn normalize_user_settings(settings: RuntimeUserSettings) -> RuntimeUserSettings {
+        let mut seen = HashSet::new();
+        let mut workdirs = Vec::new();
+
+        settings.workdirs.into_iter().for_each(|value| {
+            let trimmed = value.trim();
+            if trimmed.is_empty() || seen.contains(trimmed) {
+                return;
+            }
+
+            let normalized = trimmed.to_string();
+            seen.insert(normalized.clone());
+            workdirs.push(normalized);
+        });
+
+        let workdir = settings.workdir.and_then(|value| {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        });
+
+        if let Some(active) = workdir.as_ref()
+            && !seen.contains(active)
+        {
+            workdirs.insert(0, active.clone());
+        }
+
+        RuntimeUserSettings { workdir, workdirs }
+    }
+
+    async fn trim_events_file(path: &Path, max_entries: usize) -> Result<(), ApplicationError> {
+        if max_entries == 0 || !path.exists() {
+            return Ok(());
+        }
+
+        let raw = fs::read_to_string(path).await?;
+        let lines: Vec<&str> = raw.lines().filter(|line| !line.trim().is_empty()).collect();
+        if lines.len() <= max_entries {
+            return Ok(());
+        }
+
+        let start = lines.len().saturating_sub(max_entries);
+        let mut trimmed = lines[start..].join("\n");
+        trimmed.push('\n');
+        fs::write(path, trimmed).await?;
+        Ok(())
+    }
 }
 
 #[async_trait]
 impl RuntimeRepository for LocalRuntimeRepository {
-    async fn init_workspace(&self, workdir: PathBuf) -> Result<InitWorkspaceResult, ApplicationError> {
+    async fn init_workspace(
+        &self,
+        workdir: PathBuf,
+        reset: bool,
+    ) -> Result<InitWorkspaceResult, ApplicationError> {
         let paths = self.resolve_paths(workdir.clone());
+
+        if reset && paths.company_dir.exists() {
+            fs::remove_dir_all(&paths.company_dir).await?;
+        }
 
         fs::create_dir_all(&paths.company_dir).await?;
         fs::create_dir_all(paths.company_dir.join("logs")).await?;
@@ -106,6 +205,7 @@ impl RuntimeRepository for LocalRuntimeRepository {
             "workdir": paths.workdir,
             "runtimeVersion": RUNTIME_VERSION,
             "stages": STAGES,
+            "eventsMaxEntries": self.config.events_max_entries,
         });
 
         self.write_json_pretty(&paths.config_path, &config).await?;
@@ -186,6 +286,9 @@ impl RuntimeRepository for LocalRuntimeRepository {
         let line = serde_json::to_string(event)?;
         file.write_all(line.as_bytes()).await?;
         file.write_all(b"\n").await?;
+        file.flush().await?;
+
+        Self::trim_events_file(&paths.events_path, self.config.events_max_entries).await?;
         Ok(())
     }
 
@@ -241,6 +344,34 @@ impl RuntimeRepository for LocalRuntimeRepository {
 
         let start = events.len().saturating_sub(limit);
         Ok(events[start..].to_vec())
+    }
+
+    async fn read_user_settings(&self) -> Result<RuntimeUserSettings, ApplicationError> {
+        let path = Self::resolve_user_settings_path()?;
+        if !path.exists() {
+            return Ok(RuntimeUserSettings {
+                workdir: None,
+                workdirs: vec![],
+            });
+        }
+
+        let raw = fs::read_to_string(&path).await?;
+        let parsed = serde_json::from_str::<RuntimeUserSettings>(&raw)?;
+        Ok(Self::normalize_user_settings(parsed))
+    }
+
+    async fn write_user_settings(&self, settings: &RuntimeUserSettings) -> Result<(), ApplicationError> {
+        let path = Self::resolve_user_settings_path()?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).await?;
+        }
+
+        let normalized = Self::normalize_user_settings(settings.clone());
+        self.write_json_pretty(&path, &normalized).await
+    }
+
+    fn user_settings_path(&self) -> Result<PathBuf, ApplicationError> {
+        Self::resolve_user_settings_path()
     }
 
     fn resolve_paths(&self, workdir: PathBuf) -> RuntimePaths {

@@ -1,5 +1,6 @@
 import type {
   RuntimeProvidersResponse,
+  RuntimeSettings,
   RuntimeSnapshot,
 } from "@/features/runtime-control/model/runtime-types";
 
@@ -45,10 +46,16 @@ export async function getRuntimeStatus(workdir: string) {
   return await requestRuntime<RuntimeSnapshot>(`/api/runtime/status?workdir=${encoded}`);
 }
 
-export async function initRuntime(workdir: string) {
+export async function initRuntime(
+  workdir: string,
+  options?: { reset?: boolean },
+) {
   return await requestRuntime<RuntimeSnapshot>("/api/runtime/init", {
     method: "POST",
-    body: JSON.stringify({ workdir }),
+    body: JSON.stringify({
+      workdir,
+      reset: options?.reset ?? false,
+    }),
   });
 }
 
@@ -68,6 +75,20 @@ export async function stopRuntime(workdir?: string) {
 
 export async function getRuntimeProviders() {
   return await requestRuntime<RuntimeProvidersResponse>("/api/runtime/providers");
+}
+
+export async function getRuntimeSettings() {
+  return await requestRuntime<RuntimeSettings>("/api/runtime/settings");
+}
+
+export async function saveRuntimeSettings(settings: {
+  workdir: string | null;
+  workdirs: string[];
+}) {
+  return await requestRuntime<RuntimeSettings>("/api/runtime/settings", {
+    method: "POST",
+    body: JSON.stringify(settings),
+  });
 }
 
 export async function sendRuntimeCommand(

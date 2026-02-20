@@ -20,6 +20,7 @@ pub struct RuntimeSnapshot {
 #[serde(rename_all = "camelCase")]
 pub struct WorkdirRequest {
     pub workdir: Option<String>,
+    pub reset: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -30,6 +31,22 @@ pub struct RuntimeCommandRequest {
     pub provider: Option<String>,
     pub language: Option<String>,
     pub command: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeSettingsRequest {
+    pub workdir: Option<String>,
+    #[serde(default)]
+    pub workdirs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeSettingsResponse {
+    pub workdir: Option<String>,
+    pub workdirs: Vec<String>,
+    pub settings_path: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -1,19 +1,37 @@
-import { useEffect } from "react";
-import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { Outlet, useLocation } from "react-router-dom";
 import { useTerminalStore } from "@/features/agent-management/store/terminal-store";
+import { RuntimeControlPanel } from "@/features/runtime-control/ui/runtime-control-panel";
+import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
 import { cn } from "@/shared/utils/cn";
 
-const NAV_ITEMS = [
-  { to: "/", label: "대시보드", end: true },
-  { to: "/agents", label: "에이전트" },
-  { to: "/goals", label: "목표 보드" },
-  { to: "/logs", label: "커뮤니케이션 로그" },
-];
+function extractWorkdirLabel(path: string) {
+  const normalized = path.replace(/\\/g, "/");
+  const segments = normalized.split("/").filter(Boolean);
+  return segments[segments.length - 1] ?? path;
+}
 
 export function RootLayout() {
   const { isSidebarOpen, toggleSidebar } = useTerminalStore();
+  const {
+    workdir,
+    workdirs,
+    settingsPath,
+    settingsLoaded,
+    settingsError,
+    setWorkdir,
+    addWorkdir,
+    removeWorkdir,
+    loadSettings,
+  } = useRuntimeControlStore();
   const location = useLocation();
   const isDashboardRoute = location.pathname === "/";
+  const [newWorkdir, setNewWorkdir] = useState("");
+  const [workdirError, setWorkdirError] = useState("");
+  const [runtimePopover, setRuntimePopover] = useState<{
+    workdir: string;
+  } | null>(null);
+  const runtimePopoverRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!isSidebarOpen) {
@@ -22,13 +40,94 @@ export function RootLayout() {
 
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        if (runtimePopover) {
+          setRuntimePopover(null);
+          return;
+        }
+
         toggleSidebar();
       }
     };
 
     window.addEventListener("keydown", handleEscape);
     return () => window.removeEventListener("keydown", handleEscape);
-  }, [isSidebarOpen, toggleSidebar]);
+  }, [isSidebarOpen, runtimePopover, toggleSidebar]);
+
+  useEffect(() => {
+    if (isSidebarOpen) {
+      return;
+    }
+
+    setRuntimePopover(null);
+  }, [isSidebarOpen]);
+
+  useEffect(() => {
+    if (!runtimePopover) {
+      return;
+    }
+
+    if (!workdirs.includes(runtimePopover.workdir)) {
+      setRuntimePopover(null);
+    }
+  }, [runtimePopover, workdirs]);
+
+  useEffect(() => {
+    if (!runtimePopover) {
+      return;
+    }
+
+    const handleOutsidePointer = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (!target) {
+        return;
+      }
+
+      if (runtimePopoverRef.current?.contains(target)) {
+        return;
+      }
+
+      const trigger = (event.target as HTMLElement).closest(
+        "[data-runtime-settings-button]",
+      );
+      if (trigger) {
+        return;
+      }
+
+      setRuntimePopover(null);
+    };
+
+    window.addEventListener("mousedown", handleOutsidePointer);
+    return () => window.removeEventListener("mousedown", handleOutsidePointer);
+  }, [runtimePopover]);
+
+  useEffect(() => {
+    void loadSettings();
+  }, [loadSettings]);
+
+  const closeSidebarOnMobile = () => {
+    if (window.innerWidth < 1080 && isSidebarOpen) {
+      toggleSidebar();
+    }
+  };
+
+  const openRuntimeSettings = (targetWorkdir: string) => {
+    setWorkdir(targetWorkdir);
+    setRuntimePopover({ workdir: targetWorkdir });
+  };
+
+  const handleAddWorkdir = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+
+    const normalized = newWorkdir.trim();
+    if (!normalized) {
+      setWorkdirError("경로를 입력해 주세요.");
+      return;
+    }
+
+    addWorkdir(normalized);
+    setNewWorkdir("");
+    setWorkdirError("");
+  };
 
   return (
     <div className={cn("layout", !isSidebarOpen && "sidebar-closed")}>
@@ -50,27 +149,122 @@ export function RootLayout() {
         className={cn("sidebar", !isSidebarOpen && "hidden")}
       >
         <h1 className="sidebar-title">Virtual AI<br />Agent Company</h1>
-        <nav className="sidebar-nav">
-          {NAV_ITEMS.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.end}
-              className={({ isActive }) =>
-                isActive ? "sidebar-link active" : "sidebar-link"
-              }
-              onClick={() => {
-                // On mobile, close sidebar after navigation
-                if (window.innerWidth < 1080 && isSidebarOpen) {
-                  toggleSidebar();
+
+        <section className="sidebar-workdirs">
+          <div className="sidebar-workdirs-header">
+            <h2>Working Dirs</h2>
+            <span>{workdirs.length}</span>
+          </div>
+
+          {settingsLoaded && settingsPath ? (
+            <p className="sidebar-workdir-meta" title={settingsPath}>
+              settings: {settingsPath}
+            </p>
+          ) : null}
+          {!settingsLoaded ? (
+            <p className="sidebar-workdir-meta">설정 파일 로드 중...</p>
+          ) : null}
+          {settingsError ? <p className="sidebar-workdir-error">{settingsError}</p> : null}
+
+          <form className="sidebar-workdir-form" onSubmit={handleAddWorkdir}>
+            <input
+              className="sidebar-workdir-input"
+              value={newWorkdir}
+              onChange={(event) => {
+                setNewWorkdir(event.target.value);
+                if (workdirError) {
+                  setWorkdirError("");
                 }
               }}
-            >
-              {item.label}
-            </NavLink>
-          ))}
-        </nav>
+              placeholder="/Users/you/service-a"
+            />
+            <button className="sidebar-workdir-add" type="submit">
+              추가
+            </button>
+          </form>
+
+          {workdirError ? <p className="sidebar-workdir-error">{workdirError}</p> : null}
+
+          {workdirs.length === 0 ? (
+            <p className="sidebar-workdir-empty">등록된 워킹 디렉토리가 없습니다.</p>
+          ) : (
+            <ul className="sidebar-workdir-list">
+              {workdirs.map((item) => {
+                const active = item === workdir;
+
+                return (
+                  <li
+                    key={item}
+                    className={cn("sidebar-workdir-item", active && "active")}
+                  >
+                    <button
+                      type="button"
+                      className="sidebar-workdir-select"
+                      onClick={() => {
+                        setWorkdir(item);
+                        closeSidebarOnMobile();
+                      }}
+                      title={item}
+                    >
+                      <span className="sidebar-workdir-name">{extractWorkdirLabel(item)}</span>
+                      <span className="sidebar-workdir-path">{item}</span>
+                    </button>
+
+                    <div className="sidebar-workdir-actions">
+                      <button
+                        type="button"
+                        data-runtime-settings-button
+                        className={cn(
+                          "sidebar-workdir-settings",
+                          runtimePopover?.workdir === item && "active",
+                        )}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          openRuntimeSettings(item);
+                        }}
+                        title="Runtime Control 열기"
+                        aria-label={`${item} runtime control 열기`}
+                        aria-expanded={runtimePopover?.workdir === item}
+                      >
+                        설정
+                      </button>
+
+                      <button
+                        type="button"
+                        className="sidebar-workdir-delete"
+                        onClick={() => {
+                          removeWorkdir(item);
+                          setRuntimePopover((previous) =>
+                            previous?.workdir === item ? null : previous,
+                          );
+                        }}
+                        title="목록에서 제거"
+                        aria-label={`${item} 제거`}
+                      >
+                        삭제
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
       </aside>
+
+      {runtimePopover ? (
+        <div
+          className="sidebar-runtime-popover"
+          ref={runtimePopoverRef}
+        >
+          <RuntimeControlPanel
+            className="sidebar-runtime-panel"
+            workdir={runtimePopover.workdir}
+            onClose={() => setRuntimePopover(null)}
+          />
+        </div>
+      ) : null}
+
       <main className={cn("content", isDashboardRoute && "dashboard-content")}>
         <Outlet />
       </main>
