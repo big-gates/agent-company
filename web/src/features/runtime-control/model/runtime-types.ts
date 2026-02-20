@@ -66,8 +66,20 @@ export type RuntimeOrgChartNode = {
   orgLevel: "chief" | "lead" | "member";
   roleName: string;
   primaryGoal: string;
+  groupId: string;
+  teamId?: string | null;
   reportsTo: string | null;
   approvableTransitions: string[];
+};
+
+export type RuntimeOrgChartGroup = {
+  groupId: string;
+  groupName: string;
+  rootAgentId: string;
+  chiefAgentId?: string | null;
+  leadAgentIds: string[];
+  memberAgentIds: string[];
+  agentIds: string[];
 };
 
 export type RuntimeOrgChartResponse = {
@@ -76,6 +88,7 @@ export type RuntimeOrgChartResponse = {
   operatingMode: RuntimeOperatingMode;
   orgLevels: Array<"chief" | "lead" | "member">;
   nodes: RuntimeOrgChartNode[];
+  groups: RuntimeOrgChartGroup[];
   approvalRules: RuntimeApprovalRule[];
 };
 

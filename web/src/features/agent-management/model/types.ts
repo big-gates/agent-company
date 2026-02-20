@@ -9,6 +9,7 @@ export type Agent = {
   orgLevel: OrgLevel;
   roleName: string;
   primaryGoal: string;
+  reportsTo?: string | null;
   createdAt: string;
 };
 

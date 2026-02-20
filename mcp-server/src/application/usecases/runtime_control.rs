@@ -15,7 +15,7 @@ use tokio::{
     sync::{Mutex, RwLock, broadcast, oneshot},
     task::JoinHandle,
 };
-use tracing::error;
+use tracing::{error, warn};
 
 use crate::{
     application::{
@@ -26,9 +26,9 @@ use crate::{
                 RuntimeAgentMessageResponse, RuntimeAgentStreamPayload, RuntimeApprovalRuleItem,
                 RuntimeApprovalValidateApprover, RuntimeApprovalValidateResponse,
                 RuntimeCommandResponse, RuntimeErrorPayload, RuntimeLogPayload,
-                RuntimeMetricsResponse, RuntimeOperatingModeResponse, RuntimeOrgChartNodeItem,
-                RuntimeOrgChartResponse, RuntimeProvidersResponse, RuntimeSettingsResponse,
-                RuntimeSnapshot, RuntimeUserApprovalResponse,
+                RuntimeMetricsResponse, RuntimeOperatingModeResponse, RuntimeOrgChartGroupItem,
+                RuntimeOrgChartNodeItem, RuntimeOrgChartResponse, RuntimeProvidersResponse,
+                RuntimeSettingsResponse, RuntimeSnapshot, RuntimeUserApprovalResponse,
             },
         },
         errors::ApplicationError,
@@ -248,6 +248,7 @@ pub struct CreateAgentInput {
     pub org_level: String,
     pub role_name: String,
     pub primary_goal: String,
+    pub reports_to: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -260,6 +261,7 @@ pub struct UpdateAgentInput {
     pub org_level: Option<String>,
     pub role_name: Option<String>,
     pub primary_goal: Option<String>,
+    pub reports_to: Option<Option<String>>,
 }
 
 impl RuntimeControlService {
@@ -315,12 +317,28 @@ impl RuntimeControlService {
         let settings_path = self.repository.user_settings_path()?;
         let normalized = normalize_runtime_user_settings(RuntimeUserSettings { workdir, workdirs });
         self.repository.write_user_settings(&normalized).await?;
+        self.reconcile_always_on_runtimes(&normalized.workdirs)
+            .await;
 
         Ok(RuntimeSettingsResponse {
             workdir: normalized.workdir,
             workdirs: normalized.workdirs,
             settings_path: settings_path.to_string_lossy().to_string(),
         })
+    }
+
+    pub async fn start_configured_runtimes(&self) {
+        let loaded = match self.repository.read_user_settings().await {
+            Ok(value) => value,
+            Err(err) => {
+                warn!("always-on runtime bootstrap skipped: {}", err);
+                return;
+            }
+        };
+
+        let normalized = normalize_runtime_user_settings(loaded);
+        self.reconcile_always_on_runtimes(&normalized.workdirs)
+            .await;
     }
 
     pub async fn operating_mode(
@@ -651,24 +669,20 @@ impl RuntimeControlService {
         let settings = self.repository.read_user_agents().await?;
         let agents = settings.workdirs.get(&key).cloned().unwrap_or_default();
         let rules = build_approval_rules(&operating_mode);
-
-        let chief_agent_id = agents
+        let reports_to_map = build_effective_reports_to_map(&agents);
+        let org_level_by_id: HashMap<String, String> = agents
             .iter()
-            .find(|agent| agent.org_level == "chief")
-            .map(|agent| agent.id.clone());
-        let lead_agent_id = agents
-            .iter()
-            .find(|agent| agent.org_level == "lead")
-            .map(|agent| agent.id.clone());
+            .map(|agent| (agent.id.clone(), agent.org_level.clone()))
+            .collect();
 
         let mut nodes: Vec<RuntimeOrgChartNodeItem> = agents
             .into_iter()
             .map(|agent| {
-                let reports_to = match agent.org_level.as_str() {
-                    "chief" => None,
-                    "lead" => chief_agent_id.clone(),
-                    _ => lead_agent_id.clone().or_else(|| chief_agent_id.clone()),
-                };
+                let reports_to = reports_to_map
+                    .get(&agent.id)
+                    .and_then(|value| value.clone());
+                let group_id = resolve_group_root_id(&agent.id, &reports_to_map);
+                let team_id = resolve_team_lead_id(&agent.id, &reports_to_map, &org_level_by_id);
 
                 let approvable_transitions = rules
                     .iter()
@@ -683,6 +697,8 @@ impl RuntimeControlService {
                     org_level: agent.org_level,
                     role_name: agent.role_name,
                     primary_goal: agent.primary_goal,
+                    group_id,
+                    team_id,
                     reports_to,
                     approvable_transitions,
                 }
@@ -694,6 +710,7 @@ impl RuntimeControlService {
                 .cmp(&org_level_priority(&b.org_level))
                 .then(a.display_name.cmp(&b.display_name))
         });
+        let groups = build_org_chart_groups(&nodes);
 
         Ok(RuntimeOrgChartResponse {
             workdir: key,
@@ -704,6 +721,7 @@ impl RuntimeControlService {
                 .map(|value| (*value).to_string())
                 .collect(),
             nodes,
+            groups,
             approval_rules: rules,
         })
     }
@@ -1006,25 +1024,32 @@ impl RuntimeControlService {
             org_level,
             role_name,
             primary_goal,
+            reports_to,
         } = input;
         let normalized = normalize_workdir(&workdir)?;
         let key = normalized.to_string_lossy().to_string();
+        let normalized_org_level = normalize_org_level(&org_level)?;
+        let normalized_reports_to = normalize_optional_agent_reference(reports_to, "reportsTo")?;
 
         let agent = RuntimeUserAgent {
             id: uuid::Uuid::new_v4().to_string(),
             r#type: normalize_agent_type(&agent_type)?,
             display_name: normalize_agent_field(&display_name, "displayName")?,
             persona_summary: normalize_agent_field(&persona_summary, "personaSummary")?,
-            org_level: normalize_org_level(&org_level)?,
+            org_level: normalized_org_level,
             role_name: normalize_agent_field(&role_name, "roleName")?,
             primary_goal: normalize_agent_field(&primary_goal, "primaryGoal")?,
+            reports_to: normalized_reports_to,
             created_at: Utc::now().to_rfc3339(),
         };
 
         let mut settings = self.repository.read_user_agents().await?;
         let bucket = settings.workdirs.entry(key).or_default();
-        bucket.retain(|item| item.id != agent.id);
-        bucket.insert(0, agent.clone());
+        let mut next_bucket = bucket.clone();
+        next_bucket.retain(|item| item.id != agent.id);
+        next_bucket.insert(0, agent.clone());
+        validate_agent_topology(&next_bucket)?;
+        *bucket = next_bucket;
         self.repository.write_user_agents(&settings).await?;
 
         Ok(agent)
@@ -1043,6 +1068,7 @@ impl RuntimeControlService {
             org_level,
             role_name,
             primary_goal,
+            reports_to,
         } = input;
         let normalized = normalize_workdir(&workdir)?;
         let key = normalized.to_string_lossy().to_string();
@@ -1081,6 +1107,14 @@ impl RuntimeControlService {
         if let Some(value) = primary_goal {
             bucket[index].primary_goal = normalize_agent_field(&value, "primaryGoal")?;
         }
+        if let Some(value) = reports_to {
+            bucket[index].reports_to = normalize_optional_agent_reference(value, "reportsTo")?;
+        }
+        if bucket[index].org_level == "chief" {
+            bucket[index].reports_to = None;
+        }
+
+        validate_agent_topology(bucket)?;
 
         let updated = bucket[index].clone();
         self.repository.write_user_agents(&settings).await?;
@@ -1104,14 +1138,33 @@ impl RuntimeControlService {
             )));
         };
 
-        let before = bucket.len();
-        bucket.retain(|item| item.id != normalized_id);
-        if bucket.len() == before {
+        let Some(index) = bucket.iter().position(|item| item.id == normalized_id) else {
             return Err(ApplicationError::NotFound(format!(
                 "에이전트를 찾을 수 없습니다: {}",
                 normalized_id
             )));
+        };
+        let removed = bucket.remove(index);
+        let parent_level_by_id: HashMap<String, String> = bucket
+            .iter()
+            .map(|agent| (agent.id.clone(), agent.org_level.clone()))
+            .collect();
+
+        for child in bucket.iter_mut() {
+            let reports_to = child.reports_to.as_deref();
+            if reports_to != Some(removed.id.as_str()) {
+                continue;
+            }
+
+            let inherited_parent = removed.reports_to.as_ref().and_then(|parent_id| {
+                let parent_level = parent_level_by_id.get(parent_id)?;
+                can_report_to(child.org_level.as_str(), parent_level.as_str())
+                    .then_some(parent_id.clone())
+            });
+            child.reports_to = inherited_parent;
         }
+
+        validate_agent_topology(bucket)?;
 
         if bucket.is_empty() {
             settings.workdirs.remove(&key);
@@ -1153,15 +1206,15 @@ impl RuntimeControlService {
         reset: bool,
     ) -> Result<RuntimeSnapshot, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
-        let init_result = self
-            .repository
+        let normalized_key = runtime_workdir_key(&normalized);
+        if reset {
+            let _ = self.stop(Some(normalized_key.clone())).await?;
+        }
+
+        self.repository
             .init_workspace(normalized.clone(), reset)
             .await?;
-        let snapshot = self
-            .snapshot_for_workdir(normalized.clone(), &init_result.paths, None, None, false)
-            .await?;
-        self.broadcast_snapshot(&normalized, &snapshot);
-        Ok(snapshot)
+        self.start(normalized_key).await
     }
 
     pub async fn status(&self, workdir: String) -> Result<RuntimeSnapshot, ApplicationError> {
@@ -1169,6 +1222,9 @@ impl RuntimeControlService {
         let paths = self.repository.resolve_paths(normalized.clone());
 
         let (is_running, log_ref) = self.runtime_status_and_logs(&normalized).await;
+        if !is_running && self.repository.workspace_exists(&normalized).await {
+            return self.start(runtime_workdir_key(&normalized)).await;
+        }
 
         self.snapshot_for_workdir(normalized, &paths, log_ref, None, is_running)
             .await
@@ -1544,6 +1600,64 @@ impl RuntimeControlService {
         (false, None)
     }
 
+    async fn reconcile_always_on_runtimes(&self, configured_workdirs: &[String]) {
+        let mut desired_keys = HashSet::<String>::new();
+
+        for configured in configured_workdirs {
+            let normalized = match normalize_workdir(configured) {
+                Ok(value) => value,
+                Err(err) => {
+                    warn!(
+                        "invalid workdir in runtime settings ({}): {}",
+                        configured, err
+                    );
+                    continue;
+                }
+            };
+
+            let key = runtime_workdir_key(&normalized);
+            if !desired_keys.insert(key.clone()) {
+                continue;
+            }
+
+            if !self.repository.workspace_exists(&normalized).await {
+                continue;
+            }
+
+            if let Err(err) = self.start(key.clone()).await {
+                warn!("failed to start always-on runtime ({}): {}", key, err);
+            }
+        }
+
+        let running_keys = {
+            let mut state = self.state.lock().await;
+            state
+                .active_runtimes
+                .retain(|_, runtime| !runtime.join_handle.is_finished());
+            if state
+                .last_active_workdir
+                .as_ref()
+                .is_some_and(|value| !state.active_runtimes.contains_key(value))
+            {
+                state.last_active_workdir = None;
+            }
+            state.active_runtimes.keys().cloned().collect::<Vec<_>>()
+        };
+
+        for running_key in running_keys {
+            if desired_keys.contains(&running_key) {
+                continue;
+            }
+
+            if let Err(err) = self.stop(Some(running_key.clone())).await {
+                warn!(
+                    "failed to stop runtime after settings removal ({}): {}",
+                    running_key, err
+                );
+            }
+        }
+    }
+
     async fn snapshot_for_workdir(
         &self,
         workdir: PathBuf,
@@ -1774,6 +1888,188 @@ fn org_level_priority(level: &str) -> usize {
         "member" => 2,
         _ => 3,
     }
+}
+
+fn build_effective_reports_to_map(agents: &[RuntimeUserAgent]) -> HashMap<String, Option<String>> {
+    let by_id: HashMap<&str, &RuntimeUserAgent> = agents
+        .iter()
+        .map(|agent| (agent.id.as_str(), agent))
+        .collect();
+    let mut reports_to: HashMap<String, Option<String>> = agents
+        .iter()
+        .map(|agent| {
+            let normalized_parent = agent
+                .reports_to
+                .as_deref()
+                .and_then(|parent_id| {
+                    if parent_id == agent.id {
+                        return None;
+                    }
+                    let parent = by_id.get(parent_id).copied()?;
+                    can_report_to(agent.org_level.as_str(), parent.org_level.as_str())
+                        .then_some(parent_id.to_string())
+                });
+            (agent.id.clone(), normalized_parent)
+        })
+        .collect();
+
+    let ids: Vec<String> = agents.iter().map(|agent| agent.id.clone()).collect();
+    for id in &ids {
+        if has_reports_to_cycle(id, &reports_to) {
+            reports_to.insert(id.clone(), None);
+        }
+    }
+
+    let chief_ids: Vec<String> = agents
+        .iter()
+        .filter(|agent| agent.org_level == "chief")
+        .map(|agent| agent.id.clone())
+        .collect();
+    let lead_ids: Vec<String> = agents
+        .iter()
+        .filter(|agent| agent.org_level == "lead")
+        .map(|agent| agent.id.clone())
+        .collect();
+
+    let chief_fallback = (chief_ids.len() == 1).then(|| chief_ids[0].clone());
+    let lead_fallback = (lead_ids.len() == 1).then(|| lead_ids[0].clone());
+
+    for agent in agents {
+        let has_parent = reports_to
+            .get(&agent.id)
+            .and_then(|value| value.as_deref())
+            .is_some();
+        if has_parent {
+            continue;
+        }
+
+        let fallback_parent = match agent.org_level.as_str() {
+            "chief" => None,
+            "lead" => chief_fallback.clone().filter(|id| id != &agent.id),
+            "member" => lead_fallback
+                .clone()
+                .filter(|id| id != &agent.id)
+                .or_else(|| chief_fallback.clone().filter(|id| id != &agent.id)),
+            _ => None,
+        };
+        reports_to.insert(agent.id.clone(), fallback_parent);
+    }
+
+    reports_to
+}
+
+fn has_reports_to_cycle(
+    start_id: &str,
+    reports_to: &HashMap<String, Option<String>>,
+) -> bool {
+    let mut visited = HashSet::new();
+    let mut cursor = Some(start_id.to_string());
+    while let Some(current_id) = cursor {
+        if !visited.insert(current_id.clone()) {
+            return true;
+        }
+        cursor = reports_to
+            .get(&current_id)
+            .and_then(|next| next.as_ref().cloned());
+    }
+
+    false
+}
+
+fn resolve_group_root_id(
+    agent_id: &str,
+    reports_to: &HashMap<String, Option<String>>,
+) -> String {
+    let mut root = agent_id.to_string();
+    let mut visited = HashSet::new();
+    let mut cursor = Some(agent_id.to_string());
+
+    while let Some(current_id) = cursor {
+        if !visited.insert(current_id.clone()) {
+            break;
+        }
+        root = current_id.clone();
+        cursor = reports_to
+            .get(&current_id)
+            .and_then(|next| next.as_ref().cloned());
+    }
+
+    root
+}
+
+fn resolve_team_lead_id(
+    agent_id: &str,
+    reports_to: &HashMap<String, Option<String>>,
+    org_level_by_id: &HashMap<String, String>,
+) -> Option<String> {
+    let mut visited = HashSet::new();
+    let mut cursor = Some(agent_id.to_string());
+    while let Some(current_id) = cursor {
+        if !visited.insert(current_id.clone()) {
+            return None;
+        }
+
+        let level = org_level_by_id.get(&current_id)?;
+        if level == "lead" {
+            return Some(current_id);
+        }
+        cursor = reports_to
+            .get(&current_id)
+            .and_then(|next| next.as_ref().cloned());
+    }
+
+    None
+}
+
+fn build_org_chart_groups(nodes: &[RuntimeOrgChartNodeItem]) -> Vec<RuntimeOrgChartGroupItem> {
+    let node_by_id: HashMap<&str, &RuntimeOrgChartNodeItem> = nodes
+        .iter()
+        .map(|node| (node.agent_id.as_str(), node))
+        .collect();
+    let mut grouped: HashMap<String, RuntimeOrgChartGroupItem> = HashMap::new();
+
+    for node in nodes {
+        let root_node = node_by_id.get(node.group_id.as_str()).copied();
+        let group_name = root_node
+            .map(|root| format!("{} Group", root.display_name))
+            .unwrap_or_else(|| format!("Group {}", node.group_id));
+
+        let group = grouped
+            .entry(node.group_id.clone())
+            .or_insert_with(|| RuntimeOrgChartGroupItem {
+                group_id: node.group_id.clone(),
+                group_name,
+                root_agent_id: node.group_id.clone(),
+                chief_agent_id: None,
+                lead_agent_ids: Vec::new(),
+                member_agent_ids: Vec::new(),
+                agent_ids: Vec::new(),
+            });
+
+        group.agent_ids.push(node.agent_id.clone());
+        match node.org_level.as_str() {
+            "chief" => {
+                if group.chief_agent_id.is_none() {
+                    group.chief_agent_id = Some(node.agent_id.clone());
+                }
+            }
+            "lead" => group.lead_agent_ids.push(node.agent_id.clone()),
+            _ => group.member_agent_ids.push(node.agent_id.clone()),
+        }
+    }
+
+    let mut groups: Vec<RuntimeOrgChartGroupItem> = grouped.into_values().collect();
+    for group in &mut groups {
+        group.agent_ids.sort();
+        group.agent_ids.dedup();
+        group.lead_agent_ids.sort();
+        group.lead_agent_ids.dedup();
+        group.member_agent_ids.sort();
+        group.member_agent_ids.dedup();
+    }
+    groups.sort_by(|a, b| a.group_name.cmp(&b.group_name).then(a.group_id.cmp(&b.group_id)));
+
+    groups
 }
 
 fn build_transition_key(from_stage: &str, to_stage: &str) -> String {
@@ -2243,6 +2539,89 @@ fn normalize_agent_field(value: &str, field: &str) -> Result<String, Application
     }
 
     Ok(trimmed.to_string())
+}
+
+fn normalize_optional_agent_reference(
+    value: Option<String>,
+    field: &str,
+) -> Result<Option<String>, ApplicationError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+
+    Ok(Some(normalize_agent_field(trimmed, field)?))
+}
+
+fn can_report_to(org_level: &str, parent_org_level: &str) -> bool {
+    match org_level {
+        "chief" => false,
+        "lead" => parent_org_level == "chief",
+        "member" => parent_org_level == "lead" || parent_org_level == "chief",
+        _ => false,
+    }
+}
+
+fn validate_agent_topology(agents: &[RuntimeUserAgent]) -> Result<(), ApplicationError> {
+    let by_id: HashMap<&str, &RuntimeUserAgent> = agents
+        .iter()
+        .map(|agent| (agent.id.as_str(), agent))
+        .collect();
+
+    for agent in agents {
+        if agent.org_level == "chief" && agent.reports_to.is_some() {
+            return Err(ApplicationError::Validation(format!(
+                "chief 레벨 에이전트는 reportsTo를 가질 수 없습니다: {}",
+                agent.display_name
+            )));
+        }
+
+        let Some(parent_id) = agent.reports_to.as_deref() else {
+            continue;
+        };
+        if parent_id == agent.id {
+            return Err(ApplicationError::Validation(format!(
+                "자기 자신을 reportsTo로 지정할 수 없습니다: {}",
+                agent.display_name
+            )));
+        }
+
+        let Some(parent) = by_id.get(parent_id).copied() else {
+            return Err(ApplicationError::Validation(format!(
+                "reportsTo 대상 에이전트를 찾을 수 없습니다: {}",
+                parent_id
+            )));
+        };
+
+        if !can_report_to(agent.org_level.as_str(), parent.org_level.as_str()) {
+            return Err(ApplicationError::Validation(format!(
+                "{}(orgLevel={})는 {}(orgLevel={}) 아래에 배치할 수 없습니다.",
+                agent.display_name, agent.org_level, parent.display_name, parent.org_level
+            )));
+        }
+    }
+
+    for agent in agents {
+        let mut visited = HashSet::new();
+        let mut cursor = Some(agent.id.as_str());
+        while let Some(current_id) = cursor {
+            if !visited.insert(current_id.to_string()) {
+                return Err(ApplicationError::Validation(format!(
+                    "보고 체인에 순환이 있습니다: {}",
+                    agent.display_name
+                )));
+            }
+            cursor = by_id
+                .get(current_id)
+                .and_then(|current| current.reports_to.as_deref());
+        }
+    }
+
+    Ok(())
 }
 
 fn normalize_message_channel(value: &str) -> Result<String, ApplicationError> {

@@ -7,8 +7,6 @@ import {
   getRuntimeWebSocketUrl,
   initRuntime,
   saveRuntimeOperatingMode,
-  startRuntime,
-  stopRuntime,
 } from "@/features/runtime-control/api/runtime-api";
 import type {
   RuntimeOperatingMode,
@@ -235,16 +233,6 @@ export function RuntimeControlPanel({
       initRuntime(input.workdir, { reset: input.reset }),
     onSuccess: refreshStatus,
   });
-
-  const startMutation = useMutation({
-    mutationFn: startRuntime,
-    onSuccess: refreshStatus,
-  });
-
-  const stopMutation = useMutation({
-    mutationFn: stopRuntime,
-    onSuccess: refreshStatus,
-  });
   const modeMutation = useMutation({
     mutationFn: saveRuntimeOperatingMode,
     onSuccess: async (saved) => {
@@ -257,16 +245,13 @@ export function RuntimeControlPanel({
     },
   });
 
-  const isMutating =
-    initMutation.isPending || startMutation.isPending || stopMutation.isPending;
+  const isMutating = initMutation.isPending;
 
   const combinedError =
     socketError ||
     getErrorMessage(operatingModeQuery.error) ||
     getErrorMessage(runtimeStatusQuery.error) ||
     getErrorMessage(initMutation.error) ||
-    getErrorMessage(startMutation.error) ||
-    getErrorMessage(stopMutation.error) ||
     getErrorMessage(modeMutation.error) ||
     "";
 
@@ -274,11 +259,6 @@ export function RuntimeControlPanel({
     runtimeStatusQuery.data?.runtimeState?.status,
   );
   const isInitialized = runtimeStatusQuery.data?.initialized ?? false;
-  const isSocketConnected = socketStatus === "connected";
-  const isRuntimeRunning =
-    runtimeStatusQuery.data?.isRunning ?? runtimeStateStatus === "running";
-  const canStart = hasWorkdir && isSocketConnected && !isMutating && !isRuntimeRunning;
-  const canStop = hasWorkdir && isSocketConnected && !isMutating && isRuntimeRunning;
   const operatingMode = operatingModeQuery.data?.operatingMode ?? "governed";
   const canChangeMode =
     hasWorkdir &&
@@ -352,33 +332,11 @@ export function RuntimeControlPanel({
           >
             초기화
           </button>
-
-          <button
-            className={cn(
-              "button runtime-action-button",
-              canStart
-                ? "runtime-action-start-active"
-                : "runtime-action-inactive",
-            )}
-            disabled={!canStart}
-            onClick={() => startMutation.mutate(activeWorkdir)}
-          >
-            시작
-          </button>
-
-          <button
-            className={cn(
-              "button runtime-action-button",
-              canStop
-                ? "runtime-action-stop-active"
-                : "runtime-action-inactive",
-            )}
-            disabled={!canStop}
-            onClick={() => stopMutation.mutate(activeWorkdir)}
-          >
-            중지
-          </button>
         </div>
+
+        <p className="runtime-mode-meta">
+          런타임은 workdir 단위로 자동 시작되며 상시 병렬 운영됩니다.
+        </p>
 
         <div className="runtime-summary-grid">
           <article className="runtime-summary-item">

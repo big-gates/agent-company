@@ -52,6 +52,8 @@ pub struct RuntimeUserAgent {
     pub org_level: String,
     pub role_name: String,
     pub primary_goal: String,
+    #[serde(default)]
+    pub reports_to: Option<String>,
     pub created_at: String,
 }
 

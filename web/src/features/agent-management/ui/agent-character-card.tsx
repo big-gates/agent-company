@@ -13,6 +13,8 @@ import { cn } from "@/shared/utils/cn";
 type AgentCharacterCardProps = {
   agent: Agent;
   latestEvent?: RuntimeEvent;
+  branchColor?: string;
+  isReceivingReport?: boolean;
 };
 
 const AGENT_THEMES: Record<AgentType, { color: string; icon: string; bg: string }> = {
@@ -39,7 +41,7 @@ const MIN_CARD_WIDTH = 250;
 const MIN_CARD_HEIGHT = 150;
 const DEFAULT_CARD_SIZE = { width: 453, height: 553 };
 
-export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardProps) {
+export function AgentCharacterCard({ agent, latestEvent, branchColor, isReceivingReport }: AgentCharacterCardProps) {
   const queryClient = useQueryClient();
   const { workdir } = useRuntimeControlStore();
   const { toggleWindow, agentPositions, updateAgentPosition, agentSizes, updateAgentSize, zoom, openWindows } = useTerminalStore();
@@ -184,7 +186,12 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
 
   return (
     <article
-      className={cn("agent-character-card", isActive && "is-active", isDragging && "dragging")}
+      className={cn(
+        "agent-character-card", 
+        isActive && "is-active", 
+        isDragging && "dragging",
+        isReceivingReport && "receiving-report"
+      )}
       onMouseDown={handleMouseDown}
       onDragStart={(event) => event.preventDefault()}
       style={{ 
@@ -216,6 +223,21 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
         gap: "16px",
       } as any}
     >
+      {/* 부서별 액센트 바 */}
+      {branchColor && (
+        <div 
+          style={{ 
+            position: "absolute", 
+            left: 0, 
+            top: "20px", 
+            bottom: "20px", 
+            width: "4px", 
+            backgroundColor: branchColor, 
+            borderRadius: "0 4px 4px 0",
+            boxShadow: `0 0 10px ${branchColor}aa`
+          }} 
+        />
+      )}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
         <div style={{ display: "flex", gap: "14px", alignItems: "center" }}>
           <div className="character-avatar" style={{ backgroundColor: `${theme.color}15`, width: "56px", height: "56px", borderRadius: "14px", border: `1px solid ${theme.color}44` }}>

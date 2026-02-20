@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     env,
     path::{Path, PathBuf},
 };
@@ -267,6 +267,15 @@ impl LocalRuntimeRepository {
             return None;
         }
 
+        let reports_to = agent.reports_to.and_then(|value| {
+            let trimmed = value.trim();
+            if trimmed.is_empty() || trimmed == id {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        });
+
         Some(RuntimeUserAgent {
             id,
             r#type: agent_type,
@@ -275,8 +284,66 @@ impl LocalRuntimeRepository {
             org_level,
             role_name,
             primary_goal,
+            reports_to,
             created_at,
         })
+    }
+
+    fn can_report_to(child_level: &str, parent_level: &str) -> bool {
+        match child_level {
+            "chief" => false,
+            "lead" => parent_level == "chief",
+            "member" => parent_level == "lead" || parent_level == "chief",
+            _ => false,
+        }
+    }
+
+    fn normalize_agent_relationships(agents: &mut [RuntimeUserAgent]) {
+        let org_level_by_id: HashMap<String, String> = agents
+            .iter()
+            .map(|agent| (agent.id.clone(), agent.org_level.clone()))
+            .collect();
+
+        for agent in agents.iter_mut() {
+            if agent.org_level == "chief" {
+                agent.reports_to = None;
+                continue;
+            }
+
+            let Some(parent_id) = agent.reports_to.as_ref() else {
+                continue;
+            };
+
+            let Some(parent_level) = org_level_by_id.get(parent_id) else {
+                agent.reports_to = None;
+                continue;
+            };
+
+            if !Self::can_report_to(agent.org_level.as_str(), parent_level.as_str()) {
+                agent.reports_to = None;
+            }
+        }
+
+        for index in 0..agents.len() {
+            let mut visited = HashSet::new();
+            let mut cursor = Some(agents[index].id.clone());
+            let mut has_cycle = false;
+            while let Some(current_id) = cursor {
+                if !visited.insert(current_id.clone()) {
+                    has_cycle = true;
+                    break;
+                }
+
+                cursor = agents
+                    .iter()
+                    .find(|agent| agent.id == current_id)
+                    .and_then(|agent| agent.reports_to.clone());
+            }
+
+            if has_cycle {
+                agents[index].reports_to = None;
+            }
+        }
     }
 
     fn normalize_layout_point(value: RuntimeUserLayoutPoint) -> Option<RuntimeUserLayoutPoint> {
@@ -354,6 +421,7 @@ impl LocalRuntimeRepository {
                 seen.insert(normalized_agent.id.clone());
                 deduped.push(normalized_agent);
             });
+            Self::normalize_agent_relationships(&mut deduped);
 
             normalized_workdirs.insert(normalized_workdir, deduped);
         });

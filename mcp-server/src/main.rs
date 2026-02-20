@@ -56,6 +56,7 @@ async fn main() -> anyhow::Result<()> {
     );
 
     let runtime_service = bootstrap.state.runtime_service.clone();
+    runtime_service.start_configured_runtimes().await;
     let serve_result = axum::serve(listener, bootstrap.app)
         .with_graceful_shutdown(shutdown_signal(runtime_service))
         .await

@@ -8,6 +8,7 @@ import {
   saveAgentLayout,
 } from "@/features/agent-management/api/agents-api";
 import { AgentCharacterCard } from "@/features/agent-management/ui/agent-character-card";
+import { AgentConnectionMap } from "@/features/agent-management/ui/agent-connection-map";
 import { AgentCreateForm } from "@/features/agent-management/ui/agent-create-form";
 import { AgentWindow } from "@/features/agent-management/ui/agent-window";
 import {
@@ -97,6 +98,9 @@ export function DashboardPage() {
   const { workdir } = useRuntimeControlStore();
   const normalizedWorkdir = workdir.trim();
   const [agentActivityMap, setAgentActivityMap] = useState<Record<string, RuntimeEvent>>({});
+  const [reportingPulses, setReportingPulses] = useState<Array<{ from: string; to: string; id: string }>>([]);
+  const [receivingState, setReceivingState] = useState<Record<string, boolean>>({});
+  const previousActivityRef = useRef<Record<string, boolean>>({});
   const storedPositionIdsRef = useRef<Set<string>>(new Set());
   const layoutFetchSeqRef = useRef(0);
 
@@ -395,6 +399,68 @@ export function DashboardPage() {
 
   const agentEventsMap = useMemo(() => agentActivityMap, [agentActivityMap]);
 
+  // 보고 애니메이션 트리거 (활동 종료 감지)
+  useEffect(() => {
+    const agents = agentsQuery.data ?? [];
+    const currentActivity: Record<string, boolean> = {};
+    
+    agents.forEach(agent => {
+      currentActivity[agent.id] = !!agentEventsMap[agent.id] || !!agentEventsMap[agent.roleName];
+    });
+
+    // 상태가 Active(true) -> Inactive(false)로 바뀐 에이전트 찾기
+    agents.forEach(agent => {
+      const wasActive = previousActivityRef.current[agent.id];
+      const isActive = currentActivity[agent.id];
+
+      if (wasActive && !isActive && agent.reportsTo) {
+        const pulseId = `${agent.id}-report-${Date.now()}`;
+        const targetId = agent.reportsTo!;
+        setReportingPulses(prev => [...prev, { from: agent.id, to: targetId, id: pulseId }]);
+        
+        // 1.5초 후(패킷 도착 시점) 수신 효과(Ripple/Shake) 트리거
+        setTimeout(() => {
+          setReceivingState(prev => ({ ...prev, [targetId]: true }));
+          
+          // 0.4초 후 수신 효과 종료
+          setTimeout(() => {
+            setReceivingState(prev => ({ ...prev, [targetId]: false }));
+          }, 400);
+        }, 1500);
+
+        // 1.5초 후 애니메이션 제거
+        setTimeout(() => {
+          setReportingPulses(prev => prev.filter(p => p.id !== pulseId));
+        }, 1500);
+      }
+    });
+
+    previousActivityRef.current = currentActivity;
+  }, [agentEventsMap, agentsQuery.data]);
+
+  // 브랜치 컬러 매핑 계산 (Chief 기준 부서별 색상)
+  const branchColorMap = useMemo(() => {
+    const agents = agentsQuery.data ?? [];
+    const chiefs = agents.filter(a => a.orgLevel === "chief");
+    const colorMap: Record<string, string> = {};
+    const BRANCH_COLORS = ["#818cf8", "#34d399", "#fbbf24", "#f87171", "#60a5fa", "#a78bfa"];
+    
+    chiefs.forEach((chief, index) => {
+      const color = BRANCH_COLORS[index % BRANCH_COLORS.length];
+      colorMap[chief.id] = color;
+      
+      const assignColorToDescendants = (parentId: string) => {
+        const children = agents.filter(a => a.reportsTo === parentId);
+        children.forEach(child => {
+          colorMap[child.id] = color;
+          assignColorToDescendants(child.id);
+        });
+      };
+      assignColorToDescendants(chief.id);
+    });
+    return colorMap;
+  }, [agentsQuery.data]);
+
   return (
     <div style={{ position: "relative", width: "100%", height: "100vh", overflow: "hidden" }}>
       {/* Executive Summary Bar (상단 고정) */}
@@ -443,6 +509,14 @@ export function DashboardPage() {
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
           }}
         >
+          {/* 에이전트 간 지휘 계통 연결선 */}
+          <AgentConnectionMap 
+            agents={agentsQuery.data ?? []} 
+            positions={agentPositions} 
+            sizes={agentSizes} 
+            reportingPulses={reportingPulses}
+          />
+
           {/* 에이전트 캐릭터 목록 (자유 드래그 가능) */}
           <div style={{ pointerEvents: "auto", position: "relative", padding: "40px" }}>
             {agentsQuery.data?.map((agent) => (
@@ -450,6 +524,8 @@ export function DashboardPage() {
                 key={agent.id} 
                 agent={agent} 
                 latestEvent={agentEventsMap[agent.id] ?? agentEventsMap[agent.roleName]}
+                branchColor={branchColorMap[agent.id]}
+                isReceivingReport={receivingState[agent.id]}
               />
             ))}
           </div>

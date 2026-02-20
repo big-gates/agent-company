@@ -180,63 +180,121 @@ export function OrganizationPage() {
             ) : null}
 
             {orgChartQuery.data ? (
-              <div className="org-chart-lanes">
+              <div style={{ display: "flex", flexDirection: "column", gap: "40px", alignItems: "center" }}>
                 {ORG_LEVEL_ORDER.map((level) => {
                   const levelNodes = nodesByLevel[level] ?? [];
+                  if (levelNodes.length === 0) return null;
+
                   return (
-                    <section key={level} className="org-chart-lane">
-                      <div className="org-chart-lane-header">
-                        <h4 style={{ color: "var(--ac-ref-color-slate100)", fontWeight: "700" }}>{level}</h4>
+                    <section 
+                      key={level} 
+                      style={{ 
+                        width: "100%",
+                        display: "flex", 
+                        flexDirection: "column", 
+                        alignItems: "center",
+                        gap: "20px"
+                      }}
+                    >
+                      {/* 계층 구분선 및 라벨 */}
+                      <div style={{ 
+                        width: "100%", 
+                        display: "flex", 
+                        alignItems: "center", 
+                        gap: "16px",
+                        marginBottom: "8px"
+                      }}>
+                        <div style={{ height: "1px", flex: 1, background: "linear-gradient(90deg, transparent, rgba(255,255,255,0.1))" }} />
                         <span style={{ 
-                          background: "rgba(139, 92, 246, 0.2)", 
-                          color: "var(--ac-ref-color-violet400)",
-                          borderRadius: "999px",
-                          padding: "2px 8px",
-                          fontSize: "11px",
-                          fontWeight: "700"
-                        }}>{levelNodes.length}</span>
+                          fontSize: "12px", 
+                          fontWeight: "800", 
+                          color: "var(--ac-ref-color-violet400)", 
+                          textTransform: "uppercase",
+                          letterSpacing: "2px",
+                          background: "rgba(139, 92, 246, 0.1)",
+                          padding: "4px 12px",
+                          borderRadius: "20px",
+                          border: "1px solid rgba(139, 92, 246, 0.2)"
+                        }}>
+                          {level} Layer
+                        </span>
+                        <div style={{ height: "1px", flex: 1, background: "linear-gradient(90deg, rgba(255,255,255,0.1), transparent)" }} />
                       </div>
 
-                      {levelNodes.length === 0 ? (
-                        <p className="org-chart-empty">등록된 에이전트가 없습니다.</p>
-                      ) : (
-                        <ul className="org-chart-list">
-                          {levelNodes.map((node) => {
-                            const managerName = node.reportsTo
-                              ? nodeById.get(node.reportsTo)?.displayName ?? node.reportsTo
-                              : "없음";
-                            return (
-                              <li 
-                                key={node.agentId} 
-                                className="org-chart-card"
-                                style={{
-                                  background: "rgba(30, 41, 59, 0.4)",
-                                  border: "1px solid rgba(255, 255, 255, 0.05)",
-                                  borderRadius: "12px",
-                                  padding: "12px",
-                                }}
-                              >
-                                <div className="org-chart-card-header">
-                                  <strong style={{ color: "var(--ac-ref-color-white)" }}>{node.displayName}</strong>
-                                  <span 
-                                    className="badge"
-                                    style={{
-                                      background: "rgba(139, 92, 246, 0.1)",
-                                      color: "var(--ac-ref-color-violet400)",
-                                      border: "1px solid rgba(139, 92, 246, 0.2)",
-                                      fontSize: "10px",
-                                    }}
-                                  >
-                                    {node.agentType}
-                                  </span>
-                                </div>
-                                <p className="org-chart-role" style={{ color: "var(--ac-ref-color-slate300)", fontSize: "12px", marginTop: "4px" }}>{node.roleName}</p>
-                                <p className="org-chart-meta" style={{ color: "var(--ac-ref-color-slate500)", fontSize: "11px" }}>보고 대상: {managerName}</p>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      )}
+                      <ul style={{ 
+                        listStyle: "none", 
+                        margin: 0, 
+                        padding: 0, 
+                        display: "flex", 
+                        flexWrap: "wrap", 
+                        justifyContent: "center", 
+                        gap: "20px",
+                        width: "100%"
+                      }}>
+                        {levelNodes.map((node) => {
+                          const managerName = node.reportsTo
+                            ? nodeById.get(node.reportsTo)?.displayName ?? node.reportsTo
+                            : "CEO";
+                          return (
+                            <li 
+                              key={node.agentId} 
+                              className="org-chart-card"
+                              style={{
+                                width: level === "chief" ? "320px" : "280px",
+                                background: level === "chief" 
+                                  ? "rgba(139, 92, 246, 0.1)" 
+                                  : "rgba(30, 41, 59, 0.6)",
+                                border: level === "chief"
+                                  ? "1px solid rgba(139, 92, 246, 0.3)"
+                                  : "1px solid rgba(255, 255, 255, 0.08)",
+                                borderRadius: "16px",
+                                padding: "20px",
+                                backdropFilter: "blur(10px)",
+                                boxShadow: level === "chief"
+                                  ? "0 10px 30px rgba(139, 92, 246, 0.15)"
+                                  : "0 4px 20px rgba(0, 0, 0, 0.2)",
+                                transition: "transform 0.2s ease"
+                              }}
+                            >
+                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
+                                <strong style={{ 
+                                  fontSize: level === "chief" ? "18px" : "16px",
+                                  color: "var(--ac-ref-color-white)" 
+                                }}>{node.displayName}</strong>
+                                <span 
+                                  className="badge"
+                                  style={{
+                                    background: "rgba(255, 255, 255, 0.05)",
+                                    color: "var(--ac-ref-color-slate300)",
+                                    fontSize: "10px",
+                                    padding: "2px 8px",
+                                    borderRadius: "6px"
+                                  }}
+                                >
+                                  {node.agentType}
+                                </span>
+                              </div>
+                              <p style={{ 
+                                margin: 0, 
+                                fontSize: "14px", 
+                                color: "var(--ac-ref-color-violet400)", 
+                                fontWeight: "600" 
+                              }}>{node.roleName}</p>
+                              <div style={{ 
+                                marginTop: "12px", 
+                                paddingTop: "12px", 
+                                borderTop: "1px solid rgba(255,255,255,0.05)",
+                                display: "flex",
+                                flexDirection: "column",
+                                gap: "4px"
+                              }}>
+                                <span style={{ fontSize: "11px", color: "var(--ac-ref-color-slate500)" }}>Reports to</span>
+                                <span style={{ fontSize: "12px", color: "var(--ac-ref-color-slate300)" }}>{managerName}</span>
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
                     </section>
                   );
                 })}

@@ -188,7 +188,8 @@
   "personaSummary": "구현 중심",
   "orgLevel": "member",
   "roleName": "implementation-engineer",
-  "primaryGoal": "기능 구현"
+  "primaryGoal": "기능 구현",
+  "reportsTo": "lead-agent-uuid"
 }
 ```
 
@@ -196,11 +197,15 @@
 
 - `orgLevel`은 `chief|lead|member` 중 하나여야 한다.
 - `roleName`은 빈 문자열일 수 없다.
+- `reportsTo`는 선택값이다.
+- `lead`는 `chief` 아래에만 배치 가능하다.
+- `member`는 `lead|chief` 아래에만 배치 가능하다.
 
 `PATCH /api/runtime/agents/{agentId}`
 
 요청 필드는 부분 업데이트를 허용한다.
 - `orgLevel`, `roleName`은 독립 필드로 업데이트한다.
+- `reportsTo`는 선택값이며 `null`로 전달하면 그룹 배치를 해제한다.
 
 `GET /api/runtime/org-chart?workdir=<absolute-path>`
 
@@ -220,8 +225,21 @@
       "orgLevel": "chief",
       "roleName": "strategy-chief",
       "primaryGoal": "범위/DoD 확정",
+      "groupId": "chief-agent-uuid",
+      "teamId": null,
       "reportsTo": null,
       "approvableTransitions": ["PLAN->WORK", "REVIEW->COMPOUND"]
+    }
+  ],
+  "groups": [
+    {
+      "groupId": "chief-agent-uuid",
+      "groupName": "Strategy Chief Group",
+      "rootAgentId": "chief-agent-uuid",
+      "chiefAgentId": "chief-agent-uuid",
+      "leadAgentIds": ["lead-agent-uuid"],
+      "memberAgentIds": ["member-agent-uuid"],
+      "agentIds": ["chief-agent-uuid", "lead-agent-uuid", "member-agent-uuid"]
     }
   ],
   "approvalRules": [

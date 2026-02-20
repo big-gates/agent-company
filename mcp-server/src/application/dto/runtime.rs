@@ -101,6 +101,7 @@ pub struct RuntimeCreateAgentRequest {
     pub org_level: Option<String>,
     pub role_name: Option<String>,
     pub primary_goal: Option<String>,
+    pub reports_to: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -114,6 +115,7 @@ pub struct RuntimeUpdateAgentRequest {
     pub org_level: Option<String>,
     pub role_name: Option<String>,
     pub primary_goal: Option<String>,
+    pub reports_to: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -210,9 +212,25 @@ pub struct RuntimeOrgChartNodeItem {
     pub org_level: String,
     pub role_name: String,
     pub primary_goal: String,
+    pub group_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reports_to: Option<String>,
     pub approvable_transitions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeOrgChartGroupItem {
+    pub group_id: String,
+    pub group_name: String,
+    pub root_agent_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chief_agent_id: Option<String>,
+    pub lead_agent_ids: Vec<String>,
+    pub member_agent_ids: Vec<String>,
+    pub agent_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -223,6 +241,7 @@ pub struct RuntimeOrgChartResponse {
     pub operating_mode: String,
     pub org_levels: Vec<String>,
     pub nodes: Vec<RuntimeOrgChartNodeItem>,
+    pub groups: Vec<RuntimeOrgChartGroupItem>,
     pub approval_rules: Vec<RuntimeApprovalRuleItem>,
 }
 
