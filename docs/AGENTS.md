@@ -87,6 +87,12 @@
 ## 6) 브랜치/작업공간 규칙
 
 - 시작 전 전용 브랜치 + 전용 작업공간(worktree 또는 격리 폴더)을 생성한다.
+  - 브랜치명: `agent/<agent-id>/<work-id>`
+  - worktree 경로: `$WORKTREE_BASE/<agent-id>/<work-id>`
+  - 기본 `WORKTREE_BASE`:
+    - macOS: `/private/tmp/agent-company-worktrees`
+    - Linux: `/tmp/agent-company-worktrees`
+  - 격리 폴더 모드 경로(비 Git 디렉터리): `$WORKTREE_BASE/isolated/<agent-id>/<work-id>`
 - 하나의 브랜치는 하나의 `work-id`만 담당한다.
 - 다른 에이전트 브랜치에 직접 커밋하지 않는다.
 - 커밋 메시지 마지막 줄에 식별자를 반드시 남긴다.
