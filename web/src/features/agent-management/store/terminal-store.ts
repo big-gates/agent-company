@@ -15,6 +15,7 @@ type SpatialCanvasState = {
   pan: WindowPosition;
   openWindows: Record<string, AgentTerminalState>;
   agentAliasToId: Record<string, string>;
+  agentBusy: Record<string, string>;
   agentPositions: Record<string, WindowPosition>;
   agentSizes: Record<string, ElementSize>;
   runtimeControlPosition: WindowPosition;
@@ -31,6 +32,8 @@ type SpatialCanvasState = {
   updateRuntimeControlSize: (size: ElementSize) => void;
   toggleSidebar: () => void;
   registerAgentAliases: (agentId: string, aliases: string[]) => void;
+  setAgentBusy: (agentId: string, requestId: string) => void;
+  clearAgentBusy: (agentId: string) => void;
   appendLog: (agentId: string, content: string) => void;
   setZoom: (zoom: number) => void;
   setPan: (pan: WindowPosition) => void;
@@ -46,6 +49,7 @@ export const useTerminalStore = createImmerStore<SpatialCanvasState>((set) => ({
   pan: { x: 0, y: 0 },
   openWindows: {},
   agentAliasToId: {},
+  agentBusy: {},
   agentPositions: {},
   agentSizes: {},
   runtimeControlPosition: { x: 40, y: 250 },
@@ -118,6 +122,25 @@ export const useTerminalStore = createImmerStore<SpatialCanvasState>((set) => ({
 
       state.agentAliasToId[normalized] = normalizedAgentId;
     });
+  }),
+
+  setAgentBusy: (agentId, requestId) => set((state) => {
+    const normalizedAgentId = agentId.trim();
+    const normalizedRequestId = requestId.trim();
+    if (!normalizedAgentId || !normalizedRequestId) {
+      return;
+    }
+
+    state.agentBusy[normalizedAgentId] = normalizedRequestId;
+  }),
+
+  clearAgentBusy: (agentId) => set((state) => {
+    const normalizedAgentId = agentId.trim();
+    if (!normalizedAgentId) {
+      return;
+    }
+
+    delete state.agentBusy[normalizedAgentId];
   }),
 
   appendLog: (agentId, content) => set((state) => {

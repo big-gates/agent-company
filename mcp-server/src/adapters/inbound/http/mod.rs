@@ -1,9 +1,9 @@
 use axum::{
     Json, Router,
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, patch, post},
 };
 use chrono::Utc;
 use serde::Deserialize;
@@ -12,10 +12,12 @@ use serde_json::json;
 use crate::{
     application::{
         dto::runtime::{
-            RuntimeCommandRequest, RuntimeCommandResponse, RuntimeProvidersResponse,
-            RuntimeSettingsRequest, RuntimeSettingsResponse, RuntimeSnapshot, WorkdirRequest,
+            RuntimeCommandRequest, RuntimeCommandResponse, RuntimeCreateAgentRequest,
+            RuntimeProvidersResponse, RuntimeSaveAgentLayoutRequest, RuntimeSettingsRequest,
+            RuntimeSettingsResponse, RuntimeSnapshot, RuntimeUpdateAgentRequest, WorkdirRequest,
         },
         errors::ApplicationError,
+        ports::outbound::{RuntimeUserAgent, RuntimeUserLayout},
     },
     infrastructure::bootstrap::AppState,
 };
@@ -29,12 +31,27 @@ pub fn router() -> Router<AppState> {
         .route("/api/runtime/stop", post(stop))
         .route("/api/runtime/providers", get(providers))
         .route("/api/runtime/settings", get(settings).post(save_settings))
+        .route("/api/runtime/agents", get(list_agents).post(create_agent))
+        .route(
+            "/api/runtime/agents/layout",
+            get(agent_layout).post(save_agent_layout),
+        )
+        .route(
+            "/api/runtime/agents/{agent_id}",
+            patch(update_agent).delete(delete_agent),
+        )
         .route("/api/runtime/command", post(command))
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StatusQuery {
+    workdir: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentsQuery {
     workdir: Option<String>,
 }
 
@@ -128,7 +145,9 @@ async fn providers(State(state): State<AppState>) -> Json<RuntimeProvidersRespon
     Json(state.runtime_service.providers())
 }
 
-async fn settings(State(state): State<AppState>) -> Result<Json<RuntimeSettingsResponse>, ApiError> {
+async fn settings(
+    State(state): State<AppState>,
+) -> Result<Json<RuntimeSettingsResponse>, ApiError> {
     let settings = state.runtime_service.settings().await?;
     Ok(Json(settings))
 }
@@ -142,6 +161,102 @@ async fn save_settings(
         .save_settings(request.workdir, request.workdirs)
         .await?;
     Ok(Json(settings))
+}
+
+async fn list_agents(
+    State(state): State<AppState>,
+    Query(query): Query<AgentsQuery>,
+) -> Result<Json<Vec<RuntimeUserAgent>>, ApiError> {
+    let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
+    let agents = state.runtime_service.list_agents(workdir).await?;
+    Ok(Json(agents))
+}
+
+async fn agent_layout(
+    State(state): State<AppState>,
+    Query(query): Query<AgentsQuery>,
+) -> Result<Json<RuntimeUserLayout>, ApiError> {
+    let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
+    let layout = state.runtime_service.agent_layout(workdir).await?;
+    Ok(Json(layout))
+}
+
+async fn save_agent_layout(
+    State(state): State<AppState>,
+    Json(request): Json<RuntimeSaveAgentLayoutRequest>,
+) -> Result<Json<RuntimeUserLayout>, ApiError> {
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let layout = RuntimeUserLayout {
+        positions: request.positions,
+        sizes: request.sizes,
+    };
+    let saved = state
+        .runtime_service
+        .save_agent_layout(workdir, layout)
+        .await?;
+    Ok(Json(saved))
+}
+
+async fn create_agent(
+    State(state): State<AppState>,
+    Json(request): Json<RuntimeCreateAgentRequest>,
+) -> Result<Json<RuntimeUserAgent>, ApiError> {
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let agent_type = extract_required_string(request.agent_type, "type을 지정해 주세요.")?;
+    let display_name =
+        extract_required_string(request.display_name, "displayName을 지정해 주세요.")?;
+    let persona_summary =
+        extract_required_string(request.persona_summary, "personaSummary를 지정해 주세요.")?;
+    let role_name = extract_required_string(request.role_name, "roleName을 지정해 주세요.")?;
+    let primary_goal =
+        extract_required_string(request.primary_goal, "primaryGoal을 지정해 주세요.")?;
+
+    let agent = state
+        .runtime_service
+        .create_agent(
+            workdir,
+            agent_type,
+            display_name,
+            persona_summary,
+            role_name,
+            primary_goal,
+        )
+        .await?;
+    Ok(Json(agent))
+}
+
+async fn update_agent(
+    State(state): State<AppState>,
+    Path(agent_id): Path<String>,
+    Json(request): Json<RuntimeUpdateAgentRequest>,
+) -> Result<Json<RuntimeUserAgent>, ApiError> {
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let agent = state
+        .runtime_service
+        .update_agent(
+            workdir,
+            agent_id,
+            request.agent_type,
+            request.display_name,
+            request.persona_summary,
+            request.role_name,
+            request.primary_goal,
+        )
+        .await?;
+    Ok(Json(agent))
+}
+
+async fn delete_agent(
+    State(state): State<AppState>,
+    Path(agent_id): Path<String>,
+    Query(query): Query<AgentsQuery>,
+) -> Result<StatusCode, ApiError> {
+    let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
+    state
+        .runtime_service
+        .delete_agent(workdir, agent_id)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn command(

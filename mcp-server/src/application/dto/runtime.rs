@@ -1,7 +1,12 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::domain::runtime::entities::RuntimeEvent;
+use crate::{
+    application::ports::outbound::{RuntimeUserLayoutPoint, RuntimeUserLayoutSize},
+    domain::runtime::entities::RuntimeEvent,
+};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +36,40 @@ pub struct RuntimeCommandRequest {
     pub provider: Option<String>,
     pub language: Option<String>,
     pub command: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeCreateAgentRequest {
+    pub workdir: Option<String>,
+    #[serde(rename = "type")]
+    pub agent_type: Option<String>,
+    pub display_name: Option<String>,
+    pub persona_summary: Option<String>,
+    pub role_name: Option<String>,
+    pub primary_goal: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeUpdateAgentRequest {
+    pub workdir: Option<String>,
+    #[serde(rename = "type")]
+    pub agent_type: Option<String>,
+    pub display_name: Option<String>,
+    pub persona_summary: Option<String>,
+    pub role_name: Option<String>,
+    pub primary_goal: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeSaveAgentLayoutRequest {
+    pub workdir: Option<String>,
+    #[serde(default)]
+    pub positions: BTreeMap<String, RuntimeUserLayoutPoint>,
+    #[serde(default)]
+    pub sizes: BTreeMap<String, RuntimeUserLayoutSize>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

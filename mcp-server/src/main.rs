@@ -1,4 +1,9 @@
-#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::await_holding_lock)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::await_holding_lock
+)]
 
 mod adapters;
 mod application;
@@ -45,7 +50,10 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("서버 바인딩 실패: {bind_address}"))?;
 
     info!("[agent-company-api] listening on http://{}", bind_address);
-    info!("[agent-company-api] websocket on ws://{}/ws/runtime", bind_address);
+    info!(
+        "[agent-company-api] websocket on ws://{}/ws/runtime",
+        bind_address
+    );
 
     let runtime_service = bootstrap.state.runtime_service.clone();
     let serve_result = axum::serve(listener, bootstrap.app)

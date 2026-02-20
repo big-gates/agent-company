@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { deleteAgent, updateAgent } from "@/features/agent-management/api/agents-api";
 import type { Agent, AgentType } from "@/features/agent-management/model/types";
 import { useTerminalStore } from "@/features/agent-management/store/terminal-store";
+import { AgentWindow } from "@/features/agent-management/ui/agent-window";
 import type { RuntimeEvent } from "@/features/runtime-control/model/runtime-types";
 import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
 import { queryKeys } from "@/shared/api/query-keys";
@@ -20,10 +21,16 @@ const AGENT_THEMES: Record<AgentType, { color: string; icon: string; bg: string 
   codex: { color: "#10b981", icon: "🟢", bg: "#ecfdf5" },
 };
 
+type ResizeCorner = "nw" | "ne" | "sw" | "se";
+
+const MIN_CARD_WIDTH = 250;
+const MIN_CARD_HEIGHT = 150;
+const DEFAULT_CARD_SIZE = { width: 460, height: 340 };
+
 export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardProps) {
   const queryClient = useQueryClient();
   const { workdir } = useRuntimeControlStore();
-  const { toggleWindow, agentPositions, updateAgentPosition, agentSizes, updateAgentSize, zoom } = useTerminalStore();
+  const { toggleWindow, agentPositions, updateAgentPosition, agentSizes, updateAgentSize, zoom, openWindows } = useTerminalStore();
 
   const [isEditingRole, setEditingRole] = useState(false);
   const [newRole, setNewRole] = useState(agent.roleName);
@@ -33,12 +40,14 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
   const theme = AGENT_THEMES[agent.type];
   const isActive = !!latestEvent;
   const position = agentPositions[agent.id] || { x: 0, y: 0 };
-  const size = agentSizes[agent.id] || { width: 320, height: 180 };
+  const size = agentSizes[agent.id] || DEFAULT_CARD_SIZE;
+  const logs = openWindows[agent.id]?.logs ?? [];
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if (isEditingRole) return;
     if ((e.target as HTMLElement).closest(".icon-button")) return;
     if ((e.target as HTMLElement).closest(".resize-handle")) return;
+    if ((e.target as HTMLElement).closest(".agent-window")) return;
     e.preventDefault();
 
     setIsDragging(true);
@@ -66,21 +75,57 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
     document.addEventListener("mouseup", handleMouseUp);
   };
 
-  const handleResizeMouseDown = (e: React.MouseEvent) => {
+  const handleResizeMouseDown = (e: React.MouseEvent, corner: ResizeCorner) => {
     e.stopPropagation();
     setIsResizing(true);
     const startX = e.clientX;
     const startY = e.clientY;
     const initialSize = { ...size };
+    const initialPos = { ...position };
 
     const handleMouseMove = (moveEvent: MouseEvent) => {
       const dx = (moveEvent.clientX - startX) / zoom;
       const dy = (moveEvent.clientY - startY) / zoom;
 
+      let nextWidth = initialSize.width;
+      let nextHeight = initialSize.height;
+      const nextPos = { ...initialPos };
+
+      if (corner === "se") {
+        nextWidth = initialSize.width + dx;
+        nextHeight = initialSize.height + dy;
+      } else if (corner === "sw") {
+        nextWidth = initialSize.width - dx;
+        nextHeight = initialSize.height + dy;
+        nextPos.x = initialPos.x + dx;
+      } else if (corner === "ne") {
+        nextWidth = initialSize.width + dx;
+        nextHeight = initialSize.height - dy;
+        nextPos.y = initialPos.y + dy;
+      } else {
+        nextWidth = initialSize.width - dx;
+        nextHeight = initialSize.height - dy;
+        nextPos.x = initialPos.x + dx;
+        nextPos.y = initialPos.y + dy;
+      }
+
+      const clampedWidth = Math.max(MIN_CARD_WIDTH, nextWidth);
+      const clampedHeight = Math.max(MIN_CARD_HEIGHT, nextHeight);
+
+      if ((corner === "sw" || corner === "nw") && clampedWidth !== nextWidth) {
+        nextPos.x -= clampedWidth - nextWidth;
+      }
+
+      if ((corner === "nw" || corner === "ne") && clampedHeight !== nextHeight) {
+        nextPos.y -= clampedHeight - nextHeight;
+      }
+
       updateAgentSize(agent.id, {
-        width: Math.max(250, initialSize.width + dx),
-        height: Math.max(150, initialSize.height + dy),
+        width: clampedWidth,
+        height: clampedHeight,
       });
+
+      updateAgentPosition(agent.id, nextPos);
     };
 
     const handleMouseUp = () => {
@@ -94,21 +139,30 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
   };
 
   const deleteMutation = useMutation({
-    mutationFn: () => deleteAgent(agent.id),
+    mutationFn: () => deleteAgent(workdir, agent.id),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.agents.list() });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.agents.list(workdir.trim() || "none"),
+      });
     },
   });
 
   const updateMutation = useMutation({
-    mutationFn: (role: string) => updateAgent(agent.id, { roleName: role }),
+    mutationFn: (role: string) => updateAgent(workdir, agent.id, { roleName: role }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.agents.list() });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.agents.list(workdir.trim() || "none"),
+      });
       setEditingRole(false);
     },
   });
 
   const handleUpdateRole = () => {
+    if (!workdir.trim()) {
+      setEditingRole(false);
+      return;
+    }
+
     if (newRole.trim() && newRole !== agent.roleName) {
       updateMutation.mutate(newRole);
     } else {
@@ -138,7 +192,7 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
         height: `${size.height}px`,
         display: "flex",
         flexDirection: "column",
-        userSelect: "none",
+        userSelect: isDragging ? "none" : "auto",
         backgroundColor: "#fff",
         padding: "16px",
         gap: "12px",
@@ -212,6 +266,10 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
           <button
             className="icon-button delete"
             onClick={() => {
+              if (!workdir.trim()) {
+                return;
+              }
+
               if (confirm(`정말 ${agent.displayName} 에이전트를 삭제하시겠습니까?`)) {
                 deleteMutation.mutate();
               }
@@ -225,43 +283,54 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
       </div>
 
       <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
-        {latestEvent ? (
-          <div className="activity-bubble" style={{ 
-            background: theme.bg, 
-            border: "none", 
-            borderLeft: `3px solid ${theme.color}`,
-            borderRadius: "8px",
-            padding: "10px",
-            flex: 1,
-            display: "flex",
-            flexDirection: "column",
-            gap: "4px"
-          }}>
-            <span className="activity-stage" style={{ color: theme.color, fontSize: "11px" }}>{latestEvent.stage}</span>
-            <p className="activity-message" style={{ fontSize: "13px", color: "#334155", margin: 0, lineHeight: "1.5", overflowY: "auto" }}>
-              {latestEvent.message}
-            </p>
-          </div>
-        ) : (
-          <div style={{ 
-            background: "#f8fafc", 
-            borderRadius: "8px", 
-            padding: "10px", 
-            flex: 1,
-            border: "1px dashed #e2e8f0"
-          }}>
-            <p className="character-goal" style={{ fontSize: "13px", color: "#94a3b8", fontStyle: "italic", margin: 0 }}>
-              {agent.primaryGoal || "설정된 목표가 없습니다."}
-            </p>
-          </div>
-        )}
+        <AgentWindow agent={agent} logs={logs} embedded />
       </div>
 
-      {/* Resize Handle */}
+      <div
+        className="resize-handle resize-handle-nw"
+        onMouseDown={(event) => handleResizeMouseDown(event, "nw")}
+        style={{
+          position: "absolute",
+          left: "0",
+          top: "0",
+          width: "20px",
+          height: "20px",
+          cursor: "nwse-resize",
+          zIndex: 20,
+        }}
+      />
 
-      <div 
-        className="resize-handle"
-        onMouseDown={handleResizeMouseDown}
+      <div
+        className="resize-handle resize-handle-ne"
+        onMouseDown={(event) => handleResizeMouseDown(event, "ne")}
+        style={{
+          position: "absolute",
+          right: "0",
+          top: "0",
+          width: "20px",
+          height: "20px",
+          cursor: "nesw-resize",
+          zIndex: 20,
+        }}
+      />
+
+      <div
+        className="resize-handle resize-handle-sw"
+        onMouseDown={(event) => handleResizeMouseDown(event, "sw")}
+        style={{
+          position: "absolute",
+          left: "0",
+          bottom: "0",
+          width: "20px",
+          height: "20px",
+          cursor: "nesw-resize",
+          zIndex: 20,
+        }}
+      />
+
+      <div
+        className="resize-handle resize-handle-se"
+        onMouseDown={(event) => handleResizeMouseDown(event, "se")}
         style={{
           position: "absolute",
           right: "0",

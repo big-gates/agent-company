@@ -84,7 +84,10 @@ impl AppConfig {
 
         let mut deduped = Vec::new();
         for candidate in candidates {
-            if deduped.iter().any(|existing: &PathBuf| existing == &candidate) {
+            if deduped
+                .iter()
+                .any(|existing: &PathBuf| existing == &candidate)
+            {
                 continue;
             }
             deduped.push(candidate);

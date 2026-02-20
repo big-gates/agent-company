@@ -175,10 +175,7 @@ export function RootLayout() {
         }
 
         // Server-side websocket subscription already filters by workdir.
-        appendLog(
-          parsed.payload.agent,
-          `[${parsed.payload.stream}] ${parsed.payload.content}`,
-        );
+        appendLog(parsed.payload.agent, parsed.payload.content);
       } catch {
         // no-op
       }

@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -35,6 +38,50 @@ pub struct RuntimeUserSettings {
     pub workdirs: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeUserAgent {
+    pub id: String,
+    pub r#type: String,
+    pub display_name: String,
+    pub persona_summary: String,
+    pub role_name: String,
+    pub primary_goal: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeUserLayoutPoint {
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeUserLayoutSize {
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeUserLayout {
+    #[serde(default)]
+    pub positions: BTreeMap<String, RuntimeUserLayoutPoint>,
+    #[serde(default)]
+    pub sizes: BTreeMap<String, RuntimeUserLayoutSize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeUserAgents {
+    #[serde(default)]
+    pub workdirs: BTreeMap<String, Vec<RuntimeUserAgent>>,
+    #[serde(default)]
+    pub layouts: BTreeMap<String, RuntimeUserLayout>,
+}
+
 #[derive(Debug, Clone)]
 pub struct LlmGenerationInput {
     pub guideline_excerpt: String,
@@ -58,8 +105,16 @@ pub trait RuntimeRepository: Send + Sync {
     ) -> Result<InitWorkspaceResult, ApplicationError>;
     async fn workspace_exists(&self, workdir: &Path) -> bool;
     async fn read_tasks(&self, paths: &RuntimePaths) -> Result<Vec<WorkTask>, ApplicationError>;
-    async fn write_tasks(&self, paths: &RuntimePaths, tasks: &[WorkTask]) -> Result<(), ApplicationError>;
-    async fn append_event(&self, paths: &RuntimePaths, event: &RuntimeEvent) -> Result<(), ApplicationError>;
+    async fn write_tasks(
+        &self,
+        paths: &RuntimePaths,
+        tasks: &[WorkTask],
+    ) -> Result<(), ApplicationError>;
+    async fn append_event(
+        &self,
+        paths: &RuntimePaths,
+        event: &RuntimeEvent,
+    ) -> Result<(), ApplicationError>;
     async fn write_runtime_state(
         &self,
         paths: &RuntimePaths,
@@ -74,15 +129,23 @@ pub trait RuntimeRepository: Send + Sync {
         &self,
         paths: &RuntimePaths,
     ) -> Result<Option<Value>, ApplicationError>;
-    async fn read_live_state_value(&self, paths: &RuntimePaths) -> Result<Option<Value>, ApplicationError>;
+    async fn read_live_state_value(
+        &self,
+        paths: &RuntimePaths,
+    ) -> Result<Option<Value>, ApplicationError>;
     async fn read_events_tail(
         &self,
         paths: &RuntimePaths,
         limit: usize,
     ) -> Result<Vec<RuntimeEvent>, ApplicationError>;
     async fn read_user_settings(&self) -> Result<RuntimeUserSettings, ApplicationError>;
-    async fn write_user_settings(&self, settings: &RuntimeUserSettings) -> Result<(), ApplicationError>;
+    async fn write_user_settings(
+        &self,
+        settings: &RuntimeUserSettings,
+    ) -> Result<(), ApplicationError>;
     fn user_settings_path(&self) -> Result<PathBuf, ApplicationError>;
+    async fn read_user_agents(&self) -> Result<RuntimeUserAgents, ApplicationError>;
+    async fn write_user_agents(&self, agents: &RuntimeUserAgents) -> Result<(), ApplicationError>;
     fn resolve_paths(&self, workdir: PathBuf) -> RuntimePaths;
 }
 

@@ -16,11 +16,7 @@ pub fn stage_agent(stage: &str) -> Result<&'static str, DomainError> {
 }
 
 pub fn stage_level(stage: &str) -> &'static str {
-    if stage == "REVIEW" {
-        "warning"
-    } else {
-        "info"
-    }
+    if stage == "REVIEW" { "warning" } else { "info" }
 }
 
 pub fn transition_task_status(task: &mut WorkTask, stage: &str) {

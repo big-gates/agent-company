@@ -10,6 +10,7 @@ import {
   agentFormSchema,
 } from "@/features/agent-management/schema/agent-form-schema";
 import { getRuntimeProviders } from "@/features/runtime-control/api/runtime-api";
+import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
 import { queryKeys } from "@/shared/api/query-keys";
 import { getFieldErrorMessage } from "@/shared/lib/zod/error-map";
 
@@ -29,6 +30,8 @@ const providerOptions: AgentType[] = ["codex", "claude", "gemini"];
 
 export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
   const queryClient = useQueryClient();
+  const { workdir } = useRuntimeControlStore();
+  const normalizedWorkdir = workdir.trim();
 
   const form = useForm<AgentFormValues>({
     resolver: zodResolver(agentFormSchema),
@@ -79,15 +82,21 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
   }, [form, providerStatusMap, providersQuery.data]);
 
   const mutation = useMutation({
-    mutationFn: createAgent,
+    mutationFn: (values: AgentFormValues) => createAgent(normalizedWorkdir, values),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: queryKeys.agents.list() });
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.agents.list(normalizedWorkdir || "none"),
+      });
       form.reset(defaultValues);
       onSuccess();
     },
   });
 
   const submit = form.handleSubmit(async (values) => {
+    if (!normalizedWorkdir) {
+      return;
+    }
+
     const status = providerStatusMap.get(values.type);
     if (status && !status.creatable) {
       form.setError("type", {
@@ -196,7 +205,7 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
       </div>
 
       <div className="row">
-        <button className="button" type="submit" disabled={mutation.isPending}>
+        <button className="button" type="submit" disabled={mutation.isPending || !normalizedWorkdir}>
           {mutation.isPending ? "생성 중..." : "에이전트 생성"}
         </button>
       </div>

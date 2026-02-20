@@ -4,6 +4,7 @@ import { listAgents } from "@/features/agent-management/api/agents-api";
 import { useAgentEditorStore } from "@/features/agent-management/store/agent-editor-store";
 import { AgentCreateForm } from "@/features/agent-management/ui/agent-create-form";
 import { AgentCharacterCard } from "@/features/agent-management/ui/agent-character-card";
+import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
 import { queryKeys } from "@/shared/api/query-keys";
 import { PageShell } from "@/shared/ui/components/page-shell";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
@@ -12,10 +13,13 @@ export function AgentManagementPage() {
   usePageTitle("에이전트 관리");
 
   const { isPanelOpen, setPanelOpen } = useAgentEditorStore();
+  const { workdir } = useRuntimeControlStore();
+  const normalizedWorkdir = workdir.trim();
 
   const agentsQuery = useQuery({
-    queryKey: queryKeys.agents.list(),
-    queryFn: listAgents,
+    queryKey: queryKeys.agents.list(normalizedWorkdir || "none"),
+    queryFn: () => listAgents(normalizedWorkdir),
+    enabled: !!normalizedWorkdir,
   });
 
   return (

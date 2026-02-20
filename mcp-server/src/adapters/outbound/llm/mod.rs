@@ -26,22 +26,21 @@ impl OpenAiLlmAdapter {
     pub fn from_env() -> Self {
         let base_url = env::var("AGENT_COMPANY_OPENAI_BASE_URL")
             .unwrap_or_else(|_| DEFAULT_OPENAI_RESPONSES_URL.to_string());
-        let model = env::var("AGENT_COMPANY_LLM_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_string());
+        let model =
+            env::var("AGENT_COMPANY_LLM_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_string());
         let timeout_ms = env::var("AGENT_COMPANY_LLM_TIMEOUT_MS")
             .ok()
             .and_then(|value| value.parse::<u64>().ok())
             .unwrap_or(8_000);
 
-        let api_key = env::var("OPENAI_API_KEY")
-            .ok()
-            .and_then(|value| {
-                let trimmed = value.trim().to_string();
-                if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(trimmed)
-                }
-            });
+        let api_key = env::var("OPENAI_API_KEY").ok().and_then(|value| {
+            let trimmed = value.trim().to_string();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        });
 
         Self {
             client: Client::new(),
@@ -58,7 +57,8 @@ impl OpenAiLlmAdapter {
             format!("role-prompt-version: {}", input.role_prompt_version),
             input.role_prompt.clone(),
             "반드시 한국어로 짧고 실행 가능한 진행 메시지 1문장만 작성한다.".to_string(),
-            "출력은 120자 이내, 불필요한 수식어 금지, 단계(stage)와 다음 행동이 드러나야 한다.".to_string(),
+            "출력은 120자 이내, 불필요한 수식어 금지, 단계(stage)와 다음 행동이 드러나야 한다."
+                .to_string(),
             "민감정보/시크릿/API 키/개인정보는 절대 출력하지 않는다.".to_string(),
         ]
         .join(" ")

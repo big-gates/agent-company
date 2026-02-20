@@ -273,7 +273,10 @@ fn should_forward(subscribed_workdir: &Option<String>, event_workdir: Option<&st
     target == event_workdir
 }
 
-async fn send_json(socket: &mut WebSocket, payload: serde_json::Value) -> Result<(), ApplicationError> {
+async fn send_json(
+    socket: &mut WebSocket,
+    payload: serde_json::Value,
+) -> Result<(), ApplicationError> {
     let text = serde_json::to_string(&payload)?;
     socket
         .send(Message::Text(text.into()))

@@ -1,6 +1,6 @@
 export const queryKeys = {
   agents: {
-    list: () => ["agents", "list"] as const,
+    list: (workdir: string) => ["agents", "list", workdir] as const,
   },
   goals: {
     list: () => ["goals", "list"] as const,

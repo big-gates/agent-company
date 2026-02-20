@@ -11,7 +11,7 @@ use serde_json::Value;
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::Command,
-    sync::{broadcast, oneshot, Mutex, RwLock},
+    sync::{Mutex, RwLock, broadcast, oneshot},
     task::JoinHandle,
 };
 use tracing::error;
@@ -22,18 +22,21 @@ use crate::{
             envelope::build_envelope,
             runtime::{
                 ProviderStatusItem, RuntimeAgentStreamPayload, RuntimeCommandResponse,
-                RuntimeErrorPayload, RuntimeLogPayload, RuntimeProvidersResponse, RuntimeSettingsResponse,
-                RuntimeSnapshot,
+                RuntimeErrorPayload, RuntimeLogPayload, RuntimeProvidersResponse,
+                RuntimeSettingsResponse, RuntimeSnapshot,
             },
         },
         errors::ApplicationError,
-        ports::outbound::{LlmGenerationInput, LlmPort, RuntimePaths, RuntimeRepository, RuntimeUserSettings},
+        ports::outbound::{
+            LlmGenerationInput, LlmPort, RuntimePaths, RuntimeRepository, RuntimeUserAgent,
+            RuntimeUserLayout, RuntimeUserSettings,
+        },
     },
     domain::runtime::{
         entities::{LiveStateFile, RuntimeEvent, RuntimeStateFile, WorkTask},
         services::{
-            default_stage_message, role_from_agent, role_prompt, stage_agent, stage_level,
-            stage_prompt, transition_task_status, ROLE_PROMPT_VERSION, STAGES,
+            ROLE_PROMPT_VERSION, STAGES, default_stage_message, role_from_agent, role_prompt,
+            stage_agent, stage_level, stage_prompt, transition_task_status,
         },
     },
 };
@@ -140,7 +143,8 @@ impl RuntimeControlService {
                 build_provider_status_item("codex", "codex"),
                 build_provider_status_item("claude", "claude"),
                 build_provider_status_item("gemini", "gemini"),
-            ].to_vec(),
+            ]
+            .to_vec(),
         }
     }
 
@@ -174,6 +178,161 @@ impl RuntimeControlService {
         })
     }
 
+    pub async fn list_agents(
+        &self,
+        workdir: String,
+    ) -> Result<Vec<RuntimeUserAgent>, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let key = normalized.to_string_lossy().to_string();
+        let settings = self.repository.read_user_agents().await?;
+
+        Ok(settings.workdirs.get(&key).cloned().unwrap_or_default())
+    }
+
+    pub async fn agent_layout(
+        &self,
+        workdir: String,
+    ) -> Result<RuntimeUserLayout, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let key = normalized.to_string_lossy().to_string();
+        let settings = self.repository.read_user_agents().await?;
+
+        Ok(settings.layouts.get(&key).cloned().unwrap_or_default())
+    }
+
+    pub async fn save_agent_layout(
+        &self,
+        workdir: String,
+        layout: RuntimeUserLayout,
+    ) -> Result<RuntimeUserLayout, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let key = normalized.to_string_lossy().to_string();
+        let mut settings = self.repository.read_user_agents().await?;
+        settings.layouts.insert(key, layout.clone());
+        self.repository.write_user_agents(&settings).await?;
+        Ok(layout)
+    }
+
+    pub async fn create_agent(
+        &self,
+        workdir: String,
+        agent_type: String,
+        display_name: String,
+        persona_summary: String,
+        role_name: String,
+        primary_goal: String,
+    ) -> Result<RuntimeUserAgent, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let key = normalized.to_string_lossy().to_string();
+
+        let agent = RuntimeUserAgent {
+            id: uuid::Uuid::new_v4().to_string(),
+            r#type: normalize_agent_type(&agent_type)?,
+            display_name: normalize_agent_field(&display_name, "displayName")?,
+            persona_summary: normalize_agent_field(&persona_summary, "personaSummary")?,
+            role_name: normalize_agent_field(&role_name, "roleName")?,
+            primary_goal: normalize_agent_field(&primary_goal, "primaryGoal")?,
+            created_at: Utc::now().to_rfc3339(),
+        };
+
+        let mut settings = self.repository.read_user_agents().await?;
+        let bucket = settings.workdirs.entry(key).or_default();
+        bucket.retain(|item| item.id != agent.id);
+        bucket.insert(0, agent.clone());
+        self.repository.write_user_agents(&settings).await?;
+
+        Ok(agent)
+    }
+
+    pub async fn update_agent(
+        &self,
+        workdir: String,
+        agent_id: String,
+        agent_type: Option<String>,
+        display_name: Option<String>,
+        persona_summary: Option<String>,
+        role_name: Option<String>,
+        primary_goal: Option<String>,
+    ) -> Result<RuntimeUserAgent, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let key = normalized.to_string_lossy().to_string();
+        let normalized_id = normalize_agent_field(&agent_id, "agentId")?;
+
+        let mut settings = self.repository.read_user_agents().await?;
+        let Some(bucket) = settings.workdirs.get_mut(&key) else {
+            return Err(ApplicationError::NotFound(format!(
+                "에이전트를 찾을 수 없습니다: {}",
+                normalized_id
+            )));
+        };
+
+        let Some(index) = bucket.iter().position(|item| item.id == normalized_id) else {
+            return Err(ApplicationError::NotFound(format!(
+                "에이전트를 찾을 수 없습니다: {}",
+                normalized_id
+            )));
+        };
+
+        if let Some(value) = agent_type {
+            bucket[index].r#type = normalize_agent_type(&value)?;
+        }
+        if let Some(value) = display_name {
+            bucket[index].display_name = normalize_agent_field(&value, "displayName")?;
+        }
+        if let Some(value) = persona_summary {
+            bucket[index].persona_summary = normalize_agent_field(&value, "personaSummary")?;
+        }
+        if let Some(value) = role_name {
+            bucket[index].role_name = normalize_agent_field(&value, "roleName")?;
+        }
+        if let Some(value) = primary_goal {
+            bucket[index].primary_goal = normalize_agent_field(&value, "primaryGoal")?;
+        }
+
+        let updated = bucket[index].clone();
+        self.repository.write_user_agents(&settings).await?;
+        Ok(updated)
+    }
+
+    pub async fn delete_agent(
+        &self,
+        workdir: String,
+        agent_id: String,
+    ) -> Result<(), ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let key = normalized.to_string_lossy().to_string();
+        let normalized_id = normalize_agent_field(&agent_id, "agentId")?;
+
+        let mut settings = self.repository.read_user_agents().await?;
+        let Some(bucket) = settings.workdirs.get_mut(&key) else {
+            return Err(ApplicationError::NotFound(format!(
+                "에이전트를 찾을 수 없습니다: {}",
+                normalized_id
+            )));
+        };
+
+        let before = bucket.len();
+        bucket.retain(|item| item.id != normalized_id);
+        if bucket.len() == before {
+            return Err(ApplicationError::NotFound(format!(
+                "에이전트를 찾을 수 없습니다: {}",
+                normalized_id
+            )));
+        }
+
+        if bucket.is_empty() {
+            settings.workdirs.remove(&key);
+        }
+
+        if let Some(layout) = settings.layouts.get_mut(&key) {
+            layout.positions.remove(&normalized_id);
+            layout.sizes.remove(&normalized_id);
+        }
+
+        self.repository.write_user_agents(&settings).await?;
+        Ok(())
+    }
+
     pub async fn current_workdir(&self) -> Option<String> {
         let state = self.state.lock().await;
         state
@@ -182,17 +341,19 @@ impl RuntimeControlService {
             .map(|active| active.workdir.to_string_lossy().to_string())
     }
 
-    pub async fn init(&self, workdir: String, reset: bool) -> Result<RuntimeSnapshot, ApplicationError> {
+    pub async fn init(
+        &self,
+        workdir: String,
+        reset: bool,
+    ) -> Result<RuntimeSnapshot, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
-        let init_result = self.repository.init_workspace(normalized.clone(), reset).await?;
-        let snapshot = self.snapshot_for_workdir(
-            normalized.clone(),
-            &init_result.paths,
-            None,
-            None,
-            false,
-        )
-        .await?;
+        let init_result = self
+            .repository
+            .init_workspace(normalized.clone(), reset)
+            .await?;
+        let snapshot = self
+            .snapshot_for_workdir(normalized.clone(), &init_result.paths, None, None, false)
+            .await?;
         self.broadcast_snapshot(&normalized, &snapshot);
         Ok(snapshot)
     }
@@ -232,7 +393,10 @@ impl RuntimeControlService {
             }
         }
 
-        let init_result = self.repository.init_workspace(normalized.clone(), false).await?;
+        let init_result = self
+            .repository
+            .init_workspace(normalized.clone(), false)
+            .await?;
         let tasks = self.repository.read_tasks(&init_result.paths).await?;
 
         let runtime_state = RuntimeStateFile {
@@ -240,7 +404,13 @@ impl RuntimeControlService {
             updated_at: Utc::now().to_rfc3339(),
             active_workdir: normalized.to_string_lossy().to_string(),
             started_at: Some(Utc::now().to_rfc3339()),
-            guideline_path: Some(init_result.paths.guideline_path.to_string_lossy().to_string()),
+            guideline_path: Some(
+                init_result
+                    .paths
+                    .guideline_path
+                    .to_string_lossy()
+                    .to_string(),
+            ),
             processed_events: Some(0),
             pid: Some(std::process::id()),
             llm_enabled: Some(self.llm.is_enabled()),
@@ -306,10 +476,7 @@ impl RuntimeControlService {
         Ok(snapshot)
     }
 
-    pub async fn stop(
-        &self,
-        workdir: Option<String>,
-    ) -> Result<RuntimeSnapshot, ApplicationError> {
+    pub async fn stop(&self, workdir: Option<String>) -> Result<RuntimeSnapshot, ApplicationError> {
         let requested = match workdir {
             Some(value) if !value.trim().is_empty() => Some(normalize_workdir(&value)?),
             _ => None,
@@ -528,6 +695,34 @@ impl RuntimeControlService {
     }
 }
 
+fn normalize_agent_field(value: &str, field: &str) -> Result<String, ApplicationError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(ApplicationError::Validation(format!(
+            "{field}는 비어있지 않은 문자열이어야 합니다."
+        )));
+    }
+
+    Ok(trimmed.to_string())
+}
+
+fn normalize_agent_type(value: &str) -> Result<String, ApplicationError> {
+    let normalized = value.trim().to_lowercase();
+    if normalized.is_empty() {
+        return Err(ApplicationError::Validation(
+            "type은 비어있지 않은 문자열이어야 합니다.".to_string(),
+        ));
+    }
+
+    match normalized.as_str() {
+        "codex" | "claude" | "gemini" => Ok(normalized),
+        _ => Err(ApplicationError::Validation(format!(
+            "지원하지 않는 agent type입니다: {}",
+            value
+        ))),
+    }
+}
+
 fn resolve_provider_binary(agent: &str) -> Result<String, ApplicationError> {
     let normalized = agent.trim().to_lowercase();
     if normalized.is_empty() {
@@ -617,7 +812,10 @@ fn windows_executable_suffixes() -> Vec<String> {
     values
 }
 
-fn resolve_cli_args(provider_binary: &str, raw_command: &str) -> Result<Vec<String>, ApplicationError> {
+fn resolve_cli_args(
+    provider_binary: &str,
+    raw_command: &str,
+) -> Result<Vec<String>, ApplicationError> {
     let trimmed = raw_command.trim();
     if trimmed.is_empty() {
         return Err(ApplicationError::Validation(
@@ -634,7 +832,9 @@ fn resolve_cli_args(provider_binary: &str, raw_command: &str) -> Result<Vec<Stri
         }
 
         let parsed = shlex::split(raw_args).ok_or_else(|| {
-            ApplicationError::Validation("명령 인자 파싱에 실패했습니다. 따옴표를 확인해 주세요.".to_string())
+            ApplicationError::Validation(
+                "명령 인자 파싱에 실패했습니다. 따옴표를 확인해 주세요.".to_string(),
+            )
         })?;
 
         if parsed.is_empty() {
@@ -944,7 +1144,14 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
     let mut recent_events: Vec<RuntimeEvent> = Vec::new();
     let mut stop_rx = args.stop_rx;
 
-    push_stdout(&args.logs, format!("[agent-company] workdir: {}", args.workdir.to_string_lossy())).await;
+    push_stdout(
+        &args.logs,
+        format!(
+            "[agent-company] workdir: {}",
+            args.workdir.to_string_lossy()
+        ),
+    )
+    .await;
     push_stdout(
         &args.logs,
         format!(
@@ -1183,7 +1390,12 @@ async fn push_snapshot(
     }
 }
 
-fn push_log_message(push_tx: &broadcast::Sender<WsPushEvent>, workdir: &str, stream: &str, line: &str) {
+fn push_log_message(
+    push_tx: &broadcast::Sender<WsPushEvent>,
+    workdir: &str,
+    stream: &str,
+    line: &str,
+) {
     let payload = RuntimeLogPayload {
         workdir: workdir.to_string(),
         stream: stream.to_string(),

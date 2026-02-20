@@ -2,11 +2,19 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useLoaderData } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { listAgents } from "@/features/agent-management/api/agents-api";
+import {
+  getAgentLayout,
+  listAgents,
+  saveAgentLayout,
+} from "@/features/agent-management/api/agents-api";
 import { AgentCharacterCard } from "@/features/agent-management/ui/agent-character-card";
 import { AgentCreateForm } from "@/features/agent-management/ui/agent-create-form";
 import { AgentWindow } from "@/features/agent-management/ui/agent-window";
-import { useTerminalStore } from "@/features/agent-management/store/terminal-store";
+import {
+  type ElementSize,
+  type WindowPosition,
+  useTerminalStore,
+} from "@/features/agent-management/store/terminal-store";
 import { listCommunicationLogs } from "@/features/communication-log/api/logs-api";
 import { listGoalCards } from "@/features/goal-board/api/goals-api";
 import { getRuntimeWebSocketUrl } from "@/features/runtime-control/api/runtime-api";
@@ -20,6 +28,8 @@ import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
 
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 3;
+const DEFAULT_AGENT_SIZE: ElementSize = { width: 460, height: 340 };
+const CENTER_STACK_OFFSET = 24;
 
 function clampZoom(value: number) {
   return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, value));
@@ -73,16 +83,32 @@ export function DashboardPage() {
   usePageTitle("Spatial Agent Canvas");
   const summary = useLoaderData() as Awaited<ReturnType<typeof dashboardLoader>>;
   const [isAddPanelOpen, setAddPanelOpen] = useState(false);
+  const [loadedLayoutWorkdir, setLoadedLayoutWorkdir] = useState("");
   const { workdir } = useRuntimeControlStore();
+  const normalizedWorkdir = workdir.trim();
   const [agentActivityMap, setAgentActivityMap] = useState<Record<string, RuntimeEvent>>({});
+  const storedPositionIdsRef = useRef<Set<string>>(new Set());
+  const layoutFetchSeqRef = useRef(0);
 
   // Spatial State
-  const { zoom, setZoom, pan, setPan, openWindows, registerAgentAliases } = useTerminalStore();
+  const {
+    zoom,
+    setZoom,
+    pan,
+    setPan,
+    openWindows,
+    agentPositions,
+    agentSizes,
+    updateAgentPosition,
+    updateAgentSize,
+    registerAgentAliases,
+  } = useTerminalStore();
   const canvasRef = useRef<HTMLDivElement>(null);
 
   const agentsQuery = useQuery({
-    queryKey: queryKeys.agents.list(),
-    queryFn: listAgents,
+    queryKey: queryKeys.agents.list(normalizedWorkdir || "none"),
+    queryFn: () => listAgents(normalizedWorkdir),
+    enabled: !!normalizedWorkdir,
   });
 
   useEffect(() => {
@@ -95,6 +121,128 @@ export function DashboardPage() {
       ]);
     });
   }, [agentsQuery.data, registerAgentAliases]);
+
+  useEffect(() => {
+    if (!normalizedWorkdir) {
+      setLoadedLayoutWorkdir("");
+      storedPositionIdsRef.current = new Set();
+      return;
+    }
+
+    const requestSeq = layoutFetchSeqRef.current + 1;
+    layoutFetchSeqRef.current = requestSeq;
+    setLoadedLayoutWorkdir("");
+
+    void getAgentLayout(normalizedWorkdir)
+      .then((layout) => {
+        if (layoutFetchSeqRef.current !== requestSeq) {
+          return;
+        }
+
+        storedPositionIdsRef.current = new Set(Object.keys(layout.positions));
+        Object.entries(layout.positions).forEach(([agentId, position]) => {
+          updateAgentPosition(agentId, position);
+        });
+        Object.entries(layout.sizes).forEach(([agentId, size]) => {
+          updateAgentSize(agentId, size);
+        });
+      })
+      .catch(() => {
+        if (layoutFetchSeqRef.current !== requestSeq) {
+          return;
+        }
+
+        storedPositionIdsRef.current = new Set();
+      })
+      .finally(() => {
+        if (layoutFetchSeqRef.current !== requestSeq) {
+          return;
+        }
+
+        setLoadedLayoutWorkdir(normalizedWorkdir);
+      });
+  }, [normalizedWorkdir, updateAgentPosition, updateAgentSize]);
+
+  useEffect(() => {
+    if (!normalizedWorkdir || loadedLayoutWorkdir !== normalizedWorkdir) {
+      return;
+    }
+
+    const agents = agentsQuery.data ?? [];
+    if (agents.length === 0) {
+      return;
+    }
+
+    const rect = canvasRef.current?.getBoundingClientRect();
+    const viewportCenterX = rect ? rect.width / 2 : window.innerWidth / 2;
+    const viewportCenterY = rect ? rect.height / 2 : window.innerHeight / 2;
+    const worldCenterX = (viewportCenterX - pan.x) / zoom;
+    const worldCenterY = (viewportCenterY - pan.y) / zoom;
+
+    let missingIndex = 0;
+    agents.forEach((agent) => {
+      if (storedPositionIdsRef.current.has(agent.id)) {
+        return;
+      }
+
+      if (agentPositions[agent.id]) {
+        return;
+      }
+
+      const size = agentSizes[agent.id] ?? DEFAULT_AGENT_SIZE;
+      const offset = missingIndex * CENTER_STACK_OFFSET;
+      updateAgentPosition(agent.id, {
+        x: worldCenterX - size.width / 2 + offset,
+        y: worldCenterY - size.height / 2 + offset,
+      });
+      missingIndex += 1;
+    });
+  }, [
+    agentPositions,
+    agentSizes,
+    agentsQuery.data,
+    loadedLayoutWorkdir,
+    normalizedWorkdir,
+    pan.x,
+    pan.y,
+    zoom,
+    updateAgentPosition,
+  ]);
+
+  useEffect(() => {
+    if (!normalizedWorkdir || loadedLayoutWorkdir !== normalizedWorkdir) {
+      return;
+    }
+
+    const agents = agentsQuery.data ?? [];
+    const positions: Record<string, WindowPosition> = {};
+    const sizes: Record<string, ElementSize> = {};
+
+    agents.forEach((agent) => {
+      if (agentPositions[agent.id]) {
+        positions[agent.id] = agentPositions[agent.id];
+      }
+
+      if (agentSizes[agent.id]) {
+        sizes[agent.id] = agentSizes[agent.id];
+      }
+    });
+
+    const payload = { positions, sizes };
+    const timeout = window.setTimeout(() => {
+      void saveAgentLayout(normalizedWorkdir, payload).catch(() => {
+        // no-op
+      });
+    }, 150);
+
+    return () => window.clearTimeout(timeout);
+  }, [
+    normalizedWorkdir,
+    loadedLayoutWorkdir,
+    agentsQuery.data,
+    agentPositions,
+    agentSizes,
+  ]);
 
   useEffect(() => {
     const prevBodyOverflow = document.body.style.overflow;
@@ -149,8 +297,6 @@ export function DashboardPage() {
     canvas.addEventListener("wheel", handleWheelManual, { passive: false });
     return () => canvas.removeEventListener("wheel", handleWheelManual);
   }, [zoom, pan, setZoom, setPan]);
-
-  const normalizedWorkdir = workdir.trim();
 
   useEffect(() => {
     if (!normalizedWorkdir) {

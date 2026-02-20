@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     env,
     path::{Path, PathBuf},
 };
@@ -15,7 +15,11 @@ use tokio::{
 use crate::{
     application::{
         errors::ApplicationError,
-        ports::outbound::{InitWorkspaceResult, RuntimePaths, RuntimeRepository, RuntimeUserSettings},
+        ports::outbound::{
+            InitWorkspaceResult, RuntimePaths, RuntimeRepository, RuntimeUserAgent,
+            RuntimeUserAgents, RuntimeUserLayout, RuntimeUserLayoutPoint, RuntimeUserLayoutSize,
+            RuntimeUserSettings,
+        },
     },
     domain::runtime::{
         entities::{LiveStateFile, RuntimeEvent, RuntimeStateFile, WorkTask},
@@ -120,6 +124,12 @@ impl LocalRuntimeRepository {
             .join("settings.json"))
     }
 
+    fn resolve_user_agents_path() -> Result<PathBuf, ApplicationError> {
+        Ok(Self::resolve_user_home_dir()?
+            .join(".agentCompany")
+            .join("agents.json"))
+    }
+
     fn normalize_user_settings(settings: RuntimeUserSettings) -> RuntimeUserSettings {
         let mut seen = HashSet::new();
         let mut workdirs = Vec::new();
@@ -151,6 +161,148 @@ impl LocalRuntimeRepository {
         }
 
         RuntimeUserSettings { workdir, workdirs }
+    }
+
+    fn normalize_agent_value(agent: RuntimeUserAgent) -> Option<RuntimeUserAgent> {
+        let id = agent.id.trim().to_string();
+        if id.is_empty() {
+            return None;
+        }
+
+        let agent_type = agent.r#type.trim().to_lowercase();
+        if agent_type.is_empty() {
+            return None;
+        }
+
+        let display_name = agent.display_name.trim().to_string();
+        if display_name.is_empty() {
+            return None;
+        }
+
+        let persona_summary = agent.persona_summary.trim().to_string();
+        if persona_summary.is_empty() {
+            return None;
+        }
+
+        let role_name = agent.role_name.trim().to_string();
+        if role_name.is_empty() {
+            return None;
+        }
+
+        let primary_goal = agent.primary_goal.trim().to_string();
+        if primary_goal.is_empty() {
+            return None;
+        }
+
+        let created_at = agent.created_at.trim().to_string();
+        if created_at.is_empty() {
+            return None;
+        }
+
+        Some(RuntimeUserAgent {
+            id,
+            r#type: agent_type,
+            display_name,
+            persona_summary,
+            role_name,
+            primary_goal,
+            created_at,
+        })
+    }
+
+    fn normalize_layout_point(value: RuntimeUserLayoutPoint) -> Option<RuntimeUserLayoutPoint> {
+        if !value.x.is_finite() || !value.y.is_finite() {
+            return None;
+        }
+
+        Some(value)
+    }
+
+    fn normalize_layout_size(value: RuntimeUserLayoutSize) -> Option<RuntimeUserLayoutSize> {
+        if !value.width.is_finite() || !value.height.is_finite() {
+            return None;
+        }
+
+        if value.width <= 0.0 || value.height <= 0.0 {
+            return None;
+        }
+
+        Some(value)
+    }
+
+    fn normalize_layout(layout: RuntimeUserLayout) -> RuntimeUserLayout {
+        let mut positions = BTreeMap::new();
+        layout.positions.into_iter().for_each(|(agent_id, point)| {
+            let normalized_agent_id = agent_id.trim().to_string();
+            if normalized_agent_id.is_empty() {
+                return;
+            }
+
+            let Some(normalized_point) = Self::normalize_layout_point(point) else {
+                return;
+            };
+
+            positions.insert(normalized_agent_id, normalized_point);
+        });
+
+        let mut sizes = BTreeMap::new();
+        layout.sizes.into_iter().for_each(|(agent_id, size)| {
+            let normalized_agent_id = agent_id.trim().to_string();
+            if normalized_agent_id.is_empty() {
+                return;
+            }
+
+            let Some(normalized_size) = Self::normalize_layout_size(size) else {
+                return;
+            };
+
+            sizes.insert(normalized_agent_id, normalized_size);
+        });
+
+        RuntimeUserLayout { positions, sizes }
+    }
+
+    fn normalize_user_agents(agents: RuntimeUserAgents) -> RuntimeUserAgents {
+        let mut normalized_workdirs = BTreeMap::new();
+
+        agents.workdirs.into_iter().for_each(|(workdir, values)| {
+            let normalized_workdir = workdir.trim().to_string();
+            if normalized_workdir.is_empty() {
+                return;
+            }
+
+            let mut deduped = Vec::new();
+            let mut seen = HashSet::new();
+            values.into_iter().for_each(|agent| {
+                let Some(normalized_agent) = Self::normalize_agent_value(agent) else {
+                    return;
+                };
+
+                if seen.contains(&normalized_agent.id) {
+                    return;
+                }
+
+                seen.insert(normalized_agent.id.clone());
+                deduped.push(normalized_agent);
+            });
+
+            normalized_workdirs.insert(normalized_workdir, deduped);
+        });
+
+        let mut normalized_layouts = BTreeMap::new();
+        agents.layouts.into_iter().for_each(|(workdir, layout)| {
+            let normalized_workdir = workdir.trim().to_string();
+            if normalized_workdir.is_empty() {
+                return;
+            }
+
+            normalized_layouts.insert(normalized_workdir, Self::normalize_layout(layout));
+        });
+
+        RuntimeUserAgents {
+            workdirs: normalized_workdirs,
+            layouts: normalized_layouts,
+        }
     }
 
     async fn trim_events_file(path: &Path, max_entries: usize) -> Result<(), ApplicationError> {
@@ -235,7 +387,8 @@ impl RuntimeRepository for LocalRuntimeRepository {
                 reason: None,
             };
 
-            self.write_json_pretty(&paths.runtime_state_path, &state).await?;
+            self.write_json_pretty(&paths.runtime_state_path, &state)
+                .await?;
         }
 
         if !paths.live_state_path.exists() {
@@ -245,7 +398,8 @@ impl RuntimeRepository for LocalRuntimeRepository {
                 recent_events: vec![],
             };
 
-            self.write_json_pretty(&paths.live_state_path, &state).await?;
+            self.write_json_pretty(&paths.live_state_path, &state)
+                .await?;
         }
 
         let guideline_excerpt: String = guideline_content
@@ -260,7 +414,9 @@ impl RuntimeRepository for LocalRuntimeRepository {
     }
 
     async fn workspace_exists(&self, workdir: &Path) -> bool {
-        self.resolve_paths(workdir.to_path_buf()).company_dir.exists()
+        self.resolve_paths(workdir.to_path_buf())
+            .company_dir
+            .exists()
     }
 
     async fn read_tasks(&self, paths: &RuntimePaths) -> Result<Vec<WorkTask>, ApplicationError> {
@@ -273,11 +429,19 @@ impl RuntimeRepository for LocalRuntimeRepository {
         Ok(parsed)
     }
 
-    async fn write_tasks(&self, paths: &RuntimePaths, tasks: &[WorkTask]) -> Result<(), ApplicationError> {
+    async fn write_tasks(
+        &self,
+        paths: &RuntimePaths,
+        tasks: &[WorkTask],
+    ) -> Result<(), ApplicationError> {
         self.write_json_pretty(&paths.tasks_path, tasks).await
     }
 
-    async fn append_event(&self, paths: &RuntimePaths, event: &RuntimeEvent) -> Result<(), ApplicationError> {
+    async fn append_event(
+        &self,
+        paths: &RuntimePaths,
+        event: &RuntimeEvent,
+    ) -> Result<(), ApplicationError> {
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
@@ -297,7 +461,8 @@ impl RuntimeRepository for LocalRuntimeRepository {
         paths: &RuntimePaths,
         state: &RuntimeStateFile,
     ) -> Result<(), ApplicationError> {
-        self.write_json_pretty(&paths.runtime_state_path, state).await
+        self.write_json_pretty(&paths.runtime_state_path, state)
+            .await
     }
 
     async fn write_live_state(
@@ -315,7 +480,10 @@ impl RuntimeRepository for LocalRuntimeRepository {
         self.read_json_optional(&paths.runtime_state_path).await
     }
 
-    async fn read_live_state_value(&self, paths: &RuntimePaths) -> Result<Option<Value>, ApplicationError> {
+    async fn read_live_state_value(
+        &self,
+        paths: &RuntimePaths,
+    ) -> Result<Option<Value>, ApplicationError> {
         self.read_json_optional(&paths.live_state_path).await
     }
 
@@ -360,7 +528,10 @@ impl RuntimeRepository for LocalRuntimeRepository {
         Ok(Self::normalize_user_settings(parsed))
     }
 
-    async fn write_user_settings(&self, settings: &RuntimeUserSettings) -> Result<(), ApplicationError> {
+    async fn write_user_settings(
+        &self,
+        settings: &RuntimeUserSettings,
+    ) -> Result<(), ApplicationError> {
         let path = Self::resolve_user_settings_path()?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).await?;
@@ -372,6 +543,27 @@ impl RuntimeRepository for LocalRuntimeRepository {
 
     fn user_settings_path(&self) -> Result<PathBuf, ApplicationError> {
         Self::resolve_user_settings_path()
+    }
+
+    async fn read_user_agents(&self) -> Result<RuntimeUserAgents, ApplicationError> {
+        let path = Self::resolve_user_agents_path()?;
+        if !path.exists() {
+            return Ok(RuntimeUserAgents::default());
+        }
+
+        let raw = fs::read_to_string(&path).await?;
+        let parsed = serde_json::from_str::<RuntimeUserAgents>(&raw)?;
+        Ok(Self::normalize_user_agents(parsed))
+    }
+
+    async fn write_user_agents(&self, agents: &RuntimeUserAgents) -> Result<(), ApplicationError> {
+        let path = Self::resolve_user_agents_path()?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).await?;
+        }
+
+        let normalized = Self::normalize_user_agents(agents.clone());
+        self.write_json_pretty(&path, &normalized).await
     }
 
     fn resolve_paths(&self, workdir: PathBuf) -> RuntimePaths {

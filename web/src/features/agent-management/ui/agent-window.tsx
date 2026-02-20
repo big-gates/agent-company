@@ -9,15 +9,40 @@ import { cn } from "@/shared/utils/cn";
 type AgentWindowProps = {
   agent: Agent;
   logs: string[];
+  embedded?: boolean;
 };
 
-export function AgentWindow({ agent, logs }: AgentWindowProps) {
+const COMMAND_DONE_MARKERS = [
+  "실행 종료:",
+  "실행 실패:",
+  "실행 시간 초과:",
+  "프로세스 종료 대기 실패:",
+];
+
+function isCommandDoneLine(line: string) {
+  return COMMAND_DONE_MARKERS.some((marker) => line.includes(marker));
+}
+
+export function AgentWindow({ agent, logs, embedded = false }: AgentWindowProps) {
   const { workdir } = useRuntimeControlStore();
-  const { updatePosition, updateSize, openWindows, closeWindow, zoom, appendLog } = useTerminalStore();
+  const {
+    updatePosition,
+    updateSize,
+    openWindows,
+    closeWindow,
+    zoom,
+    appendLog,
+    agentBusy,
+    setAgentBusy,
+    clearAgentBusy,
+  } = useTerminalStore();
   const [commandText, setCommandText] = useState("");
   const [isDragging, setIsDragging] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
+  const lastSubmitRef = useRef<{ command: string; at: number } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const busyRequestId = agentBusy[agent.id];
+  const isBusy = Boolean(busyRequestId);
   
   const windowState = openWindows[agent.id];
   const position = windowState?.position || { x: 100, y: 100 };
@@ -29,21 +54,49 @@ export function AgentWindow({ agent, logs }: AgentWindowProps) {
     }
   }, [logs]);
 
+  useEffect(() => {
+    if (!isBusy || logs.length === 0) {
+      return;
+    }
+
+    const latest = logs[logs.length - 1] ?? "";
+    if (!isCommandDoneLine(latest)) {
+      return;
+    }
+
+    clearAgentBusy(agent.id);
+  }, [agent.id, clearAgentBusy, isBusy, logs]);
+
+  const handleTerminalWheelCapture = (event: React.WheelEvent<HTMLDivElement>) => {
+    if (!embedded) {
+      return;
+    }
+
+    const element = event.currentTarget;
+    const epsilon = 1;
+    const hasVerticalScrollbar = element.scrollHeight - element.clientHeight > epsilon;
+    const hasHorizontalScrollbar = element.scrollWidth - element.clientWidth > epsilon;
+
+    if (hasVerticalScrollbar || hasHorizontalScrollbar) {
+      event.stopPropagation();
+    }
+  };
+
   const commandMutation = useMutation({
     mutationFn: (command: string) =>
       sendRuntimeCommand(workdir, agent.id, agent.type, command),
-    onSuccess: (response, command) => {
-      appendLog(
-        agent.id,
-        `[system] command accepted (${response.requestId}): ${command}`,
-      );
+    onSuccess: (response) => {
+      setAgentBusy(agent.id, response.requestId);
+      appendLog(agent.id, `[system] command accepted (${response.requestId})`);
       setCommandText("");
     },
     onError: (error) => {
+      clearAgentBusy(agent.id);
       const message = error instanceof Error ? error.message : "명령 전송 실패";
       appendLog(agent.id, `[error] ${message}`);
     },
   });
+  const isWorking = commandMutation.isPending || isBusy;
 
   const handleSendCommand = () => {
     const trimmed = commandText.trim();
@@ -51,10 +104,21 @@ export function AgentWindow({ agent, logs }: AgentWindowProps) {
       return;
     }
 
+    if (commandMutation.isPending || isBusy) {
+      return;
+    }
+
     if (!workdir.trim()) {
       appendLog(agent.id, "[error] 워킹 디렉토리를 먼저 선택해 주세요.");
       return;
     }
+
+    const now = Date.now();
+    const last = lastSubmitRef.current;
+    if (last && last.command === trimmed && now - last.at < 500) {
+      return;
+    }
+    lastSubmitRef.current = { command: trimmed, at: now };
 
     commandMutation.mutate(trimmed);
   };
@@ -114,32 +178,43 @@ export function AgentWindow({ agent, logs }: AgentWindowProps) {
     document.addEventListener("mouseup", handleMouseUp);
   };
 
-  if (!windowState?.isOpen) return null;
+  if (!embedded && !windowState?.isOpen) return null;
 
   return (
-    <div 
-      className={cn("agent-window", isDragging && "dragging")}
+    <div
+      className={cn(
+        "agent-window",
+        embedded && "agent-window-embedded",
+        !embedded && isDragging && "dragging",
+      )}
       style={{ 
-        transform: `translate(${position.x}px, ${position.y}px)`,
-        width: `${size.width}px`,
-        height: `${size.height}px`,
+        transform: embedded ? "none" : `translate(${position.x}px, ${position.y}px)`,
+        width: embedded ? "100%" : `${size.width}px`,
+        height: embedded ? "100%" : `${size.height}px`,
         transition: (isDragging || isResizing) 
           ? "transform 0.12s ease-out, width 0.12s ease-out, height 0.12s ease-out" 
           : "transform 0.2s ease, width 0.2s ease, height 0.2s ease",
         willChange: "transform, width, height",
-        zIndex: (isDragging || isResizing) ? 1000 : 10,
+        zIndex: embedded ? "auto" : (isDragging || isResizing) ? 1000 : 10,
         display: "flex",
         flexDirection: "column",
-        userSelect: isDragging ? "none" : "auto",
+        userSelect: (isDragging && !embedded) ? "none" : "auto",
         backgroundColor: "#fff",
       }}
     >
-      <header className="window-header" onMouseDown={handleMouseDown}>
+      <header className="window-header" onMouseDown={embedded ? undefined : handleMouseDown}>
         <span className="window-title">{agent.displayName} ({agent.roleName})</span>
-        <button className="close-terminal" onClick={() => closeWindow(agent.id)}>×</button>
+        {!embedded ? (
+          <button className="close-terminal" onClick={() => closeWindow(agent.id)}>×</button>
+        ) : null}
       </header>
       
-      <div className="window-terminal" ref={scrollRef} style={{ flex: 1 }}>
+      <div
+        className="window-terminal"
+        ref={scrollRef}
+        style={{ flex: 1, minHeight: 0 }}
+        onWheelCapture={handleTerminalWheelCapture}
+      >
         {logs.map((log, i) => (
           <div key={i} className="terminal-line">
             {i === logs.length - 1 ? <>{log}<span className="terminal-cursor" /></> : log}
@@ -150,38 +225,52 @@ export function AgentWindow({ agent, logs }: AgentWindowProps) {
 
       <div className="window-command-input">
         <div className="row">
-          <input 
-            className="inline-input"
-            placeholder="명령어 입력..."
+          <textarea
+            className="inline-input window-command-textarea"
+            placeholder={isWorking ? "작업 중... 응답 완료 후 입력 가능" : "명령어 입력..."}
             value={commandText}
             onChange={(e) => setCommandText(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && handleSendCommand()}
+            disabled={isWorking}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" || e.shiftKey) {
+                return;
+              }
+
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) {
+                return;
+              }
+
+              e.preventDefault();
+              handleSendCommand();
+            }}
+            rows={3}
           />
           <button 
-            className="button" 
+            className={cn("button", isWorking && "is-working")}
             style={{ padding: "4px 12px" }}
             onClick={handleSendCommand} 
-            disabled={commandMutation.isPending || !workdir.trim()}
+            disabled={isWorking || !workdir.trim()}
           >
-            Send
+            {isWorking ? "Working" : "Send"}
           </button>
         </div>
       </div>
 
-      {/* Resize Handle */}
-      <div 
-        className="resize-handle"
-        onMouseDown={handleResizeMouseDown}
-        style={{
-          position: "absolute",
-          right: "0",
-          bottom: "0",
-          width: "20px",
-          height: "20px",
-          cursor: "nwse-resize",
-          zIndex: 1001,
-        }}
-      />
+      {!embedded ? (
+        <div 
+          className="resize-handle"
+          onMouseDown={handleResizeMouseDown}
+          style={{
+            position: "absolute",
+            right: "0",
+            bottom: "0",
+            width: "20px",
+            height: "20px",
+            cursor: "nwse-resize",
+            zIndex: 1001,
+          }}
+        />
+      ) : null}
     </div>
   );
 }
