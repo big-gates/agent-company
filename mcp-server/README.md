@@ -48,17 +48,21 @@ cargo run -- --with-web
   "workdir": "/path/to/workdir",
   "agent": "agent-uuid-or-role-id",
   "provider": "codex",
+  "language": "Korean",
   "command": "버그 원인 분석해줘"
 }
 ```
 
+`language`를 지정하면 `command`(프롬프트 모드) 실행 시 응답 언어 지시문이 자동으로 덧붙는다.
 `command`는 기본적으로 프롬프트 문자열로 전달되며, `args:` 접두어를 쓰면 CLI 인자를 직접 전달한다.
+(`args:` 모드에서는 `language` 지시문이 자동 추가되지 않는다.)
 
 ```json
 {
   "workdir": "/path/to/workdir",
   "agent": "agent-uuid-or-role-id",
   "provider": "claude",
+  "language": "English",
   "command": "args: --help"
 }
 ```

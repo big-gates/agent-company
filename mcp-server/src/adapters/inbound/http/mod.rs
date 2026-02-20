@@ -131,6 +131,7 @@ async fn command(
     let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
     let agent = extract_required_string(request.agent, "agent를 지정해 주세요.")?;
     let provider = request.provider.unwrap_or_else(|| agent.clone());
+    let language = request.language;
     if provider.trim().is_empty() {
         return Err(ApplicationError::Validation("provider를 지정해 주세요.".to_string()).into());
     }
@@ -138,7 +139,7 @@ async fn command(
 
     let response = state
         .runtime_service
-        .command(workdir, agent, provider, command)
+        .command(workdir, agent, provider, language, command)
         .await?;
     Ok(Json(response))
 }

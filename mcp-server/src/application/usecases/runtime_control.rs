@@ -336,6 +336,7 @@ impl RuntimeControlService {
         workdir: String,
         agent_id: String,
         provider: String,
+        language: Option<String>,
         command: String,
     ) -> Result<RuntimeCommandResponse, ApplicationError> {
         let normalized_workdir = normalize_workdir(&workdir)?;
@@ -360,7 +361,10 @@ impl RuntimeControlService {
         }
 
         let provider_binary = resolve_provider_binary(&provider)?;
-        let cli_args = resolve_cli_args(&provider_binary, &command)?;
+        let normalized_language = normalize_optional_language(language)?;
+        let command_with_language =
+            apply_language_instruction(&command, normalized_language.as_deref());
+        let cli_args = resolve_cli_args(&provider_binary, &command_with_language)?;
         let request_id = format!("req-{}", uuid::Uuid::new_v4());
         let timeout_ms = std::env::var("AGENT_COMPANY_CLI_TIMEOUT_MS")
             .ok()
@@ -621,6 +625,43 @@ fn resolve_cli_args(provider_binary: &str, raw_command: &str) -> Result<Vec<Stri
     }
 
     Ok(vec![trimmed.to_string()])
+}
+
+fn normalize_optional_language(
+    language: Option<String>,
+) -> Result<Option<String>, ApplicationError> {
+    let Some(language) = language else {
+        return Ok(None);
+    };
+
+    let trimmed = language.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+
+    if trimmed.len() > 64 {
+        return Err(ApplicationError::Validation(
+            "language는 64자 이하여야 합니다.".to_string(),
+        ));
+    }
+
+    Ok(Some(trimmed.to_string()))
+}
+
+fn apply_language_instruction(command: &str, language: Option<&str>) -> String {
+    let trimmed = command.trim();
+    let Some(language) = language else {
+        return trimmed.to_string();
+    };
+
+    if trimmed.starts_with("args:") {
+        return trimmed.to_string();
+    }
+
+    format!(
+        "{}\n\n[Response Language]\n모든 사용자 응답은 반드시 {}로 작성하고, 코드/명령어/경로는 원문을 유지하세요.",
+        trimmed, language
+    )
 }
 
 async fn execute_agent_command(
@@ -1161,4 +1202,40 @@ fn new_request_id() -> String {
         .unwrap_or_default()
         .as_millis();
     format!("req-{}", millis)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{apply_language_instruction, normalize_optional_language};
+    use crate::application::errors::ApplicationError;
+
+    #[test]
+    fn normalize_optional_language_returns_none_when_empty() {
+        let value = normalize_optional_language(Some("   ".to_string()))
+            .expect("empty language should be accepted as none");
+        assert!(value.is_none());
+    }
+
+    #[test]
+    fn normalize_optional_language_rejects_too_long_values() {
+        let input = "a".repeat(65);
+        let result = normalize_optional_language(Some(input));
+
+        assert!(matches!(result, Err(ApplicationError::Validation(_))));
+    }
+
+    #[test]
+    fn apply_language_instruction_appends_language_guide_to_prompt_mode() {
+        let rendered = apply_language_instruction("원인 분석해줘", Some("Korean"));
+
+        assert!(rendered.contains("원인 분석해줘"));
+        assert!(rendered.contains("Korean"));
+        assert!(rendered.contains("[Response Language]"));
+    }
+
+    #[test]
+    fn apply_language_instruction_keeps_args_mode_unchanged() {
+        let rendered = apply_language_instruction("args: --help", Some("Korean"));
+        assert_eq!(rendered, "args: --help");
+    }
 }

@@ -28,6 +28,7 @@ pub struct RuntimeCommandRequest {
     pub workdir: Option<String>,
     pub agent: Option<String>,
     pub provider: Option<String>,
+    pub language: Option<String>,
     pub command: Option<String>,
 }
 
