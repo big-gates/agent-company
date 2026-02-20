@@ -8,6 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
+    "sync:designsystem-css": "node scripts/sync-designsystem-css.mjs",
     "company:init": "node scripts/agent-company-runtime.mjs init",
     "company:run": "node scripts/agent-company-runtime.mjs run"
   },

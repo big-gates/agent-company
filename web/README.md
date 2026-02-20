@@ -26,6 +26,16 @@ npm run dev
 npm run build
 ```
 
+## Design Token CSS 동기화
+
+웹 앱은 `src/app/styles/material3.css`를 로컬 경로로 import한다.
+이 파일을 저장소에 포함해 `web` 단독 패키징에서도 빌드가 가능하도록 유지한다.
+토큰 변경 후 최신 산출물을 반영하려면 아래 명령을 실행한다.
+
+```bash
+npm run sync:designsystem-css
+```
+
 ## 주요 경로
 
 - `src/app`: 전역 초기화, 라우팅, 프로바이더
