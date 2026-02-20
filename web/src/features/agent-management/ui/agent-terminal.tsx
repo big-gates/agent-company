@@ -2,18 +2,19 @@ import { useEffect, useRef } from "react";
 import { useTerminalStore } from "@/features/agent-management/store/terminal-store";
 
 export function AgentTerminal() {
-  const { isOpen, activeAgentId, logs, closeTerminal } = useTerminalStore();
+  const { openWindows, closeWindow } = useTerminalStore();
   const scrollRef = useRef<HTMLDivElement>(null);
+  const activeWindow = Object.entries(openWindows).find(([, state]) => state.isOpen);
+  const activeAgentId = activeWindow?.[0];
+  const agentLogs = activeWindow?.[1].logs ?? [];
 
   useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [logs, activeAgentId]);
+  }, [agentLogs, activeAgentId]);
 
-  if (!isOpen || !activeAgentId) return null;
-
-  const agentLogs = logs[activeAgentId] || [];
+  if (!activeAgentId) return null;
 
   return (
     <div className="agent-terminal-panel">
@@ -22,7 +23,7 @@ export function AgentTerminal() {
           <span className="terminal-prompt">❯</span>
           {activeAgentId} Terminal Output
         </h3>
-        <button className="close-terminal" onClick={closeTerminal}>×</button>
+        <button className="close-terminal" onClick={() => closeWindow(activeAgentId)}>×</button>
       </header>
       <div className="terminal-content" ref={scrollRef}>
         {agentLogs.length === 0 && (

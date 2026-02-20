@@ -1,13 +1,16 @@
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo } from "react";
 import { useForm } from "react-hook-form";
 
 import { createAgent } from "@/features/agent-management/api/agents-api";
+import type { AgentType } from "@/features/agent-management/model/types";
 import {
   type AgentFormValues,
   agentFormSchema,
 } from "@/features/agent-management/schema/agent-form-schema";
 import { useAgentEditorStore } from "@/features/agent-management/store/agent-editor-store";
+import { getRuntimeProviders } from "@/features/runtime-control/api/runtime-api";
 import { queryKeys } from "@/shared/api/query-keys";
 import { getFieldErrorMessage } from "@/shared/lib/zod/error-map";
 
@@ -23,6 +26,8 @@ const defaultValues: AgentFormValues = {
   primaryGoal: "",
 };
 
+const providerOptions: AgentType[] = ["codex", "claude", "gemini"];
+
 export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
   const queryClient = useQueryClient();
   const { setPanelOpen } = useAgentEditorStore();
@@ -31,6 +36,49 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
     resolver: zodResolver(agentFormSchema),
     defaultValues,
   });
+
+  const providersQuery = useQuery({
+    queryKey: queryKeys.runtime.providers(),
+    queryFn: getRuntimeProviders,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+  });
+
+  const providerStatusMap = useMemo(() => {
+    const map = new Map<AgentType, { creatable: boolean; reason?: string }>();
+    for (const item of providersQuery.data?.providers ?? []) {
+      map.set(item.provider, {
+        creatable: item.creatable,
+        reason: item.reason,
+      });
+    }
+    return map;
+  }, [providersQuery.data?.providers]);
+
+  useEffect(() => {
+    if (!providersQuery.data) {
+      return;
+    }
+
+    const current = form.getValues("type");
+    const currentStatus = providerStatusMap.get(current);
+    if (currentStatus?.creatable) {
+      return;
+    }
+
+    const firstAvailable = providerOptions.find(
+      (provider) => providerStatusMap.get(provider)?.creatable,
+    );
+
+    if (firstAvailable) {
+      form.setValue("type", firstAvailable, {
+        shouldDirty: true,
+        shouldTouch: true,
+        shouldValidate: true,
+      });
+      form.clearErrors("type");
+    }
+  }, [form, providerStatusMap, providersQuery.data]);
 
   const mutation = useMutation({
     mutationFn: createAgent,
@@ -43,18 +91,69 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
   });
 
   const submit = form.handleSubmit(async (values) => {
+    const status = providerStatusMap.get(values.type);
+    if (status && !status.creatable) {
+      form.setError("type", {
+        type: "validate",
+        message: `${values.type} provider는 현재 설치되어 있지 않습니다.`,
+      });
+      return;
+    }
+
     await mutation.mutateAsync(values);
   });
 
   return (
     <form className="form-grid" onSubmit={submit}>
       <div className="form-field">
-        <label htmlFor="type">Agent Type</label>
+        <label htmlFor="type">Agent Type (Provider)</label>
         <select id="type" {...form.register("type")}>
-          <option value="codex">codex</option>
-          <option value="claude">claude</option>
-          <option value="gemini">gemini</option>
+          {providerOptions.map((provider) => {
+            const status = providerStatusMap.get(provider);
+            const label = status
+              ? status.creatable
+                ? "생성 가능"
+                : "생성 불가"
+              : providersQuery.isPending
+                ? "확인 중"
+                : providersQuery.isError
+                  ? "확인 실패"
+                  : "미확인";
+
+            return (
+              <option
+                key={provider}
+                value={provider}
+                disabled={status ? !status.creatable : false}
+              >
+                {provider} ({label})
+              </option>
+            );
+          })}
         </select>
+        <span className="error">{getFieldErrorMessage(form.formState.errors.type)}</span>
+
+        <ul className="provider-status-list">
+          {providerOptions.map((provider) => {
+            const status = providerStatusMap.get(provider);
+            const stateText = status
+              ? status.creatable
+                ? "생성 가능"
+                : "생성 불가"
+              : providersQuery.isPending
+                ? "확인 중"
+                : "미확인";
+
+            return (
+              <li key={provider} className="provider-status-item">
+                <span>{provider}</span>
+                <span className={status?.creatable ? "provider-ok" : "provider-not-ok"}>
+                  {stateText}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
       </div>
 
       <div className="form-field">

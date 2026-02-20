@@ -1,11 +1,12 @@
-import { useMemo, useState } from "react";
+import { useState, useMemo, useRef } from "react";
 import { useLoaderData } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 
 import { listAgents } from "@/features/agent-management/api/agents-api";
 import { AgentCharacterCard } from "@/features/agent-management/ui/agent-character-card";
 import { AgentCreateForm } from "@/features/agent-management/ui/agent-create-form";
-import { AgentTerminal } from "@/features/agent-management/ui/agent-terminal";
+import { AgentWindow } from "@/features/agent-management/ui/agent-window";
+import { useTerminalStore } from "@/features/agent-management/store/terminal-store";
 import { listCommunicationLogs } from "@/features/communication-log/api/logs-api";
 import { listGoalCards } from "@/features/goal-board/api/goals-api";
 import { getRuntimeStatus } from "@/features/runtime-control/api/runtime-api";
@@ -31,12 +32,14 @@ export async function dashboardLoader() {
 }
 
 export function DashboardPage() {
-  usePageTitle("대시보드");
+  usePageTitle("Spatial Agent Canvas");
   const summary = useLoaderData() as Awaited<ReturnType<typeof dashboardLoader>>;
   const [isAddPanelOpen, setAddPanelOpen] = useState(false);
-
   const { workdir } = useRuntimeControlStore();
-  const normalizedWorkdir = workdir.trim();
+  
+  // Spatial State
+  const { zoom, setZoom, pan, setPan, openWindows } = useTerminalStore();
+  const canvasRef = useRef<HTMLDivElement>(null);
 
   const agentsQuery = useQuery({
     queryKey: queryKeys.agents.list(),
@@ -44,119 +47,111 @@ export function DashboardPage() {
   });
 
   const runtimeStatusQuery = useQuery({
-    queryKey: queryKeys.runtime.status(normalizedWorkdir),
-    queryFn: () => getRuntimeStatus(normalizedWorkdir),
-    enabled: normalizedWorkdir.length > 0,
+    queryKey: queryKeys.runtime.status(workdir),
+    queryFn: () => getRuntimeStatus(workdir),
+    enabled: !!workdir,
   });
+
+  // Handle Canvas Pan
+  const handleMouseDown = (e: React.MouseEvent) => {
+    if (e.target !== canvasRef.current) return;
+    const startX = e.clientX - pan.x;
+    const startY = e.clientY - pan.y;
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      setPan({ x: moveEvent.clientX - startX, y: moveEvent.clientY - startY });
+    };
+
+    const handleMouseUp = () => {
+      document.removeEventListener("mousemove", handleMouseMove);
+      document.removeEventListener("mouseup", handleMouseUp);
+    };
+
+    document.addEventListener("mousemove", handleMouseMove);
+    document.addEventListener("mouseup", handleMouseUp);
+  };
+
+  const handleWheel = (e: React.WheelEvent) => {
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      setZoom(zoom - e.deltaY * 0.001);
+    } else {
+      setPan({ x: pan.x - e.deltaX, y: pan.y - e.deltaY });
+    }
+  };
 
   const agentEventsMap = useMemo(() => {
     const events = runtimeStatusQuery.data?.events ?? [];
-    const map: Record<string, (typeof events)[number]> = {};
-
-    [...events].reverse().forEach((event) => {
-      if (!map[event.agent]) {
-        map[event.agent] = event;
-      }
+    const map: Record<string, any> = {};
+    [...events].reverse().forEach(event => {
+      if (!map[event.agent]) map[event.agent] = event;
     });
-
     return map;
   }, [runtimeStatusQuery.data?.events]);
 
-  const recentActivities = useMemo(() => {
-    return (runtimeStatusQuery.data?.events ?? []).slice(-8).reverse();
-  }, [runtimeStatusQuery.data?.events]);
-
   return (
-    <PageShell
-      title="운영 대시보드"
-      description="현재 에이전트 운영 현황과 목표 진행 상태를 한눈에 확인합니다."
+    <PageShell 
+      title="에이전트 캔버스" 
+      description="에이전트를 자유롭게 배치하고 다중 터미널로 실시간 소통하세요. Ctrl+휠로 확대/축소 가능합니다."
       actions={
-        <button
-          className="button"
-          onClick={() => setAddPanelOpen(!isAddPanelOpen)}
-        >
-          {isAddPanelOpen ? "닫기" : "에이전트 추가"}
-        </button>
+        <div className="row">
+          <button className="button secondary" onClick={() => setAddPanelOpen(!isAddPanelOpen)}>
+            {isAddPanelOpen ? "닫기" : "에이전트 추가"}
+          </button>
+        </div>
       }
     >
-      <AgentTerminal />
-
       {isAddPanelOpen && (
-        <section className="section-card">
+        <section className="section-card" style={{ marginBottom: "20px" }}>
           <AgentCreateForm onSuccess={() => setAddPanelOpen(false)} />
         </section>
       )}
 
-      <div className="dashboard-main-grid">
-        <div className="dashboard-left-col">
-          <section className="dashboard-agents-section">
-            <div className="runtime-header">
-              <h3>에이전트 캐릭터 및 실시간 상태</h3>
-              <span className="badge">총 {agentsQuery.data?.length ?? 0}명</span>
-            </div>
+      <div 
+        className="canvas-container" 
+        ref={canvasRef}
+        onMouseDown={handleMouseDown}
+        onWheel={handleWheel}
+      >
+        <div 
+          className="canvas-content"
+          style={{ 
+            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+          }}
+        >
+          {/* 에이전트 캐릭터 목록 (고정된 위치 혹은 드래그 가능하게 배치 가능) */}
+          <div className="agent-character-grid" style={{ pointerEvents: "auto", display: "flex", gap: "20px", padding: "40px" }}>
+            {agentsQuery.data?.map((agent) => (
+              <AgentCharacterCard 
+                key={agent.id} 
+                agent={agent} 
+                latestEvent={agentEventsMap[agent.roleName]} 
+              />
+            ))}
+          </div>
 
-            {agentsQuery.isPending ? (
-              <p>에이전트를 불러오는 중...</p>
-            ) : (
-              <div className="agent-character-grid">
-                {agentsQuery.data?.map((agent) => (
-                  <AgentCharacterCard
-                    key={agent.id}
-                    agent={agent}
-                    latestEvent={agentEventsMap[agent.roleName]}
-                  />
-                ))}
-                {agentsQuery.data?.length === 0 && (
-                  <p>등록된 에이전트가 없습니다. 새로운 에이전트를 추가해보세요!</p>
-                )}
-              </div>
-            )}
-          </section>
+          {/* 열려있는 터미널 윈도우들 */}
+          {agentsQuery.data?.map((agent) => (
+            <AgentWindow 
+              key={`window-${agent.id}`} 
+              agent={agent} 
+              logs={openWindows[agent.roleName]?.logs ?? []} 
+            />
+          ))}
 
-          <RuntimeControlPanel />
+          {/* 런타임 컨트롤 패널도 캔버스 위에 배치 */}
+          <div style={{ position: "absolute", left: "40px", top: "250px", width: "400px" }}>
+            <RuntimeControlPanel />
+          </div>
         </div>
 
-        <aside className="dashboard-activity-sidebar">
-          <section className="section-card">
-            <h3 className="sidebar-section-title">최근 활동 피드</h3>
-            {recentActivities.length === 0 ? (
-              <p className="empty-activity-text">활동 로그가 없습니다.</p>
-            ) : (
-              <div className="mini-activity-feed">
-                {recentActivities.map((event, idx) => (
-                  <div key={`${event.timestamp}-${idx}`} className="mini-activity-item">
-                    <div className="mini-activity-header">
-                      <strong className="mini-activity-agent">{event.agent}</strong>
-                      <span className="mini-activity-time">
-                        {new Date(event.timestamp).toLocaleTimeString([], {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                          second: "2-digit",
-                        })}
-                      </span>
-                    </div>
-                    <p className="mini-activity-message">{event.message}</p>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-
-          <section className="stats-grid sidebar-stats">
-            <article className="stat-card">
-              <h3>등록 에이전트</h3>
-              <p>{agentsQuery.data?.length ?? summary.agentCount}</p>
-            </article>
-            <article className="stat-card">
-              <h3>목표 카드</h3>
-              <p>{summary.goalCount}</p>
-            </article>
-            <article className="stat-card">
-              <h3>차단 목표</h3>
-              <p>{summary.blockedGoalCount}</p>
-            </article>
-          </section>
-        </aside>
+        {/* 캔버스 컨트롤 UI (화면 고정) */}
+        <div className="canvas-controls">
+          <div className="zoom-indicator">{Math.round(zoom * 100)}%</div>
+          <button className="button secondary" style={{ padding: "4px 8px" }} onClick={() => setZoom(zoom + 0.1)}>+</button>
+          <button className="button secondary" style={{ padding: "4px 8px" }} onClick={() => setZoom(zoom - 0.1)}>-</button>
+          <button className="button secondary" style={{ padding: "4px 8px" }} onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}>초기화</button>
+        </div>
       </div>
     </PageShell>
   );
