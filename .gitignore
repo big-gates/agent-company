@@ -12,6 +12,8 @@
 # Node.js
 node_modules/
 dist/
+!designsystem/dist/
+!designsystem/dist/**
 coverage/
 .agentCompany/
 mcp-server/target/

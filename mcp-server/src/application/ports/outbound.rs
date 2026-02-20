@@ -12,6 +12,10 @@ use crate::{
     domain::runtime::entities::{LiveStateFile, RuntimeEvent, RuntimeStateFile, WorkTask},
 };
 
+fn default_org_level() -> String {
+    String::new()
+}
+
 #[derive(Debug, Clone)]
 pub struct RuntimePaths {
     pub workdir: PathBuf,
@@ -45,6 +49,8 @@ pub struct RuntimeUserAgent {
     pub r#type: String,
     pub display_name: String,
     pub persona_summary: String,
+    #[serde(default = "default_org_level")]
+    pub org_level: String,
     pub role_name: String,
     pub primary_goal: String,
     pub created_at: String,

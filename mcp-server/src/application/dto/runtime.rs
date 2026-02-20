@@ -40,12 +40,21 @@ pub struct RuntimeCommandRequest {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RuntimeCommandCancelRequest {
+    pub workdir: Option<String>,
+    pub agent: Option<String>,
+    pub request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RuntimeCreateAgentRequest {
     pub workdir: Option<String>,
     #[serde(rename = "type")]
     pub agent_type: Option<String>,
     pub display_name: Option<String>,
     pub persona_summary: Option<String>,
+    pub org_level: Option<String>,
     pub role_name: Option<String>,
     pub primary_goal: Option<String>,
 }
@@ -58,6 +67,7 @@ pub struct RuntimeUpdateAgentRequest {
     pub agent_type: Option<String>,
     pub display_name: Option<String>,
     pub persona_summary: Option<String>,
+    pub org_level: Option<String>,
     pub role_name: Option<String>,
     pub primary_goal: Option<String>,
 }
@@ -110,6 +120,23 @@ pub struct ProviderStatusItem {
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeProvidersResponse {
     pub providers: Vec<ProviderStatusItem>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeAgentGuidelineRoleItem {
+    pub role_name: String,
+    pub org_level: String,
+    pub source_path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeAgentGuidelinesResponse {
+    pub workdir: String,
+    pub docs_root: String,
+    pub org_levels: Vec<String>,
+    pub roles: Vec<RuntimeAgentGuidelineRoleItem>,
 }
 
 #[derive(Debug, Clone, Serialize)]

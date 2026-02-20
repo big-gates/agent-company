@@ -28,7 +28,7 @@ import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
 
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 3;
-const DEFAULT_AGENT_SIZE: ElementSize = { width: 460, height: 340 };
+const DEFAULT_AGENT_SIZE: ElementSize = { width: 453, height: 553 };
 const CENTER_STACK_OFFSET = 24;
 
 function clampZoom(value: number) {

@@ -1,0 +1,16 @@
+{
+  "name": "@agent-company/designsystem",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Portable Material Design 3 tokens for Agent Company products.",
+  "scripts": {
+    "build": "node scripts/build.mjs"
+  },
+  "files": [
+    "dist",
+    "tokens",
+    "schemas",
+    "README.md"
+  ]
+}

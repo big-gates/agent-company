@@ -6,6 +6,7 @@ import { bootstrapObservability } from "@/app/providers/observability";
 import { queryClient } from "@/app/providers/query-client";
 import { AppRouterProvider } from "@/app/providers/router";
 import { StoreProvider } from "@/app/providers/store-provider";
+import "../../../designsystem/dist/web/material3.css";
 import "@/app/styles/globals.css";
 
 bootstrapObservability();

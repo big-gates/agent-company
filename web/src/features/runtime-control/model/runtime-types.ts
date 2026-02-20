@@ -32,6 +32,19 @@ export type RuntimeProvidersResponse = {
   providers: RuntimeProviderItem[];
 };
 
+export type RuntimeAgentGuidelineRole = {
+  roleName: string;
+  orgLevel: "chief" | "lead" | "member";
+  sourcePath: string;
+};
+
+export type RuntimeAgentGuidelinesResponse = {
+  workdir: string;
+  docsRoot: string;
+  orgLevels: Array<"chief" | "lead" | "member">;
+  roles: RuntimeAgentGuidelineRole[];
+};
+
 export type RuntimeSettings = {
   workdir: string | null;
   workdirs: string[];

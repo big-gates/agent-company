@@ -17,6 +17,7 @@
 - `data-model.md`
 - `api-contract.md`
 - `frontend-ux.md`
+- `design-system-material3.md`
 - `testing.md`
 - `security.md`
 - `deploy-ops.md`

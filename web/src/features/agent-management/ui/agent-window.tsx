@@ -2,7 +2,10 @@ import { useState, useRef, useEffect } from "react";
 import { useMutation } from "@tanstack/react-query";
 import type { Agent } from "@/features/agent-management/model/types";
 import { useTerminalStore } from "@/features/agent-management/store/terminal-store";
-import { sendRuntimeCommand } from "@/features/runtime-control/api/runtime-api";
+import {
+  cancelRuntimeCommand,
+  sendRuntimeCommand,
+} from "@/features/runtime-control/api/runtime-api";
 import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
 import { cn } from "@/shared/utils/cn";
 
@@ -17,6 +20,7 @@ const COMMAND_DONE_MARKERS = [
   "실행 실패:",
   "실행 시간 초과:",
   "프로세스 종료 대기 실패:",
+  "실행 취소:",
 ];
 
 function isCommandDoneLine(line: string) {
@@ -41,6 +45,7 @@ export function AgentWindow({ agent, logs, embedded = false }: AgentWindowProps)
   const [isResizing, setIsResizing] = useState(false);
   const lastSubmitRef = useRef<{ command: string; at: number } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const commandInputRef = useRef<HTMLTextAreaElement>(null);
   const busyRequestId = agentBusy[agent.id];
   const isBusy = Boolean(busyRequestId);
   
@@ -53,6 +58,16 @@ export function AgentWindow({ agent, logs, embedded = false }: AgentWindowProps)
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [logs]);
+
+  useEffect(() => {
+    const input = commandInputRef.current;
+    if (!input) {
+      return;
+    }
+
+    input.style.height = "0px";
+    input.style.height = `${Math.max(70, input.scrollHeight)}px`;
+  }, [commandText]);
 
   useEffect(() => {
     if (!isBusy || logs.length === 0) {
@@ -96,6 +111,17 @@ export function AgentWindow({ agent, logs, embedded = false }: AgentWindowProps)
       appendLog(agent.id, `[error] ${message}`);
     },
   });
+  const cancelMutation = useMutation({
+    mutationFn: (requestId: string) =>
+      cancelRuntimeCommand(workdir, agent.id, requestId),
+    onSuccess: (response) => {
+      appendLog(agent.id, `[system] 취소 요청 전송 (${response.requestId})`);
+    },
+    onError: (error) => {
+      const message = error instanceof Error ? error.message : "취소 요청 실패";
+      appendLog(agent.id, `[error] ${message}`);
+    },
+  });
   const isWorking = commandMutation.isPending || isBusy;
 
   const handleSendCommand = () => {
@@ -121,6 +147,18 @@ export function AgentWindow({ agent, logs, embedded = false }: AgentWindowProps)
     lastSubmitRef.current = { command: trimmed, at: now };
 
     commandMutation.mutate(trimmed);
+  };
+
+  const handleCancelCommand = () => {
+    if (!busyRequestId || !workdir.trim()) {
+      return;
+    }
+
+    if (cancelMutation.isPending) {
+      return;
+    }
+
+    cancelMutation.mutate(busyRequestId);
   };
 
   const handleMouseDown = (e: React.MouseEvent) => {
@@ -226,6 +264,7 @@ export function AgentWindow({ agent, logs, embedded = false }: AgentWindowProps)
       <div className="window-command-input">
         <div className="row">
           <textarea
+            ref={commandInputRef}
             className="inline-input window-command-textarea"
             placeholder={isWorking ? "작업 중... 응답 완료 후 입력 가능" : "명령어 입력..."}
             value={commandText}
@@ -245,14 +284,29 @@ export function AgentWindow({ agent, logs, embedded = false }: AgentWindowProps)
             }}
             rows={3}
           />
-          <button 
-            className={cn("button", isWorking && "is-working")}
-            style={{ padding: "4px 12px" }}
-            onClick={handleSendCommand} 
-            disabled={isWorking || !workdir.trim()}
-          >
-            {isWorking ? "Working" : "Send"}
-          </button>
+          {isWorking ? (
+            <button
+              className={cn("button", "danger", cancelMutation.isPending && "is-working")}
+              style={{ padding: "4px 12px" }}
+              onClick={handleCancelCommand}
+              disabled={cancelMutation.isPending || !busyRequestId || !workdir.trim()}
+            >
+              {cancelMutation.isPending
+                ? "Cancelling"
+                : busyRequestId
+                  ? "취소"
+                  : "Starting"}
+            </button>
+          ) : (
+            <button 
+              className="button"
+              style={{ padding: "4px 12px" }}
+              onClick={handleSendCommand} 
+              disabled={!workdir.trim()}
+            >
+              Send
+            </button>
+          )}
         </div>
       </div>
 

@@ -1,4 +1,5 @@
 import type {
+  RuntimeAgentGuidelinesResponse,
   RuntimeProvidersResponse,
   RuntimeSettings,
   RuntimeSnapshot,
@@ -77,6 +78,13 @@ export async function getRuntimeProviders() {
   return await requestRuntime<RuntimeProvidersResponse>("/api/runtime/providers");
 }
 
+export async function getRuntimeAgentGuidelines(workdir: string) {
+  const encoded = encodeURIComponent(workdir);
+  return await requestRuntime<RuntimeAgentGuidelinesResponse>(
+    `/api/runtime/agent-guidelines?workdir=${encoded}`,
+  );
+}
+
 export async function getRuntimeSettings() {
   return await requestRuntime<RuntimeSettings>("/api/runtime/settings");
 }
@@ -101,6 +109,20 @@ export async function sendRuntimeCommand(
     method: "POST",
     body: JSON.stringify({ workdir, agent: agentId, provider, command }),
   });
+}
+
+export async function cancelRuntimeCommand(
+  workdir: string,
+  agentId: string,
+  requestId: string,
+) {
+  return await requestRuntime<{ ok: boolean; requestId: string }>(
+    "/api/runtime/command/cancel",
+    {
+      method: "POST",
+      body: JSON.stringify({ workdir, agent: agentId, requestId }),
+    },
+  );
 }
 
 export function getRuntimeWebSocketUrl() {

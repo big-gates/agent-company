@@ -28,6 +28,7 @@
 - 폼 상태 및 검증은 `React Hook Form + Zod` 조합으로 통일한다.
 - 드래그 앤 드롭 구현은 `dnd-kit`을 우선 사용한다.
 - 오류/트레이싱 관측은 `OpenTelemetry Web + Sentry`를 함께 연동한다.
+- 색상/타이포/shape 값은 `designsystem` 패키지 토큰을 사용하고, 화면 코드 하드코딩을 금지한다.
 
 ## 초기 폴더 구조
 

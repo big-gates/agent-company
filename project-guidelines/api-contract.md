@@ -56,6 +56,7 @@
 
 - `reset=true`이면 기존 `/path/to/workdir/.agentCompany`를 삭제 후 재초기화한다.
 - 초기화 시 `tasks/queue.json`은 샘플 데이터 없이 빈 배열(`[]`)로 생성한다.
+- 초기화 시 원본 `@docs` 트리를 `/path/to/workdir/.agentCompany/docs`로 미러 복사한다.
 
 `POST /api/runtime/start`
 
@@ -96,6 +97,51 @@
   ]
 }
 ```
+
+`GET /api/runtime/agent-guidelines?workdir=<absolute-path>`
+
+응답:
+
+```json
+{
+  "workdir": "/path/to/workdir",
+  "docsRoot": "/path/to/workdir/.agentCompany/docs",
+  "orgLevels": ["chief", "lead", "member"],
+  "roles": [
+    {
+      "roleName": "strategy-chief",
+      "orgLevel": "chief",
+      "sourcePath": "/path/to/workdir/.agentCompany/docs/agents/roles/strategy-chief.md"
+    }
+  ]
+}
+```
+
+`POST /api/runtime/agents`
+
+요청:
+
+```json
+{
+  "workdir": "/path/to/workdir",
+  "type": "codex",
+  "displayName": "Codex Builder",
+  "personaSummary": "구현 중심",
+  "orgLevel": "member",
+  "roleName": "implementation-engineer",
+  "primaryGoal": "기능 구현"
+}
+```
+
+규칙:
+
+- `orgLevel`은 `chief|lead|member` 중 하나여야 한다.
+- `roleName`은 빈 문자열일 수 없다.
+
+`PATCH /api/runtime/agents/{agentId}`
+
+요청 필드는 부분 업데이트를 허용한다.
+- `orgLevel`, `roleName`은 독립 필드로 업데이트한다.
 
 `POST /api/runtime/command`
 

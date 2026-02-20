@@ -1,0 +1,174 @@
+{
+  "$schema": "../schemas/design-tokens.schema.json",
+  "meta": {
+    "name": "agent-company-menu-material3",
+    "version": "1.0.0",
+    "material": "3",
+    "source": "web sidebar/hamburger palette",
+    "updatedAt": "2026-02-21"
+  },
+  "tokens": {
+    "ref": {
+      "color": {
+        "navy900": { "$type": "color", "$value": "#0f172a" },
+        "slate800": { "$type": "color", "$value": "#1e293b" },
+        "slate600": { "$type": "color", "$value": "#475569" },
+        "slate500": { "$type": "color", "$value": "#64748b" },
+        "slate400": { "$type": "color", "$value": "#94a3b8" },
+        "slate300": { "$type": "color", "$value": "#cbd5e1" },
+        "slate200": { "$type": "color", "$value": "#e2e8f0" },
+        "blue500": { "$type": "color", "$value": "#3b82f6" },
+        "blue200": { "$type": "color", "$value": "#bfdbfe" },
+        "blue100": { "$type": "color", "$value": "#dbeafe" },
+        "red500": { "$type": "color", "$value": "#ef4444" },
+        "red200": { "$type": "color", "$value": "#fecaca" },
+        "red300": { "$type": "color", "$value": "#fca5a5" },
+        "white": { "$type": "color", "$value": "#ffffff" },
+        "black": { "$type": "color", "$value": "#000000" }
+      }
+    },
+    "sys": {
+      "color": {
+        "primary": { "$type": "color", "$value": "#3b82f6" },
+        "onPrimary": { "$type": "color", "$value": "#ffffff" },
+        "primaryContainer": { "$type": "color", "$value": "#1d4ed8" },
+        "onPrimaryContainer": { "$type": "color", "$value": "#dbeafe" },
+        "secondary": { "$type": "color", "$value": "#94a3b8" },
+        "onSecondary": { "$type": "color", "$value": "#0f172a" },
+        "secondaryContainer": { "$type": "color", "$value": "#334155" },
+        "onSecondaryContainer": { "$type": "color", "$value": "#e2e8f0" },
+        "tertiary": { "$type": "color", "$value": "#10b981" },
+        "onTertiary": { "$type": "color", "$value": "#052e16" },
+        "error": { "$type": "color", "$value": "#ef4444" },
+        "onError": { "$type": "color", "$value": "#ffffff" },
+        "surface": { "$type": "color", "$value": "#0f172a" },
+        "onSurface": { "$type": "color", "$value": "#e2e8f0" },
+        "surfaceDim": { "$type": "color", "$value": "#0b1220" },
+        "surfaceBright": { "$type": "color", "$value": "#1e293b" },
+        "surfaceContainer": { "$type": "color", "$value": "#1e293b" },
+        "surfaceContainerHigh": { "$type": "color", "$value": "#334155" },
+        "surfaceContainerHighest": { "$type": "color", "$value": "#475569" },
+        "surfaceVariant": { "$type": "color", "$value": "#334155" },
+        "onSurfaceVariant": { "$type": "color", "$value": "#94a3b8" },
+        "outline": { "$type": "color", "$value": "#64748b" },
+        "outlineVariant": { "$type": "color", "$value": "#475569" },
+        "inverseSurface": { "$type": "color", "$value": "#e2e8f0" },
+        "inverseOnSurface": { "$type": "color", "$value": "#0f172a" },
+        "inversePrimary": { "$type": "color", "$value": "#2563eb" }
+      },
+      "shape": {
+        "corner": {
+          "none": { "$type": "dimension", "$value": "0px" },
+          "extraSmall": { "$type": "dimension", "$value": "4px" },
+          "small": { "$type": "dimension", "$value": "8px" },
+          "medium": { "$type": "dimension", "$value": "12px" },
+          "large": { "$type": "dimension", "$value": "16px" },
+          "extraLarge": { "$type": "dimension", "$value": "28px" },
+          "full": { "$type": "dimension", "$value": "999px" }
+        }
+      },
+      "typescale": {
+        "bodyLarge": {
+          "fontFamily": {
+            "$type": "fontFamily",
+            "$value": "Pretendard, Noto Sans KR, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif"
+          },
+          "fontSize": { "$type": "dimension", "$value": "16px" },
+          "lineHeight": { "$type": "dimension", "$value": "24px" },
+          "fontWeight": { "$type": "fontWeight", "$value": "400" }
+        },
+        "titleMedium": {
+          "fontFamily": {
+            "$type": "fontFamily",
+            "$value": "Pretendard, Noto Sans KR, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif"
+          },
+          "fontSize": { "$type": "dimension", "$value": "16px" },
+          "lineHeight": { "$type": "dimension", "$value": "24px" },
+          "fontWeight": { "$type": "fontWeight", "$value": "600" }
+        },
+        "labelSmall": {
+          "fontFamily": {
+            "$type": "fontFamily",
+            "$value": "Pretendard, Noto Sans KR, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif"
+          },
+          "fontSize": { "$type": "dimension", "$value": "11px" },
+          "lineHeight": { "$type": "dimension", "$value": "16px" },
+          "fontWeight": { "$type": "fontWeight", "$value": "500" }
+        }
+      },
+      "elevation": {
+        "level1": { "$type": "shadow", "$value": "0 10px 30px rgba(0, 0, 0, 0.3)" },
+        "level2": { "$type": "shadow", "$value": "0 14px 28px rgba(2, 6, 23, 0.28)" },
+        "level3": { "$type": "shadow", "$value": "0 18px 30px rgba(2, 6, 23, 0.32)" }
+      }
+    },
+    "component": {
+      "canvas": {
+        "background": {
+          "base": { "$type": "color", "$value": "#f2f4f7" },
+          "start": { "$type": "color", "$value": "#f8fafc" },
+          "end": { "$type": "color", "$value": "#eef2ff" }
+        }
+      },
+      "menu": {
+        "trigger": {
+          "container": { "$type": "color", "$value": "rgba(15, 23, 42, 0.88)" },
+          "icon": { "$type": "color", "$value": "#e2e8f0" },
+          "shadow": { "$type": "shadow", "$value": "0 14px 28px rgba(2, 6, 23, 0.28)" },
+          "shadowHover": { "$type": "shadow", "$value": "0 18px 30px rgba(2, 6, 23, 0.32)" }
+        },
+        "panel": {
+          "container": { "$type": "color", "$value": "rgba(15, 23, 42, 0.9)" },
+          "onContainer": { "$type": "color", "$value": "#e2e8f0" },
+          "title": { "$type": "color", "$value": "#ffffff" },
+          "outline": { "$type": "color", "$value": "rgba(255, 255, 255, 0.1)" },
+          "shadow": { "$type": "shadow", "$value": "0 10px 30px rgba(0, 0, 0, 0.3)" }
+        },
+        "section": {
+          "divider": { "$type": "color", "$value": "rgba(148, 163, 184, 0.24)" },
+          "title": { "$type": "color", "$value": "#cbd5e1" }
+        },
+        "item": {
+          "label": { "$type": "color", "$value": "#94a3b8" },
+          "labelHover": { "$type": "color", "$value": "#e2e8f0" },
+          "containerHover": { "$type": "color", "$value": "rgba(148, 163, 184, 0.14)" },
+          "containerActive": { "$type": "color", "$value": "rgba(59, 130, 246, 0.35)" },
+          "card": {
+            "container": { "$type": "color", "$value": "rgba(30, 41, 59, 0.6)" },
+            "outlineActive": { "$type": "color", "$value": "rgba(59, 130, 246, 0.45)" },
+            "outlineInset": { "$type": "color", "$value": "rgba(59, 130, 246, 0.35)" },
+            "name": { "$type": "color", "$value": "#f8fafc" },
+            "path": { "$type": "color", "$value": "#94a3b8" }
+          }
+        },
+        "field": {
+          "container": { "$type": "color", "$value": "rgba(15, 23, 42, 0.72)" },
+          "outline": { "$type": "color", "$value": "rgba(148, 163, 184, 0.3)" },
+          "value": { "$type": "color", "$value": "#e2e8f0" },
+          "placeholder": { "$type": "color", "$value": "#64748b" }
+        },
+        "chip": {
+          "container": { "$type": "color", "$value": "rgba(148, 163, 184, 0.16)" },
+          "label": { "$type": "color", "$value": "#94a3b8" }
+        },
+        "action": {
+          "primary": {
+            "container": { "$type": "color", "$value": "rgba(59, 130, 246, 0.28)" },
+            "outline": { "$type": "color", "$value": "rgba(59, 130, 246, 0.35)" },
+            "containerHover": { "$type": "color", "$value": "rgba(59, 130, 246, 0.36)" },
+            "label": { "$type": "color", "$value": "#dbeafe" },
+            "labelStrong": { "$type": "color", "$value": "#bfdbfe" }
+          },
+          "danger": {
+            "container": { "$type": "color", "$value": "rgba(239, 68, 68, 0.16)" },
+            "containerHover": { "$type": "color", "$value": "rgba(239, 68, 68, 0.28)" },
+            "label": { "$type": "color", "$value": "#fecaca" }
+          }
+        },
+        "feedback": {
+          "error": { "$type": "color", "$value": "#fca5a5" }
+        }
+      }
+    }
+  }
+}

@@ -70,6 +70,55 @@ impl LocalRuntimeRepository {
         ))
     }
 
+    fn resolve_docs_source_path(guideline_source_path: &Path) -> Result<PathBuf, ApplicationError> {
+        let Some(parent) = guideline_source_path.parent() else {
+            return Err(ApplicationError::NotFound(
+                "guideline source의 상위 docs 경로를 찾지 못했습니다.".to_string(),
+            ));
+        };
+
+        if !parent.exists() {
+            return Err(ApplicationError::NotFound(format!(
+                "docs source 경로를 찾지 못했습니다: {}",
+                parent.to_string_lossy()
+            )));
+        }
+
+        Ok(parent.to_path_buf())
+    }
+
+    async fn copy_directory_recursive(
+        source: &Path,
+        destination: &Path,
+    ) -> Result<(), ApplicationError> {
+        let mut stack = vec![(source.to_path_buf(), destination.to_path_buf())];
+
+        while let Some((from_dir, to_dir)) = stack.pop() {
+            fs::create_dir_all(&to_dir).await?;
+            let mut entries = fs::read_dir(&from_dir).await?;
+
+            while let Some(entry) = entries.next_entry().await? {
+                let from_path = entry.path();
+                let to_path = to_dir.join(entry.file_name());
+                let file_type = entry.file_type().await?;
+
+                if file_type.is_dir() {
+                    stack.push((from_path, to_path));
+                    continue;
+                }
+
+                if file_type.is_file() {
+                    if let Some(parent) = to_path.parent() {
+                        fs::create_dir_all(parent).await?;
+                    }
+                    fs::copy(&from_path, &to_path).await?;
+                }
+            }
+        }
+
+        Ok(())
+    }
+
     async fn read_json_optional(&self, path: &Path) -> Result<Option<Value>, ApplicationError> {
         if !path.exists() {
             return Ok(None);
@@ -163,6 +212,17 @@ impl LocalRuntimeRepository {
         RuntimeUserSettings { workdir, workdirs }
     }
 
+    fn infer_org_level_from_role_name(role_name: &str) -> String {
+        let normalized = role_name.trim().to_lowercase();
+        if normalized.contains("chief") {
+            return "chief".to_string();
+        }
+        if normalized.contains("lead") {
+            return "lead".to_string();
+        }
+        "member".to_string()
+    }
+
     fn normalize_agent_value(agent: RuntimeUserAgent) -> Option<RuntimeUserAgent> {
         let id = agent.id.trim().to_string();
         if id.is_empty() {
@@ -189,6 +249,15 @@ impl LocalRuntimeRepository {
             return None;
         }
 
+        let org_level = {
+            let normalized = agent.org_level.trim().to_lowercase();
+            if normalized == "chief" || normalized == "lead" || normalized == "member" {
+                normalized
+            } else {
+                Self::infer_org_level_from_role_name(&role_name)
+            }
+        };
+
         let primary_goal = agent.primary_goal.trim().to_string();
         if primary_goal.is_empty() {
             return None;
@@ -204,6 +273,7 @@ impl LocalRuntimeRepository {
             r#type: agent_type,
             display_name,
             persona_summary,
+            org_level,
             role_name,
             primary_goal,
             created_at,
@@ -348,11 +418,21 @@ impl RuntimeRepository for LocalRuntimeRepository {
         }
 
         let guideline_source_path = self.resolve_guideline_source_path().await?;
+        let docs_source_path = Self::resolve_docs_source_path(&guideline_source_path)?;
+        let docs_target_path = paths.company_dir.join("docs");
+
+        if docs_target_path.exists() {
+            fs::remove_dir_all(&docs_target_path).await?;
+        }
+        Self::copy_directory_recursive(&docs_source_path, &docs_target_path).await?;
+
         let guideline_content = fs::read_to_string(&guideline_source_path).await?;
         fs::write(&paths.guideline_path, &guideline_content).await?;
 
         let config = json!({
             "sourceGuidelinePath": guideline_source_path,
+            "sourceDocsPath": docs_source_path,
+            "docsMirrorPath": docs_target_path,
             "createdAt": Utc::now().to_rfc3339(),
             "workdir": paths.workdir,
             "runtimeVersion": RUNTIME_VERSION,

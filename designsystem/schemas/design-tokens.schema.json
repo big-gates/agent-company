@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-company.local/schemas/design-tokens.schema.json",
+  "title": "Agent Company Design Tokens",
+  "type": "object",
+  "required": ["meta", "tokens"],
+  "properties": {
+    "meta": {
+      "type": "object",
+      "required": ["name", "version", "source", "updatedAt"],
+      "properties": {
+        "name": { "type": "string" },
+        "version": { "type": "string" },
+        "source": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "material": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "tokens": {
+      "type": "object",
+      "description": "DTCG-compatible token tree. Leaf nodes must contain $value and should include $type."
+    }
+  },
+  "additionalProperties": false
+}

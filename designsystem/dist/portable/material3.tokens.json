@@ -1,0 +1,417 @@
+{
+  "meta": {
+    "name": "agent-company-menu-material3",
+    "version": "1.0.0",
+    "material": "3",
+    "source": "web sidebar/hamburger palette",
+    "updatedAt": "2026-02-21"
+  },
+  "tokenCount": 101,
+  "generatedAt": "2026-02-20T16:15:23.264Z",
+  "tokens": {
+    "component.canvas.background.base": {
+      "type": "color",
+      "value": "#f2f4f7"
+    },
+    "component.canvas.background.end": {
+      "type": "color",
+      "value": "#eef2ff"
+    },
+    "component.canvas.background.start": {
+      "type": "color",
+      "value": "#f8fafc"
+    },
+    "component.menu.action.danger.container": {
+      "type": "color",
+      "value": "rgba(239, 68, 68, 0.16)"
+    },
+    "component.menu.action.danger.containerHover": {
+      "type": "color",
+      "value": "rgba(239, 68, 68, 0.28)"
+    },
+    "component.menu.action.danger.label": {
+      "type": "color",
+      "value": "#fecaca"
+    },
+    "component.menu.action.primary.container": {
+      "type": "color",
+      "value": "rgba(59, 130, 246, 0.28)"
+    },
+    "component.menu.action.primary.containerHover": {
+      "type": "color",
+      "value": "rgba(59, 130, 246, 0.36)"
+    },
+    "component.menu.action.primary.label": {
+      "type": "color",
+      "value": "#dbeafe"
+    },
+    "component.menu.action.primary.labelStrong": {
+      "type": "color",
+      "value": "#bfdbfe"
+    },
+    "component.menu.action.primary.outline": {
+      "type": "color",
+      "value": "rgba(59, 130, 246, 0.35)"
+    },
+    "component.menu.chip.container": {
+      "type": "color",
+      "value": "rgba(148, 163, 184, 0.16)"
+    },
+    "component.menu.chip.label": {
+      "type": "color",
+      "value": "#94a3b8"
+    },
+    "component.menu.feedback.error": {
+      "type": "color",
+      "value": "#fca5a5"
+    },
+    "component.menu.field.container": {
+      "type": "color",
+      "value": "rgba(15, 23, 42, 0.72)"
+    },
+    "component.menu.field.outline": {
+      "type": "color",
+      "value": "rgba(148, 163, 184, 0.3)"
+    },
+    "component.menu.field.placeholder": {
+      "type": "color",
+      "value": "#64748b"
+    },
+    "component.menu.field.value": {
+      "type": "color",
+      "value": "#e2e8f0"
+    },
+    "component.menu.item.card.container": {
+      "type": "color",
+      "value": "rgba(30, 41, 59, 0.6)"
+    },
+    "component.menu.item.card.name": {
+      "type": "color",
+      "value": "#f8fafc"
+    },
+    "component.menu.item.card.outlineActive": {
+      "type": "color",
+      "value": "rgba(59, 130, 246, 0.45)"
+    },
+    "component.menu.item.card.outlineInset": {
+      "type": "color",
+      "value": "rgba(59, 130, 246, 0.35)"
+    },
+    "component.menu.item.card.path": {
+      "type": "color",
+      "value": "#94a3b8"
+    },
+    "component.menu.item.containerActive": {
+      "type": "color",
+      "value": "rgba(59, 130, 246, 0.35)"
+    },
+    "component.menu.item.containerHover": {
+      "type": "color",
+      "value": "rgba(148, 163, 184, 0.14)"
+    },
+    "component.menu.item.label": {
+      "type": "color",
+      "value": "#94a3b8"
+    },
+    "component.menu.item.labelHover": {
+      "type": "color",
+      "value": "#e2e8f0"
+    },
+    "component.menu.panel.container": {
+      "type": "color",
+      "value": "rgba(15, 23, 42, 0.9)"
+    },
+    "component.menu.panel.onContainer": {
+      "type": "color",
+      "value": "#e2e8f0"
+    },
+    "component.menu.panel.outline": {
+      "type": "color",
+      "value": "rgba(255, 255, 255, 0.1)"
+    },
+    "component.menu.panel.shadow": {
+      "type": "shadow",
+      "value": "0 10px 30px rgba(0, 0, 0, 0.3)"
+    },
+    "component.menu.panel.title": {
+      "type": "color",
+      "value": "#ffffff"
+    },
+    "component.menu.section.divider": {
+      "type": "color",
+      "value": "rgba(148, 163, 184, 0.24)"
+    },
+    "component.menu.section.title": {
+      "type": "color",
+      "value": "#cbd5e1"
+    },
+    "component.menu.trigger.container": {
+      "type": "color",
+      "value": "rgba(15, 23, 42, 0.88)"
+    },
+    "component.menu.trigger.icon": {
+      "type": "color",
+      "value": "#e2e8f0"
+    },
+    "component.menu.trigger.shadow": {
+      "type": "shadow",
+      "value": "0 14px 28px rgba(2, 6, 23, 0.28)"
+    },
+    "component.menu.trigger.shadowHover": {
+      "type": "shadow",
+      "value": "0 18px 30px rgba(2, 6, 23, 0.32)"
+    },
+    "ref.color.black": {
+      "type": "color",
+      "value": "#000000"
+    },
+    "ref.color.blue100": {
+      "type": "color",
+      "value": "#dbeafe"
+    },
+    "ref.color.blue200": {
+      "type": "color",
+      "value": "#bfdbfe"
+    },
+    "ref.color.blue500": {
+      "type": "color",
+      "value": "#3b82f6"
+    },
+    "ref.color.navy900": {
+      "type": "color",
+      "value": "#0f172a"
+    },
+    "ref.color.red200": {
+      "type": "color",
+      "value": "#fecaca"
+    },
+    "ref.color.red300": {
+      "type": "color",
+      "value": "#fca5a5"
+    },
+    "ref.color.red500": {
+      "type": "color",
+      "value": "#ef4444"
+    },
+    "ref.color.slate200": {
+      "type": "color",
+      "value": "#e2e8f0"
+    },
+    "ref.color.slate300": {
+      "type": "color",
+      "value": "#cbd5e1"
+    },
+    "ref.color.slate400": {
+      "type": "color",
+      "value": "#94a3b8"
+    },
+    "ref.color.slate500": {
+      "type": "color",
+      "value": "#64748b"
+    },
+    "ref.color.slate600": {
+      "type": "color",
+      "value": "#475569"
+    },
+    "ref.color.slate800": {
+      "type": "color",
+      "value": "#1e293b"
+    },
+    "ref.color.white": {
+      "type": "color",
+      "value": "#ffffff"
+    },
+    "sys.color.error": {
+      "type": "color",
+      "value": "#ef4444"
+    },
+    "sys.color.inverseOnSurface": {
+      "type": "color",
+      "value": "#0f172a"
+    },
+    "sys.color.inversePrimary": {
+      "type": "color",
+      "value": "#2563eb"
+    },
+    "sys.color.inverseSurface": {
+      "type": "color",
+      "value": "#e2e8f0"
+    },
+    "sys.color.onError": {
+      "type": "color",
+      "value": "#ffffff"
+    },
+    "sys.color.onPrimary": {
+      "type": "color",
+      "value": "#ffffff"
+    },
+    "sys.color.onPrimaryContainer": {
+      "type": "color",
+      "value": "#dbeafe"
+    },
+    "sys.color.onSecondary": {
+      "type": "color",
+      "value": "#0f172a"
+    },
+    "sys.color.onSecondaryContainer": {
+      "type": "color",
+      "value": "#e2e8f0"
+    },
+    "sys.color.onSurface": {
+      "type": "color",
+      "value": "#e2e8f0"
+    },
+    "sys.color.onSurfaceVariant": {
+      "type": "color",
+      "value": "#94a3b8"
+    },
+    "sys.color.onTertiary": {
+      "type": "color",
+      "value": "#052e16"
+    },
+    "sys.color.outline": {
+      "type": "color",
+      "value": "#64748b"
+    },
+    "sys.color.outlineVariant": {
+      "type": "color",
+      "value": "#475569"
+    },
+    "sys.color.primary": {
+      "type": "color",
+      "value": "#3b82f6"
+    },
+    "sys.color.primaryContainer": {
+      "type": "color",
+      "value": "#1d4ed8"
+    },
+    "sys.color.secondary": {
+      "type": "color",
+      "value": "#94a3b8"
+    },
+    "sys.color.secondaryContainer": {
+      "type": "color",
+      "value": "#334155"
+    },
+    "sys.color.surface": {
+      "type": "color",
+      "value": "#0f172a"
+    },
+    "sys.color.surfaceBright": {
+      "type": "color",
+      "value": "#1e293b"
+    },
+    "sys.color.surfaceContainer": {
+      "type": "color",
+      "value": "#1e293b"
+    },
+    "sys.color.surfaceContainerHigh": {
+      "type": "color",
+      "value": "#334155"
+    },
+    "sys.color.surfaceContainerHighest": {
+      "type": "color",
+      "value": "#475569"
+    },
+    "sys.color.surfaceDim": {
+      "type": "color",
+      "value": "#0b1220"
+    },
+    "sys.color.surfaceVariant": {
+      "type": "color",
+      "value": "#334155"
+    },
+    "sys.color.tertiary": {
+      "type": "color",
+      "value": "#10b981"
+    },
+    "sys.elevation.level1": {
+      "type": "shadow",
+      "value": "0 10px 30px rgba(0, 0, 0, 0.3)"
+    },
+    "sys.elevation.level2": {
+      "type": "shadow",
+      "value": "0 14px 28px rgba(2, 6, 23, 0.28)"
+    },
+    "sys.elevation.level3": {
+      "type": "shadow",
+      "value": "0 18px 30px rgba(2, 6, 23, 0.32)"
+    },
+    "sys.shape.corner.extraLarge": {
+      "type": "dimension",
+      "value": "28px"
+    },
+    "sys.shape.corner.extraSmall": {
+      "type": "dimension",
+      "value": "4px"
+    },
+    "sys.shape.corner.full": {
+      "type": "dimension",
+      "value": "999px"
+    },
+    "sys.shape.corner.large": {
+      "type": "dimension",
+      "value": "16px"
+    },
+    "sys.shape.corner.medium": {
+      "type": "dimension",
+      "value": "12px"
+    },
+    "sys.shape.corner.none": {
+      "type": "dimension",
+      "value": "0px"
+    },
+    "sys.shape.corner.small": {
+      "type": "dimension",
+      "value": "8px"
+    },
+    "sys.typescale.bodyLarge.fontFamily": {
+      "type": "fontFamily",
+      "value": "Pretendard, Noto Sans KR, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif"
+    },
+    "sys.typescale.bodyLarge.fontSize": {
+      "type": "dimension",
+      "value": "16px"
+    },
+    "sys.typescale.bodyLarge.fontWeight": {
+      "type": "fontWeight",
+      "value": "400"
+    },
+    "sys.typescale.bodyLarge.lineHeight": {
+      "type": "dimension",
+      "value": "24px"
+    },
+    "sys.typescale.labelSmall.fontFamily": {
+      "type": "fontFamily",
+      "value": "Pretendard, Noto Sans KR, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif"
+    },
+    "sys.typescale.labelSmall.fontSize": {
+      "type": "dimension",
+      "value": "11px"
+    },
+    "sys.typescale.labelSmall.fontWeight": {
+      "type": "fontWeight",
+      "value": "500"
+    },
+    "sys.typescale.labelSmall.lineHeight": {
+      "type": "dimension",
+      "value": "16px"
+    },
+    "sys.typescale.titleMedium.fontFamily": {
+      "type": "fontFamily",
+      "value": "Pretendard, Noto Sans KR, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif"
+    },
+    "sys.typescale.titleMedium.fontSize": {
+      "type": "dimension",
+      "value": "16px"
+    },
+    "sys.typescale.titleMedium.fontWeight": {
+      "type": "fontWeight",
+      "value": "600"
+    },
+    "sys.typescale.titleMedium.lineHeight": {
+      "type": "dimension",
+      "value": "24px"
+    }
+  }
+}

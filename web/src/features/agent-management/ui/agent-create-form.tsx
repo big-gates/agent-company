@@ -4,12 +4,16 @@ import { useEffect, useMemo } from "react";
 import { useForm } from "react-hook-form";
 
 import { createAgent } from "@/features/agent-management/api/agents-api";
-import type { AgentType } from "@/features/agent-management/model/types";
+import type { AgentType, OrgLevel } from "@/features/agent-management/model/types";
 import {
   type AgentFormValues,
   agentFormSchema,
 } from "@/features/agent-management/schema/agent-form-schema";
-import { getRuntimeProviders } from "@/features/runtime-control/api/runtime-api";
+import {
+  getRuntimeAgentGuidelines,
+  getRuntimeProviders,
+} from "@/features/runtime-control/api/runtime-api";
+import type { RuntimeAgentGuidelineRole } from "@/features/runtime-control/model/runtime-types";
 import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
 import { queryKeys } from "@/shared/api/query-keys";
 import { getFieldErrorMessage } from "@/shared/lib/zod/error-map";
@@ -22,11 +26,34 @@ const defaultValues: AgentFormValues = {
   type: "codex",
   displayName: "",
   personaSummary: "",
+  orgLevel: "member",
   roleName: "",
   primaryGoal: "",
 };
 
 const providerOptions: AgentType[] = ["codex", "claude", "gemini"];
+const fallbackGuidelineRoles: RuntimeAgentGuidelineRole[] = [
+  {
+    roleName: "strategy-chief",
+    orgLevel: "chief",
+    sourcePath: "docs/agents/roles/strategy-chief.md",
+  },
+  {
+    roleName: "delivery-lead",
+    orgLevel: "lead",
+    sourcePath: "docs/agents/roles/delivery-lead.md",
+  },
+  {
+    roleName: "implementation-engineer",
+    orgLevel: "member",
+    sourcePath: "docs/agents/roles/implementation-engineer.md",
+  },
+  {
+    roleName: "data-analyst",
+    orgLevel: "member",
+    sourcePath: "docs/agents/roles/data-analyst.md",
+  },
+];
 
 export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
   const queryClient = useQueryClient();
@@ -45,6 +72,14 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
     refetchOnWindowFocus: false,
   });
 
+  const guidelineQuery = useQuery({
+    queryKey: queryKeys.runtime.agentGuidelines(normalizedWorkdir || "none"),
+    queryFn: () => getRuntimeAgentGuidelines(normalizedWorkdir),
+    enabled: !!normalizedWorkdir,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+
   const providerStatusMap = useMemo(() => {
     const map = new Map<AgentType, { creatable: boolean; reason?: string }>();
     for (const item of providersQuery.data?.providers ?? []) {
@@ -55,6 +90,28 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
     }
     return map;
   }, [providersQuery.data?.providers]);
+
+  const orgLevelOptions = useMemo<OrgLevel[]>(() => {
+    const fromServer = guidelineQuery.data?.orgLevels;
+    if (fromServer && fromServer.length > 0) {
+      return fromServer;
+    }
+    return ["chief", "lead", "member"];
+  }, [guidelineQuery.data?.orgLevels]);
+
+  const selectedOrgLevel = form.watch("orgLevel");
+  const selectedRoleName = form.watch("roleName");
+
+  const roleOptions = useMemo(() => {
+    const allRoles = guidelineQuery.data?.roles ?? fallbackGuidelineRoles;
+    const filtered = allRoles.filter((role) => role.orgLevel === selectedOrgLevel);
+    return filtered.length > 0 ? filtered : allRoles;
+  }, [guidelineQuery.data?.roles, selectedOrgLevel]);
+
+  const selectedRole = useMemo(
+    () => roleOptions.find((role) => role.roleName === selectedRoleName),
+    [roleOptions, selectedRoleName],
+  );
 
   useEffect(() => {
     if (!providersQuery.data) {
@@ -81,13 +138,48 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
     }
   }, [form, providerStatusMap, providersQuery.data]);
 
+  useEffect(() => {
+    if (!guidelineQuery.data) {
+      return;
+    }
+
+    const currentOrgLevel = form.getValues("orgLevel");
+    if (!orgLevelOptions.includes(currentOrgLevel)) {
+      form.setValue("orgLevel", orgLevelOptions[0] ?? "member", {
+        shouldDirty: true,
+        shouldTouch: true,
+        shouldValidate: true,
+      });
+    }
+  }, [form, guidelineQuery.data, orgLevelOptions]);
+
+  useEffect(() => {
+    const currentRole = form.getValues("roleName");
+    if (roleOptions.length === 0) {
+      return;
+    }
+
+    const hasCurrentRole = roleOptions.some((role) => role.roleName === currentRole);
+    if (!hasCurrentRole) {
+      form.setValue("roleName", roleOptions[0]!.roleName, {
+        shouldDirty: true,
+        shouldTouch: true,
+        shouldValidate: true,
+      });
+    }
+  }, [form, roleOptions]);
+
   const mutation = useMutation({
     mutationFn: (values: AgentFormValues) => createAgent(normalizedWorkdir, values),
     onSuccess: async () => {
       await queryClient.invalidateQueries({
         queryKey: queryKeys.agents.list(normalizedWorkdir || "none"),
       });
-      form.reset(defaultValues);
+      form.reset({
+        ...defaultValues,
+        orgLevel: orgLevelOptions[0] ?? "member",
+        roleName: roleOptions[0]?.roleName ?? "",
+      });
       onSuccess();
     },
   });
@@ -171,11 +263,42 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
       </div>
 
       <div className="form-field">
+        <label htmlFor="orgLevel">Org Level</label>
+        <select id="orgLevel" {...form.register("orgLevel")}>
+          {orgLevelOptions.map((level) => (
+            <option key={level} value={level}>
+              {level}
+            </option>
+          ))}
+        </select>
+        <span className="error">
+          {getFieldErrorMessage(form.formState.errors.orgLevel)}
+        </span>
+      </div>
+
+      <div className="form-field">
         <label htmlFor="roleName">Role Name</label>
-        <input id="roleName" {...form.register("roleName")} />
+        <select id="roleName" {...form.register("roleName")}>
+          {roleOptions.length === 0 ? (
+            <option value="" disabled>
+              선택 가능한 역할이 없습니다.
+            </option>
+          ) : (
+            roleOptions.map((role) => (
+              <option key={`${role.orgLevel}:${role.roleName}`} value={role.roleName}>
+                {role.roleName}
+              </option>
+            ))
+          )}
+        </select>
         <span className="error">
           {getFieldErrorMessage(form.formState.errors.roleName)}
         </span>
+        {selectedRole?.sourcePath ? (
+          <small style={{ fontSize: "11px", color: "#64748b" }}>
+            source: {selectedRole.sourcePath}
+          </small>
+        ) : null}
       </div>
 
       <div className="form-field">
@@ -205,7 +328,11 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
       </div>
 
       <div className="row">
-        <button className="button" type="submit" disabled={mutation.isPending || !normalizedWorkdir}>
+        <button
+          className="button"
+          type="submit"
+          disabled={mutation.isPending || !normalizedWorkdir || roleOptions.length === 0}
+        >
           {mutation.isPending ? "생성 중..." : "에이전트 생성"}
         </button>
       </div>

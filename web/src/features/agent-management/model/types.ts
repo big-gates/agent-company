@@ -1,10 +1,12 @@
 export type AgentType = "claude" | "gemini" | "codex";
+export type OrgLevel = "chief" | "lead" | "member";
 
 export type Agent = {
   id: string;
   type: AgentType;
   displayName: string;
   personaSummary: string;
+  orgLevel: OrgLevel;
   roleName: string;
   primaryGoal: string;
   createdAt: string;

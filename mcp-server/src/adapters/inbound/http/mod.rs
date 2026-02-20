@@ -12,12 +12,14 @@ use serde_json::json;
 use crate::{
     application::{
         dto::runtime::{
-            RuntimeCommandRequest, RuntimeCommandResponse, RuntimeCreateAgentRequest,
-            RuntimeProvidersResponse, RuntimeSaveAgentLayoutRequest, RuntimeSettingsRequest,
-            RuntimeSettingsResponse, RuntimeSnapshot, RuntimeUpdateAgentRequest, WorkdirRequest,
+            RuntimeAgentGuidelinesResponse, RuntimeCommandCancelRequest, RuntimeCommandRequest,
+            RuntimeCommandResponse, RuntimeCreateAgentRequest, RuntimeProvidersResponse,
+            RuntimeSaveAgentLayoutRequest, RuntimeSettingsRequest, RuntimeSettingsResponse,
+            RuntimeSnapshot, RuntimeUpdateAgentRequest, WorkdirRequest,
         },
         errors::ApplicationError,
         ports::outbound::{RuntimeUserAgent, RuntimeUserLayout},
+        usecases::runtime_control::{CreateAgentInput, UpdateAgentInput},
     },
     infrastructure::bootstrap::AppState,
 };
@@ -30,6 +32,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/runtime/start", post(start))
         .route("/api/runtime/stop", post(stop))
         .route("/api/runtime/providers", get(providers))
+        .route("/api/runtime/agent-guidelines", get(agent_guidelines))
         .route("/api/runtime/settings", get(settings).post(save_settings))
         .route("/api/runtime/agents", get(list_agents).post(create_agent))
         .route(
@@ -40,6 +43,7 @@ pub fn router() -> Router<AppState> {
             "/api/runtime/agents/{agent_id}",
             patch(update_agent).delete(delete_agent),
         )
+        .route("/api/runtime/command/cancel", post(cancel_command))
         .route("/api/runtime/command", post(command))
 }
 
@@ -145,6 +149,15 @@ async fn providers(State(state): State<AppState>) -> Json<RuntimeProvidersRespon
     Json(state.runtime_service.providers())
 }
 
+async fn agent_guidelines(
+    State(state): State<AppState>,
+    Query(query): Query<AgentsQuery>,
+) -> Result<Json<RuntimeAgentGuidelinesResponse>, ApiError> {
+    let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
+    let guidelines = state.runtime_service.agent_guidelines(workdir).await?;
+    Ok(Json(guidelines))
+}
+
 async fn settings(
     State(state): State<AppState>,
 ) -> Result<Json<RuntimeSettingsResponse>, ApiError> {
@@ -207,20 +220,22 @@ async fn create_agent(
         extract_required_string(request.display_name, "displayName을 지정해 주세요.")?;
     let persona_summary =
         extract_required_string(request.persona_summary, "personaSummary를 지정해 주세요.")?;
+    let org_level = extract_required_string(request.org_level, "orgLevel을 지정해 주세요.")?;
     let role_name = extract_required_string(request.role_name, "roleName을 지정해 주세요.")?;
     let primary_goal =
         extract_required_string(request.primary_goal, "primaryGoal을 지정해 주세요.")?;
 
     let agent = state
         .runtime_service
-        .create_agent(
+        .create_agent(CreateAgentInput {
             workdir,
             agent_type,
             display_name,
             persona_summary,
+            org_level,
             role_name,
             primary_goal,
-        )
+        })
         .await?;
     Ok(Json(agent))
 }
@@ -233,15 +248,16 @@ async fn update_agent(
     let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
     let agent = state
         .runtime_service
-        .update_agent(
+        .update_agent(UpdateAgentInput {
             workdir,
             agent_id,
-            request.agent_type,
-            request.display_name,
-            request.persona_summary,
-            request.role_name,
-            request.primary_goal,
-        )
+            agent_type: request.agent_type,
+            display_name: request.display_name,
+            persona_summary: request.persona_summary,
+            org_level: request.org_level,
+            role_name: request.role_name,
+            primary_goal: request.primary_goal,
+        })
         .await?;
     Ok(Json(agent))
 }
@@ -275,6 +291,21 @@ async fn command(
     let response = state
         .runtime_service
         .command(workdir, agent, provider, language, command)
+        .await?;
+    Ok(Json(response))
+}
+
+async fn cancel_command(
+    State(state): State<AppState>,
+    Json(request): Json<RuntimeCommandCancelRequest>,
+) -> Result<Json<RuntimeCommandResponse>, ApiError> {
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let agent = extract_required_string(request.agent, "agent를 지정해 주세요.")?;
+    let request_id = extract_required_string(request.request_id, "requestId를 지정해 주세요.")?;
+
+    let response = state
+        .runtime_service
+        .cancel_command(workdir, agent, request_id)
         .await?;
     Ok(Json(response))
 }

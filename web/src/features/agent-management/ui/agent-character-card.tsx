@@ -25,7 +25,7 @@ type ResizeCorner = "nw" | "ne" | "sw" | "se";
 
 const MIN_CARD_WIDTH = 250;
 const MIN_CARD_HEIGHT = 150;
-const DEFAULT_CARD_SIZE = { width: 460, height: 340 };
+const DEFAULT_CARD_SIZE = { width: 453, height: 553 };
 
 export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardProps) {
   const queryClient = useQueryClient();
@@ -224,6 +224,20 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
                 }}
               >
                 {agent.type}
+              </span>
+              <span
+                className="badge"
+                style={{
+                  background: "#f1f5f9",
+                  color: "#475569",
+                  fontSize: "10px",
+                  padding: "2px 6px",
+                  borderRadius: "6px",
+                  fontWeight: "600",
+                  textTransform: "uppercase",
+                }}
+              >
+                {agent.orgLevel}
               </span>
             </div>
             {isEditingRole ? (

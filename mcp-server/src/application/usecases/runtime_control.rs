@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     env,
     path::{Path, PathBuf},
     sync::Arc,
@@ -9,6 +9,7 @@ use std::{
 use chrono::Utc;
 use serde_json::Value;
 use tokio::{
+    fs,
     io::{AsyncBufReadExt, BufReader},
     process::Command,
     sync::{Mutex, RwLock, broadcast, oneshot},
@@ -21,9 +22,10 @@ use crate::{
         dto::{
             envelope::build_envelope,
             runtime::{
-                ProviderStatusItem, RuntimeAgentStreamPayload, RuntimeCommandResponse,
-                RuntimeErrorPayload, RuntimeLogPayload, RuntimeProvidersResponse,
-                RuntimeSettingsResponse, RuntimeSnapshot,
+                ProviderStatusItem, RuntimeAgentGuidelineRoleItem, RuntimeAgentGuidelinesResponse,
+                RuntimeAgentStreamPayload, RuntimeCommandResponse, RuntimeErrorPayload,
+                RuntimeLogPayload, RuntimeProvidersResponse, RuntimeSettingsResponse,
+                RuntimeSnapshot,
             },
         },
         errors::ApplicationError,
@@ -103,9 +105,17 @@ struct ActiveRuntime {
     logs: Arc<RwLock<LogBuffers>>,
 }
 
+#[derive(Debug)]
+struct ActiveCommand {
+    workdir: PathBuf,
+    agent: String,
+    cancel_tx: Option<oneshot::Sender<String>>,
+}
+
 #[derive(Debug, Default)]
 struct RuntimeExecutionState {
     active: Option<ActiveRuntime>,
+    active_commands: HashMap<String, ActiveCommand>,
 }
 
 #[derive(Clone)]
@@ -115,6 +125,31 @@ pub struct RuntimeControlService {
     config: RuntimeConfig,
     state: Arc<Mutex<RuntimeExecutionState>>,
     push_tx: broadcast::Sender<WsPushEvent>,
+}
+
+const ORG_LEVELS: [&str; 3] = ["chief", "lead", "member"];
+
+#[derive(Debug, Clone)]
+pub struct CreateAgentInput {
+    pub workdir: String,
+    pub agent_type: String,
+    pub display_name: String,
+    pub persona_summary: String,
+    pub org_level: String,
+    pub role_name: String,
+    pub primary_goal: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdateAgentInput {
+    pub workdir: String,
+    pub agent_id: String,
+    pub agent_type: Option<String>,
+    pub display_name: Option<String>,
+    pub persona_summary: Option<String>,
+    pub org_level: Option<String>,
+    pub role_name: Option<String>,
+    pub primary_goal: Option<String>,
 }
 
 impl RuntimeControlService {
@@ -178,6 +213,31 @@ impl RuntimeControlService {
         })
     }
 
+    pub async fn agent_guidelines(
+        &self,
+        workdir: String,
+    ) -> Result<RuntimeAgentGuidelinesResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let paths = self.repository.resolve_paths(normalized.clone());
+        let docs_root = paths.company_dir.join("docs");
+        let roles_path = docs_root.join("agents").join("roles");
+
+        let mut roles = load_guideline_roles(&roles_path).await?;
+        if roles.is_empty() {
+            roles = default_guideline_roles();
+        }
+
+        Ok(RuntimeAgentGuidelinesResponse {
+            workdir: normalized.to_string_lossy().to_string(),
+            docs_root: docs_root.to_string_lossy().to_string(),
+            org_levels: ORG_LEVELS
+                .iter()
+                .map(|value| (*value).to_string())
+                .collect(),
+            roles,
+        })
+    }
+
     pub async fn list_agents(
         &self,
         workdir: String,
@@ -215,13 +275,17 @@ impl RuntimeControlService {
 
     pub async fn create_agent(
         &self,
-        workdir: String,
-        agent_type: String,
-        display_name: String,
-        persona_summary: String,
-        role_name: String,
-        primary_goal: String,
+        input: CreateAgentInput,
     ) -> Result<RuntimeUserAgent, ApplicationError> {
+        let CreateAgentInput {
+            workdir,
+            agent_type,
+            display_name,
+            persona_summary,
+            org_level,
+            role_name,
+            primary_goal,
+        } = input;
         let normalized = normalize_workdir(&workdir)?;
         let key = normalized.to_string_lossy().to_string();
 
@@ -230,6 +294,7 @@ impl RuntimeControlService {
             r#type: normalize_agent_type(&agent_type)?,
             display_name: normalize_agent_field(&display_name, "displayName")?,
             persona_summary: normalize_agent_field(&persona_summary, "personaSummary")?,
+            org_level: normalize_org_level(&org_level)?,
             role_name: normalize_agent_field(&role_name, "roleName")?,
             primary_goal: normalize_agent_field(&primary_goal, "primaryGoal")?,
             created_at: Utc::now().to_rfc3339(),
@@ -246,14 +311,18 @@ impl RuntimeControlService {
 
     pub async fn update_agent(
         &self,
-        workdir: String,
-        agent_id: String,
-        agent_type: Option<String>,
-        display_name: Option<String>,
-        persona_summary: Option<String>,
-        role_name: Option<String>,
-        primary_goal: Option<String>,
+        input: UpdateAgentInput,
     ) -> Result<RuntimeUserAgent, ApplicationError> {
+        let UpdateAgentInput {
+            workdir,
+            agent_id,
+            agent_type,
+            display_name,
+            persona_summary,
+            org_level,
+            role_name,
+            primary_goal,
+        } = input;
         let normalized = normalize_workdir(&workdir)?;
         let key = normalized.to_string_lossy().to_string();
         let normalized_id = normalize_agent_field(&agent_id, "agentId")?;
@@ -281,6 +350,9 @@ impl RuntimeControlService {
         }
         if let Some(value) = persona_summary {
             bucket[index].persona_summary = normalize_agent_field(&value, "personaSummary")?;
+        }
+        if let Some(value) = org_level {
+            bucket[index].org_level = normalize_org_level(&value)?;
         }
         if let Some(value) = role_name {
             bucket[index].role_name = normalize_agent_field(&value, "roleName")?;
@@ -563,29 +635,88 @@ impl RuntimeControlService {
             .ok()
             .and_then(|value| value.parse::<u64>().ok())
             .unwrap_or(120_000);
+        let (cancel_tx, cancel_rx) = oneshot::channel::<String>();
 
         let push_tx = self.push_tx.clone();
         let workdir_for_task = normalized_workdir;
         let stream_agent_for_task = agent_id;
         let provider_for_task = provider_binary;
         let request_id_for_task = request_id.clone();
+        let state_for_task = self.state.clone();
+
+        {
+            let mut state = self.state.lock().await;
+            state.active_commands.insert(
+                request_id.clone(),
+                ActiveCommand {
+                    workdir: workdir_for_task.clone(),
+                    agent: stream_agent_for_task.clone(),
+                    cancel_tx: Some(cancel_tx),
+                },
+            );
+        }
 
         tokio::spawn(async move {
-            execute_agent_command(
+            execute_agent_command(ExecuteAgentCommandArgs {
                 push_tx,
-                workdir_for_task,
-                stream_agent_for_task,
-                provider_for_task,
-                request_id_for_task,
+                workdir: workdir_for_task,
+                stream_agent: stream_agent_for_task,
+                provider_binary: provider_for_task,
+                request_id: request_id_for_task,
                 cli_args,
                 timeout_ms,
-            )
+                cancel_rx,
+                execution_state: state_for_task,
+            })
             .await;
         });
 
         Ok(RuntimeCommandResponse {
             ok: true,
             request_id: request_id.clone(),
+        })
+    }
+
+    pub async fn cancel_command(
+        &self,
+        workdir: String,
+        agent_id: String,
+        request_id: String,
+    ) -> Result<RuntimeCommandResponse, ApplicationError> {
+        let normalized_workdir = normalize_workdir(&workdir)?;
+        let normalized_agent = normalize_agent_field(&agent_id, "agent")?;
+        let normalized_request_id = normalize_agent_field(&request_id, "requestId")?;
+
+        let cancel_tx = {
+            let mut state = self.state.lock().await;
+            let Some(active_command) = state.active_commands.get_mut(&normalized_request_id) else {
+                return Err(ApplicationError::NotFound(format!(
+                    "실행 중인 명령을 찾을 수 없습니다: {}",
+                    normalized_request_id
+                )));
+            };
+
+            if active_command.workdir != normalized_workdir
+                || active_command.agent != normalized_agent
+            {
+                return Err(ApplicationError::NotFound(format!(
+                    "요청한 에이전트 명령을 찾을 수 없습니다: {}",
+                    normalized_request_id
+                )));
+            }
+
+            active_command.cancel_tx.take().ok_or_else(|| {
+                ApplicationError::Validation("이미 취소 요청이 전송된 명령입니다.".to_string())
+            })?
+        };
+
+        cancel_tx
+            .send("USER_CANCEL".to_string())
+            .map_err(|_| ApplicationError::Validation("이미 종료된 명령입니다.".to_string()))?;
+
+        Ok(RuntimeCommandResponse {
+            ok: true,
+            request_id: normalized_request_id,
         })
     }
 
@@ -695,6 +826,155 @@ impl RuntimeControlService {
     }
 }
 
+async fn load_guideline_roles(
+    roles_dir: &Path,
+) -> Result<Vec<RuntimeAgentGuidelineRoleItem>, ApplicationError> {
+    if !roles_dir.exists() {
+        return Ok(vec![]);
+    }
+
+    let mut files = Vec::new();
+    let mut entries = fs::read_dir(roles_dir).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        let path = entry.path();
+        let is_markdown = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.eq_ignore_ascii_case("md"))
+            .unwrap_or(false);
+        if !is_markdown {
+            continue;
+        }
+
+        let stem = path
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default()
+            .to_lowercase();
+        if stem == "readme" || stem == "role-template" {
+            continue;
+        }
+
+        files.push(path);
+    }
+
+    files.sort();
+
+    let mut roles = Vec::new();
+    for path in files {
+        let raw = fs::read_to_string(&path).await?;
+        let parsed = parse_role_guideline_content(&raw);
+        let role_name = match parsed.role_name {
+            Some(value) => value,
+            None => path
+                .file_stem()
+                .and_then(|value| value.to_str())
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
+        };
+        if role_name.is_empty() {
+            continue;
+        }
+
+        let org_level = match parsed.org_level {
+            Some(value) => normalize_org_level(&value)?,
+            None => infer_org_level_from_role_name(&role_name),
+        };
+
+        roles.push(RuntimeAgentGuidelineRoleItem {
+            role_name,
+            org_level,
+            source_path: path.to_string_lossy().to_string(),
+        });
+    }
+
+    Ok(roles)
+}
+
+#[derive(Debug, Default)]
+struct ParsedRoleGuideline {
+    role_name: Option<String>,
+    org_level: Option<String>,
+}
+
+fn parse_role_guideline_content(content: &str) -> ParsedRoleGuideline {
+    let mut parsed = ParsedRoleGuideline::default();
+    let mut section = "";
+
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+
+        if line.starts_with("## ") {
+            section = match line {
+                "## Role Name" => "role_name",
+                "## Org Level" => "org_level",
+                _ => "",
+            };
+            continue;
+        }
+
+        if section.is_empty() {
+            continue;
+        }
+
+        let normalized = line.trim_matches('`').trim().to_string();
+        if normalized.is_empty() {
+            continue;
+        }
+
+        if section == "role_name" && parsed.role_name.is_none() {
+            parsed.role_name = Some(normalized);
+            continue;
+        }
+
+        if section == "org_level" && parsed.org_level.is_none() {
+            parsed.org_level = Some(normalized);
+        }
+    }
+
+    parsed
+}
+
+fn default_guideline_roles() -> Vec<RuntimeAgentGuidelineRoleItem> {
+    vec![
+        RuntimeAgentGuidelineRoleItem {
+            role_name: "strategy-chief".to_string(),
+            org_level: "chief".to_string(),
+            source_path: "docs/agents/roles/strategy-chief.md".to_string(),
+        },
+        RuntimeAgentGuidelineRoleItem {
+            role_name: "delivery-lead".to_string(),
+            org_level: "lead".to_string(),
+            source_path: "docs/agents/roles/delivery-lead.md".to_string(),
+        },
+        RuntimeAgentGuidelineRoleItem {
+            role_name: "implementation-engineer".to_string(),
+            org_level: "member".to_string(),
+            source_path: "docs/agents/roles/implementation-engineer.md".to_string(),
+        },
+        RuntimeAgentGuidelineRoleItem {
+            role_name: "data-analyst".to_string(),
+            org_level: "member".to_string(),
+            source_path: "docs/agents/roles/data-analyst.md".to_string(),
+        },
+    ]
+}
+
+fn infer_org_level_from_role_name(role_name: &str) -> String {
+    let normalized = role_name.trim().to_lowercase();
+    if normalized.contains("chief") {
+        return "chief".to_string();
+    }
+    if normalized.contains("lead") {
+        return "lead".to_string();
+    }
+    "member".to_string()
+}
+
 fn normalize_agent_field(value: &str, field: &str) -> Result<String, ApplicationError> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -704,6 +984,23 @@ fn normalize_agent_field(value: &str, field: &str) -> Result<String, Application
     }
 
     Ok(trimmed.to_string())
+}
+
+fn normalize_org_level(value: &str) -> Result<String, ApplicationError> {
+    let normalized = value.trim().to_lowercase();
+    if normalized.is_empty() {
+        return Err(ApplicationError::Validation(
+            "orgLevel은 비어있지 않은 문자열이어야 합니다.".to_string(),
+        ));
+    }
+
+    match normalized.as_str() {
+        "chief" | "lead" | "member" => Ok(normalized),
+        _ => Err(ApplicationError::Validation(format!(
+            "지원하지 않는 orgLevel입니다: {}",
+            value
+        ))),
+    }
 }
 
 fn normalize_agent_type(value: &str) -> Result<String, ApplicationError> {
@@ -890,7 +1187,7 @@ fn apply_language_instruction(command: &str, language: Option<&str>) -> String {
     )
 }
 
-async fn execute_agent_command(
+struct ExecuteAgentCommandArgs {
     push_tx: broadcast::Sender<WsPushEvent>,
     workdir: PathBuf,
     stream_agent: String,
@@ -898,7 +1195,22 @@ async fn execute_agent_command(
     request_id: String,
     cli_args: Vec<String>,
     timeout_ms: u64,
-) {
+    cancel_rx: oneshot::Receiver<String>,
+    execution_state: Arc<Mutex<RuntimeExecutionState>>,
+}
+
+async fn execute_agent_command(args: ExecuteAgentCommandArgs) {
+    let ExecuteAgentCommandArgs {
+        push_tx,
+        workdir,
+        stream_agent,
+        provider_binary,
+        request_id,
+        cli_args,
+        timeout_ms,
+        mut cancel_rx,
+        execution_state,
+    } = args;
     let workdir_string = workdir.to_string_lossy().to_string();
     let rendered_command = format!("{} {}", provider_binary, cli_args.join(" "));
 
@@ -929,6 +1241,7 @@ async fn execute_agent_command(
                 "stderr",
                 format!("실행 실패: {}", error),
             );
+            remove_active_command(&execution_state, &request_id).await;
             return;
         }
     };
@@ -1007,43 +1320,79 @@ async fn execute_agent_command(
         }));
     }
 
-    let wait_result = tokio::time::timeout(Duration::from_millis(timeout_ms), child.wait()).await;
-    match wait_result {
-        Ok(Ok(status)) => {
-            let status_message = if let Some(code) = status.code() {
-                format!("실행 종료: exitCode={}", code)
-            } else {
-                "실행 종료: signal 종료".to_string()
-            };
+    tokio::select! {
+        cancel_reason = &mut cancel_rx => {
+            let reason = cancel_reason.unwrap_or_else(|_| "USER_CANCEL".to_string());
+            if let Err(error) = child.kill().await {
+                push_agent_stream_message(
+                    &push_tx,
+                    &workdir_string,
+                    &stream_agent,
+                    &request_id,
+                    "stderr",
+                    format!("실행 취소 kill 실패: {}", error),
+                );
+            }
+
+            if let Err(error) = child.wait().await {
+                push_agent_stream_message(
+                    &push_tx,
+                    &workdir_string,
+                    &stream_agent,
+                    &request_id,
+                    "stderr",
+                    format!("취소 후 프로세스 종료 대기 실패: {}", error),
+                );
+            }
+
             push_agent_stream_message(
                 &push_tx,
                 &workdir_string,
                 &stream_agent,
                 &request_id,
                 "system",
-                status_message,
+                format!("실행 취소: {}", reason),
             );
         }
-        Ok(Err(error)) => {
-            push_agent_stream_message(
-                &push_tx,
-                &workdir_string,
-                &stream_agent,
-                &request_id,
-                "stderr",
-                format!("프로세스 종료 대기 실패: {}", error),
-            );
-        }
-        Err(_) => {
-            let _ = child.kill().await;
-            push_agent_stream_message(
-                &push_tx,
-                &workdir_string,
-                &stream_agent,
-                &request_id,
-                "stderr",
-                format!("실행 시간 초과: {}ms", timeout_ms),
-            );
+        wait_result = tokio::time::timeout(Duration::from_millis(timeout_ms), child.wait()) => {
+            match wait_result {
+                Ok(Ok(status)) => {
+                    let status_message = if let Some(code) = status.code() {
+                        format!("실행 종료: exitCode={}", code)
+                    } else {
+                        "실행 종료: signal 종료".to_string()
+                    };
+                    push_agent_stream_message(
+                        &push_tx,
+                        &workdir_string,
+                        &stream_agent,
+                        &request_id,
+                        "system",
+                        status_message,
+                    );
+                }
+                Ok(Err(error)) => {
+                    push_agent_stream_message(
+                        &push_tx,
+                        &workdir_string,
+                        &stream_agent,
+                        &request_id,
+                        "stderr",
+                        format!("프로세스 종료 대기 실패: {}", error),
+                    );
+                }
+                Err(_) => {
+                    let _ = child.kill().await;
+                    push_agent_stream_message(
+                        &push_tx,
+                        &workdir_string,
+                        &stream_agent,
+                        &request_id,
+                        "stderr",
+                        format!("실행 시간 초과: {}ms", timeout_ms),
+                    );
+                }
+            }
         }
     }
 
@@ -1053,6 +1402,16 @@ async fn execute_agent_command(
     if let Some(task) = stderr_task {
         let _ = task.await;
     }
+
+    remove_active_command(&execution_state, &request_id).await;
+}
+
+async fn remove_active_command(
+    execution_state: &Arc<Mutex<RuntimeExecutionState>>,
+    request_id: &str,
+) {
+    let mut state = execution_state.lock().await;
+    state.active_commands.remove(request_id);
 }
 
 fn normalize_workdir(raw: &str) -> Result<PathBuf, ApplicationError> {
@@ -1474,9 +1833,8 @@ mod tests {
 
     #[test]
     fn normalize_optional_language_returns_none_when_empty() {
-        let value = normalize_optional_language(Some("   ".to_string()))
-            .expect("empty language should be accepted as none");
-        assert!(value.is_none());
+        let value = normalize_optional_language(Some("   ".to_string()));
+        assert!(matches!(value, Ok(None)));
     }
 
     #[test]
