@@ -47,6 +47,7 @@ npm run company:run -- --workdir /path/to/your/workdir
 
 생성 경로 예시:
 
+- `/path/to/your/workdir/.agentCompany/.gitignore`
 - `/path/to/your/workdir/.agentCompany/AGENTS.md`
 - `/path/to/your/workdir/.agentCompany/tasks/queue.json`
 - `/path/to/your/workdir/.agentCompany/logs/events.ndjson`
