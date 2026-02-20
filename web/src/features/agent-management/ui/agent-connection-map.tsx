@@ -7,6 +7,7 @@ type AgentConnectionMapProps = {
   positions: Record<string, WindowPosition>;
   sizes: Record<string, ElementSize>;
   reportingPulses?: Array<{ from: string; to: string; id: string }>;
+  commandPulses?: Array<{ from: string; to: string; id: string }>;
 };
 
 const BRANCH_COLORS = [
@@ -18,7 +19,13 @@ const BRANCH_COLORS = [
   "#a78bfa", // Violet
 ];
 
-export function AgentConnectionMap({ agents, positions, sizes, reportingPulses = [] }: AgentConnectionMapProps) {
+export function AgentConnectionMap({ 
+  agents, 
+  positions, 
+  sizes, 
+  reportingPulses = [],
+  commandPulses = [] 
+}: AgentConnectionMapProps) {
   // 1. groupId별로 브랜치 컬러 할당
   const branchColorMap = useMemo(() => {
     const groupIds = Array.from(new Set(agents.map(a => a.groupId).filter(Boolean)));
@@ -215,6 +222,33 @@ export function AgentConnectionMap({ agents, positions, sizes, reportingPulses =
                   attributeName="r"
                   values="3;6;3"
                   dur="1.5s"
+                  repeatCount="indefinite"
+                />
+              </circle>
+            ))}
+
+          {/* 실시간 지시 패킷 애니메이션 (상급자 -> 하급자) */}
+          {commandPulses
+            .filter(p => p.from === conn.parentId && p.to === conn.childId)
+            .map(pulse => (
+              <circle key={pulse.id} r="5" fill="white" filter="url(#packet-glow)">
+                <animateMotion
+                  dur="1s"
+                  path={conn.path}
+                  rotate="auto"
+                  fill="freeze"
+                />
+                <animate
+                  attributeName="opacity"
+                  values="0;1;1;0"
+                  keyTimes="0;0.1;0.9;1"
+                  dur="1s"
+                  fill="freeze"
+                />
+                <animate
+                  attributeName="r"
+                  values="4;8;4"
+                  dur="1s"
                   repeatCount="indefinite"
                 />
               </circle>

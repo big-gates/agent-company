@@ -179,6 +179,7 @@ export function DashboardPage() {
 
   const [agentActivityMap, setAgentActivityMap] = useState<Record<string, RuntimeEvent>>({});
   const [reportingPulses, setReportingPulses] = useState<Array<{ from: string; to: string; id: string }>>([]);
+  const [commandPulses, setCommandPulses] = useState<Array<{ from: string; to: string; id: string }>>([]);
   const [receivingState, setReceivingState] = useState<Record<string, boolean>>({});
   const previousActivityRef = useRef<Record<string, boolean>>({});
   const storedPositionIdsRef = useRef<Set<string>>(new Set());
@@ -539,30 +540,42 @@ export function DashboardPage() {
       currentActivity[agent.id] = !!agentEventsMap[agent.id] || !!agentEventsMap[agent.roleName];
     });
 
-    // 상태가 Active(true) -> Inactive(false)로 바뀐 에이전트 찾기
+    // 상태 변화 감지 및 애니메이션 트리거
     agents.forEach(agent => {
       const wasActive = previousActivityRef.current[agent.id];
       const isActive = currentActivity[agent.id];
 
+      // A. 보고 애니메이션 (활동 종료: Active -> Inactive)
       if (wasActive && !isActive && agent.reportsTo) {
         const pulseId = `${agent.id}-report-${Date.now()}`;
         const targetId = agent.reportsTo!;
         setReportingPulses(prev => [...prev, { from: agent.id, to: targetId, id: pulseId }]);
         
-        // 1.5초 후(패킷 도착 시점) 수신 효과(Ripple/Shake) 트리거
         setTimeout(() => {
           setReceivingState(prev => ({ ...prev, [targetId]: true }));
-          
-          // 0.4초 후 수신 효과 종료
-          setTimeout(() => {
-            setReceivingState(prev => ({ ...prev, [targetId]: false }));
-          }, 400);
+          setTimeout(() => setReceivingState(prev => ({ ...prev, [targetId]: false })), 400);
         }, 1500);
 
-        // 1.5초 후 애니메이션 제거
-        setTimeout(() => {
-          setReportingPulses(prev => prev.filter(p => p.id !== pulseId));
-        }, 1500);
+        setTimeout(() => setReportingPulses(prev => prev.filter(p => p.id !== pulseId)), 1500);
+      }
+
+      // B. 지시 애니메이션 (활동 시작: Inactive -> Active)
+      if (!wasActive && isActive) {
+        // 이 에이전트가 관리하는 모든 하급자들 찾기
+        const reports = agents.filter(a => a.reportsTo === agent.id);
+        
+        reports.forEach(report => {
+          const pulseId = `${agent.id}-cmd-${report.id}-${Date.now()}`;
+          setCommandPulses(prev => [...prev, { from: agent.id, to: report.id, id: pulseId }]);
+          
+          // 하급자가 지시를 받았을 때의 반응 (수신 효과)
+          setTimeout(() => {
+            setReceivingState(prev => ({ ...prev, [report.id]: true }));
+            setTimeout(() => setReceivingState(prev => ({ ...prev, [report.id]: false })), 400);
+          }, 1000); // 지시 패킷은 더 빠름 (1초)
+
+          setTimeout(() => setCommandPulses(prev => prev.filter(p => p.id !== pulseId)), 1000);
+        });
       }
     });
 
@@ -648,6 +661,7 @@ export function DashboardPage() {
               positions={agentPositions} 
               sizes={agentSizes} 
               reportingPulses={reportingPulses}
+              commandPulses={commandPulses}
             />
 
             {/* 에이전트 캐릭터 목록 (자유 드래그 가능) */}
