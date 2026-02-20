@@ -29,6 +29,8 @@ import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime
 import { queryKeys } from "@/shared/api/query-keys";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
 
+import { OrganizationPage } from "@/features/organization/routes/organization-page";
+
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 3;
 const DEFAULT_AGENT_SIZE: ElementSize = { width: 453, height: 553 };
@@ -90,6 +92,7 @@ export function DashboardPage() {
   usePageTitle("Spatial Agent Canvas");
   const summary = useLoaderData() as Awaited<ReturnType<typeof dashboardLoader>>;
   const [isAddPanelOpen, setAddPanelOpen] = useState(false);
+  const [isOrgPanelOpen, setOrgPanelOpen] = useState(false);
   const [loadedLayoutWorkdir, setLoadedLayoutWorkdir] = useState("");
   const { workdir } = useRuntimeControlStore();
   const normalizedWorkdir = workdir.trim();
@@ -285,6 +288,12 @@ export function DashboardPage() {
     if (!canvas) return;
 
     const handleWheelManual = (e: WheelEvent) => {
+      // 오버레이나 팝업 내부에서의 스크롤은 캔버스 이동을 무시
+      const target = e.target as HTMLElement;
+      if (target.closest(".section-card") || target.closest(".add-agent-popover")) {
+        return;
+      }
+
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
         const rect = canvas.getBoundingClientRect();
@@ -393,7 +402,8 @@ export function DashboardPage() {
         style={{
           position: "fixed",
           top: "20px",
-          left: "88px", // 햄버거 메뉴 옆
+          left: "50%",
+          transform: "translateX(-50%)", // 가로 중앙 정렬
           zIndex: 250,
           display: "flex",
           gap: "16px",
@@ -455,7 +465,7 @@ export function DashboardPage() {
 
         </div>
 
-        {/* 에이전트 추가 버튼 (우상단 고정) */}
+        {/* Action Button Group (우상단 고정) */}
         <div
           style={{
             position: "fixed",
@@ -463,37 +473,94 @@ export function DashboardPage() {
             right: "20px",
             zIndex: 220,
             display: "flex",
-            flexDirection: "column",
-            alignItems: "flex-end",
             gap: "12px",
+            alignItems: "flex-start",
           }}
         >
           <button
             className="button"
-            style={{
-              boxShadow: "var(--ac-sys-elevation-level2, 0 4px 12px rgba(0,0,0,0.15))",
-              fontWeight: "600",
-              padding: "10px 20px",
-            }}
+            style={{ fontWeight: "700", padding: "12px 20px" }}
+            onClick={() => setOrgPanelOpen(!isOrgPanelOpen)}
+          >
+            📊 조직도
+          </button>
+          
+          <button
+            className="button"
+            style={{ fontWeight: "700", padding: "12px 20px" }}
             onClick={toggleAddPanel}
           >
-            ＋ 에이전트 추가
+            ＋ 추가
           </button>
 
+          {/* 에이전트 추가 팝업 */}
           {isAddPanelOpen && (
-            <section className="section-card add-agent-popover" style={{ width: "400px", maxWidth: "calc(100vw - 48px)" }}>
+            <section 
+              className="section-card add-agent-popover" 
+              style={{ 
+                position: "absolute",
+                top: "60px",
+                right: "0",
+                width: "400px", 
+                maxWidth: "calc(100vw - 48px)",
+                animation: "fadeIn 0.2s ease-out"
+              }}
+            >
               <div className="add-agent-popover-header">
-                <h3>새 에이전트</h3>
+                <h3>새 에이전트 생성</h3>
                 <button
                   type="button"
                   className="add-agent-popover-close"
                   onClick={() => setAddPanelOpen(false)}
-                  aria-label="에이전트 추가 닫기"
                 >
                   ×
                 </button>
               </div>
               <AgentCreateForm onSuccess={() => setAddPanelOpen(false)} />
+            </section>
+          )}
+
+          {/* 조직도 오버레이 */}
+          {isOrgPanelOpen && (
+            <section 
+              className="section-card" 
+              style={{ 
+                position: "absolute",
+                top: "60px",
+                right: "0",
+                width: "min(1200px, 95vw)",
+                maxHeight: "calc(100vh - 100px)",
+                overflowY: "auto",
+                overscrollBehavior: "contain", // 스크롤 전파 방지
+                zIndex: 300,
+                padding: 0,
+                animation: "fadeIn 0.2s ease-out",
+                boxShadow: "0 20px 60px rgba(0, 0, 0, 0.6)",
+                border: "1px solid rgba(255, 255, 255, 0.1)",
+              }}
+            >
+              <div 
+                style={{ 
+                  position: "sticky", 
+                  top: 0, 
+                  right: 0, 
+                  zIndex: 310, 
+                  display: "flex", 
+                  justifyContent: "flex-end",
+                  padding: "16px 20px 0 0"
+                }}
+              >
+                <button
+                  type="button"
+                  className="add-agent-popover-close"
+                  onClick={() => setOrgPanelOpen(false)}
+                >
+                  ×
+                </button>
+              </div>
+              <div style={{ marginTop: "-40px" }}>
+                <OrganizationPage />
+              </div>
             </section>
           )}
         </div>

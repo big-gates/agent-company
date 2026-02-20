@@ -2,13 +2,16 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
+  getRuntimeOperatingMode,
   getRuntimeStatus,
   getRuntimeWebSocketUrl,
   initRuntime,
+  saveRuntimeOperatingMode,
   startRuntime,
   stopRuntime,
 } from "@/features/runtime-control/api/runtime-api";
 import type {
+  RuntimeOperatingMode,
   RuntimeSnapshot,
   RuntimeSocketMessage,
 } from "@/features/runtime-control/model/runtime-types";
@@ -75,6 +78,14 @@ function getSocketBadgeClass(status: SocketStatus) {
   return "badge runtime-status-badge disconnected";
 }
 
+function getOperatingModeDescription(mode: RuntimeOperatingMode) {
+  if (mode === "silicon-valley") {
+    return "속도 중심 모드: 저위험 전환은 lead/member 위임 규칙을 우선 적용합니다.";
+  }
+
+  return "거버넌스 모드: 품질/승인 통제 중심 전결 규칙을 적용합니다.";
+}
+
 export function RuntimeControlPanel({
   className,
   workdir,
@@ -88,6 +99,9 @@ export function RuntimeControlPanel({
   const runtimeQueryKey = queryKeys.runtime.status(
     hasWorkdir ? activeWorkdir : "empty",
   );
+  const operatingModeQueryKey = queryKeys.runtime.operatingMode(
+    hasWorkdir ? activeWorkdir : "empty",
+  );
 
   const [socketStatus, setSocketStatus] = useState<SocketStatus>("disconnected");
   const [socketError, setSocketError] = useState("");
@@ -97,6 +111,13 @@ export function RuntimeControlPanel({
     queryFn: () => getRuntimeStatus(activeWorkdir),
     enabled: hasWorkdir,
     refetchInterval: false,
+  });
+  const operatingModeQuery = useQuery({
+    queryKey: operatingModeQueryKey,
+    queryFn: () => getRuntimeOperatingMode(activeWorkdir),
+    enabled: hasWorkdir,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
   });
 
   useEffect(() => {
@@ -224,16 +245,29 @@ export function RuntimeControlPanel({
     mutationFn: stopRuntime,
     onSuccess: refreshStatus,
   });
+  const modeMutation = useMutation({
+    mutationFn: saveRuntimeOperatingMode,
+    onSuccess: async (saved) => {
+      queryClient.setQueryData(operatingModeQueryKey, saved);
+      if (hasWorkdir) {
+        await queryClient.invalidateQueries({
+          queryKey: queryKeys.runtime.orgChart(activeWorkdir),
+        });
+      }
+    },
+  });
 
   const isMutating =
     initMutation.isPending || startMutation.isPending || stopMutation.isPending;
 
   const combinedError =
     socketError ||
+    getErrorMessage(operatingModeQuery.error) ||
     getErrorMessage(runtimeStatusQuery.error) ||
     getErrorMessage(initMutation.error) ||
     getErrorMessage(startMutation.error) ||
     getErrorMessage(stopMutation.error) ||
+    getErrorMessage(modeMutation.error) ||
     "";
 
   const runtimeStateStatus = formatRuntimeStatus(
@@ -245,6 +279,16 @@ export function RuntimeControlPanel({
     runtimeStatusQuery.data?.isRunning ?? runtimeStateStatus === "running";
   const canStart = hasWorkdir && isSocketConnected && !isMutating && !isRuntimeRunning;
   const canStop = hasWorkdir && isSocketConnected && !isMutating && isRuntimeRunning;
+  const operatingMode = operatingModeQuery.data?.operatingMode ?? "governed";
+  const canChangeMode =
+    hasWorkdir &&
+    isInitialized &&
+    !modeMutation.isPending &&
+    !initMutation.isPending;
+  const availableModes = operatingModeQuery.data?.availableModes ?? [
+    "governed",
+    "silicon-valley",
+  ];
 
   const handleInitialize = () => {
     if (!hasWorkdir) {
@@ -349,6 +393,42 @@ export function RuntimeControlPanel({
                 : "선택된 워킹 디렉토리 없음"}
             </p>
           </article>
+        </div>
+
+        <div className="runtime-mode-control">
+          <label htmlFor={`runtime-operating-mode-${activeWorkdir || "empty"}`}>
+            Operating Mode
+          </label>
+          <select
+            id={`runtime-operating-mode-${activeWorkdir || "empty"}`}
+            value={operatingMode}
+            disabled={!canChangeMode}
+            onChange={(event) => {
+              const nextMode = event.target.value as RuntimeOperatingMode;
+              if (!hasWorkdir || nextMode === operatingMode) {
+                return;
+              }
+
+              modeMutation.mutate({
+                workdir: activeWorkdir,
+                operatingMode: nextMode,
+              });
+            }}
+          >
+            {availableModes.map((mode) => (
+              <option key={mode} value={mode}>
+                {mode}
+              </option>
+            ))}
+          </select>
+          <p className="runtime-mode-description">
+            {getOperatingModeDescription(operatingMode)}
+          </p>
+          {!isInitialized ? (
+            <p className="runtime-mode-warning">
+              운영 모드 변경은 Runtime 초기화 후 사용할 수 있습니다.
+            </p>
+          ) : null}
         </div>
 
         {combinedError ? <p className="runtime-error">{combinedError}</p> : null}

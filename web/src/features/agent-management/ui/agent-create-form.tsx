@@ -208,50 +208,18 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
         <select id="type" className="agent-type-select" {...form.register("type")}>
           {providerOptions.map((provider) => {
             const status = providerStatusMap.get(provider);
-            const label = status
-              ? status.creatable
-                ? "생성 가능"
-                : "생성 불가"
-              : providersQuery.isPending
-                ? "확인 중"
-                : providersQuery.isError
-                  ? "확인 실패"
-                  : "미확인";
-
             return (
               <option
                 key={provider}
                 value={provider}
                 disabled={status ? !status.creatable : false}
               >
-                {provider} ({label})
+                {provider}
               </option>
             );
           })}
         </select>
         <span className="error">{getFieldErrorMessage(form.formState.errors.type)}</span>
-
-        <ul className="provider-status-list">
-          {providerOptions.map((provider) => {
-            const status = providerStatusMap.get(provider);
-            const stateText = status
-              ? status.creatable
-                ? "생성 가능"
-                : "생성 불가"
-              : providersQuery.isPending
-                ? "확인 중"
-                : "미확인";
-
-            return (
-              <li key={provider} className="provider-status-item">
-                <span>{provider}</span>
-                <span className={status?.creatable ? "provider-ok" : "provider-not-ok"}>
-                  {stateText}
-                </span>
-              </li>
-            );
-          })}
-        </ul>
       </div>
 
       <div className="form-field">
@@ -294,11 +262,6 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
         <span className="error">
           {getFieldErrorMessage(form.formState.errors.roleName)}
         </span>
-        {selectedRole?.sourcePath ? (
-          <small style={{ fontSize: "11px", color: "var(--ac-ref-color-slate500, #64748b)" }}>
-            source: {selectedRole.sourcePath}
-          </small>
-        ) : null}
       </div>
 
       <div className="form-field">

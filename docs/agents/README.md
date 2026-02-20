@@ -16,3 +16,4 @@
 - 변경 시 `work-id`와 변경 이유를 함께 기록한다.
 - 문서 변경이 프로젝트 정책에 영향을 주면 `project-guidelines/`를 같이 업데이트한다.
 - `org-level(chief|lead|member)`과 `role-name`은 분리해 기록한다.
+- 전결/실행 문맥이 필요한 문서에는 `operatingMode(governed|silicon-valley)`와 `riskLevel(low|high)`를 함께 기록한다.

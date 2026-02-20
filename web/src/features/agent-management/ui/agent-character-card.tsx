@@ -205,34 +205,43 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
         display: "flex",
         flexDirection: "column",
         userSelect: isDragging ? "none" : "auto",
-        backgroundColor: "var(--ac-ref-color-white, #fff)",
-        padding: "16px",
-        gap: "12px",
+        backgroundColor: "var(--ac-component-dashboard-card-bg, rgba(30, 41, 59, 0.6))",
+        backdropFilter: "blur(20px)",
+        borderRadius: "20px",
+        border: `1px solid ${isActive ? theme.color : "rgba(255, 255, 255, 0.05)"}`,
+        boxShadow: isActive 
+          ? `0 0 30px ${theme.color}33, 0 10px 40px rgba(0, 0, 0, 0.4)`
+          : "0 10px 40px rgba(0, 0, 0, 0.3)",
+        padding: "20px",
+        gap: "16px",
       } as any}
     >
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-        <div style={{ display: "flex", gap: "12px", alignItems: "center" }}>
-          <div className="character-avatar" style={{ backgroundColor: theme.bg, width: "48px", height: "48px", borderRadius: "12px" }}>
-            <span className="character-icon" style={{ fontSize: "24px" }}>{theme.icon}</span>
+        <div style={{ display: "flex", gap: "14px", alignItems: "center" }}>
+          <div className="character-avatar" style={{ backgroundColor: `${theme.color}15`, width: "56px", height: "56px", borderRadius: "14px", border: `1px solid ${theme.color}44` }}>
+            <span className="character-icon" style={{ fontSize: "28px" }}>{theme.icon}</span>
             <div
               className={cn("status-indicator", isActive ? "online" : "offline")}
               title={isActive ? "Working" : "Idle"}
               style={{
-                width: "12px",
-                height: "12px",
-                border: "2px solid var(--ac-ref-color-white, #fff)",
+                width: "14px",
+                height: "14px",
+                border: "2px solid var(--ac-ref-color-navy950, #020617)",
+                backgroundColor: isActive ? theme.color : "var(--ac-ref-color-slate600)",
+                boxShadow: isActive ? `0 0 10px ${theme.color}` : "none",
               }}
             />
           </div>
           <div>
-            <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
               <h4
                 className="character-name"
                 style={{
-                  fontSize: "16px",
-                  fontWeight: "700",
-                  color: "var(--ac-ref-color-slate800, #1e293b)",
+                  fontSize: "18px",
+                  fontWeight: "800",
+                  color: "var(--ac-ref-color-slate100, #f1f5f9)",
                   margin: 0,
+                  letterSpacing: "-0.5px",
                 }}
               >
                 {agent.displayName}
@@ -240,13 +249,14 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
               <span
                 className="badge"
                 style={{ 
-                  background: theme.bg, 
+                  background: `${theme.color}22`, 
                   color: theme.color, 
                   fontSize: "10px", 
-                  padding: "2px 6px", 
+                  padding: "2px 8px", 
                   borderRadius: "6px",
-                  fontWeight: "600",
-                  textTransform: "uppercase"
+                  fontWeight: "700",
+                  textTransform: "uppercase",
+                  border: `1px solid ${theme.color}33`
                 }}
               >
                 {agent.type}
@@ -254,13 +264,14 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
               <span
                 className="badge"
                 style={{
-                  background: "var(--ac-ref-color-slate100, #f1f5f9)",
-                  color: "var(--ac-ref-color-slate600, #475569)",
+                  background: "rgba(255, 255, 255, 0.1)",
+                  color: "var(--ac-ref-color-slate200, #e2e8f0)",
                   fontSize: "10px",
                   padding: "2px 6px",
                   borderRadius: "6px",
-                  fontWeight: "600",
+                  fontWeight: "700",
                   textTransform: "uppercase",
+                  border: "1px solid rgba(255, 255, 255, 0.1)",
                 }}
               >
                 {agent.orgLevel}
@@ -287,10 +298,11 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
                 onClick={() => setEditingRole(true)}
                 title="클릭하여 역할 수정"
                 style={{
-                  fontSize: "13px",
-                  color: "var(--ac-ref-color-slate500, #64748b)",
-                  margin: "2px 0 0",
+                  fontSize: "14px",
+                  color: "var(--ac-ref-color-slate200, #e2e8f0)",
+                  margin: "4px 0 0",
                   cursor: "pointer",
+                  fontWeight: "500",
                 }}
               >
                 {agent.roleName}

@@ -11,6 +11,10 @@ export const queryKeys = {
   runtime: {
     status: (workdir: string) => ["runtime", "status", workdir] as const,
     providers: () => ["runtime", "providers"] as const,
+    operatingMode: (workdir: string) =>
+      ["runtime", "operating-mode", workdir] as const,
+    metrics: (workdir: string, limit: number) =>
+      ["runtime", "metrics", workdir, limit] as const,
     agentGuidelines: (workdir: string) =>
       ["runtime", "agent-guidelines", workdir] as const,
     orgChart: (workdir: string) => ["runtime", "org-chart", workdir] as const,

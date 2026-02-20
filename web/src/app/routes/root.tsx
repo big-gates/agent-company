@@ -233,46 +233,7 @@ export function RootLayout() {
       >
         <h1 className="sidebar-title">Virtual AI<br />Agent Company</h1>
 
-        <nav className="sidebar-nav">
-          <NavLink
-            to="/"
-            end
-            className={({ isActive }) => cn("sidebar-link", isActive && "active")}
-            onClick={closeSidebarOnMobile}
-          >
-            Dashboard
-          </NavLink>
-          <NavLink
-            to="/agents"
-            className={({ isActive }) => cn("sidebar-link", isActive && "active")}
-            onClick={closeSidebarOnMobile}
-          >
-            Agents
-          </NavLink>
-          <NavLink
-            to="/organization"
-            className={({ isActive }) => cn("sidebar-link", isActive && "active")}
-            onClick={closeSidebarOnMobile}
-          >
-            Organization
-          </NavLink>
-          <NavLink
-            to="/goals"
-            className={({ isActive }) => cn("sidebar-link", isActive && "active")}
-            onClick={closeSidebarOnMobile}
-          >
-            Goals
-          </NavLink>
-          <NavLink
-            to="/logs"
-            className={({ isActive }) => cn("sidebar-link", isActive && "active")}
-            onClick={closeSidebarOnMobile}
-          >
-            Logs
-          </NavLink>
-        </nav>
-
-        <section className="sidebar-workdirs">
+        <section className="sidebar-workdirs" style={{ marginTop: "24px", borderTop: "none", paddingTop: 0 }}>
           <div className="sidebar-workdirs-header">
             <h2>Working Dirs</h2>
             <span>{workdirs.length}</span>

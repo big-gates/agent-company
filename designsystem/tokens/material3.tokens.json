@@ -1,16 +1,18 @@
 {
   "$schema": "../schemas/design-tokens.schema.json",
   "meta": {
-    "name": "agent-company-menu-material3",
-    "version": "1.0.0",
+    "name": "agent-company-executive-material3",
+    "version": "1.4.0",
     "material": "3",
-    "source": "web sidebar/hamburger palette",
+    "source": "AI Agent Company CEO Dashboard palette - Outlined Theme",
     "updatedAt": "2026-02-21"
   },
   "tokens": {
     "ref": {
       "color": {
-        "navy900": { "$type": "color", "$value": "#0f172a" },
+        "navy950": { "$type": "color", "$value": "#0f172a" },
+        "navy900": { "$type": "color", "$value": "#1e293b" },
+        "slate900": { "$type": "color", "$value": "#0f172a" },
         "slate800": { "$type": "color", "$value": "#1e293b" },
         "slate700": { "$type": "color", "$value": "#334155" },
         "slate600": { "$type": "color", "$value": "#475569" },
@@ -20,61 +22,49 @@
         "slate200": { "$type": "color", "$value": "#e2e8f0" },
         "slate100": { "$type": "color", "$value": "#f1f5f9" },
         "slate50": { "$type": "color", "$value": "#f8fafc" },
-        "gray700": { "$type": "color", "$value": "#4b5563" },
-        "gray200": { "$type": "color", "$value": "#e5e7eb" },
+        "violet500": { "$type": "color", "$value": "#818cf8" },
+        "violet600": { "$type": "color", "$value": "#6366f1" },
+        "violet400": { "$type": "color", "$value": "#a5b4fc" },
+        "teal500": { "$type": "color", "$value": "#14b8a6" },
+        "teal400": { "$type": "color", "$value": "#2dd4bf" },
+        "emerald500": { "$type": "color", "$value": "#10b981" },
+        "emerald400": { "$type": "color", "$value": "#34d399" },
+        "amber500": { "$type": "color", "$value": "#d97706" },
+        "amber400": { "$type": "color", "$value": "#f59e0b" },
         "blue500": { "$type": "color", "$value": "#3b82f6" },
-        "blue600": { "$type": "color", "$value": "#2563eb" },
-        "blue700": { "$type": "color", "$value": "#1d4ed8" },
-        "blue200": { "$type": "color", "$value": "#bfdbfe" },
-        "blue100": { "$type": "color", "$value": "#dbeafe" },
         "red500": { "$type": "color", "$value": "#ef4444" },
-        "red600": { "$type": "color", "$value": "#dc2626" },
-        "red700": { "$type": "color", "$value": "#b91c1c" },
-        "red200": { "$type": "color", "$value": "#fecaca" },
-        "red300": { "$type": "color", "$value": "#fca5a5" },
-        "red100": { "$type": "color", "$value": "#fee2e2" },
-        "green700": { "$type": "color", "$value": "#15803d" },
-        "green600": { "$type": "color", "$value": "#059669" },
-        "green500": { "$type": "color", "$value": "#10b981" },
-        "green100": { "$type": "color", "$value": "#dcfce7" },
-        "amber800": { "$type": "color", "$value": "#92400e" },
-        "amber100": { "$type": "color", "$value": "#fef3c7" },
-        "purple500": { "$type": "color", "$value": "#8b5cf6" },
-        "purple50": { "$type": "color", "$value": "#f5f3ff" },
-        "blue50": { "$type": "color", "$value": "#eff6ff" },
-        "green50": { "$type": "color", "$value": "#ecfdf5" },
-        "white": { "$type": "color", "$value": "#ffffff" },
+        "white": { "$type": "color", "$value": "#e2e8f0" },
         "black": { "$type": "color", "$value": "#000000" }
       }
     },
     "sys": {
       "color": {
-        "primary": { "$type": "color", "$value": "#0f172a" },
-        "onPrimary": { "$type": "color", "$value": "#ffffff" },
-        "primaryContainer": { "$type": "color", "$value": "#1e293b" },
-        "onPrimaryContainer": { "$type": "color", "$value": "#e2e8f0" },
-        "secondary": { "$type": "color", "$value": "#94a3b8" },
-        "onSecondary": { "$type": "color", "$value": "#0f172a" },
-        "secondaryContainer": { "$type": "color", "$value": "#334155" },
-        "onSecondaryContainer": { "$type": "color", "$value": "#e2e8f0" },
-        "tertiary": { "$type": "color", "$value": "#10b981" },
-        "onTertiary": { "$type": "color", "$value": "#052e16" },
+        "primary": { "$type": "color", "$value": "#818cf8" },
+        "onPrimary": { "$type": "color", "$value": "#818cf8" },
+        "primaryContainer": { "$type": "color", "$value": "rgba(129, 140, 248, 0.12)" },
+        "onPrimaryContainer": { "$type": "color", "$value": "#a5b4fc" },
+        "secondary": { "$type": "color", "$value": "#14b8a6" },
+        "onSecondary": { "$type": "color", "$value": "#14b8a6" },
+        "secondaryContainer": { "$type": "color", "$value": "rgba(20, 184, 166, 0.12)" },
+        "onSecondaryContainer": { "$type": "color", "$value": "#2dd4bf" },
+        "tertiary": { "$type": "color", "$value": "#d97706" },
+        "onTertiary": { "$type": "color", "$value": "#d97706" },
         "error": { "$type": "color", "$value": "#ef4444" },
         "onError": { "$type": "color", "$value": "#ffffff" },
         "surface": { "$type": "color", "$value": "#0f172a" },
         "onSurface": { "$type": "color", "$value": "#e2e8f0" },
-        "surfaceDim": { "$type": "color", "$value": "#0b1220" },
+        "surfaceDim": { "$type": "color", "$value": "#0f172a" },
         "surfaceBright": { "$type": "color", "$value": "#1e293b" },
         "surfaceContainer": { "$type": "color", "$value": "#1e293b" },
         "surfaceContainerHigh": { "$type": "color", "$value": "#334155" },
         "surfaceContainerHighest": { "$type": "color", "$value": "#475569" },
         "surfaceVariant": { "$type": "color", "$value": "#334155" },
         "onSurfaceVariant": { "$type": "color", "$value": "#94a3b8" },
-        "outline": { "$type": "color", "$value": "#64748b" },
-        "outlineVariant": { "$type": "color", "$value": "#475569" },
+        "outline": { "$type": "color", "$value": "#475569" },
+        "outlineVariant": { "$type": "color", "$value": "#334155" },
         "inverseSurface": { "$type": "color", "$value": "#e2e8f0" },
         "inverseOnSurface": { "$type": "color", "$value": "#0f172a" },
-        "inversePrimary": { "$type": "color", "$value": "#334155" }
+        "inversePrimary": { "$type": "color", "$value": "#818cf8" }
       },
       "shape": {
         "corner": {
@@ -117,90 +107,55 @@
         }
       },
       "elevation": {
-        "level1": { "$type": "shadow", "$value": "0 10px 30px rgba(0, 0, 0, 0.3)" },
-        "level2": { "$type": "shadow", "$value": "0 14px 28px rgba(2, 6, 23, 0.28)" },
-        "level3": { "$type": "shadow", "$value": "0 18px 30px rgba(2, 6, 23, 0.32)" }
+        "level1": { "$type": "shadow", "$value": "0 10px 30px rgba(0, 0, 0, 0.15)" },
+        "level2": { "$type": "shadow", "$value": "0 14px 28px rgba(2, 6, 23, 0.15)" },
+        "level3": { "$type": "shadow", "$value": "0 18px 30px rgba(2, 6, 23, 0.2)" }
       }
     },
     "component": {
       "agentType": {
         "claude": {
-          "color": { "$type": "color", "$value": "#8b5cf6" },
-          "bg": { "$type": "color", "$value": "#f5f3ff" }
+          "color": { "$type": "color", "$value": "#a5b4fc" },
+          "bg": { "$type": "color", "$value": "rgba(129, 140, 248, 0.1)" }
         },
         "gemini": {
-          "color": { "$type": "color", "$value": "#3b82f6" },
-          "bg": { "$type": "color", "$value": "#eff6ff" }
+          "color": { "$type": "color", "$value": "#93c5fd" },
+          "bg": { "$type": "color", "$value": "rgba(59, 130, 246, 0.1)" }
         },
         "codex": {
-          "color": { "$type": "color", "$value": "#10b981" },
-          "bg": { "$type": "color", "$value": "#ecfdf5" }
+          "color": { "$type": "color", "$value": "#34d399" },
+          "bg": { "$type": "color", "$value": "rgba(16, 185, 129, 0.1)" }
         }
       },
       "canvas": {
         "background": {
-          "base": { "$type": "color", "$value": "#f2f4f7" },
-          "start": { "$type": "color", "$value": "#f8fafc" },
-          "end": { "$type": "color", "$value": "#eef2ff" }
+          "base": { "$type": "color", "$value": "#0f172a" },
+          "start": { "$type": "color", "$value": "#1e293b" },
+          "end": { "$type": "color", "$value": "#0f172a" }
+        }
+      },
+      "dashboard": {
+        "card": {
+          "bg": { "$type": "color", "$value": "rgba(30, 41, 59, 0.8)" },
+          "outline": { "$type": "color", "$value": "rgba(255, 255, 255, 0.08)" },
+          "glow": { "$type": "shadow", "$value": "0 0 10px rgba(129, 140, 248, 0.05)" }
+        },
+        "ceoAction": {
+          "bg": { "$type": "color", "$value": "rgba(217, 119, 6, 0.15)" },
+          "onBg": { "$type": "color", "$value": "#d97706" },
+          "glow": { "$type": "shadow", "$value": "0 4px 12px rgba(217, 119, 6, 0.1)" }
         }
       },
       "menu": {
         "trigger": {
-          "container": { "$type": "color", "$value": "rgba(15, 23, 42, 0.88)" },
+          "container": { "$type": "color", "$value": "rgba(30, 41, 59, 0.9)" },
           "icon": { "$type": "color", "$value": "#e2e8f0" },
-          "shadow": { "$type": "shadow", "$value": "0 14px 28px rgba(2, 6, 23, 0.28)" },
-          "shadowHover": { "$type": "shadow", "$value": "0 18px 30px rgba(2, 6, 23, 0.32)" }
+          "shadow": { "$type": "shadow", "$value": "0 10px 20px rgba(0, 0, 0, 0.2)" }
         },
         "panel": {
-          "container": { "$type": "color", "$value": "rgba(15, 23, 42, 0.9)" },
+          "container": { "$type": "color", "$value": "rgba(15, 23, 42, 0.98)" },
           "onContainer": { "$type": "color", "$value": "#e2e8f0" },
-          "title": { "$type": "color", "$value": "#ffffff" },
-          "outline": { "$type": "color", "$value": "rgba(255, 255, 255, 0.1)" },
-          "shadow": { "$type": "shadow", "$value": "0 10px 30px rgba(0, 0, 0, 0.3)" }
-        },
-        "section": {
-          "divider": { "$type": "color", "$value": "rgba(148, 163, 184, 0.24)" },
-          "title": { "$type": "color", "$value": "#cbd5e1" }
-        },
-        "item": {
-          "label": { "$type": "color", "$value": "#94a3b8" },
-          "labelHover": { "$type": "color", "$value": "#e2e8f0" },
-          "containerHover": { "$type": "color", "$value": "rgba(148, 163, 184, 0.14)" },
-          "containerActive": { "$type": "color", "$value": "rgba(148, 163, 184, 0.2)" },
-          "card": {
-            "container": { "$type": "color", "$value": "rgba(30, 41, 59, 0.6)" },
-            "outlineActive": { "$type": "color", "$value": "rgba(148, 163, 184, 0.38)" },
-            "outlineInset": { "$type": "color", "$value": "rgba(148, 163, 184, 0.26)" },
-            "name": { "$type": "color", "$value": "#f8fafc" },
-            "path": { "$type": "color", "$value": "#94a3b8" }
-          }
-        },
-        "field": {
-          "container": { "$type": "color", "$value": "rgba(15, 23, 42, 0.72)" },
-          "outline": { "$type": "color", "$value": "rgba(148, 163, 184, 0.3)" },
-          "value": { "$type": "color", "$value": "#e2e8f0" },
-          "placeholder": { "$type": "color", "$value": "#64748b" }
-        },
-        "chip": {
-          "container": { "$type": "color", "$value": "rgba(148, 163, 184, 0.16)" },
-          "label": { "$type": "color", "$value": "#94a3b8" }
-        },
-        "action": {
-          "primary": {
-            "container": { "$type": "color", "$value": "rgba(15, 23, 42, 0.56)" },
-            "outline": { "$type": "color", "$value": "rgba(148, 163, 184, 0.35)" },
-            "containerHover": { "$type": "color", "$value": "rgba(30, 41, 59, 0.86)" },
-            "label": { "$type": "color", "$value": "#e2e8f0" },
-            "labelStrong": { "$type": "color", "$value": "#f8fafc" }
-          },
-          "danger": {
-            "container": { "$type": "color", "$value": "rgba(239, 68, 68, 0.16)" },
-            "containerHover": { "$type": "color", "$value": "rgba(239, 68, 68, 0.28)" },
-            "label": { "$type": "color", "$value": "#fecaca" }
-          }
-        },
-        "feedback": {
-          "error": { "$type": "color", "$value": "#fca5a5" }
+          "outline": { "$type": "color", "$value": "rgba(255, 255, 255, 0.1)" }
         }
       }
     }

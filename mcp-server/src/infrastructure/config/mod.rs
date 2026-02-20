@@ -1,6 +1,10 @@
 use std::{env, path::PathBuf};
 
 const DEFAULT_GUIDELINE_SOURCE_PATH: &str = "/Users/foodtech/agentCompany/docs/AGENTS.md";
+const DEFAULT_EVENTS_MAX_ENTRIES: usize = 1_000;
+const DEFAULT_METRICS_MAX_ENTRIES: usize = 20_000;
+const MIN_METRICS_ROLLING_ENTRIES: usize = 5_000;
+const MIN_MODE_EXPERIMENT_APPROVAL_EVENTS: usize = 140;
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -9,6 +13,7 @@ pub struct AppConfig {
     pub loop_interval_ms: u64,
     pub events_tail_limit: usize,
     pub events_max_entries: usize,
+    pub metrics_max_entries: usize,
     pub ws_heartbeat_interval_ms: u64,
     pub ws_idle_timeout_ms: u64,
     pub guideline_source_path: Option<PathBuf>,
@@ -38,7 +43,15 @@ impl AppConfig {
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
             .filter(|value| *value > 0)
-            .unwrap_or(1_000);
+            .unwrap_or(DEFAULT_EVENTS_MAX_ENTRIES);
+
+        let metrics_max_entries = env::var("AGENT_COMPANY_METRICS_MAX_ENTRIES")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(DEFAULT_METRICS_MAX_ENTRIES)
+            .max(MIN_METRICS_ROLLING_ENTRIES)
+            .max(MIN_MODE_EXPERIMENT_APPROVAL_EVENTS);
 
         let ws_heartbeat_interval_ms = env::var("AGENT_COMPANY_WS_HEARTBEAT_INTERVAL_MS")
             .ok()
@@ -60,6 +73,7 @@ impl AppConfig {
             loop_interval_ms,
             events_tail_limit,
             events_max_entries,
+            metrics_max_entries,
             ws_heartbeat_interval_ms,
             ws_idle_timeout_ms,
             guideline_source_path,
