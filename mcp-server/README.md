@@ -9,6 +9,15 @@ cd mcp-server
 cargo run
 ```
 
+웹까지 같이 실행(개발용):
+
+```bash
+cd mcp-server
+cargo run -- --with-web
+```
+
+기본 웹 주소: `http://127.0.0.1:5173`
+
 기본 주소:
 
 - HTTP: `http://127.0.0.1:4070`
@@ -57,6 +66,9 @@ cargo run
 
 - `AGENT_COMPANY_API_HOST` (기본: `127.0.0.1`)
 - `AGENT_COMPANY_API_PORT` (기본: `4070`)
+- `AGENT_COMPANY_WEB_DEV_DIR` (`--with-web` 사용 시, 기본: `../web`)
+- `AGENT_COMPANY_WEB_DEV_HOST` (`--with-web` 사용 시, 기본: `127.0.0.1`)
+- `AGENT_COMPANY_WEB_DEV_PORT` (`--with-web` 사용 시, 기본: `5173`)
 - `AGENT_COMPANY_LOOP_INTERVAL_MS` (기본: `1500`)
 - `AGENT_COMPANY_WS_HEARTBEAT_INTERVAL_MS` (기본: `15000`)
 - `AGENT_COMPANY_WS_IDLE_TIMEOUT_MS` (기본: `90000`)

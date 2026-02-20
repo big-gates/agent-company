@@ -63,6 +63,13 @@ cargo run
 npm run dev
 ```
 
+단일 명령으로 API+Web 동시 실행:
+
+```bash
+cd ../mcp-server
+cargo run -- --with-web
+```
+
 옵션 환경 변수:
 
 - `AGENT_COMPANY_API_PORT` (기본: `4070`)
