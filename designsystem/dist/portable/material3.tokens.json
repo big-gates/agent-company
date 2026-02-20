@@ -6,9 +6,33 @@
     "source": "web sidebar/hamburger palette",
     "updatedAt": "2026-02-21"
   },
-  "tokenCount": 101,
-  "generatedAt": "2026-02-20T16:15:23.264Z",
+  "tokenCount": 127,
+  "generatedAt": "2026-02-20T16:23:53.199Z",
   "tokens": {
+    "component.agentType.claude.bg": {
+      "type": "color",
+      "value": "#f5f3ff"
+    },
+    "component.agentType.claude.color": {
+      "type": "color",
+      "value": "#8b5cf6"
+    },
+    "component.agentType.codex.bg": {
+      "type": "color",
+      "value": "#ecfdf5"
+    },
+    "component.agentType.codex.color": {
+      "type": "color",
+      "value": "#10b981"
+    },
+    "component.agentType.gemini.bg": {
+      "type": "color",
+      "value": "#eff6ff"
+    },
+    "component.agentType.gemini.color": {
+      "type": "color",
+      "value": "#3b82f6"
+    },
     "component.canvas.background.base": {
       "type": "color",
       "value": "#f2f4f7"
@@ -161,6 +185,14 @@
       "type": "shadow",
       "value": "0 18px 30px rgba(2, 6, 23, 0.32)"
     },
+    "ref.color.amber100": {
+      "type": "color",
+      "value": "#fef3c7"
+    },
+    "ref.color.amber800": {
+      "type": "color",
+      "value": "#92400e"
+    },
     "ref.color.black": {
       "type": "color",
       "value": "#000000"
@@ -173,13 +205,65 @@
       "type": "color",
       "value": "#bfdbfe"
     },
+    "ref.color.blue50": {
+      "type": "color",
+      "value": "#eff6ff"
+    },
     "ref.color.blue500": {
       "type": "color",
       "value": "#3b82f6"
     },
+    "ref.color.blue600": {
+      "type": "color",
+      "value": "#2563eb"
+    },
+    "ref.color.blue700": {
+      "type": "color",
+      "value": "#1d4ed8"
+    },
+    "ref.color.gray200": {
+      "type": "color",
+      "value": "#e5e7eb"
+    },
+    "ref.color.gray700": {
+      "type": "color",
+      "value": "#4b5563"
+    },
+    "ref.color.green100": {
+      "type": "color",
+      "value": "#dcfce7"
+    },
+    "ref.color.green50": {
+      "type": "color",
+      "value": "#ecfdf5"
+    },
+    "ref.color.green500": {
+      "type": "color",
+      "value": "#10b981"
+    },
+    "ref.color.green600": {
+      "type": "color",
+      "value": "#059669"
+    },
+    "ref.color.green700": {
+      "type": "color",
+      "value": "#15803d"
+    },
     "ref.color.navy900": {
       "type": "color",
       "value": "#0f172a"
+    },
+    "ref.color.purple50": {
+      "type": "color",
+      "value": "#f5f3ff"
+    },
+    "ref.color.purple500": {
+      "type": "color",
+      "value": "#8b5cf6"
+    },
+    "ref.color.red100": {
+      "type": "color",
+      "value": "#fee2e2"
     },
     "ref.color.red200": {
       "type": "color",
@@ -193,6 +277,18 @@
       "type": "color",
       "value": "#ef4444"
     },
+    "ref.color.red600": {
+      "type": "color",
+      "value": "#dc2626"
+    },
+    "ref.color.red700": {
+      "type": "color",
+      "value": "#b91c1c"
+    },
+    "ref.color.slate100": {
+      "type": "color",
+      "value": "#f1f5f9"
+    },
     "ref.color.slate200": {
       "type": "color",
       "value": "#e2e8f0"
@@ -205,6 +301,10 @@
       "type": "color",
       "value": "#94a3b8"
     },
+    "ref.color.slate50": {
+      "type": "color",
+      "value": "#f8fafc"
+    },
     "ref.color.slate500": {
       "type": "color",
       "value": "#64748b"
@@ -212,6 +312,10 @@
     "ref.color.slate600": {
       "type": "color",
       "value": "#475569"
+    },
+    "ref.color.slate700": {
+      "type": "color",
+      "value": "#334155"
     },
     "ref.color.slate800": {
       "type": "color",

@@ -237,7 +237,7 @@ export function AgentWindow({ agent, logs, embedded = false }: AgentWindowProps)
         display: "flex",
         flexDirection: "column",
         userSelect: (isDragging && !embedded) ? "none" : "auto",
-        backgroundColor: "#fff",
+        backgroundColor: "var(--ac-ref-color-white, #fff)",
       }}
     >
       <header className="window-header" onMouseDown={embedded ? undefined : handleMouseDown}>

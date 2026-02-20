@@ -6,9 +6,69 @@
     "source": "web sidebar/hamburger palette",
     "updatedAt": "2026-02-21"
   },
-  "tokenCount": 101,
-  "generatedAt": "2026-02-20T16:15:23.266Z",
+  "tokenCount": 127,
+  "generatedAt": "2026-02-20T16:23:53.199Z",
   "tokens": {
+    "component.agentType.claude.bg": {
+      "type": "color",
+      "value": "#f5f3ff",
+      "rgba": {
+        "red": 0.960784,
+        "green": 0.952941,
+        "blue": 1,
+        "alpha": 1
+      }
+    },
+    "component.agentType.claude.color": {
+      "type": "color",
+      "value": "#8b5cf6",
+      "rgba": {
+        "red": 0.545098,
+        "green": 0.360784,
+        "blue": 0.964706,
+        "alpha": 1
+      }
+    },
+    "component.agentType.codex.bg": {
+      "type": "color",
+      "value": "#ecfdf5",
+      "rgba": {
+        "red": 0.92549,
+        "green": 0.992157,
+        "blue": 0.960784,
+        "alpha": 1
+      }
+    },
+    "component.agentType.codex.color": {
+      "type": "color",
+      "value": "#10b981",
+      "rgba": {
+        "red": 0.062745,
+        "green": 0.72549,
+        "blue": 0.505882,
+        "alpha": 1
+      }
+    },
+    "component.agentType.gemini.bg": {
+      "type": "color",
+      "value": "#eff6ff",
+      "rgba": {
+        "red": 0.937255,
+        "green": 0.964706,
+        "blue": 1,
+        "alpha": 1
+      }
+    },
+    "component.agentType.gemini.color": {
+      "type": "color",
+      "value": "#3b82f6",
+      "rgba": {
+        "red": 0.231373,
+        "green": 0.509804,
+        "blue": 0.964706,
+        "alpha": 1
+      }
+    },
     "component.canvas.background.base": {
       "type": "color",
       "value": "#f2f4f7",
@@ -371,6 +431,26 @@
       "type": "shadow",
       "value": "0 18px 30px rgba(2, 6, 23, 0.32)"
     },
+    "ref.color.amber100": {
+      "type": "color",
+      "value": "#fef3c7",
+      "rgba": {
+        "red": 0.996078,
+        "green": 0.952941,
+        "blue": 0.780392,
+        "alpha": 1
+      }
+    },
+    "ref.color.amber800": {
+      "type": "color",
+      "value": "#92400e",
+      "rgba": {
+        "red": 0.572549,
+        "green": 0.25098,
+        "blue": 0.054902,
+        "alpha": 1
+      }
+    },
     "ref.color.black": {
       "type": "color",
       "value": "#000000",
@@ -401,6 +481,16 @@
         "alpha": 1
       }
     },
+    "ref.color.blue50": {
+      "type": "color",
+      "value": "#eff6ff",
+      "rgba": {
+        "red": 0.937255,
+        "green": 0.964706,
+        "blue": 1,
+        "alpha": 1
+      }
+    },
     "ref.color.blue500": {
       "type": "color",
       "value": "#3b82f6",
@@ -411,6 +501,96 @@
         "alpha": 1
       }
     },
+    "ref.color.blue600": {
+      "type": "color",
+      "value": "#2563eb",
+      "rgba": {
+        "red": 0.145098,
+        "green": 0.388235,
+        "blue": 0.921569,
+        "alpha": 1
+      }
+    },
+    "ref.color.blue700": {
+      "type": "color",
+      "value": "#1d4ed8",
+      "rgba": {
+        "red": 0.113725,
+        "green": 0.305882,
+        "blue": 0.847059,
+        "alpha": 1
+      }
+    },
+    "ref.color.gray200": {
+      "type": "color",
+      "value": "#e5e7eb",
+      "rgba": {
+        "red": 0.898039,
+        "green": 0.905882,
+        "blue": 0.921569,
+        "alpha": 1
+      }
+    },
+    "ref.color.gray700": {
+      "type": "color",
+      "value": "#4b5563",
+      "rgba": {
+        "red": 0.294118,
+        "green": 0.333333,
+        "blue": 0.388235,
+        "alpha": 1
+      }
+    },
+    "ref.color.green100": {
+      "type": "color",
+      "value": "#dcfce7",
+      "rgba": {
+        "red": 0.862745,
+        "green": 0.988235,
+        "blue": 0.905882,
+        "alpha": 1
+      }
+    },
+    "ref.color.green50": {
+      "type": "color",
+      "value": "#ecfdf5",
+      "rgba": {
+        "red": 0.92549,
+        "green": 0.992157,
+        "blue": 0.960784,
+        "alpha": 1
+      }
+    },
+    "ref.color.green500": {
+      "type": "color",
+      "value": "#10b981",
+      "rgba": {
+        "red": 0.062745,
+        "green": 0.72549,
+        "blue": 0.505882,
+        "alpha": 1
+      }
+    },
+    "ref.color.green600": {
+      "type": "color",
+      "value": "#059669",
+      "rgba": {
+        "red": 0.019608,
+        "green": 0.588235,
+        "blue": 0.411765,
+        "alpha": 1
+      }
+    },
+    "ref.color.green700": {
+      "type": "color",
+      "value": "#15803d",
+      "rgba": {
+        "red": 0.082353,
+        "green": 0.501961,
+        "blue": 0.239216,
+        "alpha": 1
+      }
+    },
     "ref.color.navy900": {
       "type": "color",
       "value": "#0f172a",
@@ -418,6 +598,36 @@
         "red": 0.058824,
         "green": 0.090196,
         "blue": 0.164706,
+        "alpha": 1
+      }
+    },
+    "ref.color.purple50": {
+      "type": "color",
+      "value": "#f5f3ff",
+      "rgba": {
+        "red": 0.960784,
+        "green": 0.952941,
+        "blue": 1,
+        "alpha": 1
+      }
+    },
+    "ref.color.purple500": {
+      "type": "color",
+      "value": "#8b5cf6",
+      "rgba": {
+        "red": 0.545098,
+        "green": 0.360784,
+        "blue": 0.964706,
+        "alpha": 1
+      }
+    },
+    "ref.color.red100": {
+      "type": "color",
+      "value": "#fee2e2",
+      "rgba": {
+        "red": 0.996078,
+        "green": 0.886275,
+        "blue": 0.886275,
         "alpha": 1
       }
     },
@@ -451,6 +661,36 @@
         "alpha": 1
       }
     },
+    "ref.color.red600": {
+      "type": "color",
+      "value": "#dc2626",
+      "rgba": {
+        "red": 0.862745,
+        "green": 0.14902,
+        "blue": 0.14902,
+        "alpha": 1
+      }
+    },
+    "ref.color.red700": {
+      "type": "color",
+      "value": "#b91c1c",
+      "rgba": {
+        "red": 0.72549,
+        "green": 0.109804,
+        "blue": 0.109804,
+        "alpha": 1
+      }
+    },
+    "ref.color.slate100": {
+      "type": "color",
+      "value": "#f1f5f9",
+      "rgba": {
+        "red": 0.945098,
+        "green": 0.960784,
+        "blue": 0.976471,
+        "alpha": 1
+      }
+    },
     "ref.color.slate200": {
       "type": "color",
       "value": "#e2e8f0",
@@ -481,6 +721,16 @@
         "alpha": 1
       }
     },
+    "ref.color.slate50": {
+      "type": "color",
+      "value": "#f8fafc",
+      "rgba": {
+        "red": 0.972549,
+        "green": 0.980392,
+        "blue": 0.988235,
+        "alpha": 1
+      }
+    },
     "ref.color.slate500": {
       "type": "color",
       "value": "#64748b",
@@ -498,6 +748,16 @@
         "red": 0.278431,
         "green": 0.333333,
         "blue": 0.411765,
+        "alpha": 1
+      }
+    },
+    "ref.color.slate700": {
+      "type": "color",
+      "value": "#334155",
+      "rgba": {
+        "red": 0.2,
+        "green": 0.254902,
+        "blue": 0.333333,
         "alpha": 1
       }
     },

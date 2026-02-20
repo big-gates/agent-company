@@ -12,17 +12,37 @@
       "color": {
         "navy900": { "$type": "color", "$value": "#0f172a" },
         "slate800": { "$type": "color", "$value": "#1e293b" },
+        "slate700": { "$type": "color", "$value": "#334155" },
         "slate600": { "$type": "color", "$value": "#475569" },
         "slate500": { "$type": "color", "$value": "#64748b" },
         "slate400": { "$type": "color", "$value": "#94a3b8" },
         "slate300": { "$type": "color", "$value": "#cbd5e1" },
         "slate200": { "$type": "color", "$value": "#e2e8f0" },
+        "slate100": { "$type": "color", "$value": "#f1f5f9" },
+        "slate50": { "$type": "color", "$value": "#f8fafc" },
+        "gray700": { "$type": "color", "$value": "#4b5563" },
+        "gray200": { "$type": "color", "$value": "#e5e7eb" },
         "blue500": { "$type": "color", "$value": "#3b82f6" },
+        "blue600": { "$type": "color", "$value": "#2563eb" },
+        "blue700": { "$type": "color", "$value": "#1d4ed8" },
         "blue200": { "$type": "color", "$value": "#bfdbfe" },
         "blue100": { "$type": "color", "$value": "#dbeafe" },
         "red500": { "$type": "color", "$value": "#ef4444" },
+        "red600": { "$type": "color", "$value": "#dc2626" },
+        "red700": { "$type": "color", "$value": "#b91c1c" },
         "red200": { "$type": "color", "$value": "#fecaca" },
         "red300": { "$type": "color", "$value": "#fca5a5" },
+        "red100": { "$type": "color", "$value": "#fee2e2" },
+        "green700": { "$type": "color", "$value": "#15803d" },
+        "green600": { "$type": "color", "$value": "#059669" },
+        "green500": { "$type": "color", "$value": "#10b981" },
+        "green100": { "$type": "color", "$value": "#dcfce7" },
+        "amber800": { "$type": "color", "$value": "#92400e" },
+        "amber100": { "$type": "color", "$value": "#fef3c7" },
+        "purple500": { "$type": "color", "$value": "#8b5cf6" },
+        "purple50": { "$type": "color", "$value": "#f5f3ff" },
+        "blue50": { "$type": "color", "$value": "#eff6ff" },
+        "green50": { "$type": "color", "$value": "#ecfdf5" },
         "white": { "$type": "color", "$value": "#ffffff" },
         "black": { "$type": "color", "$value": "#000000" }
       }
@@ -103,6 +123,20 @@
       }
     },
     "component": {
+      "agentType": {
+        "claude": {
+          "color": { "$type": "color", "$value": "#8b5cf6" },
+          "bg": { "$type": "color", "$value": "#f5f3ff" }
+        },
+        "gemini": {
+          "color": { "$type": "color", "$value": "#3b82f6" },
+          "bg": { "$type": "color", "$value": "#eff6ff" }
+        },
+        "codex": {
+          "color": { "$type": "color", "$value": "#10b981" },
+          "bg": { "$type": "color", "$value": "#ecfdf5" }
+        }
+      },
       "canvas": {
         "background": {
           "base": { "$type": "color", "$value": "#f2f4f7" },

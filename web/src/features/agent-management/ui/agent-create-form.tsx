@@ -295,7 +295,7 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
           {getFieldErrorMessage(form.formState.errors.roleName)}
         </span>
         {selectedRole?.sourcePath ? (
-          <small style={{ fontSize: "11px", color: "#64748b" }}>
+          <small style={{ fontSize: "11px", color: "var(--ac-ref-color-slate500, #64748b)" }}>
             source: {selectedRole.sourcePath}
           </small>
         ) : null}

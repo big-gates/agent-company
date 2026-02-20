@@ -16,9 +16,21 @@ type AgentCharacterCardProps = {
 };
 
 const AGENT_THEMES: Record<AgentType, { color: string; icon: string; bg: string }> = {
-  claude: { color: "#8b5cf6", icon: "🟣", bg: "#f5f3ff" },
-  gemini: { color: "#3b82f6", icon: "🔵", bg: "#eff6ff" },
-  codex: { color: "#10b981", icon: "🟢", bg: "#ecfdf5" },
+  claude: {
+    color: "var(--ac-component-agent-type-claude-color, var(--ac-ref-color-purple500, #8b5cf6))",
+    icon: "🟣",
+    bg: "var(--ac-component-agent-type-claude-bg, var(--ac-ref-color-purple50, #f5f3ff))",
+  },
+  gemini: {
+    color: "var(--ac-component-agent-type-gemini-color, var(--ac-ref-color-blue500, #3b82f6))",
+    icon: "🔵",
+    bg: "var(--ac-component-agent-type-gemini-bg, var(--ac-ref-color-blue50, #eff6ff))",
+  },
+  codex: {
+    color: "var(--ac-component-agent-type-codex-color, var(--ac-ref-color-green500, #10b981))",
+    icon: "🟢",
+    bg: "var(--ac-component-agent-type-codex-bg, var(--ac-ref-color-green50, #ecfdf5))",
+  },
 };
 
 type ResizeCorner = "nw" | "ne" | "sw" | "se";
@@ -193,7 +205,7 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
         display: "flex",
         flexDirection: "column",
         userSelect: isDragging ? "none" : "auto",
-        backgroundColor: "#fff",
+        backgroundColor: "var(--ac-ref-color-white, #fff)",
         padding: "16px",
         gap: "12px",
       } as any}
@@ -205,12 +217,26 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
             <div
               className={cn("status-indicator", isActive ? "online" : "offline")}
               title={isActive ? "Working" : "Idle"}
-              style={{ width: "12px", height: "12px", border: "2px solid #fff" }}
+              style={{
+                width: "12px",
+                height: "12px",
+                border: "2px solid var(--ac-ref-color-white, #fff)",
+              }}
             />
           </div>
           <div>
             <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-              <h4 className="character-name" style={{ fontSize: "16px", fontWeight: "700", color: "#1e293b", margin: 0 }}>{agent.displayName}</h4>
+              <h4
+                className="character-name"
+                style={{
+                  fontSize: "16px",
+                  fontWeight: "700",
+                  color: "var(--ac-ref-color-slate800, #1e293b)",
+                  margin: 0,
+                }}
+              >
+                {agent.displayName}
+              </h4>
               <span
                 className="badge"
                 style={{ 
@@ -228,8 +254,8 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
               <span
                 className="badge"
                 style={{
-                  background: "#f1f5f9",
-                  color: "#475569",
+                  background: "var(--ac-ref-color-slate100, #f1f5f9)",
+                  color: "var(--ac-ref-color-slate600, #475569)",
                   fontSize: "10px",
                   padding: "2px 6px",
                   borderRadius: "6px",
@@ -260,7 +286,12 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
                 className="character-role"
                 onClick={() => setEditingRole(true)}
                 title="클릭하여 역할 수정"
-                style={{ fontSize: "13px", color: "#64748b", margin: "2px 0 0", cursor: "pointer" }}
+                style={{
+                  fontSize: "13px",
+                  color: "var(--ac-ref-color-slate500, #64748b)",
+                  margin: "2px 0 0",
+                  cursor: "pointer",
+                }}
               >
                 {agent.roleName}
               </p>

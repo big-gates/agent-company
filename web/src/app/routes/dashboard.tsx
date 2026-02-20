@@ -416,13 +416,13 @@ export function DashboardPage() {
             gap: "12px",
           }}
         >
-          <button 
-            className="button" 
-            style={{ 
-              boxShadow: "0 4px 12px rgba(0,0,0,0.15)",
+          <button
+            className="button"
+            style={{
+              boxShadow: "var(--ac-sys-elevation-level2, 0 4px 12px rgba(0,0,0,0.15))",
               fontWeight: "600",
-              padding: "10px 20px"
-            }} 
+              padding: "10px 20px",
+            }}
             onClick={() => setAddPanelOpen(true)}
           >
             ＋ 에이전트 추가
