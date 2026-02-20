@@ -1,4 +1,4 @@
-import { useState, useMemo, useRef } from "react";
+import {useState, useMemo, useRef, useEffect} from "react";
 import { useLoaderData } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 
@@ -52,7 +52,43 @@ export function DashboardPage() {
     enabled: !!workdir,
   });
 
-  // Handle Canvas Pan
+  useEffect(() => {
+    const prevBodyOverflow = document.body.style.overflow;
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    const prevBodyOverscroll = document.body.style.overscrollBehavior;
+
+    document.body.style.overflow = "hidden";
+    document.documentElement.style.overflow = "hidden";
+    document.body.style.overscrollBehavior = "none";
+
+    return () => {
+      document.body.style.overflow = prevBodyOverflow;
+      document.documentElement.style.overflow = prevHtmlOverflow;
+      document.body.style.overscrollBehavior = prevBodyOverscroll;
+    };
+  }, []);
+
+  // Handle Canvas Pan & Zoom
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const handleWheelManual = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        // Zoom centered on mouse
+        const zoomSpeed = 0.008;
+        const delta = -e.deltaY * zoomSpeed;
+        setZoom(zoom + delta);
+      } else {
+        setPan({ x: pan.x - e.deltaX, y: pan.y - e.deltaY });
+      }
+    };
+
+    canvas.addEventListener("wheel", handleWheelManual, { passive: false });
+    return () => canvas.removeEventListener("wheel", handleWheelManual);
+  }, [zoom, pan, setZoom, setPan]);
+
   const handleMouseDown = (e: React.MouseEvent) => {
     if (e.target !== canvasRef.current) return;
     const startX = e.clientX - pan.x;
@@ -71,15 +107,6 @@ export function DashboardPage() {
     document.addEventListener("mouseup", handleMouseUp);
   };
 
-  const handleWheel = (e: React.WheelEvent) => {
-    if (e.ctrlKey || e.metaKey) {
-      e.preventDefault();
-      setZoom(zoom - e.deltaY * 0.001);
-    } else {
-      setPan({ x: pan.x - e.deltaX, y: pan.y - e.deltaY });
-    }
-  };
-
   const agentEventsMap = useMemo(() => {
     const events = runtimeStatusQuery.data?.events ?? [];
     const map: Record<string, any> = {};
@@ -90,28 +117,12 @@ export function DashboardPage() {
   }, [runtimeStatusQuery.data?.events]);
 
   return (
-    <PageShell 
-      title="에이전트 캔버스" 
-      description="에이전트를 자유롭게 배치하고 다중 터미널로 실시간 소통하세요. Ctrl+휠로 확대/축소 가능합니다."
-      actions={
-        <div className="row">
-          <button className="button secondary" onClick={() => setAddPanelOpen(!isAddPanelOpen)}>
-            {isAddPanelOpen ? "닫기" : "에이전트 추가"}
-          </button>
-        </div>
-      }
-    >
-      {isAddPanelOpen && (
-        <section className="section-card" style={{ marginBottom: "20px" }}>
-          <AgentCreateForm onSuccess={() => setAddPanelOpen(false)} />
-        </section>
-      )}
-
+    <div style={{ position: "relative", width: "100%", height: "100vh", overflow: "hidden" }}>
       <div 
         className="canvas-container" 
         ref={canvasRef}
         onMouseDown={handleMouseDown}
-        onWheel={handleWheel}
+        style={{ width: "100%", height: "100%", position: "absolute", top: 0, left: 0 }}
       >
         <div 
           className="canvas-content"
@@ -119,9 +130,9 @@ export function DashboardPage() {
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
           }}
         >
-          {/* 에이전트 캐릭터 목록 (고정된 위치 혹은 드래그 가능하게 배치 가능) */}
-          <div className="agent-character-grid" style={{ pointerEvents: "auto", display: "flex", gap: "20px", padding: "40px" }}>
-            {agentsQuery.data?.map((agent) => (
+          {/* 에이전트 캐릭터 목록 (자유 드래그 가능) */}
+          <div style={{ pointerEvents: "auto", position: "relative", padding: "40px" }}>
+            {agentsQuery.data?.map((agent, index) => (
               <AgentCharacterCard 
                 key={agent.id} 
                 agent={agent} 
@@ -139,10 +150,40 @@ export function DashboardPage() {
             />
           ))}
 
-          {/* 런타임 컨트롤 패널도 캔버스 위에 배치 */}
-          <div style={{ position: "absolute", left: "40px", top: "250px", width: "400px" }}>
-            <RuntimeControlPanel />
-          </div>
+          {/* 런타임 컨트롤 패널 (드래그 가능 버전) */}
+          <RuntimeControlPanel />
+        </div>
+
+        {/* 에이전트 추가 버튼 (우상단 고정) */}
+        <div
+          style={{
+            position: "fixed",
+            top: "20px",
+            right: "20px",
+            zIndex: 220,
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "flex-end",
+            gap: "12px",
+          }}
+        >
+          <button 
+            className="button" 
+            style={{ 
+              boxShadow: "0 4px 12px rgba(0,0,0,0.15)",
+              fontWeight: "600",
+              padding: "10px 20px"
+            }} 
+            onClick={() => setAddPanelOpen(!isAddPanelOpen)}
+          >
+            {isAddPanelOpen ? "닫기" : "＋ 에이전트 추가"}
+          </button>
+
+          {isAddPanelOpen && (
+            <section className="section-card" style={{ width: "400px", maxWidth: "calc(100vw - 48px)" }}>
+              <AgentCreateForm onSuccess={() => setAddPanelOpen(false)} />
+            </section>
+          )}
         </div>
 
         {/* 캔버스 컨트롤 UI (화면 고정) */}
@@ -153,6 +194,6 @@ export function DashboardPage() {
           <button className="button secondary" style={{ padding: "4px 8px" }} onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}>초기화</button>
         </div>
       </div>
-    </PageShell>
+    </div>
   );
 }

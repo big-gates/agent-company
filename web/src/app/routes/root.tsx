@@ -1,4 +1,7 @@
-import { NavLink, Outlet } from "react-router-dom";
+import { useEffect } from "react";
+import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { useTerminalStore } from "@/features/agent-management/store/terminal-store";
+import { cn } from "@/shared/utils/cn";
 
 const NAV_ITEMS = [
   { to: "/", label: "대시보드", end: true },
@@ -8,10 +11,45 @@ const NAV_ITEMS = [
 ];
 
 export function RootLayout() {
+  const { isSidebarOpen, toggleSidebar } = useTerminalStore();
+  const location = useLocation();
+  const isDashboardRoute = location.pathname === "/";
+
+  useEffect(() => {
+    if (!isSidebarOpen) {
+      return;
+    }
+
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        toggleSidebar();
+      }
+    };
+
+    window.addEventListener("keydown", handleEscape);
+    return () => window.removeEventListener("keydown", handleEscape);
+  }, [isSidebarOpen, toggleSidebar]);
+
   return (
-    <div className="layout">
-      <aside className="sidebar">
-        <h1 className="sidebar-title">Virtual AI Agent Company</h1>
+    <div className={cn("layout", !isSidebarOpen && "sidebar-closed")}>
+      <button
+        className={cn("hamburger-menu", isSidebarOpen && "open")}
+        onClick={toggleSidebar}
+        title="메뉴 토글"
+        aria-label="메뉴 토글"
+        aria-controls="global-navigation-menu"
+        aria-expanded={isSidebarOpen}
+      >
+        <span className="hamburger-bar" />
+        <span className="hamburger-bar" />
+        <span className="hamburger-bar" />
+      </button>
+
+      <aside
+        id="global-navigation-menu"
+        className={cn("sidebar", !isSidebarOpen && "hidden")}
+      >
+        <h1 className="sidebar-title">Virtual AI<br />Agent Company</h1>
         <nav className="sidebar-nav">
           {NAV_ITEMS.map((item) => (
             <NavLink
@@ -21,13 +59,19 @@ export function RootLayout() {
               className={({ isActive }) =>
                 isActive ? "sidebar-link active" : "sidebar-link"
               }
+              onClick={() => {
+                // On mobile, close sidebar after navigation
+                if (window.innerWidth < 1080 && isSidebarOpen) {
+                  toggleSidebar();
+                }
+              }}
             >
               {item.label}
             </NavLink>
           ))}
         </nav>
       </aside>
-      <main className="content">
+      <main className={cn("content", isDashboardRoute && "dashboard-content")}>
         <Outlet />
       </main>
     </div>

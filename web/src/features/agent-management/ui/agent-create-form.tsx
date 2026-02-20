@@ -174,7 +174,12 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
 
       <div className="form-field">
         <label htmlFor="personaSummary">Persona Summary</label>
-        <textarea id="personaSummary" rows={3} {...form.register("personaSummary")} />
+        <textarea
+          id="personaSummary"
+          className="vertical-resize-textarea"
+          rows={3}
+          {...form.register("personaSummary")}
+        />
         <span className="error">
           {getFieldErrorMessage(form.formState.errors.personaSummary)}
         </span>
@@ -182,7 +187,12 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
 
       <div className="form-field">
         <label htmlFor="primaryGoal">Primary Goal</label>
-        <textarea id="primaryGoal" rows={2} {...form.register("primaryGoal")} />
+        <textarea
+          id="primaryGoal"
+          className="vertical-resize-textarea"
+          rows={2}
+          {...form.register("primaryGoal")}
+        />
         <span className="error">
           {getFieldErrorMessage(form.formState.errors.primaryGoal)}
         </span>
