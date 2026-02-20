@@ -1,0 +1,68 @@
+import type { RuntimeSnapshot } from "@/features/runtime-control/model/runtime-types";
+
+const DEFAULT_BASE_URL = "http://127.0.0.1:4070";
+const RUNTIME_API_BASE_URL =
+  import.meta.env.VITE_RUNTIME_API_BASE_URL ?? DEFAULT_BASE_URL;
+const RUNTIME_WS_URL_FROM_ENV = import.meta.env.VITE_RUNTIME_WS_URL;
+
+async function requestRuntime<T>(
+  path: string,
+  init?: RequestInit,
+): Promise<T> {
+  const response = await fetch(`${RUNTIME_API_BASE_URL}${path}`, {
+    headers: {
+      "Content-Type": "application/json",
+      ...init?.headers,
+    },
+    ...init,
+  });
+
+  const payload = (await response.json()) as T | { error?: string };
+
+  if (!response.ok) {
+    const message =
+      typeof payload === "object" && payload !== null && "error" in payload
+        ? payload.error
+        : "런타임 API 호출에 실패했습니다.";
+
+    throw new Error(message);
+  }
+
+  return payload as T;
+}
+
+export async function getRuntimeStatus(workdir: string) {
+  const encoded = encodeURIComponent(workdir);
+  return await requestRuntime<RuntimeSnapshot>(`/api/runtime/status?workdir=${encoded}`);
+}
+
+export async function initRuntime(workdir: string) {
+  return await requestRuntime<RuntimeSnapshot>("/api/runtime/init", {
+    method: "POST",
+    body: JSON.stringify({ workdir }),
+  });
+}
+
+export async function startRuntime(workdir: string) {
+  return await requestRuntime<RuntimeSnapshot>("/api/runtime/start", {
+    method: "POST",
+    body: JSON.stringify({ workdir }),
+  });
+}
+
+export async function stopRuntime(workdir?: string) {
+  return await requestRuntime<RuntimeSnapshot>("/api/runtime/stop", {
+    method: "POST",
+    body: JSON.stringify({ workdir }),
+  });
+}
+
+export function getRuntimeWebSocketUrl() {
+  if (RUNTIME_WS_URL_FROM_ENV) {
+    return RUNTIME_WS_URL_FROM_ENV;
+  }
+
+  const base = new URL(RUNTIME_API_BASE_URL);
+  const protocol = base.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${base.host}/ws/runtime`;
+}

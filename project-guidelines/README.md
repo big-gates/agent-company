@@ -11,6 +11,9 @@
 
 - `principles.md`
 - `architecture.md`
+- `frontend-architecture.md`
+- `mcp-server-rust-architecture.md`
+- `agent-communication-auth.md`
 - `data-model.md`
 - `api-contract.md`
 - `frontend-ux.md`

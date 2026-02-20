@@ -8,3 +8,14 @@
 # Editor backups
 *.swp
 *.swo
+
+# Node.js
+node_modules/
+dist/
+coverage/
+.agentCompany/
+
+# Env files
+.env
+.env.*
+!.env.example

@@ -6,6 +6,7 @@
 
 - `AGENTS.md`: 전체 운영 헌장(단계, 승인, 증빙, 산출물 규칙)
 - `project-guidelines/`: 프로젝트 공통 가이드라인(숫자 접두사 없이 관리)
+- `web/`: 프론트엔드 애플리케이션(React/Vite)
 - `docs/organization/chief-lead-member-raci.md`: 역할/권한/책임(RACI) 상세
 - `docs/chiefs/README.md`: 다중 chief 소유 경로/충돌 조정 규칙
 - `docs/chief/chief-operating-charter.md`: Chief 전용 운영 헌장
