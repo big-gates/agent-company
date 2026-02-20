@@ -1,0 +1,761 @@
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use chrono::Utc;
+use serde_json::Value;
+use tokio::{
+    sync::{broadcast, oneshot, Mutex, RwLock},
+    task::JoinHandle,
+};
+use tracing::error;
+
+use crate::{
+    application::{
+        dto::{
+            envelope::build_envelope,
+            runtime::{RuntimeErrorPayload, RuntimeLogPayload, RuntimeSnapshot},
+        },
+        errors::ApplicationError,
+        ports::outbound::{LlmGenerationInput, LlmPort, RuntimePaths, RuntimeRepository},
+    },
+    domain::runtime::{
+        entities::{LiveStateFile, RuntimeEvent, RuntimeStateFile, WorkTask},
+        services::{
+            default_stage_message, role_from_agent, role_prompt, sample_tasks, stage_agent,
+            stage_level, stage_prompt, transition_task_status, ROLE_PROMPT_VERSION, STAGES,
+        },
+    },
+};
+
+#[derive(Debug, Clone)]
+pub struct WsPushEvent {
+    pub workdir: Option<String>,
+    pub payload: Value,
+}
+
+#[derive(Debug, Clone)]
+pub struct RuntimeConfig {
+    pub loop_interval_ms: u64,
+    pub events_tail_limit: usize,
+}
+
+impl Default for RuntimeConfig {
+    fn default() -> Self {
+        Self {
+            loop_interval_ms: std::env::var("AGENT_COMPANY_LOOP_INTERVAL_MS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(1500),
+            events_tail_limit: 30,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct LogBuffers {
+    stdout: VecDeque<String>,
+    stderr: VecDeque<String>,
+}
+
+impl LogBuffers {
+    fn push_stdout(&mut self, line: String) {
+        self.stdout.push_front(line);
+        while self.stdout.len() > 80 {
+            let _ = self.stdout.pop_back();
+        }
+    }
+
+    fn push_stderr(&mut self, line: String) {
+        self.stderr.push_front(line);
+        while self.stderr.len() > 80 {
+            let _ = self.stderr.pop_back();
+        }
+    }
+
+    fn stdout_vec(&self) -> Vec<String> {
+        self.stdout.iter().cloned().collect()
+    }
+
+    fn stderr_vec(&self) -> Vec<String> {
+        self.stderr.iter().cloned().collect()
+    }
+}
+
+#[derive(Debug)]
+struct ActiveRuntime {
+    workdir: PathBuf,
+    stop_tx: Option<oneshot::Sender<String>>,
+    join_handle: JoinHandle<()>,
+    logs: Arc<RwLock<LogBuffers>>,
+}
+
+#[derive(Debug, Default)]
+struct RuntimeExecutionState {
+    active: Option<ActiveRuntime>,
+}
+
+#[derive(Clone)]
+pub struct RuntimeControlService {
+    repository: Arc<dyn RuntimeRepository>,
+    llm: Arc<dyn LlmPort>,
+    config: RuntimeConfig,
+    state: Arc<Mutex<RuntimeExecutionState>>,
+    push_tx: broadcast::Sender<WsPushEvent>,
+}
+
+impl RuntimeControlService {
+    pub fn new(
+        repository: Arc<dyn RuntimeRepository>,
+        llm: Arc<dyn LlmPort>,
+        config: RuntimeConfig,
+    ) -> Self {
+        let (push_tx, _rx) = broadcast::channel(512);
+        Self {
+            repository,
+            llm,
+            config,
+            state: Arc::new(Mutex::new(RuntimeExecutionState::default())),
+            push_tx,
+        }
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<WsPushEvent> {
+        self.push_tx.subscribe()
+    }
+
+    pub async fn current_workdir(&self) -> Option<String> {
+        let state = self.state.lock().await;
+        state
+            .active
+            .as_ref()
+            .map(|active| active.workdir.to_string_lossy().to_string())
+    }
+
+    pub async fn init(&self, workdir: String) -> Result<RuntimeSnapshot, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let init_result = self.repository.init_workspace(normalized.clone()).await?;
+        let snapshot = self.snapshot_for_workdir(
+            normalized.clone(),
+            &init_result.paths,
+            None,
+            None,
+            false,
+        )
+        .await?;
+        self.broadcast_snapshot(&normalized, &snapshot);
+        Ok(snapshot)
+    }
+
+    pub async fn status(&self, workdir: String) -> Result<RuntimeSnapshot, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let paths = self.repository.resolve_paths(normalized.clone());
+
+        let (is_running, log_ref) = self.runtime_status_and_logs(&normalized).await;
+
+        self.snapshot_for_workdir(normalized, &paths, log_ref, None, is_running)
+            .await
+    }
+
+    pub async fn start(&self, workdir: String) -> Result<RuntimeSnapshot, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+
+        self.stop_if_other_runtime(&normalized).await?;
+
+        {
+            let state = self.state.lock().await;
+            if let Some(active) = state.active.as_ref()
+                && active.workdir == normalized
+                && !active.join_handle.is_finished()
+            {
+                let paths = self.repository.resolve_paths(normalized.clone());
+                let snapshot = self
+                    .snapshot_for_workdir(
+                        normalized.clone(),
+                        &paths,
+                        Some(active.logs.clone()),
+                        None,
+                        true,
+                    )
+                    .await?;
+                return Ok(snapshot);
+            }
+        }
+
+        let init_result = self.repository.init_workspace(normalized.clone()).await?;
+        let mut tasks = self.repository.read_tasks(&init_result.paths).await?;
+
+        if tasks.is_empty() {
+            tasks = sample_tasks();
+            self.repository.write_tasks(&init_result.paths, &tasks).await?;
+        }
+
+        let runtime_state = RuntimeStateFile {
+            status: "running".to_string(),
+            updated_at: Utc::now().to_rfc3339(),
+            active_workdir: normalized.to_string_lossy().to_string(),
+            started_at: Some(Utc::now().to_rfc3339()),
+            guideline_path: Some(init_result.paths.guideline_path.to_string_lossy().to_string()),
+            processed_events: Some(0),
+            pid: Some(std::process::id()),
+            llm_enabled: Some(self.llm.is_enabled()),
+            llm_model: Some(self.llm.model_name()),
+            role_prompt_version: Some(ROLE_PROMPT_VERSION.to_string()),
+            stopped_at: None,
+            reason: None,
+        };
+
+        self.repository
+            .write_runtime_state(&init_result.paths, &runtime_state)
+            .await?;
+
+        let logs = Arc::new(RwLock::new(LogBuffers::default()));
+        let (stop_tx, stop_rx) = oneshot::channel::<String>();
+
+        let loop_repo = self.repository.clone();
+        let loop_llm = self.llm.clone();
+        let loop_push_tx = self.push_tx.clone();
+        let loop_paths = init_result.paths.clone();
+        let loop_workdir = normalized.clone();
+        let loop_config = self.config.clone();
+        let loop_logs = logs.clone();
+        let guideline_excerpt = init_result.guideline_excerpt.clone();
+
+        let join_handle = tokio::spawn(async move {
+            run_runtime_loop(RuntimeLoopArgs {
+                repository: loop_repo,
+                llm: loop_llm,
+                push_tx: loop_push_tx,
+                paths: loop_paths,
+                workdir: loop_workdir,
+                logs: loop_logs,
+                config: loop_config,
+                guideline_excerpt,
+                tasks,
+                stop_rx,
+            })
+            .await;
+        });
+
+        {
+            let mut state = self.state.lock().await;
+            state.active = Some(ActiveRuntime {
+                workdir: normalized.clone(),
+                stop_tx: Some(stop_tx),
+                join_handle,
+                logs: logs.clone(),
+            });
+        }
+
+        let snapshot = self
+            .snapshot_for_workdir(
+                normalized.clone(),
+                &init_result.paths,
+                Some(logs),
+                None,
+                true,
+            )
+            .await?;
+
+        self.broadcast_snapshot(&normalized, &snapshot);
+        Ok(snapshot)
+    }
+
+    pub async fn stop(
+        &self,
+        workdir: Option<String>,
+    ) -> Result<RuntimeSnapshot, ApplicationError> {
+        let requested = match workdir {
+            Some(value) if !value.trim().is_empty() => Some(normalize_workdir(&value)?),
+            _ => None,
+        };
+
+        let (active, active_workdir) = {
+            let mut state = self.state.lock().await;
+            let active_workdir = state.active.as_ref().map(|runtime| runtime.workdir.clone());
+            (state.active.take(), active_workdir)
+        };
+
+        if let Some(mut active_runtime) = active {
+            if let Some(stop_tx) = active_runtime.stop_tx.take() {
+                let _ = stop_tx.send("SIGINT".to_string());
+            }
+
+            if let Err(join_err) = active_runtime.join_handle.await {
+                error!("runtime join error: {}", join_err);
+            }
+        }
+
+        let target = if let Some(requested_workdir) = requested {
+            requested_workdir
+        } else if let Some(current) = active_workdir {
+            current
+        } else {
+            let empty = RuntimeSnapshot {
+                workdir: None,
+                initialized: false,
+                is_running: false,
+                runtime_state: None,
+                live_state: None,
+                events: vec![],
+                stdout: vec![],
+                stderr: vec![],
+            };
+            return Ok(empty);
+        };
+
+        let paths = self.repository.resolve_paths(target.clone());
+        let snapshot = self
+            .snapshot_for_workdir(target.clone(), &paths, None, None, false)
+            .await?;
+        self.broadcast_snapshot(&target, &snapshot);
+        Ok(snapshot)
+    }
+
+    async fn stop_if_other_runtime(&self, target_workdir: &Path) -> Result<(), ApplicationError> {
+        let should_stop = {
+            let state = self.state.lock().await;
+            if let Some(active) = state.active.as_ref() {
+                active.workdir != *target_workdir && !active.join_handle.is_finished()
+            } else {
+                false
+            }
+        };
+
+        if should_stop {
+            self.stop(None).await?;
+        }
+
+        Ok(())
+    }
+
+    async fn runtime_status_and_logs(
+        &self,
+        workdir: &Path,
+    ) -> (bool, Option<Arc<RwLock<LogBuffers>>>) {
+        let state = self.state.lock().await;
+        if let Some(active) = state.active.as_ref()
+            && active.workdir == *workdir
+            && !active.join_handle.is_finished()
+        {
+            return (true, Some(active.logs.clone()));
+        }
+
+        (false, None)
+    }
+
+    async fn snapshot_for_workdir(
+        &self,
+        workdir: PathBuf,
+        paths: &RuntimePaths,
+        log_buffers: Option<Arc<RwLock<LogBuffers>>>,
+        force_workdir: Option<String>,
+        is_running: bool,
+    ) -> Result<RuntimeSnapshot, ApplicationError> {
+        let initialized = self.repository.workspace_exists(workdir.as_path()).await;
+        let runtime_state = self.repository.read_runtime_state_value(paths).await?;
+        let live_state = self.repository.read_live_state_value(paths).await?;
+        let events = self
+            .repository
+            .read_events_tail(paths, self.config.events_tail_limit)
+            .await?;
+
+        let (stdout, stderr) = if let Some(buffers) = log_buffers {
+            let read = buffers.read().await;
+            (read.stdout_vec(), read.stderr_vec())
+        } else {
+            (vec![], vec![])
+        };
+
+        Ok(RuntimeSnapshot {
+            workdir: Some(force_workdir.unwrap_or_else(|| workdir.to_string_lossy().to_string())),
+            initialized,
+            is_running,
+            runtime_state,
+            live_state,
+            events,
+            stdout,
+            stderr,
+        })
+    }
+
+    fn broadcast_snapshot(&self, workdir: &Path, snapshot: &RuntimeSnapshot) {
+        let envelope = build_envelope("runtime:snapshot", snapshot);
+        if let Ok(payload) = serde_json::to_value(envelope) {
+            let _ = self.push_tx.send(WsPushEvent {
+                workdir: Some(workdir.to_string_lossy().to_string()),
+                payload,
+            });
+        }
+    }
+
+    pub fn build_connected_message(&self, workdir: Option<String>) -> Value {
+        serde_json::to_value(build_envelope(
+            "runtime:connected",
+            serde_json::json!({ "workdir": workdir }),
+        ))
+        .unwrap_or_else(|_| serde_json::json!({}))
+    }
+
+    pub fn build_subscribed_message(&self, workdir: Option<String>) -> Value {
+        serde_json::to_value(build_envelope(
+            "runtime:subscribed",
+            serde_json::json!({ "workdir": workdir }),
+        ))
+        .unwrap_or_else(|_| serde_json::json!({}))
+    }
+
+    pub fn build_error_message(&self, message: impl Into<String>) -> Value {
+        let request_id = format!("req-{}", uuid::Uuid::new_v4());
+        let payload = RuntimeErrorPayload {
+            error_code: "TRANSPORT_ERROR".to_string(),
+            message: message.into(),
+            request_id: request_id.clone(),
+        };
+
+        serde_json::to_value(build_envelope("runtime:error", payload))
+            .unwrap_or_else(|_| serde_json::json!({}))
+    }
+}
+
+fn normalize_workdir(raw: &str) -> Result<PathBuf, ApplicationError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ApplicationError::Validation(
+            "workdir는 비어있지 않은 문자열이어야 합니다.".to_string(),
+        ));
+    }
+
+    let parsed = PathBuf::from(trimmed);
+    if parsed.is_absolute() {
+        return Ok(parsed);
+    }
+
+    let current_dir = std::env::current_dir().map_err(|error| {
+        ApplicationError::Runtime(format!("현재 디렉토리 확인 실패: {}", error))
+    })?;
+
+    Ok(current_dir.join(parsed))
+}
+
+struct RuntimeLoopArgs {
+    repository: Arc<dyn RuntimeRepository>,
+    llm: Arc<dyn LlmPort>,
+    push_tx: broadcast::Sender<WsPushEvent>,
+    paths: RuntimePaths,
+    workdir: PathBuf,
+    logs: Arc<RwLock<LogBuffers>>,
+    config: RuntimeConfig,
+    guideline_excerpt: String,
+    tasks: Vec<WorkTask>,
+    stop_rx: oneshot::Receiver<String>,
+}
+
+async fn run_runtime_loop(args: RuntimeLoopArgs) {
+    let mut tasks = args.tasks;
+
+    if tasks.is_empty() {
+        tasks = sample_tasks();
+        if let Err(err) = args.repository.write_tasks(&args.paths, &tasks).await {
+            error!("failed to write initial tasks: {}", err);
+            return;
+        }
+    }
+
+    let mut runtime_state = RuntimeStateFile {
+        status: "running".to_string(),
+        updated_at: Utc::now().to_rfc3339(),
+        active_workdir: args.workdir.to_string_lossy().to_string(),
+        started_at: Some(Utc::now().to_rfc3339()),
+        guideline_path: Some(args.paths.guideline_path.to_string_lossy().to_string()),
+        processed_events: Some(0),
+        pid: Some(std::process::id()),
+        llm_enabled: Some(args.llm.is_enabled()),
+        llm_model: Some(args.llm.model_name()),
+        role_prompt_version: Some(ROLE_PROMPT_VERSION.to_string()),
+        stopped_at: None,
+        reason: None,
+    };
+
+    let mut task_index = 0usize;
+    let mut stage_index = 0usize;
+    let mut recent_events: Vec<RuntimeEvent> = Vec::new();
+    let mut stop_rx = args.stop_rx;
+
+    push_stdout(&args.logs, format!("[agent-company] workdir: {}", args.workdir.to_string_lossy())).await;
+    push_stdout(
+        &args.logs,
+        format!(
+            "[agent-company] guideline: {}",
+            args.paths.guideline_path.to_string_lossy()
+        ),
+    )
+    .await;
+    push_stdout(
+        &args.logs,
+        format!(
+            "[agent-company] mode: {}",
+            if args.llm.is_enabled() {
+                format!("llm:{}", args.llm.model_name())
+            } else {
+                "simulation".to_string()
+            }
+        ),
+    )
+    .await;
+    push_stdout(
+        &args.logs,
+        "[agent-company] 실시간 에이전트 루프 시작 (종료: Ctrl+C)".to_string(),
+    )
+    .await;
+
+    let workdir_string = args.workdir.to_string_lossy().to_string();
+
+    loop {
+        tokio::select! {
+            reason = &mut stop_rx => {
+                let reason = reason.unwrap_or_else(|_| "STOP".to_string());
+                runtime_state.status = "stopped".to_string();
+                runtime_state.updated_at = Utc::now().to_rfc3339();
+                runtime_state.stopped_at = Some(Utc::now().to_rfc3339());
+                runtime_state.reason = Some(reason.clone());
+
+                if let Err(err) = args.repository.write_runtime_state(&args.paths, &runtime_state).await {
+                    error!("failed to write stop runtime state: {}", err);
+                }
+
+                push_stdout(&args.logs, format!("[agent-company] 종료: {}", reason)).await;
+                push_snapshot(&args.push_tx, &workdir_string, &args.repository, &args.paths, &args.logs, false).await;
+                break;
+            }
+            _ = tokio::time::sleep(Duration::from_millis(args.config.loop_interval_ms)) => {
+                let now = Utc::now().to_rfc3339();
+
+                let Some(active_task) = tasks.get_mut(task_index) else {
+                    let idle_event = RuntimeEvent {
+                        timestamp: now.clone(),
+                        level: "info".to_string(),
+                        stage: "IDLE".to_string(),
+                        agent: "chief-integration".to_string(),
+                        work_id: "-".to_string(),
+                        title: None,
+                        message: "처리할 작업이 없어 대기 중입니다.".to_string(),
+                        source: None,
+                    };
+
+                    if let Some(processed) = runtime_state.processed_events.as_mut() {
+                        *processed += 1;
+                    }
+                    runtime_state.updated_at = now.clone();
+
+                    recent_events.insert(0, idle_event.clone());
+                    recent_events.truncate(20);
+
+                    let live = LiveStateFile {
+                        active_task: None,
+                        last_event: Some(idle_event.clone()),
+                        recent_events: recent_events.clone(),
+                    };
+
+                    let _ = args.repository.append_event(&args.paths, &idle_event).await;
+                    let _ = args.repository.write_runtime_state(&args.paths, &runtime_state).await;
+                    let _ = args.repository.write_live_state(&args.paths, &live).await;
+
+                    push_stdout(
+                        &args.logs,
+                        format!("[{}] [{}] {}", idle_event.timestamp, idle_event.agent, idle_event.message),
+                    )
+                    .await;
+                    push_log_message(&args.push_tx, &workdir_string, "stdout", &format!("[{}] [{}] {}", idle_event.timestamp, idle_event.agent, idle_event.message));
+                    push_snapshot(&args.push_tx, &workdir_string, &args.repository, &args.paths, &args.logs, true).await;
+                    continue;
+                };
+
+                let stage = STAGES[stage_index];
+                let agent = match stage_agent(stage) {
+                    Ok(value) => value.to_string(),
+                    Err(err) => {
+                        let error_line = format!("stage resolve error: {}", err);
+                        push_stderr(&args.logs, error_line.clone()).await;
+                        push_log_message(&args.push_tx, &workdir_string, "stderr", &error_line);
+                        continue;
+                    }
+                };
+
+                transition_task_status(active_task, stage);
+
+                let mut message = default_stage_message(active_task, stage);
+                let mut source = Some("template".to_string());
+
+                if args.llm.is_enabled() {
+                    let role = role_from_agent(&agent).to_string();
+                    let dod_summary = active_task.dod.join(", ");
+                    let llm_input = LlmGenerationInput {
+                        guideline_excerpt: args.guideline_excerpt.clone(),
+                        stage: stage.to_string(),
+                        agent: agent.clone(),
+                        role: role.clone(),
+                        stage_intent: stage_prompt(stage).to_string(),
+                        work_id: active_task.work_id.clone(),
+                        title: active_task.title.clone(),
+                        dod_summary,
+                        role_prompt: role_prompt(&role).to_string(),
+                        role_prompt_version: ROLE_PROMPT_VERSION.to_string(),
+                    };
+
+                    match args.llm.generate_stage_message(llm_input).await {
+                        Ok(Some(llm_message)) => {
+                            message = llm_message;
+                            source = Some("llm".to_string());
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            let error_line = format!("llm error: {}", err);
+                            push_stderr(&args.logs, error_line.clone()).await;
+                            push_log_message(&args.push_tx, &workdir_string, "stderr", &error_line);
+                        }
+                    }
+                }
+
+                let event = RuntimeEvent {
+                    timestamp: now.clone(),
+                    level: stage_level(stage).to_string(),
+                    stage: stage.to_string(),
+                    agent: agent.clone(),
+                    work_id: active_task.work_id.clone(),
+                    title: Some(active_task.title.clone()),
+                    message,
+                    source,
+                };
+
+                if let Some(processed) = runtime_state.processed_events.as_mut() {
+                    *processed += 1;
+                }
+                runtime_state.updated_at = now;
+
+                recent_events.insert(0, event.clone());
+                recent_events.truncate(20);
+
+                let live_state = LiveStateFile {
+                    active_task: Some(active_task.clone()),
+                    last_event: Some(event.clone()),
+                    recent_events: recent_events.clone(),
+                };
+
+                let _ = args.repository.append_event(&args.paths, &event).await;
+                let _ = args.repository.write_tasks(&args.paths, &tasks).await;
+                let _ = args.repository.write_runtime_state(&args.paths, &runtime_state).await;
+                let _ = args.repository.write_live_state(&args.paths, &live_state).await;
+
+                let log_line = format!("[{}] [{}] {}", event.timestamp, event.agent, event.message);
+                push_stdout(&args.logs, log_line.clone()).await;
+                push_log_message(&args.push_tx, &workdir_string, "stdout", &log_line);
+                push_snapshot(&args.push_tx, &workdir_string, &args.repository, &args.paths, &args.logs, true).await;
+
+                if stage_index >= STAGES.len() - 1 {
+                    stage_index = 0;
+                    task_index += 1;
+                    if task_index >= tasks.len() {
+                        task_index = 0;
+                        for task in &mut tasks {
+                            task.status = "pending".to_string();
+                        }
+                    }
+                } else {
+                    stage_index += 1;
+                }
+            }
+        }
+    }
+}
+
+async fn push_snapshot(
+    push_tx: &broadcast::Sender<WsPushEvent>,
+    workdir: &str,
+    repository: &Arc<dyn RuntimeRepository>,
+    paths: &RuntimePaths,
+    logs: &Arc<RwLock<LogBuffers>>,
+    is_running: bool,
+) {
+    let runtime_state = match repository.read_runtime_state_value(paths).await {
+        Ok(value) => value,
+        Err(err) => {
+            error!("failed to read runtime state: {}", err);
+            None
+        }
+    };
+    let live_state = match repository.read_live_state_value(paths).await {
+        Ok(value) => value,
+        Err(err) => {
+            error!("failed to read live state: {}", err);
+            None
+        }
+    };
+    let events = match repository.read_events_tail(paths, 30).await {
+        Ok(value) => value,
+        Err(err) => {
+            error!("failed to read events: {}", err);
+            vec![]
+        }
+    };
+
+    let log_values = logs.read().await;
+
+    let snapshot = RuntimeSnapshot {
+        workdir: Some(workdir.to_string()),
+        initialized: repository.workspace_exists(Path::new(workdir)).await,
+        is_running,
+        runtime_state,
+        live_state,
+        events,
+        stdout: log_values.stdout_vec(),
+        stderr: log_values.stderr_vec(),
+    };
+
+    let envelope = build_envelope("runtime:snapshot", snapshot);
+    if let Ok(payload) = serde_json::to_value(envelope) {
+        let _ = push_tx.send(WsPushEvent {
+            workdir: Some(workdir.to_string()),
+            payload,
+        });
+    }
+}
+
+fn push_log_message(push_tx: &broadcast::Sender<WsPushEvent>, workdir: &str, stream: &str, line: &str) {
+    let payload = RuntimeLogPayload {
+        workdir: workdir.to_string(),
+        stream: stream.to_string(),
+        line: line.to_string(),
+        timestamp: Utc::now().to_rfc3339(),
+    };
+
+    let envelope = build_envelope("runtime:log", payload);
+    if let Ok(value) = serde_json::to_value(envelope) {
+        let _ = push_tx.send(WsPushEvent {
+            workdir: Some(workdir.to_string()),
+            payload: value,
+        });
+    }
+}
+
+async fn push_stdout(logs: &Arc<RwLock<LogBuffers>>, line: String) {
+    let mut write = logs.write().await;
+    write.push_stdout(line);
+}
+
+async fn push_stderr(logs: &Arc<RwLock<LogBuffers>>, line: String) {
+    let mut write = logs.write().await;
+    write.push_stderr(line);
+}
+
+#[allow(dead_code)]
+fn new_request_id() -> String {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    format!("req-{}", millis)
+}
