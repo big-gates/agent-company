@@ -15,11 +15,12 @@ use crate::{
     },
     domain::runtime::{
         entities::{LiveStateFile, RuntimeEvent, RuntimeStateFile, WorkTask},
-        services::{STAGES, sample_tasks},
+        services::STAGES,
     },
 };
 
 const RUNTIME_VERSION: &str = "1.0.0";
+const COMPANY_GITIGNORE_CONTENT: &str = "# Runtime artifacts\n*\n!.gitignore\n";
 
 #[derive(Debug, Clone)]
 pub struct LocalRuntimeRepositoryConfig {
@@ -90,6 +91,11 @@ impl RuntimeRepository for LocalRuntimeRepository {
         fs::create_dir_all(paths.company_dir.join("state")).await?;
         fs::create_dir_all(paths.company_dir.join("tasks")).await?;
 
+        let company_gitignore_path = paths.company_dir.join(".gitignore");
+        if !company_gitignore_path.exists() {
+            fs::write(&company_gitignore_path, COMPANY_GITIGNORE_CONTENT).await?;
+        }
+
         let guideline_source_path = self.resolve_guideline_source_path().await?;
         let guideline_content = fs::read_to_string(&guideline_source_path).await?;
         fs::write(&paths.guideline_path, &guideline_content).await?;
@@ -105,7 +111,8 @@ impl RuntimeRepository for LocalRuntimeRepository {
         self.write_json_pretty(&paths.config_path, &config).await?;
 
         if !paths.tasks_path.exists() {
-            self.write_json_pretty(&paths.tasks_path, &sample_tasks()).await?;
+            self.write_json_pretty(&paths.tasks_path, &Vec::<WorkTask>::new())
+                .await?;
         }
 
         if !paths.events_path.exists() {

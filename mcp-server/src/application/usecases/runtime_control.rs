@@ -31,8 +31,8 @@ use crate::{
     domain::runtime::{
         entities::{LiveStateFile, RuntimeEvent, RuntimeStateFile, WorkTask},
         services::{
-            default_stage_message, role_from_agent, role_prompt, sample_tasks, stage_agent,
-            stage_level, stage_prompt, transition_task_status, ROLE_PROMPT_VERSION, STAGES,
+            default_stage_message, role_from_agent, role_prompt, stage_agent, stage_level,
+            stage_prompt, transition_task_status, ROLE_PROMPT_VERSION, STAGES,
         },
     },
 };
@@ -202,12 +202,7 @@ impl RuntimeControlService {
         }
 
         let init_result = self.repository.init_workspace(normalized.clone()).await?;
-        let mut tasks = self.repository.read_tasks(&init_result.paths).await?;
-
-        if tasks.is_empty() {
-            tasks = sample_tasks();
-            self.repository.write_tasks(&init_result.paths, &tasks).await?;
-        }
+        let tasks = self.repository.read_tasks(&init_result.paths).await?;
 
         let runtime_state = RuntimeStateFile {
             status: "running".to_string(),
@@ -864,14 +859,6 @@ struct RuntimeLoopArgs {
 
 async fn run_runtime_loop(args: RuntimeLoopArgs) {
     let mut tasks = args.tasks;
-
-    if tasks.is_empty() {
-        tasks = sample_tasks();
-        if let Err(err) = args.repository.write_tasks(&args.paths, &tasks).await {
-            error!("failed to write initial tasks: {}", err);
-            return;
-        }
-    }
 
     let mut runtime_state = RuntimeStateFile {
         status: "running".to_string(),
