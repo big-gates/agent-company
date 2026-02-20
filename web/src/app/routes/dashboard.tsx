@@ -1,6 +1,6 @@
-import {useState, useMemo, useRef, useEffect} from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLoaderData } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { listAgents } from "@/features/agent-management/api/agents-api";
 import { AgentCharacterCard } from "@/features/agent-management/ui/agent-character-card";
@@ -9,10 +9,49 @@ import { AgentWindow } from "@/features/agent-management/ui/agent-window";
 import { useTerminalStore } from "@/features/agent-management/store/terminal-store";
 import { listCommunicationLogs } from "@/features/communication-log/api/logs-api";
 import { listGoalCards } from "@/features/goal-board/api/goals-api";
-import { getRuntimeStatus } from "@/features/runtime-control/api/runtime-api";
+import { getRuntimeWebSocketUrl } from "@/features/runtime-control/api/runtime-api";
+import type {
+  RuntimeEvent,
+  RuntimeSocketMessage,
+} from "@/features/runtime-control/model/runtime-types";
 import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
 import { queryKeys } from "@/shared/api/query-keys";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
+
+const MIN_ZOOM = 0.1;
+const MAX_ZOOM = 3;
+
+function clampZoom(value: number) {
+  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, value));
+}
+
+function isRuntimeSocketMessage(value: unknown): value is RuntimeSocketMessage {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+
+  return "type" in value && typeof value.type === "string";
+}
+
+function toAgentActivityEvent(message: Extract<RuntimeSocketMessage, { type: "runtime:agent_stream" }>): RuntimeEvent {
+  const stream = message.payload.stream;
+  const level =
+    stream === "stderr"
+      ? "warning"
+      : stream === "system"
+        ? "info"
+        : "info";
+
+  return {
+    timestamp: message.payload.timestamp,
+    level,
+    stage: stream.toUpperCase(),
+    agent: message.payload.agent,
+    workId: message.payload.requestId,
+    message: message.payload.content,
+    source: "runtime:agent_stream",
+  };
+}
 
 export async function dashboardLoader() {
   const [agents, logs, goals] = await Promise.all([
@@ -30,13 +69,15 @@ export async function dashboardLoader() {
 }
 
 export function DashboardPage() {
+  const queryClient = useQueryClient();
   usePageTitle("Spatial Agent Canvas");
   const summary = useLoaderData() as Awaited<ReturnType<typeof dashboardLoader>>;
   const [isAddPanelOpen, setAddPanelOpen] = useState(false);
   const { workdir } = useRuntimeControlStore();
-  
+  const [agentActivityMap, setAgentActivityMap] = useState<Record<string, RuntimeEvent>>({});
+
   // Spatial State
-  const { zoom, setZoom, pan, setPan, openWindows } = useTerminalStore();
+  const { zoom, setZoom, pan, setPan, openWindows, registerAgentAliases } = useTerminalStore();
   const canvasRef = useRef<HTMLDivElement>(null);
 
   const agentsQuery = useQuery({
@@ -44,11 +85,16 @@ export function DashboardPage() {
     queryFn: listAgents,
   });
 
-  const runtimeStatusQuery = useQuery({
-    queryKey: queryKeys.runtime.status(workdir),
-    queryFn: () => getRuntimeStatus(workdir),
-    enabled: !!workdir,
-  });
+  useEffect(() => {
+    agentsQuery.data?.forEach((agent) => {
+      registerAgentAliases(agent.id, [
+        agent.id,
+        agent.roleName,
+        agent.displayName,
+        agent.type,
+      ]);
+    });
+  }, [agentsQuery.data, registerAgentAliases]);
 
   useEffect(() => {
     const prevBodyOverflow = document.body.style.overflow;
@@ -74,10 +120,27 @@ export function DashboardPage() {
     const handleWheelManual = (e: WheelEvent) => {
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
-        // Zoom centered on mouse
-        const zoomSpeed = 0.008;
+        const rect = canvas.getBoundingClientRect();
+        const pointerX = e.clientX - rect.left;
+        const pointerY = e.clientY - rect.top;
+
+        const previousZoom = zoom;
+        const zoomSpeed = 0.005;
         const delta = -e.deltaY * zoomSpeed;
-        setZoom(zoom + delta);
+        const nextZoom = clampZoom(previousZoom + delta);
+        if (nextZoom === previousZoom) {
+          return;
+        }
+
+        const worldX = (pointerX - pan.x) / previousZoom;
+        const worldY = (pointerY - pan.y) / previousZoom;
+        const nextPan = {
+          x: pointerX - worldX * nextZoom,
+          y: pointerY - worldY * nextZoom,
+        };
+
+        setZoom(nextZoom);
+        setPan(nextPan);
       } else {
         setPan({ x: pan.x - e.deltaX, y: pan.y - e.deltaY });
       }
@@ -86,6 +149,57 @@ export function DashboardPage() {
     canvas.addEventListener("wheel", handleWheelManual, { passive: false });
     return () => canvas.removeEventListener("wheel", handleWheelManual);
   }, [zoom, pan, setZoom, setPan]);
+
+  const normalizedWorkdir = workdir.trim();
+
+  useEffect(() => {
+    if (!normalizedWorkdir) {
+      setAgentActivityMap({});
+      return;
+    }
+
+    const socket = new WebSocket(getRuntimeWebSocketUrl());
+
+    socket.onopen = () => {
+      socket.send(
+        JSON.stringify({
+          type: "runtime:subscribe",
+          workdir: normalizedWorkdir,
+        }),
+      );
+    };
+
+    socket.onmessage = (event) => {
+      try {
+        const parsed = JSON.parse(String(event.data)) as unknown;
+        if (!isRuntimeSocketMessage(parsed)) {
+          return;
+        }
+
+        if (parsed.type === "runtime:snapshot" && parsed.payload.workdir) {
+          queryClient.setQueryData(
+            queryKeys.runtime.status(parsed.payload.workdir),
+            parsed.payload,
+          );
+          return;
+        }
+
+        if (parsed.type === "runtime:agent_stream") {
+          // Server-side websocket subscription already filters by workdir.
+          setAgentActivityMap((previous) => ({
+            ...previous,
+            [parsed.payload.agent]: toAgentActivityEvent(parsed),
+          }));
+        }
+      } catch {
+        // no-op
+      }
+    };
+
+    return () => {
+      socket.close();
+    };
+  }, [normalizedWorkdir, queryClient]);
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if (e.target !== canvasRef.current) return;
@@ -105,14 +219,7 @@ export function DashboardPage() {
     document.addEventListener("mouseup", handleMouseUp);
   };
 
-  const agentEventsMap = useMemo(() => {
-    const events = runtimeStatusQuery.data?.events ?? [];
-    const map: Record<string, any> = {};
-    [...events].reverse().forEach(event => {
-      if (!map[event.agent]) map[event.agent] = event;
-    });
-    return map;
-  }, [runtimeStatusQuery.data?.events]);
+  const agentEventsMap = useMemo(() => agentActivityMap, [agentActivityMap]);
 
   return (
     <div style={{ position: "relative", width: "100%", height: "100vh", overflow: "hidden" }}>
@@ -130,11 +237,11 @@ export function DashboardPage() {
         >
           {/* 에이전트 캐릭터 목록 (자유 드래그 가능) */}
           <div style={{ pointerEvents: "auto", position: "relative", padding: "40px" }}>
-            {agentsQuery.data?.map((agent, index) => (
+            {agentsQuery.data?.map((agent) => (
               <AgentCharacterCard 
                 key={agent.id} 
                 agent={agent} 
-                latestEvent={agentEventsMap[agent.roleName]} 
+                latestEvent={agentEventsMap[agent.id] ?? agentEventsMap[agent.roleName]}
               />
             ))}
           </div>
@@ -144,7 +251,7 @@ export function DashboardPage() {
             <AgentWindow 
               key={`window-${agent.id}`} 
               agent={agent} 
-              logs={openWindows[agent.roleName]?.logs ?? []} 
+              logs={openWindows[agent.id]?.logs ?? []}
             />
           ))}
 

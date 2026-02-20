@@ -4,7 +4,6 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { deleteAgent, updateAgent } from "@/features/agent-management/api/agents-api";
 import type { Agent, AgentType } from "@/features/agent-management/model/types";
 import { useTerminalStore } from "@/features/agent-management/store/terminal-store";
-import { sendRuntimeCommand } from "@/features/runtime-control/api/runtime-api";
 import type { RuntimeEvent } from "@/features/runtime-control/model/runtime-types";
 import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
 import { queryKeys } from "@/shared/api/query-keys";
@@ -40,6 +39,7 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
     if (isEditingRole) return;
     if ((e.target as HTMLElement).closest(".icon-button")) return;
     if ((e.target as HTMLElement).closest(".resize-handle")) return;
+    e.preventDefault();
 
     setIsDragging(true);
     const startX = e.clientX;
@@ -120,6 +120,7 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
     <article
       className={cn("agent-character-card", isActive && "is-active", isDragging && "dragging")}
       onMouseDown={handleMouseDown}
+      onDragStart={(event) => event.preventDefault()}
       style={{ 
         "--theme-color": theme.color,
         position: "absolute",
@@ -137,7 +138,7 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
         height: `${size.height}px`,
         display: "flex",
         flexDirection: "column",
-        userSelect: isDragging ? "none" : "auto",
+        userSelect: "none",
         backgroundColor: "#fff",
         padding: "16px",
         gap: "12px",
@@ -176,7 +177,7 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
                 <input
                   autoFocus
                   className="inline-input"
-                  style={{ padding: "2px 6px", fontSize: "12px" }}
+                  style={{ padding: "2px 6px", fontSize: "12px", userSelect: "text" }}
                   value={newRole}
                   onChange={(event) => setNewRole(event.target.value)}
                   onKeyDown={(event) => {
@@ -203,7 +204,7 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
           <button
             className="icon-button"
             title="터미널 열기"
-            onClick={() => toggleWindow(agent.roleName, { x: 450 + Math.random() * 50, y: 50 + Math.random() * 50 })}
+            onClick={() => toggleWindow(agent.id, { x: 450 + Math.random() * 50, y: 50 + Math.random() * 50 })}
             style={{ width: "28px", height: "28px", borderRadius: "8px" }}
           >
             🖥️
@@ -274,4 +275,3 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
     </article>
   );
 }
-

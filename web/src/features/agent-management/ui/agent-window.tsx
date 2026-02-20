@@ -13,13 +13,13 @@ type AgentWindowProps = {
 
 export function AgentWindow({ agent, logs }: AgentWindowProps) {
   const { workdir } = useRuntimeControlStore();
-  const { updatePosition, updateSize, openWindows, closeWindow, zoom } = useTerminalStore();
+  const { updatePosition, updateSize, openWindows, closeWindow, zoom, appendLog } = useTerminalStore();
   const [commandText, setCommandText] = useState("");
   const [isDragging, setIsDragging] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   
-  const windowState = openWindows[agent.roleName];
+  const windowState = openWindows[agent.id];
   const position = windowState?.position || { x: 100, y: 100 };
   const size = windowState?.size || { width: 400, height: 450 };
 
@@ -31,12 +31,32 @@ export function AgentWindow({ agent, logs }: AgentWindowProps) {
 
   const commandMutation = useMutation({
     mutationFn: (command: string) =>
-      sendRuntimeCommand(workdir, agent.roleName, agent.type, command),
-    onSuccess: () => setCommandText(""),
+      sendRuntimeCommand(workdir, agent.id, agent.type, command),
+    onSuccess: (response, command) => {
+      appendLog(
+        agent.id,
+        `[system] command accepted (${response.requestId}): ${command}`,
+      );
+      setCommandText("");
+    },
+    onError: (error) => {
+      const message = error instanceof Error ? error.message : "명령 전송 실패";
+      appendLog(agent.id, `[error] ${message}`);
+    },
   });
 
   const handleSendCommand = () => {
-    if (commandText.trim()) commandMutation.mutate(commandText);
+    const trimmed = commandText.trim();
+    if (!trimmed) {
+      return;
+    }
+
+    if (!workdir.trim()) {
+      appendLog(agent.id, "[error] 워킹 디렉토리를 먼저 선택해 주세요.");
+      return;
+    }
+
+    commandMutation.mutate(trimmed);
   };
 
   const handleMouseDown = (e: React.MouseEvent) => {
@@ -51,7 +71,7 @@ export function AgentWindow({ agent, logs }: AgentWindowProps) {
       const dx = (moveEvent.clientX - startX) / zoom;
       const dy = (moveEvent.clientY - startY) / zoom;
 
-      updatePosition(agent.roleName, {
+      updatePosition(agent.id, {
         x: initialPos.x + dx,
         y: initialPos.y + dy,
       });
@@ -78,7 +98,7 @@ export function AgentWindow({ agent, logs }: AgentWindowProps) {
       const dx = (moveEvent.clientX - startX) / zoom;
       const dy = (moveEvent.clientY - startY) / zoom;
 
-      updateSize(agent.roleName, {
+      updateSize(agent.id, {
         width: Math.max(300, initialSize.width + dx),
         height: Math.max(200, initialSize.height + dy),
       });
@@ -116,7 +136,7 @@ export function AgentWindow({ agent, logs }: AgentWindowProps) {
     >
       <header className="window-header" onMouseDown={handleMouseDown}>
         <span className="window-title">{agent.displayName} ({agent.roleName})</span>
-        <button className="close-terminal" onClick={() => closeWindow(agent.roleName)}>×</button>
+        <button className="close-terminal" onClick={() => closeWindow(agent.id)}>×</button>
       </header>
       
       <div className="window-terminal" ref={scrollRef} style={{ flex: 1 }}>
@@ -141,7 +161,7 @@ export function AgentWindow({ agent, logs }: AgentWindowProps) {
             className="button" 
             style={{ padding: "4px 12px" }}
             onClick={handleSendCommand} 
-            disabled={commandMutation.isPending}
+            disabled={commandMutation.isPending || !workdir.trim()}
           >
             Send
           </button>
@@ -165,4 +185,3 @@ export function AgentWindow({ agent, logs }: AgentWindowProps) {
     </div>
   );
 }
-

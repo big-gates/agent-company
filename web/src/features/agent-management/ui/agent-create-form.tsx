@@ -9,7 +9,6 @@ import {
   type AgentFormValues,
   agentFormSchema,
 } from "@/features/agent-management/schema/agent-form-schema";
-import { useAgentEditorStore } from "@/features/agent-management/store/agent-editor-store";
 import { getRuntimeProviders } from "@/features/runtime-control/api/runtime-api";
 import { queryKeys } from "@/shared/api/query-keys";
 import { getFieldErrorMessage } from "@/shared/lib/zod/error-map";
@@ -30,7 +29,6 @@ const providerOptions: AgentType[] = ["codex", "claude", "gemini"];
 
 export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
   const queryClient = useQueryClient();
-  const { setPanelOpen } = useAgentEditorStore();
 
   const form = useForm<AgentFormValues>({
     resolver: zodResolver(agentFormSchema),
@@ -85,7 +83,6 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.agents.list() });
       form.reset(defaultValues);
-      setPanelOpen(false);
       onSuccess();
     },
   });
@@ -107,7 +104,7 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
     <form className="form-grid" onSubmit={submit}>
       <div className="form-field">
         <label htmlFor="type">Agent Type (Provider)</label>
-        <select id="type" {...form.register("type")}>
+        <select id="type" className="agent-type-select" {...form.register("type")}>
           {providerOptions.map((provider) => {
             const status = providerStatusMap.get(provider);
             const label = status
@@ -201,13 +198,6 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
       <div className="row">
         <button className="button" type="submit" disabled={mutation.isPending}>
           {mutation.isPending ? "생성 중..." : "에이전트 생성"}
-        </button>
-        <button
-          className="button secondary"
-          type="button"
-          onClick={() => setPanelOpen(false)}
-        >
-          취소
         </button>
       </div>
     </form>

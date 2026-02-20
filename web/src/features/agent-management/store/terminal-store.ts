@@ -14,6 +14,7 @@ type SpatialCanvasState = {
   zoom: number;
   pan: WindowPosition;
   openWindows: Record<string, AgentTerminalState>;
+  agentAliasToId: Record<string, string>;
   agentPositions: Record<string, WindowPosition>;
   agentSizes: Record<string, ElementSize>;
   runtimeControlPosition: WindowPosition;
@@ -29,16 +30,22 @@ type SpatialCanvasState = {
   updateRuntimeControlPosition: (position: WindowPosition) => void;
   updateRuntimeControlSize: (size: ElementSize) => void;
   toggleSidebar: () => void;
+  registerAgentAliases: (agentId: string, aliases: string[]) => void;
   appendLog: (agentId: string, content: string) => void;
   setZoom: (zoom: number) => void;
   setPan: (pan: WindowPosition) => void;
   closeWindow: (agentId: string) => void;
 };
 
+function normalizeAlias(value: string) {
+  return value.trim().toLowerCase();
+}
+
 export const useTerminalStore = createImmerStore<SpatialCanvasState>((set) => ({
   zoom: 1,
   pan: { x: 0, y: 0 },
   openWindows: {},
+  agentAliasToId: {},
   agentPositions: {},
   agentSizes: {},
   runtimeControlPosition: { x: 40, y: 250 },
@@ -96,17 +103,40 @@ export const useTerminalStore = createImmerStore<SpatialCanvasState>((set) => ({
     state.isSidebarOpen = !state.isSidebarOpen;
   }),
 
+  registerAgentAliases: (agentId, aliases) => set((state) => {
+    const normalizedAgentId = agentId.trim();
+    if (!normalizedAgentId) {
+      return;
+    }
+
+    const allAliases = [normalizedAgentId, ...aliases];
+    allAliases.forEach((alias) => {
+      const normalized = normalizeAlias(alias);
+      if (!normalized) {
+        return;
+      }
+
+      state.agentAliasToId[normalized] = normalizedAgentId;
+    });
+  }),
+
   appendLog: (agentId, content) => set((state) => {
-    if (!state.openWindows[agentId]) {
-      state.openWindows[agentId] = { 
+    const normalizedInput = agentId.trim();
+    const canonicalAgentId =
+      state.agentAliasToId[normalizeAlias(normalizedInput)] ?? normalizedInput;
+
+    if (!state.openWindows[canonicalAgentId]) {
+      state.openWindows[canonicalAgentId] = { 
         logs: [], 
         isOpen: false, 
         position: { x: 100, y: 100 },
         size: { width: 400, height: 450 }
       };
     }
-    state.openWindows[agentId].logs.push(content);
-    if (state.openWindows[agentId].logs.length > 500) state.openWindows[agentId].logs.shift();
+    state.openWindows[canonicalAgentId].logs.push(content);
+    if (state.openWindows[canonicalAgentId].logs.length > 500) {
+      state.openWindows[canonicalAgentId].logs.shift();
+    }
   }),
 
   setZoom: (zoom) => set((state) => {

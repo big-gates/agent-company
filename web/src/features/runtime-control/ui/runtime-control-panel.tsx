@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { useTerminalStore } from "@/features/agent-management/store/terminal-store";
 import {
   getRuntimeStatus,
   getRuntimeWebSocketUrl,
@@ -83,7 +82,6 @@ export function RuntimeControlPanel({
 }: RuntimeControlPanelProps) {
   const queryClient = useQueryClient();
   const { workdir: selectedWorkdir } = useRuntimeControlStore();
-  const { appendLog } = useTerminalStore();
 
   const activeWorkdir = (workdir ?? selectedWorkdir).trim();
   const hasWorkdir = activeWorkdir.length > 0;
@@ -137,12 +135,6 @@ export function RuntimeControlPanel({
       try {
         const parsed = JSON.parse(String(event.data)) as unknown;
         if (!isRuntimeSocketMessage(parsed)) {
-          return;
-        }
-
-        if (parsed.type === "runtime:agent_stream") {
-          const line = `[${parsed.payload.stream}] ${parsed.payload.content}`;
-          appendLog(parsed.payload.agent, line);
           return;
         }
 
@@ -207,7 +199,7 @@ export function RuntimeControlPanel({
       isStaleConnection = true;
       socket.close();
     };
-  }, [activeWorkdir, appendLog, hasWorkdir, queryClient]);
+  }, [activeWorkdir, hasWorkdir, queryClient]);
 
   const refreshStatus = async () => {
     if (!hasWorkdir) {
