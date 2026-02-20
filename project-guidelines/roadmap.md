@@ -63,6 +63,44 @@
   - 테넌트 간 정책 격리 검증 완료
   - 보안/감사 요구사항 충족
 
+## 이중 운영 모드 확장 트랙
+
+### Track A: 아키텍처 정합성 (현재 방식 + 실리콘밸리식 공존)
+
+- 목표: workdir 단위로 `governed`/`silicon-valley` 모드를 선택해도 런타임 일관성을 유지한다.
+- 기능:
+  - `config.json`에 `operatingMode` 저장
+  - 전결 검증 시 `operatingMode + riskLevel` 기반 규칙 해석
+  - 이벤트 로그에 `operatingMode`, `approvalRuleVersion` 기록
+- 완료 기준(DoD):
+  - 동일 전환 요청이 모드별로 의도된 승인 결과를 반환
+  - 모드 전환 이력이 추적 가능
+
+### Track B: 실리콘밸리식 운영 검증 (MVP 실험)
+
+- 목표: 속도 모드가 실제로 학습 속도를 높이는지 수치로 검증한다.
+- 기능:
+  - 1주 실험 사이클 템플릿 제공
+  - 저위험 전환에 대한 `lead` 위임 적용
+  - `continue | pivot | stop` 결론 기록 필수화
+- 완료 기준(DoD):
+  - 주간 실험 수 증가
+  - 아이디어→검증 리드타임 단축
+  - 고위험 승인 우회 0건
+
+### Track C: 워킹 디렉터리 간 협업 확장 (중장기)
+
+- 목표: 프로젝트 단위 팀 운영을 유지하면서, 프로젝트가 커질 때 workdir 간 협업을 안전하게 확장한다.
+- 기능:
+  - workdir 간 협업 메시지 계약(`sourceWorkdir`, `targetWorkdir`, `handoffWorkId`) 정의
+  - 단일 workdir 승인 규칙을 유지한 상태에서 교차 협업 승인 게이트 추가
+  - workdir별 이벤트 로그 + 교차 협업 로그를 함께 추적하는 감사 경로 구성
+  - 기본 동기화 방식은 비동기 핸드오프(메시지/증빙 기반)로 시작
+- 완료 기준(DoD):
+  - 교차 협업 요청/승인/완료 이력이 재현 가능
+  - 단일 workdir 격리 규칙을 깨지 않고 협업 흐름이 동작
+  - 실패/중복 전송 상황에서 idempotency 보장
+
 ## 검증 지표 (MVP)
 
 - 첫 프로필 설정 완료 시간
@@ -76,3 +114,6 @@
 - API/이벤트 계약: `project-guidelines/api-contract.md`
 - 인증/실행 정책: `project-guidelines/agent-communication-auth.md`
 - 보안 기준: `project-guidelines/security.md`
+- 이중 모드 운영: `project-guidelines/operating-modes.md`
+- 속도 모드 지침: `project-guidelines/silicon-valley-workstyle.md`
+- workdir 간 협업 지침: `project-guidelines/cross-workdir-collaboration.md`

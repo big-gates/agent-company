@@ -68,6 +68,9 @@
 }
 ```
 
+- `start`는 기존 워크스페이스를 재사용하며, `docs` 미러 재복사를 수행하지 않는다.
+- 워크스페이스가 초기화되지 않았으면 `VALIDATION_ERROR`를 반환한다.
+
 `POST /api/runtime/stop`
 
 요청:
@@ -346,6 +349,153 @@
   "message": "에이전트 메시지를 수신하고 스키마 검증/기록했습니다."
 }
 ```
+
+### 교차 Workdir 협업 API (Draft)
+
+아래 API는 `project-guidelines/cross-workdir-collaboration.md` 기준의 설계 초안이다.
+현재 문서는 계약 초안을 정의하며, 서버 구현 시 세부 필드는 하위 호환 원칙으로 확정한다.
+
+`POST /api/runtime/handoffs`
+
+요청:
+
+```json
+{
+  "sourceWorkdir": "/path/to/workdir-a",
+  "targetWorkdir": "/path/to/workdir-b",
+  "handoffWorkId": "auth-platform-r1",
+  "fromAgent": "chief-tech",
+  "toAgent": "lead-platform",
+  "operatingMode": "governed",
+  "riskLevel": "high",
+  "summary": "A 프로젝트 인증 모듈을 B 프로젝트 플랫폼 규격에 맞춰 검증 요청",
+  "requiredAction": "WORK->REVIEW 전환 검증",
+  "requiredApprover": "chief-platform",
+  "dueBy": "2026-02-24T12:00:00Z",
+  "evidenceLogPath": "docs/reviews/auth-platform-r1-review.md",
+  "idempotencyKey": "handoff-auth-platform-r1-001"
+}
+```
+
+규칙:
+
+- 모든 필드는 필수값이다.
+- `sourceWorkdir`와 `targetWorkdir`는 서로 달라야 한다.
+- `operatingMode`는 `governed|silicon-valley`만 허용한다.
+- `riskLevel`은 `low|high|unknown`만 허용한다.
+- `fromAgent`는 `sourceWorkdir`의 에이전트로, `toAgent`는 `targetWorkdir`의 에이전트로 해석 가능해야 한다.
+- `riskLevel=high`이면 `requiredApprover`는 `chief` 계층을 포함해야 한다.
+- `dueBy`는 RFC3339 UTC 타임스탬프여야 한다.
+- `idempotencyKey`는 동일 요청 재전송 시 중복 생성을 막기 위해 사용한다.
+
+응답:
+
+```json
+{
+  "ok": true,
+  "handoffId": "handoff-uuid",
+  "status": "requested",
+  "requestId": "req-1234",
+  "message": "교차 workdir 협업 요청을 기록했습니다."
+}
+```
+
+`GET /api/runtime/handoffs?workdir=<absolute-path>&status=<requested|accepted|in-progress|completed|rejected|blocked>&limit=<number>`
+
+응답:
+
+```json
+{
+  "workdir": "/path/to/workdir-a",
+  "count": 1,
+  "handoffs": [
+    {
+      "handoffId": "handoff-uuid",
+      "sourceWorkdir": "/path/to/workdir-a",
+      "targetWorkdir": "/path/to/workdir-b",
+      "handoffWorkId": "auth-platform-r1",
+      "status": "requested",
+      "operatingMode": "governed",
+      "riskLevel": "high",
+      "requiredApprover": "chief-platform",
+      "createdAt": "2026-02-22T01:00:00Z",
+      "updatedAt": "2026-02-22T01:00:00Z"
+    }
+  ]
+}
+```
+
+규칙:
+
+- `workdir`는 필수값이다.
+- `limit` 기본값은 `50`이며 최대 `500`까지 허용한다.
+- `status`는 선택값이며 지정 시 해당 상태만 필터링한다.
+
+`POST /api/runtime/handoffs/{handoffId}/approve`
+
+요청:
+
+```json
+{
+  "workdir": "/path/to/workdir-b",
+  "approverAgentId": "agent-uuid",
+  "approved": true,
+  "note": "플랫폼 정책 검토 완료"
+}
+```
+
+규칙:
+
+- `workdir`는 `targetWorkdir`와 일치해야 한다.
+- `approverAgentId`는 `targetWorkdir`의 에이전트로 해석 가능해야 한다.
+- 승인 권한 검증은 `orgLevel`과 `riskLevel`을 함께 사용한다.
+- `riskLevel=high`이고 정책에서 사용자 승인이 요구되면 `POST /api/runtime/approval/user`를 추가로 통과해야 한다.
+
+응답:
+
+```json
+{
+  "ok": true,
+  "handoffId": "handoff-uuid",
+  "status": "accepted",
+  "requestId": "req-1234",
+  "message": "교차 workdir 협업 승인을 기록했습니다."
+}
+```
+
+`POST /api/runtime/handoffs/{handoffId}/complete`
+
+요청:
+
+```json
+{
+  "workdir": "/path/to/workdir-b",
+  "completedByAgentId": "agent-uuid",
+  "outcomeSummary": "요청된 검증 완료, 릴리즈 차단 이슈 없음",
+  "evidenceLogPath": "docs/reviews/auth-platform-r1-review.md"
+}
+```
+
+응답:
+
+```json
+{
+  "ok": true,
+  "handoffId": "handoff-uuid",
+  "status": "completed",
+  "requestId": "req-1234",
+  "message": "교차 workdir 협업 완료를 기록했습니다."
+}
+```
+
+추적 이벤트 타입:
+
+- `handoff.requested`
+- `handoff.approved`
+- `handoff.rejected`
+- `handoff.started`
+- `handoff.completed`
+- `handoff.blocked`
 
 `POST /api/runtime/command`
 

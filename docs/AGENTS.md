@@ -208,6 +208,7 @@ next-action:
 - 프로젝트별 구현/아키텍처 지침은 선택한 작업 디렉토리 내부 `docs/`에 둔다.
 - 실행 시 지침 해석은 `docs/operations/workdir-guideline-resolution.md`를 따른다.
 - 동일한 작업 디렉토리 `docs/` 트리 + 동일 프로그램 버전이면 동일한 지침으로 수행해야 한다.
+- workdir 간 협업 설계/운영 기준은 `project-guidelines/cross-workdir-collaboration.md`를 따른다.
 
 ## 9) Output Contract
 

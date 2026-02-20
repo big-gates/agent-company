@@ -23,3 +23,9 @@
 - `deploy-ops.md`
 - `roadmap.md`
 - `approval-delegation.md`
+- `operating-modes.md`
+- `silicon-valley-workstyle.md`
+- `cross-workdir-collaboration.md`
+- `mode-experiment-kpi-schema.md`
+- `mode-data-collection.md`
+- `mode-impact-report-template.md`
