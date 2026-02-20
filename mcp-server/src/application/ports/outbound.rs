@@ -31,7 +31,6 @@ pub struct RuntimePaths {
 #[derive(Debug, Clone)]
 pub struct InitWorkspaceResult {
     pub paths: RuntimePaths,
-    pub guideline_excerpt: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

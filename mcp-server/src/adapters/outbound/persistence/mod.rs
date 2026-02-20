@@ -28,12 +28,12 @@ use crate::{
 };
 
 const RUNTIME_VERSION: &str = "1.0.0";
+const DEFAULT_OPERATING_MODE: &str = "governed";
 const COMPANY_GITIGNORE_CONTENT: &str = "# Runtime artifacts\n*\n!.gitignore\n";
 
 #[derive(Debug, Clone)]
 pub struct LocalRuntimeRepositoryConfig {
     pub guideline_candidates: Vec<PathBuf>,
-    pub guideline_excerpt_len: usize,
     pub events_max_entries: usize,
 }
 
@@ -41,7 +41,6 @@ impl Default for LocalRuntimeRepositoryConfig {
     fn default() -> Self {
         Self {
             guideline_candidates: vec![],
-            guideline_excerpt_len: 2_500,
             events_max_entries: 1_000,
         }
     }
@@ -433,6 +432,7 @@ impl RuntimeRepository for LocalRuntimeRepository {
             "sourceGuidelinePath": guideline_source_path,
             "sourceDocsPath": docs_source_path,
             "docsMirrorPath": docs_target_path,
+            "operatingMode": DEFAULT_OPERATING_MODE,
             "createdAt": Utc::now().to_rfc3339(),
             "workdir": paths.workdir,
             "runtimeVersion": RUNTIME_VERSION,
@@ -482,15 +482,7 @@ impl RuntimeRepository for LocalRuntimeRepository {
                 .await?;
         }
 
-        let guideline_excerpt: String = guideline_content
-            .chars()
-            .take(self.config.guideline_excerpt_len)
-            .collect();
-
-        Ok(InitWorkspaceResult {
-            paths,
-            guideline_excerpt,
-        })
+        Ok(InitWorkspaceResult { paths })
     }
 
     async fn workspace_exists(&self, workdir: &Path) -> bool {

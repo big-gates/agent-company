@@ -30,7 +30,6 @@ pub struct BootstrapResult {
 pub fn build_app(config: &AppConfig) -> BootstrapResult {
     let repository = Arc::new(LocalRuntimeRepository::new(LocalRuntimeRepositoryConfig {
         guideline_candidates: config.guideline_candidates(),
-        guideline_excerpt_len: 2_500,
         events_max_entries: config.events_max_entries,
     }));
 
@@ -42,6 +41,7 @@ pub fn build_app(config: &AppConfig) -> BootstrapResult {
         RuntimeConfig {
             loop_interval_ms: config.loop_interval_ms,
             events_tail_limit: config.events_tail_limit,
+            metrics_max_entries: config.metrics_max_entries,
         },
     ));
 

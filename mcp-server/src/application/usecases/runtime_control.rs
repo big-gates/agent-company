@@ -158,6 +158,7 @@ const CHANNEL_WORK: &str = "work";
 const CHANNEL_REVIEW: &str = "review";
 const CHANNEL_RISK: &str = "risk";
 const TRANSITION_COMPOUND_TO_CYCLE_END: &str = "COMPOUND->CYCLE_END";
+const GUIDELINE_EXCERPT_LIMIT: usize = 2_500;
 const REQUIRED_CHIEF: [&str; 1] = ["chief"];
 const REQUIRED_LEAD: [&str; 1] = ["lead"];
 const REQUIRED_LEAD_OR_MEMBER: [&str; 2] = ["lead", "member"];
@@ -1162,6 +1163,7 @@ impl RuntimeControlService {
 
     pub async fn start(&self, workdir: String) -> Result<RuntimeSnapshot, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
+        let paths = self.repository.resolve_paths(normalized.clone());
 
         self.stop_if_other_runtime(&normalized).await?;
 
@@ -1171,7 +1173,6 @@ impl RuntimeControlService {
                 && active.workdir == normalized
                 && !active.join_handle.is_finished()
             {
-                let paths = self.repository.resolve_paths(normalized.clone());
                 let snapshot = self
                     .snapshot_for_workdir(
                         normalized.clone(),
@@ -1185,24 +1186,23 @@ impl RuntimeControlService {
             }
         }
 
-        let init_result = self
-            .repository
-            .init_workspace(normalized.clone(), false)
-            .await?;
-        let tasks = self.repository.read_tasks(&init_result.paths).await?;
+        if !self.repository.workspace_exists(&normalized).await {
+            return Err(ApplicationError::Validation(
+                "워크스페이스가 초기화되지 않았습니다. 먼저 Runtime 초기화를 실행해 주세요."
+                    .to_string(),
+            ));
+        }
+        let tasks = self.repository.read_tasks(&paths).await?;
+        let guideline_path = runtime_guideline_path_for_paths(&paths);
+        let guideline_excerpt =
+            read_runtime_guideline_excerpt(&paths, GUIDELINE_EXCERPT_LIMIT).await?;
 
         let runtime_state = RuntimeStateFile {
             status: "running".to_string(),
             updated_at: Utc::now().to_rfc3339(),
             active_workdir: normalized.to_string_lossy().to_string(),
             started_at: Some(Utc::now().to_rfc3339()),
-            guideline_path: Some(
-                init_result
-                    .paths
-                    .guideline_path
-                    .to_string_lossy()
-                    .to_string(),
-            ),
+            guideline_path: Some(guideline_path.to_string_lossy().to_string()),
             processed_events: Some(0),
             pid: Some(std::process::id()),
             llm_enabled: Some(self.llm.is_enabled()),
@@ -1213,7 +1213,7 @@ impl RuntimeControlService {
         };
 
         self.repository
-            .write_runtime_state(&init_result.paths, &runtime_state)
+            .write_runtime_state(&paths, &runtime_state)
             .await?;
 
         let logs = Arc::new(RwLock::new(LogBuffers::default()));
@@ -1222,11 +1222,10 @@ impl RuntimeControlService {
         let loop_repo = self.repository.clone();
         let loop_llm = self.llm.clone();
         let loop_push_tx = self.push_tx.clone();
-        let loop_paths = init_result.paths.clone();
+        let loop_paths = paths.clone();
         let loop_workdir = normalized.clone();
         let loop_config = self.config.clone();
         let loop_logs = logs.clone();
-        let guideline_excerpt = init_result.guideline_excerpt.clone();
 
         let join_handle = tokio::spawn(async move {
             run_runtime_loop(RuntimeLoopArgs {
@@ -1255,13 +1254,7 @@ impl RuntimeControlService {
         }
 
         let snapshot = self
-            .snapshot_for_workdir(
-                normalized.clone(),
-                &init_result.paths,
-                Some(logs),
-                None,
-                true,
-            )
+            .snapshot_for_workdir(normalized.clone(), &paths, Some(logs), None, true)
             .await?;
 
         self.broadcast_snapshot(&normalized, &snapshot);
@@ -1835,7 +1828,7 @@ fn fnv1a64_hex(bytes: &[u8]) -> String {
 }
 
 async fn read_policy_hash_for_paths(paths: &RuntimePaths) -> Result<String, ApplicationError> {
-    let target = paths.company_dir.join("docs").join("AGENTS.md");
+    let target = runtime_guideline_path_for_paths(paths);
     if !target.exists() {
         return Err(ApplicationError::Validation(format!(
             "지침 SoT 파일이 없습니다: {}",
@@ -1852,6 +1845,33 @@ async fn read_policy_hash_for_paths(paths: &RuntimePaths) -> Result<String, Appl
     }
 
     Ok(fnv1a64_hex(&bytes))
+}
+
+fn runtime_guideline_path_for_paths(paths: &RuntimePaths) -> PathBuf {
+    paths.company_dir.join("docs").join("AGENTS.md")
+}
+
+async fn read_runtime_guideline_excerpt(
+    paths: &RuntimePaths,
+    max_chars: usize,
+) -> Result<String, ApplicationError> {
+    let guideline_path = runtime_guideline_path_for_paths(paths);
+    if !guideline_path.exists() {
+        return Err(ApplicationError::Validation(format!(
+            "지침 SoT 파일이 없습니다: {}",
+            guideline_path.to_string_lossy()
+        )));
+    }
+
+    let content = fs::read_to_string(&guideline_path).await?;
+    if content.trim().is_empty() {
+        return Err(ApplicationError::Validation(format!(
+            "지침 SoT 파일이 비어 있습니다: {}",
+            guideline_path.to_string_lossy()
+        )));
+    }
+
+    Ok(content.chars().take(max_chars).collect())
 }
 
 async fn read_runtime_policy_context(
@@ -2709,7 +2729,11 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
         updated_at: Utc::now().to_rfc3339(),
         active_workdir: args.workdir.to_string_lossy().to_string(),
         started_at: Some(Utc::now().to_rfc3339()),
-        guideline_path: Some(args.paths.guideline_path.to_string_lossy().to_string()),
+        guideline_path: Some(
+            runtime_guideline_path_for_paths(&args.paths)
+                .to_string_lossy()
+                .to_string(),
+        ),
         processed_events: Some(0),
         pid: Some(std::process::id()),
         llm_enabled: Some(args.llm.is_enabled()),
@@ -2737,7 +2761,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
         &args.logs,
         format!(
             "[agent-company] guideline: {}",
-            args.paths.guideline_path.to_string_lossy()
+            runtime_guideline_path_for_paths(&args.paths).to_string_lossy()
         ),
     )
     .await;
