@@ -140,55 +140,55 @@ export function AgentConnectionMap({ agents, positions, sizes, reportingPulses =
         </filter>
       </defs>
 
-      {/* 동료 협업망 (Peer-to-Peer) - 투명도 상향 */}
+      {/* 동료 협업망 (Peer-to-Peer) - 두께 및 존재감 강화 */}
       {peerConnections.map(conn => (
         <path
           key={conn.id}
           d={conn.path}
           fill="none"
           stroke={conn.color}
-          strokeWidth="1.5"
-          strokeOpacity="0.15"
-          strokeDasharray="3,6"
+          strokeWidth="2.5"
+          strokeOpacity="0.2"
+          strokeDasharray="4,8"
         />
       ))}
 
-      {/* 지휘 계통 연결선 (Hierarchy) - 네온 효과 강화 */}
+      {/* 지휘 계통 연결선 (Hierarchy) - 초대형 네온 효과 */}
       {hierarchyConnections.map(conn => (
         <g key={conn.id}>
-          {/* 1. 배경 글로우 (가장 넓게 퍼지는 빛) */}
+          {/* 1. 배경 글로우 (초광대역 발광) */}
           <path
             d={conn.path}
             fill="none"
             stroke={conn.color}
-            strokeWidth="8"
-            strokeOpacity="0.1"
-            filter="blur(6px)"
+            strokeWidth="15"
+            strokeOpacity="0.12"
+            filter="blur(10px)"
           />
-          {/* 2. 메인 네온 라인 */}
+          {/* 2. 메인 네온 라인 (두껍고 선명하게) */}
           <path
             id={`path-${conn.id}`}
             d={conn.path}
             fill="none"
             stroke={conn.color}
-            strokeWidth="2.5"
-            strokeOpacity="0.6"
+            strokeWidth="5"
+            strokeOpacity="0.7"
             filter="url(#neural-glow)"
           />
-          {/* 3. 흐르는 데이터 입자 (점선) */}
+          {/* 3. 흐르는 데이터 입자 (강렬한 흐름) */}
           <path
             d={conn.path}
             fill="none"
             stroke="white"
-            strokeWidth="1.2"
-            strokeOpacity="0.4"
-            strokeDasharray="2,10"
+            strokeWidth="2"
+            strokeOpacity="0.5"
+            strokeDasharray="3,12"
           >
             <animate
               attributeName="stroke-dashoffset"
               from="100"
               to="0"
-              dur="3s"
+              dur="2.5s"
               repeatCount="indefinite"
             />
           </path>
