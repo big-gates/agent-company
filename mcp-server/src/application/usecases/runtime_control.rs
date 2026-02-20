@@ -118,7 +118,6 @@ impl LogBuffers {
 
 #[derive(Debug)]
 struct ActiveRuntime {
-    workdir: PathBuf,
     stop_tx: Option<oneshot::Sender<String>>,
     join_handle: JoinHandle<()>,
     logs: Arc<RwLock<LogBuffers>>,
@@ -133,7 +132,8 @@ struct ActiveCommand {
 
 #[derive(Debug, Default)]
 struct RuntimeExecutionState {
-    active: Option<ActiveRuntime>,
+    active_runtimes: HashMap<String, ActiveRuntime>,
+    last_active_workdir: Option<String>,
     active_commands: HashMap<String, ActiveCommand>,
 }
 
@@ -1127,11 +1127,24 @@ impl RuntimeControlService {
     }
 
     pub async fn current_workdir(&self) -> Option<String> {
-        let state = self.state.lock().await;
+        let mut state = self.state.lock().await;
         state
-            .active
-            .as_ref()
-            .map(|active| active.workdir.to_string_lossy().to_string())
+            .active_runtimes
+            .retain(|_, runtime| !runtime.join_handle.is_finished());
+        if let Some(last) = state.last_active_workdir.clone()
+            && let Some(active) = state.active_runtimes.get(&last)
+            && !active.join_handle.is_finished()
+        {
+            return Some(last);
+        }
+
+        let next = state
+            .active_runtimes
+            .iter()
+            .find(|(_, active)| !active.join_handle.is_finished())
+            .map(|(workdir, _)| workdir.clone());
+        state.last_active_workdir = next.clone();
+        next
     }
 
     pub async fn init(
@@ -1164,26 +1177,25 @@ impl RuntimeControlService {
     pub async fn start(&self, workdir: String) -> Result<RuntimeSnapshot, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
         let paths = self.repository.resolve_paths(normalized.clone());
-
-        self.stop_if_other_runtime(&normalized).await?;
-
-        {
-            let state = self.state.lock().await;
-            if let Some(active) = state.active.as_ref()
-                && active.workdir == normalized
-                && !active.join_handle.is_finished()
-            {
-                let snapshot = self
-                    .snapshot_for_workdir(
-                        normalized.clone(),
-                        &paths,
-                        Some(active.logs.clone()),
-                        None,
-                        true,
-                    )
-                    .await?;
-                return Ok(snapshot);
+        let runtime_key = runtime_workdir_key(&normalized);
+        let existing_logs = {
+            let mut state = self.state.lock().await;
+            state
+                .active_runtimes
+                .retain(|_, runtime| !runtime.join_handle.is_finished());
+            let existing = state.active_runtimes.get(&runtime_key).and_then(|active| {
+                (!active.join_handle.is_finished()).then_some(active.logs.clone())
+            });
+            if existing.is_some() {
+                state.last_active_workdir = Some(runtime_key.clone());
             }
+            existing
+        };
+        if let Some(logs) = existing_logs {
+            let snapshot = self
+                .snapshot_for_workdir(normalized.clone(), &paths, Some(logs), None, true)
+                .await?;
+            return Ok(snapshot);
         }
 
         if !self.repository.workspace_exists(&normalized).await {
@@ -1245,12 +1257,15 @@ impl RuntimeControlService {
 
         {
             let mut state = self.state.lock().await;
-            state.active = Some(ActiveRuntime {
-                workdir: normalized.clone(),
-                stop_tx: Some(stop_tx),
-                join_handle,
-                logs: logs.clone(),
-            });
+            state.active_runtimes.insert(
+                runtime_key.clone(),
+                ActiveRuntime {
+                    stop_tx: Some(stop_tx),
+                    join_handle,
+                    logs: logs.clone(),
+                },
+            );
+            state.last_active_workdir = Some(runtime_key);
         }
 
         let snapshot = self
@@ -1266,14 +1281,91 @@ impl RuntimeControlService {
             Some(value) if !value.trim().is_empty() => Some(normalize_workdir(&value)?),
             _ => None,
         };
+        if let Some(requested_workdir) = requested {
+            let requested_key = runtime_workdir_key(&requested_workdir);
+            let active = {
+                let mut state = self.state.lock().await;
+                state
+                    .active_runtimes
+                    .retain(|_, runtime| !runtime.join_handle.is_finished());
+                let active = state.active_runtimes.remove(&requested_key);
+                if active.is_some() {
+                    state.active_commands.retain(|_, command| {
+                        runtime_workdir_key(&command.workdir) != requested_key
+                    });
+                }
+                if state.last_active_workdir.as_deref() == Some(requested_key.as_str()) {
+                    state.last_active_workdir = state
+                        .active_runtimes
+                        .iter()
+                        .find(|(_, runtime)| !runtime.join_handle.is_finished())
+                        .map(|(workdir, _)| workdir.clone());
+                }
+                active
+            };
 
-        let (active, active_workdir) = {
+            if let Some(mut active_runtime) = active {
+                if let Some(stop_tx) = active_runtime.stop_tx.take() {
+                    let _ = stop_tx.send("SIGINT".to_string());
+                }
+
+                if let Err(join_err) = active_runtime.join_handle.await {
+                    error!("runtime join error: {}", join_err);
+                }
+            }
+
+            let paths = self.repository.resolve_paths(requested_workdir.clone());
+            let snapshot = self
+                .snapshot_for_workdir(requested_workdir.clone(), &paths, None, None, false)
+                .await?;
+            self.broadcast_snapshot(&requested_workdir, &snapshot);
+            return Ok(snapshot);
+        }
+
+        let (targets, response_target, runtimes_to_stop) = {
             let mut state = self.state.lock().await;
-            let active_workdir = state.active.as_ref().map(|runtime| runtime.workdir.clone());
-            (state.active.take(), active_workdir)
+            state
+                .active_runtimes
+                .retain(|_, runtime| !runtime.join_handle.is_finished());
+            let running_keys: Vec<String> = state
+                .active_runtimes
+                .iter()
+                .filter(|(_, runtime)| !runtime.join_handle.is_finished())
+                .map(|(workdir, _)| workdir.clone())
+                .collect();
+            let mut running_keys = running_keys;
+            running_keys.sort();
+            if running_keys.is_empty() {
+                return Ok(empty_runtime_snapshot());
+            }
+
+            let response_target = state
+                .last_active_workdir
+                .clone()
+                .filter(|value| running_keys.iter().any(|key| key == value))
+                .or_else(|| running_keys.first().cloned());
+
+            let target_set: HashSet<String> = running_keys.iter().cloned().collect();
+            let mut runtimes = Vec::new();
+            for key in &running_keys {
+                if let Some(runtime) = state.active_runtimes.remove(key) {
+                    runtimes.push(runtime);
+                }
+            }
+            state.active_commands.retain(|_, command| {
+                let command_workdir_key = runtime_workdir_key(&command.workdir);
+                !target_set.contains(&command_workdir_key)
+            });
+            state.last_active_workdir = state
+                .active_runtimes
+                .iter()
+                .find(|(_, runtime)| !runtime.join_handle.is_finished())
+                .map(|(workdir, _)| workdir.clone());
+
+            (running_keys, response_target, runtimes)
         };
 
-        if let Some(mut active_runtime) = active {
+        for mut active_runtime in runtimes_to_stop {
             if let Some(stop_tx) = active_runtime.stop_tx.take() {
                 let _ = stop_tx.send("SIGINT".to_string());
             }
@@ -1283,30 +1375,22 @@ impl RuntimeControlService {
             }
         }
 
-        let target = if let Some(requested_workdir) = requested {
-            requested_workdir
-        } else if let Some(current) = active_workdir {
-            current
-        } else {
-            let empty = RuntimeSnapshot {
-                workdir: None,
-                initialized: false,
-                is_running: false,
-                runtime_state: None,
-                live_state: None,
-                events: vec![],
-                stdout: vec![],
-                stderr: vec![],
-            };
-            return Ok(empty);
-        };
+        let mut response_snapshot: Option<RuntimeSnapshot> = None;
+        for target_key in targets {
+            let target = PathBuf::from(target_key.clone());
+            let paths = self.repository.resolve_paths(target.clone());
+            let snapshot = self
+                .snapshot_for_workdir(target.clone(), &paths, None, None, false)
+                .await?;
+            self.broadcast_snapshot(&target, &snapshot);
+            if response_snapshot.is_none()
+                && response_target.as_deref() == Some(target_key.as_str())
+            {
+                response_snapshot = Some(snapshot);
+            }
+        }
 
-        let paths = self.repository.resolve_paths(target.clone());
-        let snapshot = self
-            .snapshot_for_workdir(target.clone(), &paths, None, None, false)
-            .await?;
-        self.broadcast_snapshot(&target, &snapshot);
-        Ok(snapshot)
+        Ok(response_snapshot.unwrap_or_else(empty_runtime_snapshot))
     }
 
     pub async fn command(
@@ -1433,35 +1517,30 @@ impl RuntimeControlService {
         })
     }
 
-    async fn stop_if_other_runtime(&self, target_workdir: &Path) -> Result<(), ApplicationError> {
-        let should_stop = {
-            let state = self.state.lock().await;
-            if let Some(active) = state.active.as_ref() {
-                active.workdir != *target_workdir && !active.join_handle.is_finished()
-            } else {
-                false
-            }
-        };
-
-        if should_stop {
-            self.stop(None).await?;
-        }
-
-        Ok(())
-    }
-
     async fn runtime_status_and_logs(
         &self,
         workdir: &Path,
     ) -> (bool, Option<Arc<RwLock<LogBuffers>>>) {
-        let state = self.state.lock().await;
-        if let Some(active) = state.active.as_ref()
-            && active.workdir == *workdir
-            && !active.join_handle.is_finished()
+        let mut state = self.state.lock().await;
+        state
+            .active_runtimes
+            .retain(|_, runtime| !runtime.join_handle.is_finished());
+        if state
+            .last_active_workdir
+            .as_ref()
+            .is_some_and(|value| !state.active_runtimes.contains_key(value))
         {
-            return (true, Some(active.logs.clone()));
+            state.last_active_workdir = None;
         }
-
+        let key = runtime_workdir_key(workdir);
+        let logs = state
+            .active_runtimes
+            .get(&key)
+            .and_then(|active| (!active.join_handle.is_finished()).then_some(active.logs.clone()));
+        if logs.is_some() {
+            state.last_active_workdir = Some(key);
+            return (true, logs);
+        }
         (false, None)
     }
 
@@ -2706,6 +2785,23 @@ fn normalize_runtime_user_settings(settings: RuntimeUserSettings) -> RuntimeUser
     }
 
     RuntimeUserSettings { workdir, workdirs }
+}
+
+fn runtime_workdir_key(workdir: &Path) -> String {
+    workdir.to_string_lossy().to_string()
+}
+
+fn empty_runtime_snapshot() -> RuntimeSnapshot {
+    RuntimeSnapshot {
+        workdir: None,
+        initialized: false,
+        is_running: false,
+        runtime_state: None,
+        live_state: None,
+        events: vec![],
+        stdout: vec![],
+        stderr: vec![],
+    }
 }
 
 struct RuntimeLoopArgs {
