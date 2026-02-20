@@ -1,28 +1,84 @@
-# Agent Company 운영 지침
+# Virtual AI Agent Company
 
-이 디렉터리는 다중 에이전트 조직(`chief`/`lead`/`member`) 운영 표준을 담는다.
+로컬 환경에서 여러 AI 에이전트(`codex`, `claude`, `gemini`)를 회사 조직처럼 운영하기 위한 프로젝트다.
+에이전트 생성, 역할/권한 분리, 승인 게이트, 런타임 제어, 운영 로그 추적까지 한 흐름으로 관리한다.
 
-## 문서 구조
+## 왜 이 프로젝트를 만들었는가
 
-- `AGENTS.md`: 전체 운영 헌장(단계, 승인, 증빙, 산출물 규칙)
-- `project-guidelines/`: 프로젝트 공통 가이드라인(숫자 접두사 없이 관리)
-- `mcp-server/README.md`: Rust MCP 서버 실행/API/WebSocket/품질 게이트 가이드
-- `designsystem/`: Material 3 기반 크로스플랫폼 디자인 토큰 패키지
-- `web/`: 프론트엔드 애플리케이션(React/Vite)
-- `docs/organization/chief-lead-member-raci.md`: 역할/권한/책임(RACI) 상세
-- `docs/chiefs/README.md`: 다중 chief 소유 경로/충돌 조정 규칙
-- `docs/chief/chief-operating-charter.md`: Chief 전용 운영 헌장
-- `docs/lead/lead-operating-charter.md`: Lead 전용 운영 헌장
-- `docs/member/member-operating-charter.md`: Member 전용 운영 헌장
-- `docs/operations/terminal-session-management.md`: 에이전트 터미널 세션 관리 표준
-- `docs/operations/workdir-guideline-resolution.md`: 작업 디렉토리 지침 해석 표준
-- `docs/agents/registry.md`: 회사 내 에이전트 등록부
-- `docs/agents/personas/`: 에이전트 페르소나 정의
-- `docs/agents/roles/`: 역할 정의
+- 단일 AI 응답만으로는 복잡한 프로젝트에서 역할 분리와 책임 추적이 어렵다.
+- 실제 팀 운영처럼 `의사결정(Chief)`, `실행 조율(Lead)`, `구현(Member)`을 분리해 품질과 속도를 함께 관리하려는 목적이다.
+- 상용화 관점에서 재현성(같은 입력 -> 같은 결과), 감사 가능성(누가/언제/왜 승인했는지), 안전성(고위험 변경 통제)을 기본 구조로 내장하려는 목적이다.
 
-## 빠른 시작
+## 현재 프로젝트 내용
 
-1. `AGENTS.md`에서 작업 단계와 승인 게이트를 확인한다.
-2. `docs/organization/chief-lead-member-raci.md`에서 본인 역할의 책임 경계를 확인한다.
-3. `docs/operations/terminal-session-management.md` 절차대로 전용 세션/전용 작업공간을 만든다.
-4. `docs/agents/registry.md`에 활성 에이전트를 등록하고, `docs/agents/personas/`, `docs/agents/roles/` 문서를 작성한다.
+- Workdir 기반 멀티 프로젝트 관리
+  - 여러 워킹 디렉터리를 등록하고, 각 workdir를 독립된 런타임 컨텍스트로 운영
+  - 런타임 산출물은 `<workdir>/.agentCompany` 하위에 저장
+- 에이전트 조직 모델
+  - `orgLevel(chief|lead|member)` + `roleName` 분리 모델
+  - 에이전트 생성/수정/삭제, 역할 문서 기반 가이드라인 로딩
+- 승인/전결 시스템
+  - 단계 전환(`PLAN/WORK/REVIEW/COMPOUND`)별 승인 규칙 검증
+  - `operatingMode(governed|silicon-valley)` + `riskLevel` 기반 정책 적용
+- 실시간 런타임 제어
+  - Rust MCP 서버 + WebSocket 스트림(`runtime:snapshot`, `runtime:agent_stream` 등)
+  - 에이전트별 명령 실행/취소 및 로그 추적
+- 문서 중심 운영(SoT)
+  - 운영 헌장: `docs/AGENTS.md`
+  - 프로젝트 공통 정책: `project-guidelines/`
+
+## 시스템 구성
+
+- `web/`: React/Vite 기반 운영 UI
+- `mcp-server/`: Rust 기반 Runtime/API/WebSocket 서버
+- `docs/`: 조직/역할/운영 절차 문서(SoT)
+- `project-guidelines/`: 아키텍처/API/보안/로드맵 등 프로젝트 정책
+- `designsystem/`: Material 3 디자인 토큰
+
+## 로드맵 요약
+
+상세는 `project-guidelines/roadmap.md`를 기준으로 한다.
+
+### Phase
+
+- Phase 0 (MVP): 최소 기능 검증과 운영 리스크 확인
+- Phase 1 (Beta): 조직/역할별 정책 차등 적용과 변경 통제 강화
+- Phase 2 (GA): 멀티 테넌트, 감사 대응, 보안 운영 표준화
+
+### 확장 트랙
+
+- Track A: `governed`/`silicon-valley` 이중 운영 모드 정합성
+- Track B: 실리콘밸리식 속도 운영 실험 및 KPI 검증
+- Track C: 프로젝트 규모 확장 대비 workdir 간 협업(교차 핸드오프) 확장
+
+## 빠른 실행
+
+### 1) API 서버 실행
+
+```bash
+cd mcp-server
+cargo run
+```
+
+### 2) Web 실행
+
+```bash
+cd web
+npm install
+npm run dev
+```
+
+### 3) API + Web 동시 실행(개발)
+
+```bash
+cd mcp-server
+cargo run -- --with-web
+```
+
+## 핵심 문서
+
+- 운영 헌장: `docs/AGENTS.md`
+- 로드맵: `project-guidelines/roadmap.md`
+- 아키텍처: `project-guidelines/architecture.md`
+- API 계약: `project-guidelines/api-contract.md`
+- 교차 workdir 협업 지침: `project-guidelines/cross-workdir-collaboration.md`
