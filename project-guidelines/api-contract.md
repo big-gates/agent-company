@@ -272,6 +272,37 @@
 }
 ```
 
+`POST /api/runtime/approval/user`
+
+요청:
+
+```json
+{
+  "workdir": "/path/to/workdir",
+  "workId": "landing-auth-r3",
+  "transitionKey": "COMPOUND->CYCLE_END",
+  "approved": true,
+  "note": "릴리즈 종료 승인"
+}
+```
+
+규칙:
+
+- `transitionKey`는 현재 `COMPOUND->CYCLE_END`만 허용한다.
+- `approved=true`가 기록되어야 `COMPOUND->CYCLE_END` 진행이 가능하다.
+- 이벤트에는 `operatingMode`, `policyHash`를 함께 기록한다.
+
+응답:
+
+```json
+{
+  "ok": true,
+  "requestId": "req-1234",
+  "transitionKey": "COMPOUND->CYCLE_END",
+  "message": "사용자 최종 승인을 기록했습니다."
+}
+```
+
 `POST /api/runtime/messages`
 
 요청:

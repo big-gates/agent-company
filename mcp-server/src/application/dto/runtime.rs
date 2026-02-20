@@ -75,6 +75,16 @@ pub struct RuntimeApprovalValidateRequest {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RuntimeUserApprovalRequest {
+    pub workdir: Option<String>,
+    pub work_id: Option<String>,
+    pub transition_key: Option<String>,
+    pub approved: Option<bool>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RuntimeOperatingModeRequest {
     pub workdir: Option<String>,
     pub operating_mode: Option<String>,
@@ -237,6 +247,15 @@ pub struct RuntimeApprovalValidateResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approver: Option<RuntimeApprovalValidateApprover>,
     pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeUserApprovalResponse {
+    pub ok: bool,
+    pub request_id: String,
+    pub transition_key: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

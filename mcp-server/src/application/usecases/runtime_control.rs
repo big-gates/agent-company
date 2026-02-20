@@ -28,7 +28,7 @@ use crate::{
                 RuntimeCommandResponse, RuntimeErrorPayload, RuntimeLogPayload,
                 RuntimeMetricsResponse, RuntimeOperatingModeResponse, RuntimeOrgChartNodeItem,
                 RuntimeOrgChartResponse, RuntimeProvidersResponse, RuntimeSettingsResponse,
-                RuntimeSnapshot,
+                RuntimeSnapshot, RuntimeUserApprovalResponse,
             },
         },
         errors::ApplicationError,
@@ -157,6 +157,7 @@ const CHANNEL_PLAN: &str = "plan";
 const CHANNEL_WORK: &str = "work";
 const CHANNEL_REVIEW: &str = "review";
 const CHANNEL_RISK: &str = "risk";
+const TRANSITION_COMPOUND_TO_CYCLE_END: &str = "COMPOUND->CYCLE_END";
 const REQUIRED_CHIEF: [&str; 1] = ["chief"];
 const REQUIRED_LEAD: [&str; 1] = ["lead"];
 const REQUIRED_LEAD_OR_MEMBER: [&str; 2] = ["lead", "member"];
@@ -823,6 +824,92 @@ impl RuntimeControlService {
         }
 
         Ok(response)
+    }
+
+    pub async fn record_user_approval(
+        &self,
+        workdir: String,
+        work_id: String,
+        transition_key: String,
+        approved: bool,
+        note: Option<String>,
+    ) -> Result<RuntimeUserApprovalResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let key = normalized.to_string_lossy().to_string();
+        let paths = self.repository.resolve_paths(normalized.clone());
+        let operating_mode = read_operating_mode_from_config(&paths).await?;
+        let normalized_work_id = normalize_agent_field(&work_id, "workId")?;
+        let normalized_transition_key = normalize_transition_key(&transition_key)?;
+        if normalized_transition_key != TRANSITION_COMPOUND_TO_CYCLE_END {
+            return Err(ApplicationError::Validation(format!(
+                "사용자 최종 승인은 {} 전환에만 허용됩니다.",
+                TRANSITION_COMPOUND_TO_CYCLE_END
+            )));
+        }
+
+        let policy_hash = read_policy_hash_for_paths(&paths).await?;
+        let normalized_note = normalize_optional_note(note)?;
+        let timestamp = Utc::now().to_rfc3339();
+        let request_id = format!("req-{}", uuid::Uuid::new_v4());
+        let status = if approved { "approved" } else { "rejected" };
+        let note_suffix = normalized_note
+            .as_ref()
+            .map(|value| format!(" note={value}"))
+            .unwrap_or_default();
+
+        let runtime_event = RuntimeEvent {
+            timestamp: timestamp.clone(),
+            level: if approved {
+                "info".to_string()
+            } else {
+                "warning".to_string()
+            },
+            stage: "APPROVAL".to_string(),
+            agent: "user".to_string(),
+            workdir: key.clone(),
+            work_id: normalized_work_id.clone(),
+            operating_mode: operating_mode.clone(),
+            risk_level: RISK_LEVEL_HIGH.to_string(),
+            policy_hash: policy_hash.clone(),
+            title: None,
+            message: format!(
+                "user {} transition {}.{}",
+                status, normalized_transition_key, note_suffix
+            ),
+            source: Some("user-approval".to_string()),
+        };
+        self.repository.append_event(&paths, &runtime_event).await?;
+
+        append_metrics_event(
+            &paths,
+            json!({
+                "eventType": "approval.user-confirmed",
+                "timestamp": timestamp,
+                "requestId": request_id,
+                "workdir": key,
+                "workId": normalized_work_id,
+                "operatingMode": operating_mode,
+                "riskLevel": RISK_LEVEL_HIGH,
+                "policyHash": policy_hash,
+                "transitionKey": normalized_transition_key,
+                "approved": approved,
+                "actor": "user",
+                "note": normalized_note,
+            }),
+            self.config.metrics_max_entries,
+        )
+        .await?;
+
+        Ok(RuntimeUserApprovalResponse {
+            ok: true,
+            request_id,
+            transition_key: TRANSITION_COMPOUND_TO_CYCLE_END.to_string(),
+            message: if approved {
+                "사용자 최종 승인을 기록했습니다.".to_string()
+            } else {
+                "사용자 최종 거절을 기록했습니다.".to_string()
+            },
+        })
     }
 
     pub async fn list_agents(
@@ -1609,6 +1696,25 @@ fn normalize_stage_name(value: &str) -> Result<String, ApplicationError> {
     Ok(compact)
 }
 
+fn normalize_transition_key(value: &str) -> Result<String, ApplicationError> {
+    let normalized = normalize_agent_field(value, "transitionKey")?.to_uppercase();
+    let compact = normalized
+        .split("->")
+        .map(|part| part.trim())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>();
+
+    if compact.len() != 2 {
+        return Err(ApplicationError::Validation(
+            "transitionKey는 FROM->TO 형식이어야 합니다.".to_string(),
+        ));
+    }
+
+    let from_stage = normalize_stage_name(compact[0])?;
+    let to_stage = normalize_stage_name(compact[1])?;
+    Ok(build_transition_key(&from_stage, &to_stage))
+}
+
 fn normalize_operating_mode(value: &str) -> Result<String, ApplicationError> {
     let normalized = value.trim().to_lowercase();
     if normalized.is_empty() {
@@ -1683,20 +1789,20 @@ fn fnv1a64_hex(bytes: &[u8]) -> String {
 }
 
 async fn read_policy_hash_for_paths(paths: &RuntimePaths) -> Result<String, ApplicationError> {
-    let docs_guideline_path = paths.company_dir.join("docs").join("AGENTS.md");
-    let target = if docs_guideline_path.exists() {
-        docs_guideline_path
-    } else {
-        paths.guideline_path.clone()
-    };
-
+    let target = paths.company_dir.join("docs").join("AGENTS.md");
     if !target.exists() {
-        return Ok("unknown".to_string());
+        return Err(ApplicationError::Validation(format!(
+            "지침 SoT 파일이 없습니다: {}",
+            target.to_string_lossy()
+        )));
     }
 
-    let bytes = fs::read(target).await?;
+    let bytes = fs::read(&target).await?;
     if bytes.is_empty() {
-        return Ok("unknown".to_string());
+        return Err(ApplicationError::Validation(format!(
+            "지침 SoT 파일이 비어 있습니다: {}",
+            target.to_string_lossy()
+        )));
     }
 
     Ok(fnv1a64_hex(&bytes))
@@ -1716,6 +1822,7 @@ async fn has_approved_transition(
     operating_mode: &str,
     from_stage: &str,
     to_stage: &str,
+    policy_hash: &str,
 ) -> Result<bool, ApplicationError> {
     let transition_key = build_transition_key(from_stage, to_stage);
     let metrics_path = paths.company_dir.join("logs").join("metrics.ndjson");
@@ -1775,6 +1882,97 @@ async fn has_approved_transition(
             .map(|value| value == transition_key)
             .unwrap_or(false);
         if !matched_transition {
+            continue;
+        }
+
+        let matched_policy_hash = value
+            .get("policyHash")
+            .and_then(Value::as_str)
+            .map(|value| value == policy_hash)
+            .unwrap_or(false);
+        if !matched_policy_hash {
+            continue;
+        }
+
+        return Ok(true);
+    }
+
+    Ok(false)
+}
+
+async fn has_user_approved_transition(
+    paths: &RuntimePaths,
+    work_id: &str,
+    operating_mode: &str,
+    transition_key: &str,
+    policy_hash: &str,
+) -> Result<bool, ApplicationError> {
+    let metrics_path = paths.company_dir.join("logs").join("metrics.ndjson");
+    if !metrics_path.exists() {
+        return Ok(false);
+    }
+
+    let raw = fs::read_to_string(&metrics_path).await?;
+    for line in raw.lines().rev() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+
+        let is_user_approval = value
+            .get("eventType")
+            .and_then(Value::as_str)
+            .map(|kind| kind == "approval.user-confirmed")
+            .unwrap_or(false);
+        if !is_user_approval {
+            continue;
+        }
+
+        let approved = value
+            .get("approved")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !approved {
+            continue;
+        }
+
+        let matched_work_id = value
+            .get("workId")
+            .and_then(Value::as_str)
+            .map(|value| value == work_id)
+            .unwrap_or(false);
+        if !matched_work_id {
+            continue;
+        }
+
+        let matched_mode = value
+            .get("operatingMode")
+            .and_then(Value::as_str)
+            .map(|value| value == operating_mode)
+            .unwrap_or(false);
+        if !matched_mode {
+            continue;
+        }
+
+        let matched_transition = value
+            .get("transitionKey")
+            .and_then(Value::as_str)
+            .map(|value| value == transition_key)
+            .unwrap_or(false);
+        if !matched_transition {
+            continue;
+        }
+
+        let matched_policy_hash = value
+            .get("policyHash")
+            .and_then(Value::as_str)
+            .map(|value| value == policy_hash)
+            .unwrap_or(false);
+        if !matched_policy_hash {
             continue;
         }
 
@@ -1905,6 +2103,24 @@ fn normalize_due_by(value: &str) -> Result<String, ApplicationError> {
     })?;
 
     Ok(parsed.with_timezone(&Utc).to_rfc3339())
+}
+
+fn normalize_optional_note(value: Option<String>) -> Result<Option<String>, ApplicationError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > 500 {
+        return Err(ApplicationError::Validation(
+            "note는 최대 500자까지 허용됩니다.".to_string(),
+        ));
+    }
+
+    Ok(Some(trimmed.to_string()))
 }
 
 fn normalize_org_level(value: &str) -> Result<String, ApplicationError> {
@@ -2480,16 +2696,96 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
             }
             _ = tokio::time::sleep(Duration::from_millis(args.config.loop_interval_ms)) => {
                 let now = Utc::now().to_rfc3339();
-                let (operating_mode, policy_hash) =
-                    match read_runtime_policy_context(&args.paths).await {
-                        Ok(value) => value,
-                        Err(err) => {
-                            let error_line = format!("policy context read error: {}", err);
-                            push_stderr(&args.logs, error_line.clone()).await;
-                            push_log_message(&args.push_tx, &workdir_string, "stderr", &error_line);
-                            (OPERATING_MODE_GOVERNED.to_string(), "unknown".to_string())
+                let (operating_mode, policy_hash) = match read_runtime_policy_context(&args.paths).await
+                {
+                    Ok(value) => {
+                        if last_blocked_transition.as_deref() == Some("SYSTEM::POLICY_CONTEXT") {
+                            last_blocked_transition = None;
                         }
-                    };
+                        value
+                    }
+                    Err(err) => {
+                        let blocked_key = "SYSTEM::POLICY_CONTEXT";
+                        let error_line = format!("policy context read error: {}", err);
+                        push_stderr(&args.logs, error_line.clone()).await;
+                        push_log_message(&args.push_tx, &workdir_string, "stderr", &error_line);
+
+                        if last_blocked_transition.as_deref() != Some(blocked_key) {
+                            let fallback_mode = read_operating_mode_from_config(&args.paths)
+                                .await
+                                .unwrap_or_else(|_| OPERATING_MODE_GOVERNED.to_string());
+                            let blocked_event = RuntimeEvent {
+                                timestamp: now.clone(),
+                                level: "warning".to_string(),
+                                stage: "BLOCKED".to_string(),
+                                agent: "policy-gate".to_string(),
+                                workdir: workdir_string.clone(),
+                                work_id: "-".to_string(),
+                                operating_mode: fallback_mode.clone(),
+                                risk_level: RISK_LEVEL_HIGH.to_string(),
+                                policy_hash: "invalid".to_string(),
+                                title: None,
+                                message: format!("policy context unavailable: {}", err),
+                                source: Some("policy-context".to_string()),
+                            };
+
+                            if let Some(processed) = runtime_state.processed_events.as_mut() {
+                                *processed += 1;
+                            }
+                            runtime_state.updated_at = now.clone();
+
+                            recent_events.insert(0, blocked_event.clone());
+                            recent_events.truncate(20);
+
+                            let live_state = LiveStateFile {
+                                active_task: None,
+                                last_event: Some(blocked_event.clone()),
+                                recent_events: recent_events.clone(),
+                            };
+
+                            let _ = args.repository.append_event(&args.paths, &blocked_event).await;
+                            let _ = args
+                                .repository
+                                .write_runtime_state(&args.paths, &runtime_state)
+                                .await;
+                            let _ = args.repository.write_live_state(&args.paths, &live_state).await;
+                            let _ = append_metrics_event(
+                                &args.paths,
+                                json!({
+                                    "eventType": "policy.blocked",
+                                    "timestamp": blocked_event.timestamp,
+                                    "workdir": blocked_event.workdir,
+                                    "workId": blocked_event.work_id,
+                                    "operatingMode": blocked_event.operating_mode,
+                                    "riskLevel": blocked_event.risk_level,
+                                    "policyHash": blocked_event.policy_hash,
+                                    "reason": blocked_event.message,
+                                }),
+                                args.config.metrics_max_entries,
+                            )
+                            .await;
+
+                            let log_line = format!(
+                                "[{}] [{}] {}",
+                                blocked_event.timestamp, blocked_event.agent, blocked_event.message
+                            );
+                            push_stdout(&args.logs, log_line.clone()).await;
+                            push_log_message(&args.push_tx, &workdir_string, "stdout", &log_line);
+                            push_snapshot(
+                                &args.push_tx,
+                                &workdir_string,
+                                &args.repository,
+                                &args.paths,
+                                &args.logs,
+                                true,
+                            )
+                            .await;
+                        }
+
+                        last_blocked_transition = Some(blocked_key.to_string());
+                        continue;
+                    }
+                };
 
                 let Some(active_task) = tasks.get_mut(task_index) else {
                     let idle_event = RuntimeEvent {
@@ -2550,6 +2846,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             &operating_mode,
                             from_stage,
                             to_stage,
+                            &policy_hash,
                         )
                         .await
                         {
@@ -2647,6 +2944,113 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             continue;
                         }
 
+                        let user_blocked_key =
+                            format!("{}::{}::USER_FINAL", active_task.work_id, transition_key);
+                        let user_approved = match has_user_approved_transition(
+                            &args.paths,
+                            &active_task.work_id,
+                            &operating_mode,
+                            &transition_key,
+                            &policy_hash,
+                        )
+                        .await
+                        {
+                            Ok(value) => value,
+                            Err(err) => {
+                                let error_line = format!(
+                                    "user approval check error ({}): {}",
+                                    transition_key, err
+                                );
+                                push_stderr(&args.logs, error_line.clone()).await;
+                                push_log_message(
+                                    &args.push_tx,
+                                    &workdir_string,
+                                    "stderr",
+                                    &error_line,
+                                );
+                                continue;
+                            }
+                        };
+                        if !user_approved {
+                            if last_blocked_transition.as_deref() != Some(user_blocked_key.as_str()) {
+                                let blocked_event = RuntimeEvent {
+                                    timestamp: now.clone(),
+                                    level: "warning".to_string(),
+                                    stage: "BLOCKED".to_string(),
+                                    agent: "policy-gate".to_string(),
+                                    workdir: workdir_string.clone(),
+                                    work_id: active_task.work_id.clone(),
+                                    operating_mode: operating_mode.clone(),
+                                    risk_level: RISK_LEVEL_HIGH.to_string(),
+                                    policy_hash: policy_hash.clone(),
+                                    title: Some(active_task.title.clone()),
+                                    message: format!(
+                                        "user final approval required for transition {}.",
+                                        transition_key
+                                    ),
+                                    source: Some("approval-gate-user".to_string()),
+                                };
+
+                                if let Some(processed) = runtime_state.processed_events.as_mut() {
+                                    *processed += 1;
+                                }
+                                runtime_state.updated_at = now.clone();
+
+                                recent_events.insert(0, blocked_event.clone());
+                                recent_events.truncate(20);
+
+                                let live_state = LiveStateFile {
+                                    active_task: Some(active_task.clone()),
+                                    last_event: Some(blocked_event.clone()),
+                                    recent_events: recent_events.clone(),
+                                };
+
+                                let _ = args.repository.append_event(&args.paths, &blocked_event).await;
+                                let _ = args
+                                    .repository
+                                    .write_runtime_state(&args.paths, &runtime_state)
+                                    .await;
+                                let _ = args.repository.write_live_state(&args.paths, &live_state).await;
+                                let _ = append_metrics_event(
+                                    &args.paths,
+                                    json!({
+                                        "eventType": "approval.blocked",
+                                        "timestamp": blocked_event.timestamp,
+                                        "workdir": blocked_event.workdir,
+                                        "workId": blocked_event.work_id,
+                                        "operatingMode": blocked_event.operating_mode,
+                                        "riskLevel": blocked_event.risk_level,
+                                        "policyHash": blocked_event.policy_hash,
+                                        "transitionKey": transition_key,
+                                        "fromStage": from_stage,
+                                        "toStage": to_stage,
+                                        "blockedType": "user-final-approval",
+                                    }),
+                                    args.config.metrics_max_entries,
+                                )
+                                .await;
+
+                                let log_line = format!(
+                                    "[{}] [{}] {}",
+                                    blocked_event.timestamp, blocked_event.agent, blocked_event.message
+                                );
+                                push_stdout(&args.logs, log_line.clone()).await;
+                                push_log_message(&args.push_tx, &workdir_string, "stdout", &log_line);
+                                push_snapshot(
+                                    &args.push_tx,
+                                    &workdir_string,
+                                    &args.repository,
+                                    &args.paths,
+                                    &args.logs,
+                                    true,
+                                )
+                                .await;
+                            }
+
+                            last_blocked_transition = Some(user_blocked_key);
+                            continue;
+                        }
+
                         last_blocked_transition = None;
                     }
 
@@ -2683,6 +3087,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             &operating_mode,
                             from_stage,
                             stage,
+                            &policy_hash,
                         )
                         .await
                         {

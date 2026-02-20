@@ -18,7 +18,8 @@ use crate::{
             RuntimeCommandResponse, RuntimeCreateAgentRequest, RuntimeMetricsResponse,
             RuntimeOperatingModeRequest, RuntimeOperatingModeResponse, RuntimeOrgChartResponse,
             RuntimeProvidersResponse, RuntimeSaveAgentLayoutRequest, RuntimeSettingsRequest,
-            RuntimeSettingsResponse, RuntimeSnapshot, RuntimeUpdateAgentRequest, WorkdirRequest,
+            RuntimeSettingsResponse, RuntimeSnapshot, RuntimeUpdateAgentRequest,
+            RuntimeUserApprovalRequest, RuntimeUserApprovalResponse, WorkdirRequest,
         },
         errors::ApplicationError,
         ports::outbound::{RuntimeUserAgent, RuntimeUserLayout},
@@ -43,6 +44,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/runtime/agent-guidelines", get(agent_guidelines))
         .route("/api/runtime/org-chart", get(org_chart))
         .route("/api/runtime/approval/validate", post(validate_approval))
+        .route("/api/runtime/approval/user", post(record_user_approval))
         .route("/api/runtime/messages", post(receive_agent_message))
         .route("/api/runtime/settings", get(settings).post(save_settings))
         .route("/api/runtime/agents", get(list_agents).post(create_agent))
@@ -287,6 +289,23 @@ async fn receive_agent_message(
     Ok(Json(response))
 }
 
+async fn record_user_approval(
+    State(state): State<AppState>,
+    Json(request): Json<RuntimeUserApprovalRequest>,
+) -> Result<Json<RuntimeUserApprovalResponse>, ApiError> {
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let work_id = extract_required_string(request.work_id, "workId를 지정해 주세요.")?;
+    let transition_key =
+        extract_required_string(request.transition_key, "transitionKey를 지정해 주세요.")?;
+    let approved = extract_required_bool(request.approved, "approved를 지정해 주세요.")?;
+
+    let response = state
+        .runtime_service
+        .record_user_approval(workdir, work_id, transition_key, approved, request.note)
+        .await?;
+    Ok(Json(response))
+}
+
 async fn settings(
     State(state): State<AppState>,
 ) -> Result<Json<RuntimeSettingsResponse>, ApiError> {
@@ -453,4 +472,8 @@ fn extract_required_string(value: Option<String>, message: &str) -> Result<Strin
     }
 
     Ok(value)
+}
+
+fn extract_required_bool(value: Option<bool>, message: &str) -> Result<bool, ApiError> {
+    value.ok_or_else(|| ApplicationError::Validation(message.to_string()).into())
 }

@@ -11,7 +11,6 @@ import type {
 } from "@/features/runtime-control/model/runtime-types";
 import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
 import { queryKeys } from "@/shared/api/query-keys";
-import { PageShell } from "@/shared/ui/components/page-shell";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
 import { cn } from "@/shared/utils/cn";
 
@@ -153,10 +152,12 @@ export function OrganizationPage() {
   };
 
   return (
-    <PageShell
-      title="회사 조직도 / 전결 규정"
-      description="orgLevel(chief|lead|member) 기반 조직도와 단계 전결 검증을 함께 관리합니다."
-    >
+    <div style={{ padding: "32px", display: "grid", gap: "24px" }}>
+      <div style={{ marginBottom: "8px" }}>
+        <h2 style={{ fontSize: "28px", fontWeight: "800", color: "var(--ac-ref-color-white)", margin: 0 }}>Company Organization</h2>
+        <p style={{ color: "var(--ac-ref-color-slate400)", fontSize: "14px", marginTop: "8px" }}>조직도와 전결 규정 매트릭스</p>
+      </div>
+
       {!normalizedWorkdir ? (
         <section className="section-card">
           <p className="runtime-error">
@@ -185,8 +186,15 @@ export function OrganizationPage() {
                   return (
                     <section key={level} className="org-chart-lane">
                       <div className="org-chart-lane-header">
-                        <h4>{level}</h4>
-                        <span>{levelNodes.length}</span>
+                        <h4 style={{ color: "var(--ac-ref-color-slate100)", fontWeight: "700" }}>{level}</h4>
+                        <span style={{ 
+                          background: "rgba(139, 92, 246, 0.2)", 
+                          color: "var(--ac-ref-color-violet400)",
+                          borderRadius: "999px",
+                          padding: "2px 8px",
+                          fontSize: "11px",
+                          fontWeight: "700"
+                        }}>{levelNodes.length}</span>
                       </div>
 
                       {levelNodes.length === 0 ? (
@@ -309,7 +317,7 @@ export function OrganizationPage() {
               </div>
 
               <div className="form-field">
-                <label htmlFor="approval-work-id">work-id (선택)</label>
+                <label htmlFor="approval-work-id">work-id (필수)</label>
                 <input
                   id="approval-work-id"
                   value={workIdInput}
@@ -345,7 +353,8 @@ export function OrganizationPage() {
                 disabled={
                   validateMutation.isPending ||
                   !selectedRule ||
-                  !selectedApproverAgentId
+                  !selectedApproverAgentId ||
+                  !workIdInput.trim()
                 }
               >
                 {validateMutation.isPending ? "검증 중..." : "전결 검증"}
@@ -407,6 +416,6 @@ export function OrganizationPage() {
           </section>
         </>
       ) : null}
-    </PageShell>
+    </div>
   );
 }

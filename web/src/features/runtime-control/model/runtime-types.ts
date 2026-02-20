@@ -124,6 +124,21 @@ export type RuntimeApprovalValidateResult = {
   reason: string;
 };
 
+export type RuntimeUserApprovalRequest = {
+  workdir: string;
+  workId: string;
+  transitionKey: string;
+  approved: boolean;
+  note?: string;
+};
+
+export type RuntimeUserApprovalResponse = {
+  ok: boolean;
+  requestId: string;
+  transitionKey: string;
+  message: string;
+};
+
 export type RuntimeMetricsResponse = {
   workdir: string;
   count: number;

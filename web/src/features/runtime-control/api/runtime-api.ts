@@ -4,6 +4,8 @@ import type {
   RuntimeAgentMessageRequest,
   RuntimeAgentMessageResponse,
   RuntimeAgentGuidelinesResponse,
+  RuntimeUserApprovalRequest,
+  RuntimeUserApprovalResponse,
   RuntimeOperatingModeRequest,
   RuntimeOperatingModeResponse,
   RuntimeMetricsResponse,
@@ -121,6 +123,18 @@ export async function validateRuntimeApproval(
 ) {
   return await requestRuntime<RuntimeApprovalValidateResult>(
     "/api/runtime/approval/validate",
+    {
+      method: "POST",
+      body: JSON.stringify(request),
+    },
+  );
+}
+
+export async function recordRuntimeUserApproval(
+  request: RuntimeUserApprovalRequest,
+) {
+  return await requestRuntime<RuntimeUserApprovalResponse>(
+    "/api/runtime/approval/user",
     {
       method: "POST",
       body: JSON.stringify(request),
