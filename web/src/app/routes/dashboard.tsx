@@ -17,7 +17,10 @@ import {
 } from "@/features/agent-management/store/terminal-store";
 import { listCommunicationLogs } from "@/features/communication-log/api/logs-api";
 import { listGoalCards } from "@/features/goal-board/api/goals-api";
-import { getRuntimeWebSocketUrl } from "@/features/runtime-control/api/runtime-api";
+import {
+  getRuntimeAgentGuidelines,
+  getRuntimeWebSocketUrl,
+} from "@/features/runtime-control/api/runtime-api";
 import type {
   RuntimeEvent,
   RuntimeSocketMessage,
@@ -93,6 +96,18 @@ export function DashboardPage() {
   const [agentActivityMap, setAgentActivityMap] = useState<Record<string, RuntimeEvent>>({});
   const storedPositionIdsRef = useRef<Set<string>>(new Set());
   const layoutFetchSeqRef = useRef(0);
+
+  const toggleAddPanel = () => {
+    const nextOpen = !isAddPanelOpen;
+    if (nextOpen && normalizedWorkdir) {
+      void queryClient.fetchQuery({
+        queryKey: queryKeys.runtime.agentGuidelines(normalizedWorkdir),
+        queryFn: () => getRuntimeAgentGuidelines(normalizedWorkdir),
+        staleTime: 0,
+      }).catch(() => undefined);
+    }
+    setAddPanelOpen(nextOpen);
+  };
 
   // Spatial State
   const {
@@ -460,7 +475,7 @@ export function DashboardPage() {
               fontWeight: "600",
               padding: "10px 20px",
             }}
-            onClick={() => setAddPanelOpen(true)}
+            onClick={toggleAddPanel}
           >
             ＋ 에이전트 추가
           </button>
