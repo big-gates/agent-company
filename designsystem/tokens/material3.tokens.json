@@ -49,10 +49,10 @@
     },
     "sys": {
       "color": {
-        "primary": { "$type": "color", "$value": "#3b82f6" },
+        "primary": { "$type": "color", "$value": "#0f172a" },
         "onPrimary": { "$type": "color", "$value": "#ffffff" },
-        "primaryContainer": { "$type": "color", "$value": "#1d4ed8" },
-        "onPrimaryContainer": { "$type": "color", "$value": "#dbeafe" },
+        "primaryContainer": { "$type": "color", "$value": "#1e293b" },
+        "onPrimaryContainer": { "$type": "color", "$value": "#e2e8f0" },
         "secondary": { "$type": "color", "$value": "#94a3b8" },
         "onSecondary": { "$type": "color", "$value": "#0f172a" },
         "secondaryContainer": { "$type": "color", "$value": "#334155" },
@@ -74,7 +74,7 @@
         "outlineVariant": { "$type": "color", "$value": "#475569" },
         "inverseSurface": { "$type": "color", "$value": "#e2e8f0" },
         "inverseOnSurface": { "$type": "color", "$value": "#0f172a" },
-        "inversePrimary": { "$type": "color", "$value": "#2563eb" }
+        "inversePrimary": { "$type": "color", "$value": "#334155" }
       },
       "shape": {
         "corner": {
@@ -166,11 +166,11 @@
           "label": { "$type": "color", "$value": "#94a3b8" },
           "labelHover": { "$type": "color", "$value": "#e2e8f0" },
           "containerHover": { "$type": "color", "$value": "rgba(148, 163, 184, 0.14)" },
-          "containerActive": { "$type": "color", "$value": "rgba(59, 130, 246, 0.35)" },
+          "containerActive": { "$type": "color", "$value": "rgba(148, 163, 184, 0.2)" },
           "card": {
             "container": { "$type": "color", "$value": "rgba(30, 41, 59, 0.6)" },
-            "outlineActive": { "$type": "color", "$value": "rgba(59, 130, 246, 0.45)" },
-            "outlineInset": { "$type": "color", "$value": "rgba(59, 130, 246, 0.35)" },
+            "outlineActive": { "$type": "color", "$value": "rgba(148, 163, 184, 0.38)" },
+            "outlineInset": { "$type": "color", "$value": "rgba(148, 163, 184, 0.26)" },
             "name": { "$type": "color", "$value": "#f8fafc" },
             "path": { "$type": "color", "$value": "#94a3b8" }
           }
@@ -187,11 +187,11 @@
         },
         "action": {
           "primary": {
-            "container": { "$type": "color", "$value": "rgba(59, 130, 246, 0.28)" },
-            "outline": { "$type": "color", "$value": "rgba(59, 130, 246, 0.35)" },
-            "containerHover": { "$type": "color", "$value": "rgba(59, 130, 246, 0.36)" },
-            "label": { "$type": "color", "$value": "#dbeafe" },
-            "labelStrong": { "$type": "color", "$value": "#bfdbfe" }
+            "container": { "$type": "color", "$value": "rgba(15, 23, 42, 0.56)" },
+            "outline": { "$type": "color", "$value": "rgba(148, 163, 184, 0.35)" },
+            "containerHover": { "$type": "color", "$value": "rgba(30, 41, 59, 0.86)" },
+            "label": { "$type": "color", "$value": "#e2e8f0" },
+            "labelStrong": { "$type": "color", "$value": "#f8fafc" }
           },
           "danger": {
             "container": { "$type": "color", "$value": "rgba(239, 68, 68, 0.16)" },

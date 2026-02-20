@@ -7,7 +7,7 @@
     "updatedAt": "2026-02-21"
   },
   "tokenCount": 127,
-  "generatedAt": "2026-02-20T16:23:53.199Z",
+  "generatedAt": "2026-02-20T16:34:19.706Z",
   "tokens": {
     "component.agentType.claude.bg": {
       "type": "color",
@@ -59,23 +59,23 @@
     },
     "component.menu.action.primary.container": {
       "type": "color",
-      "value": "rgba(59, 130, 246, 0.28)"
+      "value": "rgba(15, 23, 42, 0.56)"
     },
     "component.menu.action.primary.containerHover": {
       "type": "color",
-      "value": "rgba(59, 130, 246, 0.36)"
+      "value": "rgba(30, 41, 59, 0.86)"
     },
     "component.menu.action.primary.label": {
       "type": "color",
-      "value": "#dbeafe"
+      "value": "#e2e8f0"
     },
     "component.menu.action.primary.labelStrong": {
       "type": "color",
-      "value": "#bfdbfe"
+      "value": "#f8fafc"
     },
     "component.menu.action.primary.outline": {
       "type": "color",
-      "value": "rgba(59, 130, 246, 0.35)"
+      "value": "rgba(148, 163, 184, 0.35)"
     },
     "component.menu.chip.container": {
       "type": "color",
@@ -115,11 +115,11 @@
     },
     "component.menu.item.card.outlineActive": {
       "type": "color",
-      "value": "rgba(59, 130, 246, 0.45)"
+      "value": "rgba(148, 163, 184, 0.38)"
     },
     "component.menu.item.card.outlineInset": {
       "type": "color",
-      "value": "rgba(59, 130, 246, 0.35)"
+      "value": "rgba(148, 163, 184, 0.26)"
     },
     "component.menu.item.card.path": {
       "type": "color",
@@ -127,7 +127,7 @@
     },
     "component.menu.item.containerActive": {
       "type": "color",
-      "value": "rgba(59, 130, 246, 0.35)"
+      "value": "rgba(148, 163, 184, 0.2)"
     },
     "component.menu.item.containerHover": {
       "type": "color",
@@ -335,7 +335,7 @@
     },
     "sys.color.inversePrimary": {
       "type": "color",
-      "value": "#2563eb"
+      "value": "#334155"
     },
     "sys.color.inverseSurface": {
       "type": "color",
@@ -351,7 +351,7 @@
     },
     "sys.color.onPrimaryContainer": {
       "type": "color",
-      "value": "#dbeafe"
+      "value": "#e2e8f0"
     },
     "sys.color.onSecondary": {
       "type": "color",
@@ -383,11 +383,11 @@
     },
     "sys.color.primary": {
       "type": "color",
-      "value": "#3b82f6"
+      "value": "#0f172a"
     },
     "sys.color.primaryContainer": {
       "type": "color",
-      "value": "#1d4ed8"
+      "value": "#1e293b"
     },
     "sys.color.secondary": {
       "type": "color",

@@ -1,5 +1,8 @@
 import type {
+  RuntimeApprovalValidateRequest,
+  RuntimeApprovalValidateResult,
   RuntimeAgentGuidelinesResponse,
+  RuntimeOrgChartResponse,
   RuntimeProvidersResponse,
   RuntimeSettings,
   RuntimeSnapshot,
@@ -82,6 +85,25 @@ export async function getRuntimeAgentGuidelines(workdir: string) {
   const encoded = encodeURIComponent(workdir);
   return await requestRuntime<RuntimeAgentGuidelinesResponse>(
     `/api/runtime/agent-guidelines?workdir=${encoded}`,
+  );
+}
+
+export async function getRuntimeOrgChart(workdir: string) {
+  const encoded = encodeURIComponent(workdir);
+  return await requestRuntime<RuntimeOrgChartResponse>(
+    `/api/runtime/org-chart?workdir=${encoded}`,
+  );
+}
+
+export async function validateRuntimeApproval(
+  request: RuntimeApprovalValidateRequest,
+) {
+  return await requestRuntime<RuntimeApprovalValidateResult>(
+    "/api/runtime/approval/validate",
+    {
+      method: "POST",
+      body: JSON.stringify(request),
+    },
   );
 }
 

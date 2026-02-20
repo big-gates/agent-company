@@ -22,3 +22,4 @@
 - `security.md`
 - `deploy-ops.md`
 - `roadmap.md`
+- `approval-delegation.md`

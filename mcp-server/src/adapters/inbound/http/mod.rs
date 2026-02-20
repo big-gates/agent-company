@@ -12,10 +12,11 @@ use serde_json::json;
 use crate::{
     application::{
         dto::runtime::{
-            RuntimeAgentGuidelinesResponse, RuntimeCommandCancelRequest, RuntimeCommandRequest,
-            RuntimeCommandResponse, RuntimeCreateAgentRequest, RuntimeProvidersResponse,
-            RuntimeSaveAgentLayoutRequest, RuntimeSettingsRequest, RuntimeSettingsResponse,
-            RuntimeSnapshot, RuntimeUpdateAgentRequest, WorkdirRequest,
+            RuntimeAgentGuidelinesResponse, RuntimeApprovalValidateRequest,
+            RuntimeApprovalValidateResponse, RuntimeCommandCancelRequest, RuntimeCommandRequest,
+            RuntimeCommandResponse, RuntimeCreateAgentRequest, RuntimeOrgChartResponse,
+            RuntimeProvidersResponse, RuntimeSaveAgentLayoutRequest, RuntimeSettingsRequest,
+            RuntimeSettingsResponse, RuntimeSnapshot, RuntimeUpdateAgentRequest, WorkdirRequest,
         },
         errors::ApplicationError,
         ports::outbound::{RuntimeUserAgent, RuntimeUserLayout},
@@ -33,6 +34,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/runtime/stop", post(stop))
         .route("/api/runtime/providers", get(providers))
         .route("/api/runtime/agent-guidelines", get(agent_guidelines))
+        .route("/api/runtime/org-chart", get(org_chart))
+        .route("/api/runtime/approval/validate", post(validate_approval))
         .route("/api/runtime/settings", get(settings).post(save_settings))
         .route("/api/runtime/agents", get(list_agents).post(create_agent))
         .route(
@@ -156,6 +159,34 @@ async fn agent_guidelines(
     let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
     let guidelines = state.runtime_service.agent_guidelines(workdir).await?;
     Ok(Json(guidelines))
+}
+
+async fn org_chart(
+    State(state): State<AppState>,
+    Query(query): Query<AgentsQuery>,
+) -> Result<Json<RuntimeOrgChartResponse>, ApiError> {
+    let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
+    let response = state.runtime_service.org_chart(workdir).await?;
+    Ok(Json(response))
+}
+
+async fn validate_approval(
+    State(state): State<AppState>,
+    Json(request): Json<RuntimeApprovalValidateRequest>,
+) -> Result<Json<RuntimeApprovalValidateResponse>, ApiError> {
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let from_stage = extract_required_string(request.from_stage, "fromStage를 지정해 주세요.")?;
+    let to_stage = extract_required_string(request.to_stage, "toStage를 지정해 주세요.")?;
+    let approver_agent_id = extract_required_string(
+        request.approver_agent_id,
+        "approverAgentId를 지정해 주세요.",
+    )?;
+
+    let response = state
+        .runtime_service
+        .validate_approval(workdir, from_stage, to_stage, approver_agent_id)
+        .await?;
+    Ok(Json(response))
 }
 
 async fn settings(

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Outlet, useLocation } from "react-router-dom";
+import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { useTerminalStore } from "@/features/agent-management/store/terminal-store";
 import { getRuntimeWebSocketUrl } from "@/features/runtime-control/api/runtime-api";
 import { RuntimeControlPanel } from "@/features/runtime-control/ui/runtime-control-panel";
@@ -232,6 +232,45 @@ export function RootLayout() {
         className={cn("sidebar", !isSidebarOpen && "hidden")}
       >
         <h1 className="sidebar-title">Virtual AI<br />Agent Company</h1>
+
+        <nav className="sidebar-nav">
+          <NavLink
+            to="/"
+            end
+            className={({ isActive }) => cn("sidebar-link", isActive && "active")}
+            onClick={closeSidebarOnMobile}
+          >
+            Dashboard
+          </NavLink>
+          <NavLink
+            to="/agents"
+            className={({ isActive }) => cn("sidebar-link", isActive && "active")}
+            onClick={closeSidebarOnMobile}
+          >
+            Agents
+          </NavLink>
+          <NavLink
+            to="/organization"
+            className={({ isActive }) => cn("sidebar-link", isActive && "active")}
+            onClick={closeSidebarOnMobile}
+          >
+            Organization
+          </NavLink>
+          <NavLink
+            to="/goals"
+            className={({ isActive }) => cn("sidebar-link", isActive && "active")}
+            onClick={closeSidebarOnMobile}
+          >
+            Goals
+          </NavLink>
+          <NavLink
+            to="/logs"
+            className={({ isActive }) => cn("sidebar-link", isActive && "active")}
+            onClick={closeSidebarOnMobile}
+          >
+            Logs
+          </NavLink>
+        </nav>
 
         <section className="sidebar-workdirs">
           <div className="sidebar-workdirs-header">

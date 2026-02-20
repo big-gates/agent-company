@@ -7,7 +7,7 @@
     "updatedAt": "2026-02-21"
   },
   "tokenCount": 127,
-  "generatedAt": "2026-02-20T16:23:53.199Z",
+  "generatedAt": "2026-02-20T16:34:19.707Z",
   "tokens": {
     "component.agentType.claude.bg": {
       "type": "color",
@@ -131,51 +131,51 @@
     },
     "component.menu.action.primary.container": {
       "type": "color",
-      "value": "rgba(59, 130, 246, 0.28)",
+      "value": "rgba(15, 23, 42, 0.56)",
       "rgba": {
-        "red": 0.231373,
-        "green": 0.509804,
-        "blue": 0.964706,
-        "alpha": 0.28
+        "red": 0.058824,
+        "green": 0.090196,
+        "blue": 0.164706,
+        "alpha": 0.56
       }
     },
     "component.menu.action.primary.containerHover": {
       "type": "color",
-      "value": "rgba(59, 130, 246, 0.36)",
+      "value": "rgba(30, 41, 59, 0.86)",
       "rgba": {
-        "red": 0.231373,
-        "green": 0.509804,
-        "blue": 0.964706,
-        "alpha": 0.36
+        "red": 0.117647,
+        "green": 0.160784,
+        "blue": 0.231373,
+        "alpha": 0.86
       }
     },
     "component.menu.action.primary.label": {
       "type": "color",
-      "value": "#dbeafe",
+      "value": "#e2e8f0",
       "rgba": {
-        "red": 0.858824,
-        "green": 0.917647,
-        "blue": 0.996078,
+        "red": 0.886275,
+        "green": 0.909804,
+        "blue": 0.941176,
         "alpha": 1
       }
     },
     "component.menu.action.primary.labelStrong": {
       "type": "color",
-      "value": "#bfdbfe",
+      "value": "#f8fafc",
       "rgba": {
-        "red": 0.74902,
-        "green": 0.858824,
-        "blue": 0.996078,
+        "red": 0.972549,
+        "green": 0.980392,
+        "blue": 0.988235,
         "alpha": 1
       }
     },
     "component.menu.action.primary.outline": {
       "type": "color",
-      "value": "rgba(59, 130, 246, 0.35)",
+      "value": "rgba(148, 163, 184, 0.35)",
       "rgba": {
-        "red": 0.231373,
-        "green": 0.509804,
-        "blue": 0.964706,
+        "red": 0.580392,
+        "green": 0.639216,
+        "blue": 0.721569,
         "alpha": 0.35
       }
     },
@@ -271,22 +271,22 @@
     },
     "component.menu.item.card.outlineActive": {
       "type": "color",
-      "value": "rgba(59, 130, 246, 0.45)",
+      "value": "rgba(148, 163, 184, 0.38)",
       "rgba": {
-        "red": 0.231373,
-        "green": 0.509804,
-        "blue": 0.964706,
-        "alpha": 0.45
+        "red": 0.580392,
+        "green": 0.639216,
+        "blue": 0.721569,
+        "alpha": 0.38
       }
     },
     "component.menu.item.card.outlineInset": {
       "type": "color",
-      "value": "rgba(59, 130, 246, 0.35)",
+      "value": "rgba(148, 163, 184, 0.26)",
       "rgba": {
-        "red": 0.231373,
-        "green": 0.509804,
-        "blue": 0.964706,
-        "alpha": 0.35
+        "red": 0.580392,
+        "green": 0.639216,
+        "blue": 0.721569,
+        "alpha": 0.26
       }
     },
     "component.menu.item.card.path": {
@@ -301,12 +301,12 @@
     },
     "component.menu.item.containerActive": {
       "type": "color",
-      "value": "rgba(59, 130, 246, 0.35)",
+      "value": "rgba(148, 163, 184, 0.2)",
       "rgba": {
-        "red": 0.231373,
-        "green": 0.509804,
-        "blue": 0.964706,
-        "alpha": 0.35
+        "red": 0.580392,
+        "green": 0.639216,
+        "blue": 0.721569,
+        "alpha": 0.2
       }
     },
     "component.menu.item.containerHover": {
@@ -803,11 +803,11 @@
     },
     "sys.color.inversePrimary": {
       "type": "color",
-      "value": "#2563eb",
+      "value": "#334155",
       "rgba": {
-        "red": 0.145098,
-        "green": 0.388235,
-        "blue": 0.921569,
+        "red": 0.2,
+        "green": 0.254902,
+        "blue": 0.333333,
         "alpha": 1
       }
     },
@@ -843,11 +843,11 @@
     },
     "sys.color.onPrimaryContainer": {
       "type": "color",
-      "value": "#dbeafe",
+      "value": "#e2e8f0",
       "rgba": {
-        "red": 0.858824,
-        "green": 0.917647,
-        "blue": 0.996078,
+        "red": 0.886275,
+        "green": 0.909804,
+        "blue": 0.941176,
         "alpha": 1
       }
     },
@@ -923,21 +923,21 @@
     },
     "sys.color.primary": {
       "type": "color",
-      "value": "#3b82f6",
+      "value": "#0f172a",
       "rgba": {
-        "red": 0.231373,
-        "green": 0.509804,
-        "blue": 0.964706,
+        "red": 0.058824,
+        "green": 0.090196,
+        "blue": 0.164706,
         "alpha": 1
       }
     },
     "sys.color.primaryContainer": {
       "type": "color",
-      "value": "#1d4ed8",
+      "value": "#1e293b",
       "rgba": {
-        "red": 0.113725,
-        "green": 0.305882,
-        "blue": 0.847059,
+        "red": 0.117647,
+        "green": 0.160784,
+        "blue": 0.231373,
         "alpha": 1
       }
     },

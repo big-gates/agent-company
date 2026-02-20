@@ -23,9 +23,11 @@ use crate::{
             envelope::build_envelope,
             runtime::{
                 ProviderStatusItem, RuntimeAgentGuidelineRoleItem, RuntimeAgentGuidelinesResponse,
-                RuntimeAgentStreamPayload, RuntimeCommandResponse, RuntimeErrorPayload,
-                RuntimeLogPayload, RuntimeProvidersResponse, RuntimeSettingsResponse,
-                RuntimeSnapshot,
+                RuntimeAgentStreamPayload, RuntimeApprovalRuleItem,
+                RuntimeApprovalValidateApprover, RuntimeApprovalValidateResponse,
+                RuntimeCommandResponse, RuntimeErrorPayload, RuntimeLogPayload,
+                RuntimeOrgChartNodeItem, RuntimeOrgChartResponse, RuntimeProvidersResponse,
+                RuntimeSettingsResponse, RuntimeSnapshot,
             },
         },
         errors::ApplicationError,
@@ -128,6 +130,16 @@ pub struct RuntimeControlService {
 }
 
 const ORG_LEVELS: [&str; 3] = ["chief", "lead", "member"];
+const REQUIRED_CHIEF: [&str; 1] = ["chief"];
+const REQUIRED_LEAD: [&str; 1] = ["lead"];
+const APPROVAL_RULES: [(&str, &str, &[&str], bool); 6] = [
+    ("PLAN", "WORK", &REQUIRED_CHIEF, false),
+    ("WORK", "REVIEW", &REQUIRED_LEAD, false),
+    ("REVIEW", "ADDITIONAL_WORK", &REQUIRED_CHIEF, false),
+    ("ADDITIONAL_WORK", "REVIEW", &REQUIRED_LEAD, false),
+    ("REVIEW", "COMPOUND", &REQUIRED_CHIEF, false),
+    ("COMPOUND", "CYCLE_END", &REQUIRED_CHIEF, true),
+];
 
 #[derive(Debug, Clone)]
 pub struct CreateAgentInput {
@@ -235,6 +247,155 @@ impl RuntimeControlService {
                 .map(|value| (*value).to_string())
                 .collect(),
             roles,
+        })
+    }
+
+    pub async fn org_chart(
+        &self,
+        workdir: String,
+    ) -> Result<RuntimeOrgChartResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let key = normalized.to_string_lossy().to_string();
+        let settings = self.repository.read_user_agents().await?;
+        let agents = settings.workdirs.get(&key).cloned().unwrap_or_default();
+        let rules = build_approval_rules();
+
+        let chief_agent_id = agents
+            .iter()
+            .find(|agent| agent.org_level == "chief")
+            .map(|agent| agent.id.clone());
+        let lead_agent_id = agents
+            .iter()
+            .find(|agent| agent.org_level == "lead")
+            .map(|agent| agent.id.clone());
+
+        let mut nodes: Vec<RuntimeOrgChartNodeItem> = agents
+            .into_iter()
+            .map(|agent| {
+                let reports_to = match agent.org_level.as_str() {
+                    "chief" => None,
+                    "lead" => chief_agent_id.clone(),
+                    _ => lead_agent_id.clone().or_else(|| chief_agent_id.clone()),
+                };
+
+                let approvable_transitions = rules
+                    .iter()
+                    .filter(|rule| rule.required_org_levels.contains(&agent.org_level))
+                    .map(|rule| rule.transition_key.clone())
+                    .collect();
+
+                RuntimeOrgChartNodeItem {
+                    agent_id: agent.id,
+                    display_name: agent.display_name,
+                    agent_type: agent.r#type,
+                    org_level: agent.org_level,
+                    role_name: agent.role_name,
+                    primary_goal: agent.primary_goal,
+                    reports_to,
+                    approvable_transitions,
+                }
+            })
+            .collect();
+
+        nodes.sort_by(|a, b| {
+            org_level_priority(&a.org_level)
+                .cmp(&org_level_priority(&b.org_level))
+                .then(a.display_name.cmp(&b.display_name))
+        });
+
+        Ok(RuntimeOrgChartResponse {
+            workdir: key,
+            generated_at: Utc::now().to_rfc3339(),
+            org_levels: ORG_LEVELS
+                .iter()
+                .map(|value| (*value).to_string())
+                .collect(),
+            nodes,
+            approval_rules: rules,
+        })
+    }
+
+    pub async fn validate_approval(
+        &self,
+        workdir: String,
+        from_stage: String,
+        to_stage: String,
+        approver_agent_id: String,
+    ) -> Result<RuntimeApprovalValidateResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let key = normalized.to_string_lossy().to_string();
+        let normalized_from = normalize_stage_name(&from_stage)?;
+        let normalized_to = normalize_stage_name(&to_stage)?;
+        let normalized_approver_id = normalize_agent_field(&approver_agent_id, "approverAgentId")?;
+
+        let Some((_, _, required_org_levels, requires_user_approval)) =
+            find_approval_rule(&normalized_from, &normalized_to)
+        else {
+            return Err(ApplicationError::Validation(format!(
+                "지원하지 않는 전결 전환입니다: {} -> {}",
+                normalized_from, normalized_to
+            )));
+        };
+
+        let transition_key = build_transition_key(&normalized_from, &normalized_to);
+        let settings = self.repository.read_user_agents().await?;
+        let approver = settings
+            .workdirs
+            .get(&key)
+            .and_then(|agents| agents.iter().find(|agent| agent.id == normalized_approver_id))
+            .cloned()
+            .ok_or_else(|| {
+                ApplicationError::NotFound(format!(
+                    "승인 에이전트를 찾을 수 없습니다: {}",
+                    normalized_approver_id
+                ))
+            })?;
+
+        let required_levels: Vec<String> = required_org_levels
+            .iter()
+            .map(|value| (*value).to_string())
+            .collect();
+
+        let approver_payload = RuntimeApprovalValidateApprover {
+            agent_id: approver.id.clone(),
+            display_name: approver.display_name.clone(),
+            org_level: approver.org_level.clone(),
+            role_name: approver.role_name.clone(),
+        };
+
+        if !required_levels.contains(&approver.org_level) {
+            return Ok(RuntimeApprovalValidateResponse {
+                ok: true,
+                allowed: false,
+                transition_key,
+                required_org_levels: required_levels,
+                requires_user_approval,
+                approver: Some(approver_payload),
+                reason: format!(
+                    "전결 권한 불충분: 승인자 레벨={}, 필요 레벨={}",
+                    approver.org_level,
+                    required_org_levels.join("|")
+                ),
+            });
+        }
+
+        let reason = if requires_user_approval {
+            "전결은 통과했지만 최종 사용자 승인도 필요합니다.".to_string()
+        } else {
+            format!(
+                "전결 통과: {}({}) 승인 가능",
+                approver.display_name, approver.role_name
+            )
+        };
+
+        Ok(RuntimeApprovalValidateResponse {
+            ok: true,
+            allowed: true,
+            transition_key,
+            required_org_levels: required_levels,
+            requires_user_approval,
+            approver: Some(approver_payload),
+            reason,
         })
     }
 
@@ -973,6 +1134,81 @@ fn infer_org_level_from_role_name(role_name: &str) -> String {
         return "lead".to_string();
     }
     "member".to_string()
+}
+
+fn org_level_priority(level: &str) -> usize {
+    match level {
+        "chief" => 0,
+        "lead" => 1,
+        "member" => 2,
+        _ => 3,
+    }
+}
+
+fn build_transition_key(from_stage: &str, to_stage: &str) -> String {
+    format!("{from_stage}->{to_stage}")
+}
+
+fn normalize_stage_name(value: &str) -> Result<String, ApplicationError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(ApplicationError::Validation(
+            "stage는 비어있지 않은 문자열이어야 합니다.".to_string(),
+        ));
+    }
+
+    let normalized = trimmed
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+
+    let compact = normalized
+        .split('_')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("_");
+
+    if compact.is_empty() {
+        return Err(ApplicationError::Validation(
+            "stage는 비어있지 않은 문자열이어야 합니다.".to_string(),
+        ));
+    }
+
+    Ok(compact)
+}
+
+fn find_approval_rule(
+    from_stage: &str,
+    to_stage: &str,
+) -> Option<(&'static str, &'static str, &'static [&'static str], bool)> {
+    APPROVAL_RULES
+        .iter()
+        .copied()
+        .find(|(from, to, _, _)| *from == from_stage && *to == to_stage)
+}
+
+fn build_approval_rules() -> Vec<RuntimeApprovalRuleItem> {
+    APPROVAL_RULES
+        .iter()
+        .map(|(from_stage, to_stage, required_org_levels, requires_user_approval)| {
+            RuntimeApprovalRuleItem {
+                from_stage: (*from_stage).to_string(),
+                to_stage: (*to_stage).to_string(),
+                transition_key: build_transition_key(from_stage, to_stage),
+                required_org_levels: required_org_levels
+                    .iter()
+                    .map(|level| (*level).to_string())
+                    .collect(),
+                requires_user_approval: *requires_user_approval,
+            }
+        })
+        .collect()
 }
 
 fn normalize_agent_field(value: &str, field: &str) -> Result<String, ApplicationError> {

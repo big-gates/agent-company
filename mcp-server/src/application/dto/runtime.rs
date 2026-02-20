@@ -48,6 +48,15 @@ pub struct RuntimeCommandCancelRequest {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RuntimeApprovalValidateRequest {
+    pub workdir: Option<String>,
+    pub from_stage: Option<String>,
+    pub to_stage: Option<String>,
+    pub approver_agent_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RuntimeCreateAgentRequest {
     pub workdir: Option<String>,
     #[serde(rename = "type")]
@@ -137,6 +146,62 @@ pub struct RuntimeAgentGuidelinesResponse {
     pub docs_root: String,
     pub org_levels: Vec<String>,
     pub roles: Vec<RuntimeAgentGuidelineRoleItem>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeApprovalRuleItem {
+    pub from_stage: String,
+    pub to_stage: String,
+    pub transition_key: String,
+    pub required_org_levels: Vec<String>,
+    pub requires_user_approval: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeOrgChartNodeItem {
+    pub agent_id: String,
+    pub display_name: String,
+    pub agent_type: String,
+    pub org_level: String,
+    pub role_name: String,
+    pub primary_goal: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reports_to: Option<String>,
+    pub approvable_transitions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeOrgChartResponse {
+    pub workdir: String,
+    pub generated_at: String,
+    pub org_levels: Vec<String>,
+    pub nodes: Vec<RuntimeOrgChartNodeItem>,
+    pub approval_rules: Vec<RuntimeApprovalRuleItem>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeApprovalValidateApprover {
+    pub agent_id: String,
+    pub display_name: String,
+    pub org_level: String,
+    pub role_name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeApprovalValidateResponse {
+    pub ok: bool,
+    pub allowed: bool,
+    pub transition_key: String,
+    pub required_org_levels: Vec<String>,
+    pub requires_user_approval: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approver: Option<RuntimeApprovalValidateApprover>,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

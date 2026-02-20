@@ -45,6 +45,55 @@ export type RuntimeAgentGuidelinesResponse = {
   roles: RuntimeAgentGuidelineRole[];
 };
 
+export type RuntimeApprovalRule = {
+  fromStage: string;
+  toStage: string;
+  transitionKey: string;
+  requiredOrgLevels: Array<"chief" | "lead" | "member">;
+  requiresUserApproval: boolean;
+};
+
+export type RuntimeOrgChartNode = {
+  agentId: string;
+  displayName: string;
+  agentType: "claude" | "gemini" | "codex";
+  orgLevel: "chief" | "lead" | "member";
+  roleName: string;
+  primaryGoal: string;
+  reportsTo: string | null;
+  approvableTransitions: string[];
+};
+
+export type RuntimeOrgChartResponse = {
+  workdir: string;
+  generatedAt: string;
+  orgLevels: Array<"chief" | "lead" | "member">;
+  nodes: RuntimeOrgChartNode[];
+  approvalRules: RuntimeApprovalRule[];
+};
+
+export type RuntimeApprovalValidateRequest = {
+  workdir: string;
+  fromStage: string;
+  toStage: string;
+  approverAgentId: string;
+};
+
+export type RuntimeApprovalValidateResult = {
+  ok: boolean;
+  allowed: boolean;
+  transitionKey: string;
+  requiredOrgLevels: Array<"chief" | "lead" | "member">;
+  requiresUserApproval: boolean;
+  approver?: {
+    agentId: string;
+    displayName: string;
+    orgLevel: "chief" | "lead" | "member";
+    roleName: string;
+  };
+  reason: string;
+};
+
 export type RuntimeSettings = {
   workdir: string | null;
   workdirs: string[];

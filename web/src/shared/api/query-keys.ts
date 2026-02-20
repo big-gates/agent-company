@@ -13,5 +13,6 @@ export const queryKeys = {
     providers: () => ["runtime", "providers"] as const,
     agentGuidelines: (workdir: string) =>
       ["runtime", "agent-guidelines", workdir] as const,
+    orgChart: (workdir: string) => ["runtime", "org-chart", workdir] as const,
   },
 };

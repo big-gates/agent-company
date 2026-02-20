@@ -143,6 +143,71 @@
 요청 필드는 부분 업데이트를 허용한다.
 - `orgLevel`, `roleName`은 독립 필드로 업데이트한다.
 
+`GET /api/runtime/org-chart?workdir=<absolute-path>`
+
+응답:
+
+```json
+{
+  "workdir": "/path/to/workdir",
+  "generatedAt": "2026-02-21T01:20:00.000Z",
+  "orgLevels": ["chief", "lead", "member"],
+  "nodes": [
+    {
+      "agentId": "agent-uuid",
+      "displayName": "Strategy Chief",
+      "agentType": "claude",
+      "orgLevel": "chief",
+      "roleName": "strategy-chief",
+      "primaryGoal": "범위/DoD 확정",
+      "reportsTo": null,
+      "approvableTransitions": ["PLAN->WORK", "REVIEW->COMPOUND"]
+    }
+  ],
+  "approvalRules": [
+    {
+      "fromStage": "PLAN",
+      "toStage": "WORK",
+      "transitionKey": "PLAN->WORK",
+      "requiredOrgLevels": ["chief"],
+      "requiresUserApproval": false
+    }
+  ]
+}
+```
+
+`POST /api/runtime/approval/validate`
+
+요청:
+
+```json
+{
+  "workdir": "/path/to/workdir",
+  "fromStage": "WORK",
+  "toStage": "REVIEW",
+  "approverAgentId": "agent-uuid"
+}
+```
+
+응답:
+
+```json
+{
+  "ok": true,
+  "allowed": true,
+  "transitionKey": "WORK->REVIEW",
+  "requiredOrgLevels": ["lead"],
+  "requiresUserApproval": false,
+  "approver": {
+    "agentId": "agent-uuid",
+    "displayName": "Delivery Lead",
+    "orgLevel": "lead",
+    "roleName": "delivery-lead"
+  },
+  "reason": "전결 통과"
+}
+```
+
 `POST /api/runtime/command`
 
 요청:
