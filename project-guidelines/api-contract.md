@@ -29,6 +29,7 @@
 
 - `GET /api/runtime/health`
 - `GET /api/runtime/status?workdir=<absolute-path>`
+- `GET /api/runtime/providers`
 - `POST /api/runtime/init`
 - `POST /api/runtime/start`
 - `POST /api/runtime/stop`

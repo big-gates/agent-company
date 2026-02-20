@@ -21,24 +21,13 @@ const AGENT_THEMES: Record<AgentType, { color: string; icon: string; bg: string 
   codex: { color: "#10b981", icon: "🟢", bg: "#ecfdf5" },
 };
 
-function getErrorMessage(error: unknown) {
-  if (error instanceof Error) {
-    return error.message;
-  }
-
-  return "명령 전송에 실패했습니다.";
-}
-
 export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardProps) {
   const queryClient = useQueryClient();
   const { workdir } = useRuntimeControlStore();
-  const openTerminal = useTerminalStore((state) => state.openTerminal);
+  const toggleWindow = useTerminalStore((state) => state.toggleWindow);
 
   const [isEditingRole, setEditingRole] = useState(false);
   const [newRole, setNewRole] = useState(agent.roleName);
-  const [isCommandOpen, setCommandOpen] = useState(false);
-  const [commandInput, setCommandInput] = useState("");
-  const [commandError, setCommandError] = useState("");
 
   const theme = AGENT_THEMES[agent.type];
   const isActive = !!latestEvent;
@@ -58,41 +47,12 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
     },
   });
 
-  const commandMutation = useMutation({
-    mutationFn: async (input: string) => {
-      const normalizedWorkdir = workdir.trim();
-      if (!normalizedWorkdir) {
-        throw new Error("먼저 Runtime Control에서 Working Directory를 설정해 주세요.");
-      }
-
-      return await sendRuntimeCommand(normalizedWorkdir, agent.id, agent.type, input);
-    },
-    onSuccess: () => {
-      setCommandError("");
-      setCommandInput("");
-      openTerminal(agent.id);
-    },
-    onError: (error) => {
-      setCommandError(getErrorMessage(error));
-    },
-  });
-
   const handleUpdateRole = () => {
     if (newRole.trim() && newRole !== agent.roleName) {
       updateMutation.mutate(newRole);
     } else {
       setEditingRole(false);
     }
-  };
-
-  const handleSendCommand = () => {
-    const normalized = commandInput.trim();
-    if (!normalized) {
-      setCommandError("명령을 입력해 주세요.");
-      return;
-    }
-
-    commandMutation.mutate(normalized);
   };
 
   return (
@@ -127,12 +87,8 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
               value={newRole}
               onChange={(event) => setNewRole(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  handleUpdateRole();
-                }
-                if (event.key === "Escape") {
-                  setEditingRole(false);
-                }
+                if (event.key === "Enter") handleUpdateRole();
+                if (event.key === "Escape") setEditingRole(false);
               }}
             />
             <button className="icon-button save" onClick={handleUpdateRole}>
@@ -157,52 +113,15 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
         ) : (
           <p className="character-goal">{agent.primaryGoal}</p>
         )}
-
-        {isCommandOpen ? (
-          <div className="command-panel">
-            <input
-              className="inline-input"
-              placeholder={`예: ${agent.type === "codex" ? "버그 원인 분석해줘" : "args: --help"}`}
-              value={commandInput}
-              onChange={(event) => {
-                setCommandInput(event.target.value);
-                setCommandError("");
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  handleSendCommand();
-                }
-              }}
-            />
-            <button
-              className="button"
-              disabled={commandMutation.isPending}
-              onClick={handleSendCommand}
-            >
-              {commandMutation.isPending ? "전송 중..." : "명령 전송"}
-            </button>
-            {commandError ? <p className="runtime-error">{commandError}</p> : null}
-            <p className="command-hint">
-              기본: 프롬프트 문자열 전달, 고급: <code>args:</code> 접두어로 CLI 인자 직접 전달
-            </p>
-          </div>
-        ) : null}
       </div>
 
       <div className="character-actions">
         <button
           className="icon-button"
-          title="터미널 출력 보기"
-          onClick={() => openTerminal(agent.id)}
+          title="터미널 창 열기"
+          onClick={() => toggleWindow(agent.roleName, { x: 450 + Math.random() * 50, y: 50 + Math.random() * 50 })}
         >
           🖥️
-        </button>
-        <button
-          className="icon-button"
-          title="직접 명령 하사"
-          onClick={() => setCommandOpen((prev) => !prev)}
-        >
-          💬
         </button>
         <button
           className="icon-button delete"

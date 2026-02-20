@@ -12,7 +12,8 @@ use serde_json::json;
 use crate::{
     application::{
         dto::runtime::{
-            RuntimeCommandRequest, RuntimeCommandResponse, RuntimeSnapshot, WorkdirRequest,
+            RuntimeCommandRequest, RuntimeCommandResponse, RuntimeProvidersResponse,
+            RuntimeSnapshot, WorkdirRequest,
         },
         errors::ApplicationError,
     },
@@ -26,6 +27,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/runtime/init", post(init))
         .route("/api/runtime/start", post(start))
         .route("/api/runtime/stop", post(stop))
+        .route("/api/runtime/providers", get(providers))
         .route("/api/runtime/command", post(command))
 }
 
@@ -116,6 +118,10 @@ async fn stop(
 ) -> Result<Json<RuntimeSnapshot>, ApiError> {
     let snapshot = state.runtime_service.stop(request.workdir).await?;
     Ok(Json(snapshot))
+}
+
+async fn providers(State(state): State<AppState>) -> Json<RuntimeProvidersResponse> {
+    Json(state.runtime_service.providers())
 }
 
 async fn command(

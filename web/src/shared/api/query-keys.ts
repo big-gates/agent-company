@@ -10,5 +10,6 @@ export const queryKeys = {
   },
   runtime: {
     status: (workdir: string) => ["runtime", "status", workdir] as const,
+    providers: () => ["runtime", "providers"] as const,
   },
 };

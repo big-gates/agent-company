@@ -40,6 +40,23 @@ pub struct RuntimeCommandResponse {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ProviderStatusItem {
+    pub provider: String,
+    pub binary: String,
+    pub installed: bool,
+    pub creatable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeProvidersResponse {
+    pub providers: Vec<ProviderStatusItem>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RuntimeLogPayload {
     pub workdir: String,
     pub stream: String,

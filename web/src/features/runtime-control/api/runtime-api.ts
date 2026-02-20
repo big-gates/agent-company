@@ -1,4 +1,7 @@
-import type { RuntimeSnapshot } from "@/features/runtime-control/model/runtime-types";
+import type {
+  RuntimeProvidersResponse,
+  RuntimeSnapshot,
+} from "@/features/runtime-control/model/runtime-types";
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:4070";
 const RUNTIME_API_BASE_URL =
@@ -61,6 +64,10 @@ export async function stopRuntime(workdir?: string) {
     method: "POST",
     body: JSON.stringify({ workdir }),
   });
+}
+
+export async function getRuntimeProviders() {
+  return await requestRuntime<RuntimeProvidersResponse>("/api/runtime/providers");
 }
 
 export async function sendRuntimeCommand(

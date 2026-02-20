@@ -1,5 +1,6 @@
 use std::{
     collections::VecDeque,
+    env,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -20,8 +21,8 @@ use crate::{
         dto::{
             envelope::build_envelope,
             runtime::{
-                RuntimeAgentStreamPayload, RuntimeCommandResponse, RuntimeErrorPayload,
-                RuntimeLogPayload, RuntimeSnapshot,
+                ProviderStatusItem, RuntimeAgentStreamPayload, RuntimeCommandResponse,
+                RuntimeErrorPayload, RuntimeLogPayload, RuntimeProvidersResponse, RuntimeSnapshot,
             },
         },
         errors::ApplicationError,
@@ -130,6 +131,16 @@ impl RuntimeControlService {
 
     pub fn subscribe(&self) -> broadcast::Receiver<WsPushEvent> {
         self.push_tx.subscribe()
+    }
+
+    pub fn providers(&self) -> RuntimeProvidersResponse {
+        RuntimeProvidersResponse {
+            providers: [
+                build_provider_status_item("codex", "codex"),
+                build_provider_status_item("claude", "claude"),
+                build_provider_status_item("gemini", "gemini"),
+            ].to_vec(),
+        }
     }
 
     pub async fn current_workdir(&self) -> Option<String> {
@@ -511,6 +522,69 @@ fn resolve_provider_binary(agent: &str) -> Result<String, ApplicationError> {
         "지원하지 않는 agent/provider입니다: {}",
         agent
     )))
+}
+
+fn build_provider_status_item(provider: &str, binary: &str) -> ProviderStatusItem {
+    let installed = is_binary_installed(binary);
+    ProviderStatusItem {
+        provider: provider.to_string(),
+        binary: binary.to_string(),
+        installed,
+        creatable: installed,
+        reason: if installed {
+            None
+        } else {
+            Some(format!(
+                "`{}` CLI가 PATH에서 발견되지 않아 생성이 비활성화됩니다.",
+                binary
+            ))
+        },
+    }
+}
+
+fn is_binary_installed(binary: &str) -> bool {
+    let Some(path_value) = env::var_os("PATH") else {
+        return false;
+    };
+
+    for dir in env::split_paths(&path_value) {
+        if cfg!(windows) {
+            for suffix in windows_executable_suffixes() {
+                let candidate = if suffix.is_empty() {
+                    dir.join(binary)
+                } else {
+                    dir.join(format!("{}{}", binary, suffix))
+                };
+
+                if candidate.is_file() {
+                    return true;
+                }
+            }
+            continue;
+        }
+
+        if dir.join(binary).is_file() {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn windows_executable_suffixes() -> Vec<String> {
+    let mut values = vec![String::new()];
+    if let Some(raw) = env::var_os("PATHEXT") {
+        let normalized = raw.to_string_lossy();
+        for token in normalized.split(';') {
+            let trimmed = token.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            values.push(trimmed.to_string());
+        }
+    }
+
+    values
 }
 
 fn resolve_cli_args(provider_binary: &str, raw_command: &str) -> Result<Vec<String>, ApplicationError> {

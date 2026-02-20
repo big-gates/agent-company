@@ -20,6 +20,18 @@ export type RuntimeSnapshot = {
   stderr: string[];
 };
 
+export type RuntimeProviderItem = {
+  provider: "claude" | "gemini" | "codex";
+  binary: string;
+  installed: boolean;
+  creatable: boolean;
+  reason?: string;
+};
+
+export type RuntimeProvidersResponse = {
+  providers: RuntimeProviderItem[];
+};
+
 export type RuntimeSocketMessage =
   | {
       type: "runtime:connected" | "runtime:subscribed";

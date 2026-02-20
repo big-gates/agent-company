@@ -27,6 +27,7 @@ cargo run -- --with-web
 
 - `GET /api/runtime/health`
 - `GET /api/runtime/status?workdir=/abs/path`
+- `GET /api/runtime/providers`
 - `POST /api/runtime/init`
 - `POST /api/runtime/start`
 - `POST /api/runtime/stop`
@@ -59,6 +60,28 @@ cargo run -- --with-web
   "agent": "agent-uuid-or-role-id",
   "provider": "claude",
   "command": "args: --help"
+}
+```
+
+`providers` 응답 예시:
+
+```json
+{
+  "providers": [
+    {
+      "provider": "codex",
+      "binary": "codex",
+      "installed": true,
+      "creatable": true
+    },
+    {
+      "provider": "gemini",
+      "binary": "gemini",
+      "installed": false,
+      "creatable": false,
+      "reason": "`gemini` CLI가 PATH에서 발견되지 않아 생성이 비활성화됩니다."
+    }
+  ]
 }
 ```
 
