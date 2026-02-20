@@ -1,0 +1,17 @@
+# Agents Docs Guide
+
+에이전트 회사 운영에 필요한 실행 지침을 모은다.
+
+## 구성
+
+- `docs/agents/registry.md`: 활성/보류 에이전트 목록
+- `docs/agents/personas/`: 개별 에이전트 페르소나
+- `docs/agents/roles/`: 역할 책임과 권한
+- `docs/agents/communication-protocol.md`: 에이전트 간 메시지 규약
+- `docs/agents/goal-lifecycle.md`: 목표 생성부터 종료까지의 상태 전이 규칙
+
+## 작성 원칙
+
+- 파일명은 `kebab-case`를 사용한다.
+- 변경 시 `work-id`와 변경 이유를 함께 기록한다.
+- 문서 변경이 프로젝트 정책에 영향을 주면 `project-guidelines/`를 같이 업데이트한다.

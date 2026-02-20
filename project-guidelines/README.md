@@ -1,0 +1,19 @@
+# Project Guidelines
+
+프로젝트 공통 정책을 관리한다.
+
+## 파일 네이밍 규칙
+
+- 숫자 접두사 없이 `kebab-case` 파일명을 사용한다.
+- 예: `architecture.md`, `api-contract.md`
+
+## 권장 문서
+
+- `principles.md`
+- `architecture.md`
+- `data-model.md`
+- `api-contract.md`
+- `frontend-ux.md`
+- `testing.md`
+- `security.md`
+- `deploy-ops.md`
