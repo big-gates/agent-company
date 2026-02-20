@@ -132,6 +132,11 @@ export type RuntimeUserApprovalRequest = {
   note?: string;
 };
 
+export type RuntimeUserApprovalAuth = {
+  userId: string;
+  token: string;
+};
+
 export type RuntimeUserApprovalResponse = {
   ok: boolean;
   requestId: string;

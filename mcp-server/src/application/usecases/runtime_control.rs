@@ -360,6 +360,21 @@ impl RuntimeControlService {
             ));
         }
 
+        let current_mode = read_operating_mode_from_config(&paths).await?;
+        if current_mode == normalized_mode {
+            return Ok(RuntimeOperatingModeResponse {
+                workdir: key,
+                operating_mode: current_mode,
+                available_modes: OPERATING_MODES
+                    .iter()
+                    .map(|value| (*value).to_string())
+                    .collect(),
+                initialized: true,
+                config_path: paths.config_path.to_string_lossy().to_string(),
+            });
+        }
+        ensure_mode_change_cycle_boundary(self.repository.as_ref(), &paths).await?;
+
         let raw = fs::read_to_string(&paths.config_path).await?;
         let mut config = serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| json!({}));
         if !config.is_object() {
@@ -488,6 +503,33 @@ impl RuntimeControlService {
         let normalized_required_approver =
             normalize_agent_field(&required_approver, "requiredApprover")?;
         let normalized_due_by = normalize_due_by(&due_by)?;
+        let settings = self.repository.read_user_agents().await?;
+        let workdir_agents = settings.workdirs.get(&key).cloned().unwrap_or_default();
+        if workdir_agents.is_empty() {
+            return Err(ApplicationError::Validation(
+                "현재 workdir에 등록된 에이전트가 없습니다. 에이전트 등록 후 메시지를 전송해 주세요."
+                    .to_string(),
+            ));
+        }
+        let from_agent_entity = resolve_runtime_agent(&workdir_agents, &normalized_from_agent)
+            .ok_or_else(|| {
+                ApplicationError::Validation(format!(
+                    "fromAgent가 현재 workdir 에이전트 목록에 없습니다: {}",
+                    normalized_from_agent
+                ))
+            })?;
+        let to_agent_entity = resolve_runtime_agent(&workdir_agents, &normalized_to_agent)
+            .ok_or_else(|| {
+                ApplicationError::Validation(format!(
+                    "toAgent가 현재 workdir 에이전트 목록에 없습니다: {}",
+                    normalized_to_agent
+                ))
+            })?;
+        if from_agent_entity.id == to_agent_entity.id {
+            return Err(ApplicationError::Validation(
+                "fromAgent와 toAgent는 서로 달라야 합니다.".to_string(),
+            ));
+        }
 
         if normalized_risk_level == RISK_LEVEL_HIGH
             && !normalized_required_approver
@@ -522,7 +564,7 @@ impl RuntimeControlService {
             timestamp: timestamp.clone(),
             level: level.to_string(),
             stage: stage.to_string(),
-            agent: normalized_from_agent.clone(),
+            agent: from_agent_entity.id.clone(),
             workdir: key.clone(),
             work_id: normalized_work_id.clone(),
             operating_mode: runtime_mode.clone(),
@@ -531,7 +573,7 @@ impl RuntimeControlService {
             title: None,
             message: format!(
                 "to={} channel={} summary={} required-action={}",
-                normalized_to_agent,
+                to_agent_entity.id,
                 normalized_channel,
                 normalized_summary,
                 normalized_required_action
@@ -548,8 +590,10 @@ impl RuntimeControlService {
                 "requestId": request_id,
                 "workdir": key,
                 "workId": normalized_work_id,
-                "fromAgent": normalized_from_agent,
-                "toAgent": normalized_to_agent,
+                "fromAgent": from_agent_entity.id,
+                "toAgent": to_agent_entity.id,
+                "fromAgentInput": normalized_from_agent,
+                "toAgentInput": normalized_to_agent,
                 "channel": normalized_channel,
                 "operatingMode": runtime_mode,
                 "riskLevel": normalized_risk_level,
@@ -832,6 +876,7 @@ impl RuntimeControlService {
         work_id: String,
         transition_key: String,
         approved: bool,
+        actor: String,
         note: Option<String>,
     ) -> Result<RuntimeUserApprovalResponse, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
@@ -840,6 +885,7 @@ impl RuntimeControlService {
         let operating_mode = read_operating_mode_from_config(&paths).await?;
         let normalized_work_id = normalize_agent_field(&work_id, "workId")?;
         let normalized_transition_key = normalize_transition_key(&transition_key)?;
+        let normalized_actor = normalize_agent_field(&actor, "actor")?;
         if normalized_transition_key != TRANSITION_COMPOUND_TO_CYCLE_END {
             return Err(ApplicationError::Validation(format!(
                 "사용자 최종 승인은 {} 전환에만 허용됩니다.",
@@ -865,7 +911,7 @@ impl RuntimeControlService {
                 "warning".to_string()
             },
             stage: "APPROVAL".to_string(),
-            agent: "user".to_string(),
+            agent: normalized_actor.clone(),
             workdir: key.clone(),
             work_id: normalized_work_id.clone(),
             operating_mode: operating_mode.clone(),
@@ -893,7 +939,7 @@ impl RuntimeControlService {
                 "policyHash": policy_hash,
                 "transitionKey": normalized_transition_key,
                 "approved": approved,
-                "actor": "user",
+                "actor": normalized_actor,
                 "note": normalized_note,
             }),
             self.config.metrics_max_entries,
@@ -2049,6 +2095,44 @@ fn build_approval_rules(operating_mode: &str) -> Vec<RuntimeApprovalRuleItem> {
             requires_user_approval: rule.requires_user_approval,
         })
         .collect()
+}
+
+async fn ensure_mode_change_cycle_boundary(
+    repository: &dyn RuntimeRepository,
+    paths: &RuntimePaths,
+) -> Result<(), ApplicationError> {
+    let tasks = repository.read_tasks(paths).await?;
+    let non_pending: Vec<String> = tasks
+        .iter()
+        .filter(|task| !task.status.trim().eq_ignore_ascii_case("pending"))
+        .take(5)
+        .map(|task| format!("{}({})", task.work_id, task.status))
+        .collect();
+
+    if !non_pending.is_empty() {
+        return Err(ApplicationError::Validation(format!(
+            "모드 전환은 새 사이클 시작 시점에만 가능합니다. pending이 아닌 작업: {}",
+            non_pending.join(", ")
+        )));
+    }
+
+    Ok(())
+}
+
+fn resolve_runtime_agent<'a>(
+    agents: &'a [RuntimeUserAgent],
+    value: &str,
+) -> Option<&'a RuntimeUserAgent> {
+    let needle = value.trim();
+    if needle.is_empty() {
+        return None;
+    }
+
+    agents.iter().find(|agent| {
+        agent.id.eq_ignore_ascii_case(needle)
+            || agent.role_name.eq_ignore_ascii_case(needle)
+            || agent.display_name.eq_ignore_ascii_case(needle)
+    })
 }
 
 fn normalize_agent_field(value: &str, field: &str) -> Result<String, ApplicationError> {

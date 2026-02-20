@@ -146,6 +146,7 @@
 
 - `operatingMode`는 `governed|silicon-valley` 중 하나여야 한다.
 - 워크스페이스가 초기화되지 않은 경우(설정 파일 부재) `VALIDATION_ERROR`를 반환한다.
+- 모드 변경은 새 사이클 시작 시점(모든 task status=`pending`)에서만 허용한다.
 
 `GET /api/runtime/metrics?workdir=<absolute-path>&limit=<number>`
 
@@ -291,6 +292,8 @@
 - `transitionKey`는 현재 `COMPOUND->CYCLE_END`만 허용한다.
 - `approved=true`가 기록되어야 `COMPOUND->CYCLE_END` 진행이 가능하다.
 - 이벤트에는 `operatingMode`, `policyHash`를 함께 기록한다.
+- 헤더 `x-agent-company-user-id`가 필요하다.
+- 헤더 `x-agent-company-user-token`이 필요하며 서버 환경변수 `AGENT_COMPANY_USER_APPROVAL_TOKEN`과 일치해야 한다.
 
 응답:
 
@@ -331,6 +334,8 @@
 - `riskLevel`은 `low|high|unknown`만 허용한다.
 - `riskLevel=high`이면 `requiredApprover`는 `chief` 계층을 포함해야 한다.
 - `dueBy`는 RFC3339 UTC 타임스탬프여야 한다.
+- `fromAgent`, `toAgent`는 현재 workdir에 등록된 에이전트(id/roleName/displayName)로 해석 가능해야 한다.
+- `fromAgent`와 `toAgent`는 서로 달라야 한다.
 
 응답:
 

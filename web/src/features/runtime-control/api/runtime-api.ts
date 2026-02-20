@@ -4,6 +4,7 @@ import type {
   RuntimeAgentMessageRequest,
   RuntimeAgentMessageResponse,
   RuntimeAgentGuidelinesResponse,
+  RuntimeUserApprovalAuth,
   RuntimeUserApprovalRequest,
   RuntimeUserApprovalResponse,
   RuntimeOperatingModeRequest,
@@ -132,11 +133,16 @@ export async function validateRuntimeApproval(
 
 export async function recordRuntimeUserApproval(
   request: RuntimeUserApprovalRequest,
+  auth: RuntimeUserApprovalAuth,
 ) {
   return await requestRuntime<RuntimeUserApprovalResponse>(
     "/api/runtime/approval/user",
     {
       method: "POST",
+      headers: {
+        "x-agent-company-user-id": auth.userId,
+        "x-agent-company-user-token": auth.token,
+      },
       body: JSON.stringify(request),
     },
   );
