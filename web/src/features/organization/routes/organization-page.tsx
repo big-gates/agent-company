@@ -5,7 +5,10 @@ import {
   getRuntimeOrgChart,
   validateRuntimeApproval,
 } from "@/features/runtime-control/api/runtime-api";
-import type { RuntimeApprovalValidateResult } from "@/features/runtime-control/model/runtime-types";
+import type {
+  RuntimeApprovalValidateResult,
+  RuntimeOperatingMode,
+} from "@/features/runtime-control/model/runtime-types";
 import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
 import { queryKeys } from "@/shared/api/query-keys";
 import { PageShell } from "@/shared/ui/components/page-shell";
@@ -21,6 +24,22 @@ function getMutationErrorMessage(error: unknown) {
   return "전결 검증 요청에 실패했습니다.";
 }
 
+function getOperatingModeLabel(mode: RuntimeOperatingMode) {
+  if (mode === "silicon-valley") {
+    return "silicon-valley (속도 중심)";
+  }
+
+  return "governed (거버넌스 중심)";
+}
+
+function getOperatingModeDescription(mode: RuntimeOperatingMode) {
+  if (mode === "silicon-valley") {
+    return "저위험 전환은 lead/member 위임 규칙으로 계산됩니다.";
+  }
+
+  return "조직 승인 통제 중심 규칙으로 계산됩니다.";
+}
+
 export function OrganizationPage() {
   usePageTitle("회사 조직도/전결");
 
@@ -28,6 +47,10 @@ export function OrganizationPage() {
   const normalizedWorkdir = workdir.trim();
   const [selectedTransitionKey, setSelectedTransitionKey] = useState("");
   const [selectedApproverAgentId, setSelectedApproverAgentId] = useState("");
+  const [workIdInput, setWorkIdInput] = useState("");
+  const [selectedRiskLevel, setSelectedRiskLevel] = useState<
+    "low" | "high" | "unknown"
+  >("unknown");
   const [validationResult, setValidationResult] =
     useState<RuntimeApprovalValidateResult | null>(null);
 
@@ -114,12 +137,18 @@ export function OrganizationPage() {
     if (!normalizedWorkdir || !selectedRule || !selectedApproverAgentId) {
       return;
     }
+    const normalizedWorkId = workIdInput.trim();
+    if (!normalizedWorkId) {
+      return;
+    }
 
     validateMutation.mutate({
       workdir: normalizedWorkdir,
+      workId: normalizedWorkId,
       fromStage: selectedRule.fromStage,
       toStage: selectedRule.toStage,
       approverAgentId: selectedApproverAgentId,
+      riskLevel: selectedRiskLevel,
     });
   };
 
@@ -169,16 +198,32 @@ export function OrganizationPage() {
                               ? nodeById.get(node.reportsTo)?.displayName ?? node.reportsTo
                               : "없음";
                             return (
-                              <li key={node.agentId} className="org-chart-card">
+                              <li 
+                                key={node.agentId} 
+                                className="org-chart-card"
+                                style={{
+                                  background: "rgba(30, 41, 59, 0.4)",
+                                  border: "1px solid rgba(255, 255, 255, 0.05)",
+                                  borderRadius: "12px",
+                                  padding: "12px",
+                                }}
+                              >
                                 <div className="org-chart-card-header">
-                                  <strong>{node.displayName}</strong>
-                                  <span className="badge">{node.agentType}</span>
+                                  <strong style={{ color: "var(--ac-ref-color-white)" }}>{node.displayName}</strong>
+                                  <span 
+                                    className="badge"
+                                    style={{
+                                      background: "rgba(139, 92, 246, 0.1)",
+                                      color: "var(--ac-ref-color-violet400)",
+                                      border: "1px solid rgba(139, 92, 246, 0.2)",
+                                      fontSize: "10px",
+                                    }}
+                                  >
+                                    {node.agentType}
+                                  </span>
                                 </div>
-                                <p className="org-chart-role">{node.roleName}</p>
-                                <p className="org-chart-meta">보고 대상: {managerName}</p>
-                                <p className="org-chart-meta">
-                                  전결 가능: {node.approvableTransitions.length}
-                                </p>
+                                <p className="org-chart-role" style={{ color: "var(--ac-ref-color-slate300)", fontSize: "12px", marginTop: "4px" }}>{node.roleName}</p>
+                                <p className="org-chart-meta" style={{ color: "var(--ac-ref-color-slate500)", fontSize: "11px" }}>보고 대상: {managerName}</p>
                               </li>
                             );
                           })}
@@ -192,7 +237,15 @@ export function OrganizationPage() {
           </section>
 
           <section className="section-card">
-            <h3>전결 규정 매트릭스</h3>
+            <div className="approval-rule-header">
+              <h3>전결 규정 매트릭스</h3>
+              {orgChartQuery.data ? (
+                <div className="operating-mode-badge-group">
+                  <span className="badge">{getOperatingModeLabel(orgChartQuery.data.operatingMode)}</span>
+                  <p>{getOperatingModeDescription(orgChartQuery.data.operatingMode)}</p>
+                </div>
+              ) : null}
+            </div>
             {rules.length === 0 ? (
               <p>정의된 전결 규정이 없습니다.</p>
             ) : (
@@ -255,6 +308,37 @@ export function OrganizationPage() {
                 </select>
               </div>
 
+              <div className="form-field">
+                <label htmlFor="approval-work-id">work-id (선택)</label>
+                <input
+                  id="approval-work-id"
+                  value={workIdInput}
+                  onChange={(event) => {
+                    setWorkIdInput(event.target.value);
+                    setValidationResult(null);
+                  }}
+                  placeholder="landing-auth-r3"
+                />
+              </div>
+
+              <div className="form-field">
+                <label htmlFor="approval-risk-level">리스크 레벨</label>
+                <select
+                  id="approval-risk-level"
+                  value={selectedRiskLevel}
+                  onChange={(event) => {
+                    setSelectedRiskLevel(
+                      event.target.value as "low" | "high" | "unknown",
+                    );
+                    setValidationResult(null);
+                  }}
+                >
+                  <option value="unknown">unknown</option>
+                  <option value="low">low</option>
+                  <option value="high">high</option>
+                </select>
+              </div>
+
               <button
                 className="button"
                 type="submit"
@@ -278,19 +362,46 @@ export function OrganizationPage() {
                   "approval-result",
                   validationResult.allowed ? "allowed" : "denied",
                 )}
+                style={{
+                  marginTop: "20px",
+                  padding: "20px",
+                  borderRadius: "16px",
+                  backdropFilter: "blur(20px)",
+                  border: validationResult.allowed 
+                    ? "1px solid var(--ac-ref-color-emerald500)" 
+                    : "1px solid var(--ac-ref-color-red500)",
+                  boxShadow: validationResult.allowed
+                    ? "0 0 30px rgba(16, 185, 129, 0.2)"
+                    : "0 0 30px rgba(239, 68, 68, 0.2)",
+                  background: validationResult.allowed
+                    ? "rgba(16, 185, 129, 0.05)"
+                    : "rgba(239, 68, 68, 0.05)",
+                }}
               >
-                <h4>
-                  {validationResult.allowed ? "검증 통과" : "검증 실패"} ·{" "}
-                  {validationResult.transitionKey}
+                <h4 style={{ 
+                  color: validationResult.allowed ? "var(--ac-ref-color-emerald400)" : "var(--ac-ref-color-red500)",
+                  fontSize: "18px",
+                  fontWeight: "800",
+                  margin: "0 0 12px 0",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "8px"
+                }}>
+                  {validationResult.allowed ? "✅ APPROVAL GRANTED" : "❌ ACCESS DENIED"}
+                  <span style={{ fontSize: "12px", color: "var(--ac-ref-color-slate400)", fontWeight: "400" }}>· {validationResult.transitionKey}</span>
                 </h4>
-                <p>{validationResult.reason}</p>
-                <p>
-                  필요 레벨: {validationResult.requiredOrgLevels.join(", ")}
-                </p>
-                <p>
-                  최종 사용자 승인:{" "}
-                  {validationResult.requiresUserApproval ? "필요" : "불필요"}
-                </p>
+                <p style={{ color: "var(--ac-ref-color-white)", fontSize: "14px", margin: "0 0 16px 0", lineHeight: "1.6" }}>{validationResult.reason}</p>
+                
+                <div style={{ display: "flex", gap: "12px" }}>
+                  <div style={{ background: "rgba(255,255,255,0.05)", padding: "4px 10px", borderRadius: "8px", fontSize: "12px" }}>
+                    <span style={{ color: "var(--ac-ref-color-slate400)" }}>Required: </span>
+                    <span style={{ color: "var(--ac-ref-color-white)" }}>{validationResult.requiredOrgLevels.join(", ")}</span>
+                  </div>
+                  <div style={{ background: "rgba(255,255,255,0.05)", padding: "4px 10px", borderRadius: "8px", fontSize: "12px" }}>
+                    <span style={{ color: "var(--ac-ref-color-slate400)" }}>User Auth: </span>
+                    <span style={{ color: "var(--ac-ref-color-white)" }}>{validationResult.requiresUserApproval ? "REQUIRED" : "NOT NEEDED"}</span>
+                  </div>
+                </div>
               </article>
             ) : null}
           </section>

@@ -7,10 +7,10 @@ use std::{
 };
 
 use chrono::Utc;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::{
-    fs,
-    io::{AsyncBufReadExt, BufReader},
+    fs::{self, OpenOptions},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Command,
     sync::{Mutex, RwLock, broadcast, oneshot},
     task::JoinHandle,
@@ -23,11 +23,12 @@ use crate::{
             envelope::build_envelope,
             runtime::{
                 ProviderStatusItem, RuntimeAgentGuidelineRoleItem, RuntimeAgentGuidelinesResponse,
-                RuntimeAgentStreamPayload, RuntimeApprovalRuleItem,
+                RuntimeAgentMessageResponse, RuntimeAgentStreamPayload, RuntimeApprovalRuleItem,
                 RuntimeApprovalValidateApprover, RuntimeApprovalValidateResponse,
                 RuntimeCommandResponse, RuntimeErrorPayload, RuntimeLogPayload,
-                RuntimeOrgChartNodeItem, RuntimeOrgChartResponse, RuntimeProvidersResponse,
-                RuntimeSettingsResponse, RuntimeSnapshot,
+                RuntimeMetricsResponse, RuntimeOperatingModeResponse, RuntimeOrgChartNodeItem,
+                RuntimeOrgChartResponse, RuntimeProvidersResponse, RuntimeSettingsResponse,
+                RuntimeSnapshot,
             },
         },
         errors::ApplicationError,
@@ -45,6 +46,14 @@ use crate::{
     },
 };
 
+#[derive(Debug, Clone, Copy)]
+struct ApprovalRuleDef {
+    from_stage: &'static str,
+    to_stage: &'static str,
+    required_org_levels: &'static [&'static str],
+    requires_user_approval: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct WsPushEvent {
     pub workdir: Option<String>,
@@ -55,6 +64,7 @@ pub struct WsPushEvent {
 pub struct RuntimeConfig {
     pub loop_interval_ms: u64,
     pub events_tail_limit: usize,
+    pub metrics_max_entries: usize,
 }
 
 impl Default for RuntimeConfig {
@@ -65,6 +75,13 @@ impl Default for RuntimeConfig {
                 .and_then(|v| v.parse::<u64>().ok())
                 .unwrap_or(1500),
             events_tail_limit: 30,
+            metrics_max_entries: std::env::var("AGENT_COMPANY_METRICS_MAX_ENTRIES")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|v| *v > 0)
+                .unwrap_or(20_000)
+                .max(5_000)
+                .max(140),
         }
     }
 }
@@ -130,15 +147,94 @@ pub struct RuntimeControlService {
 }
 
 const ORG_LEVELS: [&str; 3] = ["chief", "lead", "member"];
+const OPERATING_MODE_GOVERNED: &str = "governed";
+const OPERATING_MODE_SILICON_VALLEY: &str = "silicon-valley";
+const OPERATING_MODES: [&str; 2] = [OPERATING_MODE_GOVERNED, OPERATING_MODE_SILICON_VALLEY];
+const RISK_LEVEL_LOW: &str = "low";
+const RISK_LEVEL_HIGH: &str = "high";
+const RISK_LEVEL_UNKNOWN: &str = "unknown";
+const CHANNEL_PLAN: &str = "plan";
+const CHANNEL_WORK: &str = "work";
+const CHANNEL_REVIEW: &str = "review";
+const CHANNEL_RISK: &str = "risk";
 const REQUIRED_CHIEF: [&str; 1] = ["chief"];
 const REQUIRED_LEAD: [&str; 1] = ["lead"];
-const APPROVAL_RULES: [(&str, &str, &[&str], bool); 6] = [
-    ("PLAN", "WORK", &REQUIRED_CHIEF, false),
-    ("WORK", "REVIEW", &REQUIRED_LEAD, false),
-    ("REVIEW", "ADDITIONAL_WORK", &REQUIRED_CHIEF, false),
-    ("ADDITIONAL_WORK", "REVIEW", &REQUIRED_LEAD, false),
-    ("REVIEW", "COMPOUND", &REQUIRED_CHIEF, false),
-    ("COMPOUND", "CYCLE_END", &REQUIRED_CHIEF, true),
+const REQUIRED_LEAD_OR_MEMBER: [&str; 2] = ["lead", "member"];
+const APPROVAL_RULES_GOVERNED: [ApprovalRuleDef; 6] = [
+    ApprovalRuleDef {
+        from_stage: "PLAN",
+        to_stage: "WORK",
+        required_org_levels: &REQUIRED_CHIEF,
+        requires_user_approval: false,
+    },
+    ApprovalRuleDef {
+        from_stage: "WORK",
+        to_stage: "REVIEW",
+        required_org_levels: &REQUIRED_LEAD,
+        requires_user_approval: false,
+    },
+    ApprovalRuleDef {
+        from_stage: "REVIEW",
+        to_stage: "ADDITIONAL_WORK",
+        required_org_levels: &REQUIRED_CHIEF,
+        requires_user_approval: false,
+    },
+    ApprovalRuleDef {
+        from_stage: "ADDITIONAL_WORK",
+        to_stage: "REVIEW",
+        required_org_levels: &REQUIRED_LEAD,
+        requires_user_approval: false,
+    },
+    ApprovalRuleDef {
+        from_stage: "REVIEW",
+        to_stage: "COMPOUND",
+        required_org_levels: &REQUIRED_CHIEF,
+        requires_user_approval: false,
+    },
+    ApprovalRuleDef {
+        from_stage: "COMPOUND",
+        to_stage: "CYCLE_END",
+        required_org_levels: &REQUIRED_CHIEF,
+        requires_user_approval: true,
+    },
+];
+const APPROVAL_RULES_SILICON_VALLEY: [ApprovalRuleDef; 6] = [
+    ApprovalRuleDef {
+        from_stage: "PLAN",
+        to_stage: "WORK",
+        required_org_levels: &REQUIRED_LEAD,
+        requires_user_approval: false,
+    },
+    ApprovalRuleDef {
+        from_stage: "WORK",
+        to_stage: "REVIEW",
+        required_org_levels: &REQUIRED_LEAD_OR_MEMBER,
+        requires_user_approval: false,
+    },
+    ApprovalRuleDef {
+        from_stage: "REVIEW",
+        to_stage: "ADDITIONAL_WORK",
+        required_org_levels: &REQUIRED_LEAD,
+        requires_user_approval: false,
+    },
+    ApprovalRuleDef {
+        from_stage: "ADDITIONAL_WORK",
+        to_stage: "REVIEW",
+        required_org_levels: &REQUIRED_LEAD,
+        requires_user_approval: false,
+    },
+    ApprovalRuleDef {
+        from_stage: "REVIEW",
+        to_stage: "COMPOUND",
+        required_org_levels: &REQUIRED_LEAD,
+        requires_user_approval: false,
+    },
+    ApprovalRuleDef {
+        from_stage: "COMPOUND",
+        to_stage: "CYCLE_END",
+        required_org_levels: &REQUIRED_CHIEF,
+        requires_user_approval: true,
+    },
 ];
 
 #[derive(Debug, Clone)]
@@ -225,6 +321,254 @@ impl RuntimeControlService {
         })
     }
 
+    pub async fn operating_mode(
+        &self,
+        workdir: String,
+    ) -> Result<RuntimeOperatingModeResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let paths = self.repository.resolve_paths(normalized.clone());
+        let key = normalized.to_string_lossy().to_string();
+        let mode = read_operating_mode_from_config(&paths).await?;
+
+        Ok(RuntimeOperatingModeResponse {
+            workdir: key,
+            operating_mode: mode,
+            available_modes: OPERATING_MODES
+                .iter()
+                .map(|value| (*value).to_string())
+                .collect(),
+            initialized: paths.config_path.exists(),
+            config_path: paths.config_path.to_string_lossy().to_string(),
+        })
+    }
+
+    pub async fn save_operating_mode(
+        &self,
+        workdir: String,
+        operating_mode: String,
+    ) -> Result<RuntimeOperatingModeResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let paths = self.repository.resolve_paths(normalized.clone());
+        let key = normalized.to_string_lossy().to_string();
+        let normalized_mode = normalize_operating_mode(&operating_mode)?;
+
+        if !paths.config_path.exists() {
+            return Err(ApplicationError::Validation(
+                "워크스페이스가 초기화되지 않았습니다. 먼저 Runtime 초기화를 실행해 주세요."
+                    .to_string(),
+            ));
+        }
+
+        let raw = fs::read_to_string(&paths.config_path).await?;
+        let mut config = serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| json!({}));
+        if !config.is_object() {
+            config = json!({});
+        }
+
+        if let Some(object) = config.as_object_mut() {
+            object.insert(
+                "operatingMode".to_string(),
+                Value::String(normalized_mode.clone()),
+            );
+            object.insert(
+                "updatedAt".to_string(),
+                Value::String(Utc::now().to_rfc3339()),
+            );
+        }
+
+        let encoded = serde_json::to_string_pretty(&config)?;
+        fs::write(&paths.config_path, format!("{encoded}\n")).await?;
+
+        if let Err(err) = append_metrics_event(
+            &paths,
+            json!({
+                "eventType": "mode.changed",
+                "timestamp": Utc::now().to_rfc3339(),
+                "workdir": key.clone(),
+                "operatingMode": normalized_mode.clone(),
+            }),
+            self.config.metrics_max_entries,
+        )
+        .await
+        {
+            error!("failed to append mode.changed metric event: {}", err);
+        }
+
+        Ok(RuntimeOperatingModeResponse {
+            workdir: key,
+            operating_mode: normalized_mode,
+            available_modes: OPERATING_MODES
+                .iter()
+                .map(|value| (*value).to_string())
+                .collect(),
+            initialized: true,
+            config_path: paths.config_path.to_string_lossy().to_string(),
+        })
+    }
+
+    pub async fn metrics_events(
+        &self,
+        workdir: String,
+        limit: usize,
+    ) -> Result<RuntimeMetricsResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let paths = self.repository.resolve_paths(normalized.clone());
+        let source_path = paths.company_dir.join("logs").join("metrics.ndjson");
+
+        if !source_path.exists() {
+            return Ok(RuntimeMetricsResponse {
+                workdir: normalized.to_string_lossy().to_string(),
+                count: 0,
+                source_path: source_path.to_string_lossy().to_string(),
+                events: vec![],
+            });
+        }
+
+        let raw = fs::read_to_string(&source_path).await?;
+        let mut events = Vec::<Value>::new();
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+
+            if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+                events.push(value);
+            }
+        }
+
+        let safe_limit = if limit == 0 { 200 } else { limit.min(2_000) };
+        let start = events.len().saturating_sub(safe_limit);
+        let selected = events[start..].to_vec();
+
+        Ok(RuntimeMetricsResponse {
+            workdir: normalized.to_string_lossy().to_string(),
+            count: selected.len(),
+            source_path: source_path.to_string_lossy().to_string(),
+            events: selected,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn receive_agent_message(
+        &self,
+        workdir: String,
+        work_id: String,
+        from_agent: String,
+        to_agent: String,
+        channel: String,
+        operating_mode: String,
+        risk_level: String,
+        summary: String,
+        required_action: String,
+        required_approver: String,
+        due_by: String,
+    ) -> Result<RuntimeAgentMessageResponse, ApplicationError> {
+        let normalized_workdir = normalize_workdir(&workdir)?;
+        let key = normalized_workdir.to_string_lossy().to_string();
+        let paths = self.repository.resolve_paths(normalized_workdir.clone());
+
+        let runtime_mode = read_operating_mode_from_config(&paths).await?;
+        let normalized_operating_mode = normalize_operating_mode(&operating_mode)?;
+        if runtime_mode != normalized_operating_mode {
+            return Err(ApplicationError::Validation(format!(
+                "operatingMode 불일치: runtime={}, message={}",
+                runtime_mode, normalized_operating_mode
+            )));
+        }
+
+        let normalized_work_id = normalize_agent_field(&work_id, "workId")?;
+        let normalized_from_agent = normalize_agent_field(&from_agent, "fromAgent")?;
+        let normalized_to_agent = normalize_agent_field(&to_agent, "toAgent")?;
+        let normalized_channel = normalize_message_channel(&channel)?;
+        let normalized_risk_level = normalize_required_risk_level(&risk_level)?;
+        let normalized_summary = normalize_agent_field(&summary, "summary")?;
+        let normalized_required_action = normalize_agent_field(&required_action, "requiredAction")?;
+        let normalized_required_approver =
+            normalize_agent_field(&required_approver, "requiredApprover")?;
+        let normalized_due_by = normalize_due_by(&due_by)?;
+
+        if normalized_risk_level == RISK_LEVEL_HIGH
+            && !normalized_required_approver
+                .to_lowercase()
+                .contains("chief")
+        {
+            return Err(ApplicationError::Validation(
+                "riskLevel=high에서는 requiredApprover를 chief 이상으로 지정해야 합니다."
+                    .to_string(),
+            ));
+        }
+
+        let policy_hash = read_policy_hash_for_paths(&paths).await?;
+        let request_id = format!("req-{}", uuid::Uuid::new_v4());
+        let timestamp = Utc::now().to_rfc3339();
+
+        let stage = match normalized_channel.as_str() {
+            CHANNEL_PLAN => "PLAN",
+            CHANNEL_WORK => "WORK",
+            CHANNEL_REVIEW => "REVIEW",
+            CHANNEL_RISK => "REVIEW",
+            _ => "PLAN",
+        };
+        let level =
+            if normalized_channel == CHANNEL_RISK || normalized_risk_level == RISK_LEVEL_HIGH {
+                "warning"
+            } else {
+                "info"
+            };
+
+        let runtime_event = RuntimeEvent {
+            timestamp: timestamp.clone(),
+            level: level.to_string(),
+            stage: stage.to_string(),
+            agent: normalized_from_agent.clone(),
+            workdir: key.clone(),
+            work_id: normalized_work_id.clone(),
+            operating_mode: runtime_mode.clone(),
+            risk_level: normalized_risk_level.clone(),
+            policy_hash: policy_hash.clone(),
+            title: None,
+            message: format!(
+                "to={} channel={} summary={} required-action={}",
+                normalized_to_agent,
+                normalized_channel,
+                normalized_summary,
+                normalized_required_action
+            ),
+            source: Some("agent-message".to_string()),
+        };
+        self.repository.append_event(&paths, &runtime_event).await?;
+
+        append_metrics_event(
+            &paths,
+            json!({
+                "eventType": "agent.message.received",
+                "timestamp": timestamp,
+                "requestId": request_id,
+                "workdir": key,
+                "workId": normalized_work_id,
+                "fromAgent": normalized_from_agent,
+                "toAgent": normalized_to_agent,
+                "channel": normalized_channel,
+                "operatingMode": runtime_mode,
+                "riskLevel": normalized_risk_level,
+                "policyHash": policy_hash,
+                "summary": normalized_summary,
+                "requiredAction": normalized_required_action,
+                "requiredApprover": normalized_required_approver,
+                "dueBy": normalized_due_by,
+            }),
+            self.config.metrics_max_entries,
+        )
+        .await?;
+
+        Ok(RuntimeAgentMessageResponse {
+            ok: true,
+            request_id,
+            message: "에이전트 메시지를 수신하고 스키마 검증/기록했습니다.".to_string(),
+        })
+    }
+
     pub async fn agent_guidelines(
         &self,
         workdir: String,
@@ -256,9 +600,11 @@ impl RuntimeControlService {
     ) -> Result<RuntimeOrgChartResponse, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
         let key = normalized.to_string_lossy().to_string();
+        let paths = self.repository.resolve_paths(normalized.clone());
+        let operating_mode = read_operating_mode_from_config(&paths).await?;
         let settings = self.repository.read_user_agents().await?;
         let agents = settings.workdirs.get(&key).cloned().unwrap_or_default();
-        let rules = build_approval_rules();
+        let rules = build_approval_rules(&operating_mode);
 
         let chief_agent_id = agents
             .iter()
@@ -306,6 +652,7 @@ impl RuntimeControlService {
         Ok(RuntimeOrgChartResponse {
             workdir: key,
             generated_at: Utc::now().to_rfc3339(),
+            operating_mode,
             org_levels: ORG_LEVELS
                 .iter()
                 .map(|value| (*value).to_string())
@@ -318,18 +665,24 @@ impl RuntimeControlService {
     pub async fn validate_approval(
         &self,
         workdir: String,
+        work_id: String,
         from_stage: String,
         to_stage: String,
         approver_agent_id: String,
+        risk_level: Option<String>,
     ) -> Result<RuntimeApprovalValidateResponse, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
         let key = normalized.to_string_lossy().to_string();
+        let paths = self.repository.resolve_paths(normalized.clone());
+        let operating_mode = read_operating_mode_from_config(&paths).await?;
+        let normalized_risk_level = normalize_risk_level(risk_level)?;
+        let normalized_work_id = normalize_agent_field(&work_id, "workId")?;
+        let policy_hash = read_policy_hash_for_paths(&paths).await?;
         let normalized_from = normalize_stage_name(&from_stage)?;
         let normalized_to = normalize_stage_name(&to_stage)?;
         let normalized_approver_id = normalize_agent_field(&approver_agent_id, "approverAgentId")?;
 
-        let Some((_, _, required_org_levels, requires_user_approval)) =
-            find_approval_rule(&normalized_from, &normalized_to)
+        let Some(rule) = find_approval_rule(&operating_mode, &normalized_from, &normalized_to)
         else {
             return Err(ApplicationError::Validation(format!(
                 "지원하지 않는 전결 전환입니다: {} -> {}",
@@ -342,7 +695,11 @@ impl RuntimeControlService {
         let approver = settings
             .workdirs
             .get(&key)
-            .and_then(|agents| agents.iter().find(|agent| agent.id == normalized_approver_id))
+            .and_then(|agents| {
+                agents
+                    .iter()
+                    .find(|agent| agent.id == normalized_approver_id)
+            })
             .cloned()
             .ok_or_else(|| {
                 ApplicationError::NotFound(format!(
@@ -351,7 +708,8 @@ impl RuntimeControlService {
                 ))
             })?;
 
-        let required_levels: Vec<String> = required_org_levels
+        let required_levels: Vec<String> = rule
+            .required_org_levels
             .iter()
             .map(|value| (*value).to_string())
             .collect();
@@ -364,22 +722,56 @@ impl RuntimeControlService {
         };
 
         if !required_levels.contains(&approver.org_level) {
-            return Ok(RuntimeApprovalValidateResponse {
+            let response = RuntimeApprovalValidateResponse {
                 ok: true,
                 allowed: false,
-                transition_key,
-                required_org_levels: required_levels,
-                requires_user_approval,
-                approver: Some(approver_payload),
+                transition_key: transition_key.clone(),
+                operating_mode: operating_mode.clone(),
+                required_org_levels: required_levels.clone(),
+                requires_user_approval: rule.requires_user_approval,
+                approver: Some(approver_payload.clone()),
                 reason: format!(
                     "전결 권한 불충분: 승인자 레벨={}, 필요 레벨={}",
                     approver.org_level,
-                    required_org_levels.join("|")
+                    rule.required_org_levels.join("|")
                 ),
-            });
+            };
+
+            if let Err(err) = append_metrics_event(
+                &paths,
+                json!({
+                    "eventType": "approval.validated",
+                    "timestamp": Utc::now().to_rfc3339(),
+                    "workdir": key,
+                    "workId": normalized_work_id,
+                    "operatingMode": operating_mode,
+                    "riskLevel": normalized_risk_level,
+                    "policyHash": policy_hash,
+                    "transitionKey": transition_key,
+                    "fromStage": normalized_from,
+                    "toStage": normalized_to,
+                    "requiredOrgLevels": required_levels,
+                    "requiresUserApproval": rule.requires_user_approval,
+                    "allowed": false,
+                    "approver": {
+                        "agentId": approver_payload.agent_id,
+                        "displayName": approver_payload.display_name,
+                        "orgLevel": approver_payload.org_level,
+                        "roleName": approver_payload.role_name,
+                    },
+                    "reason": response.reason,
+                }),
+                self.config.metrics_max_entries,
+            )
+            .await
+            {
+                error!("failed to append approval.validated metric event: {}", err);
+            }
+
+            return Ok(response);
         }
 
-        let reason = if requires_user_approval {
+        let reason = if rule.requires_user_approval {
             "전결은 통과했지만 최종 사용자 승인도 필요합니다.".to_string()
         } else {
             format!(
@@ -388,15 +780,49 @@ impl RuntimeControlService {
             )
         };
 
-        Ok(RuntimeApprovalValidateResponse {
+        let response = RuntimeApprovalValidateResponse {
             ok: true,
             allowed: true,
-            transition_key,
-            required_org_levels: required_levels,
-            requires_user_approval,
-            approver: Some(approver_payload),
+            transition_key: transition_key.clone(),
+            operating_mode: operating_mode.clone(),
+            required_org_levels: required_levels.clone(),
+            requires_user_approval: rule.requires_user_approval,
+            approver: Some(approver_payload.clone()),
             reason,
-        })
+        };
+
+        if let Err(err) = append_metrics_event(
+            &paths,
+            json!({
+                "eventType": "approval.validated",
+                "timestamp": Utc::now().to_rfc3339(),
+                "workdir": key,
+                "workId": normalized_work_id,
+                "operatingMode": operating_mode,
+                "riskLevel": normalized_risk_level,
+                "policyHash": policy_hash,
+                "transitionKey": transition_key,
+                "fromStage": normalized_from,
+                "toStage": normalized_to,
+                "requiredOrgLevels": required_levels,
+                "requiresUserApproval": rule.requires_user_approval,
+                "allowed": true,
+                "approver": {
+                    "agentId": approver_payload.agent_id,
+                    "displayName": approver_payload.display_name,
+                    "orgLevel": approver_payload.org_level,
+                    "roleName": approver_payload.role_name,
+                },
+                "reason": response.reason,
+            }),
+            self.config.metrics_max_entries,
+        )
+        .await
+        {
+            error!("failed to append approval.validated metric event: {}", err);
+        }
+
+        Ok(response)
     }
 
     pub async fn list_agents(
@@ -1183,30 +1609,246 @@ fn normalize_stage_name(value: &str) -> Result<String, ApplicationError> {
     Ok(compact)
 }
 
-fn find_approval_rule(
-    from_stage: &str,
-    to_stage: &str,
-) -> Option<(&'static str, &'static str, &'static [&'static str], bool)> {
-    APPROVAL_RULES
-        .iter()
-        .copied()
-        .find(|(from, to, _, _)| *from == from_stage && *to == to_stage)
+fn normalize_operating_mode(value: &str) -> Result<String, ApplicationError> {
+    let normalized = value.trim().to_lowercase();
+    if normalized.is_empty() {
+        return Err(ApplicationError::Validation(
+            "operatingMode는 비어있지 않은 문자열이어야 합니다.".to_string(),
+        ));
+    }
+
+    match normalized.as_str() {
+        OPERATING_MODE_GOVERNED | OPERATING_MODE_SILICON_VALLEY => Ok(normalized),
+        _ => Err(ApplicationError::Validation(format!(
+            "지원하지 않는 operatingMode입니다: {} (지원: {})",
+            normalized,
+            OPERATING_MODES.join("|")
+        ))),
+    }
 }
 
-fn build_approval_rules() -> Vec<RuntimeApprovalRuleItem> {
-    APPROVAL_RULES
+fn normalize_risk_level(value: Option<String>) -> Result<String, ApplicationError> {
+    let Some(value) = value else {
+        return Ok(RISK_LEVEL_UNKNOWN.to_string());
+    };
+
+    let normalized = value.trim().to_lowercase();
+    if normalized.is_empty() {
+        return Ok(RISK_LEVEL_UNKNOWN.to_string());
+    }
+
+    match normalized.as_str() {
+        RISK_LEVEL_LOW | RISK_LEVEL_HIGH => Ok(normalized),
+        RISK_LEVEL_UNKNOWN => Ok(normalized),
+        _ => Err(ApplicationError::Validation(format!(
+            "지원하지 않는 riskLevel입니다: {} (지원: {}|{}|{})",
+            normalized, RISK_LEVEL_LOW, RISK_LEVEL_HIGH, RISK_LEVEL_UNKNOWN
+        ))),
+    }
+}
+
+fn approval_rules_for_mode(operating_mode: &str) -> &'static [ApprovalRuleDef] {
+    if operating_mode == OPERATING_MODE_SILICON_VALLEY {
+        return &APPROVAL_RULES_SILICON_VALLEY;
+    }
+
+    &APPROVAL_RULES_GOVERNED
+}
+
+async fn read_operating_mode_from_config(paths: &RuntimePaths) -> Result<String, ApplicationError> {
+    if !paths.config_path.exists() {
+        return Ok(OPERATING_MODE_GOVERNED.to_string());
+    }
+
+    let raw = fs::read_to_string(&paths.config_path).await?;
+    let parsed = serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| json!({}));
+    let from_config = parsed
+        .get("operatingMode")
+        .and_then(|value| value.as_str())
+        .unwrap_or(OPERATING_MODE_GOVERNED);
+
+    match normalize_operating_mode(from_config) {
+        Ok(value) => Ok(value),
+        Err(_) => Ok(OPERATING_MODE_GOVERNED.to_string()),
+    }
+}
+
+fn fnv1a64_hex(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in bytes {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+async fn read_policy_hash_for_paths(paths: &RuntimePaths) -> Result<String, ApplicationError> {
+    let docs_guideline_path = paths.company_dir.join("docs").join("AGENTS.md");
+    let target = if docs_guideline_path.exists() {
+        docs_guideline_path
+    } else {
+        paths.guideline_path.clone()
+    };
+
+    if !target.exists() {
+        return Ok("unknown".to_string());
+    }
+
+    let bytes = fs::read(target).await?;
+    if bytes.is_empty() {
+        return Ok("unknown".to_string());
+    }
+
+    Ok(fnv1a64_hex(&bytes))
+}
+
+async fn read_runtime_policy_context(
+    paths: &RuntimePaths,
+) -> Result<(String, String), ApplicationError> {
+    let operating_mode = read_operating_mode_from_config(paths).await?;
+    let policy_hash = read_policy_hash_for_paths(paths).await?;
+    Ok((operating_mode, policy_hash))
+}
+
+async fn has_approved_transition(
+    paths: &RuntimePaths,
+    work_id: &str,
+    operating_mode: &str,
+    from_stage: &str,
+    to_stage: &str,
+) -> Result<bool, ApplicationError> {
+    let transition_key = build_transition_key(from_stage, to_stage);
+    let metrics_path = paths.company_dir.join("logs").join("metrics.ndjson");
+    if !metrics_path.exists() {
+        return Ok(false);
+    }
+
+    let raw = fs::read_to_string(&metrics_path).await?;
+    for line in raw.lines().rev() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+
+        let is_approval = value
+            .get("eventType")
+            .and_then(Value::as_str)
+            .map(|kind| kind == "approval.validated")
+            .unwrap_or(false);
+        if !is_approval {
+            continue;
+        }
+
+        let allowed = value
+            .get("allowed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !allowed {
+            continue;
+        }
+
+        let matched_work_id = value
+            .get("workId")
+            .and_then(Value::as_str)
+            .map(|value| value == work_id)
+            .unwrap_or(false);
+        if !matched_work_id {
+            continue;
+        }
+
+        let matched_mode = value
+            .get("operatingMode")
+            .and_then(Value::as_str)
+            .map(|value| value == operating_mode)
+            .unwrap_or(false);
+        if !matched_mode {
+            continue;
+        }
+
+        let matched_transition = value
+            .get("transitionKey")
+            .and_then(Value::as_str)
+            .map(|value| value == transition_key)
+            .unwrap_or(false);
+        if !matched_transition {
+            continue;
+        }
+
+        return Ok(true);
+    }
+
+    Ok(false)
+}
+
+async fn trim_ndjson_file(path: &Path, max_entries: usize) -> Result<(), ApplicationError> {
+    if max_entries == 0 || !path.exists() {
+        return Ok(());
+    }
+
+    let raw = fs::read_to_string(path).await?;
+    let lines: Vec<&str> = raw.lines().filter(|line| !line.trim().is_empty()).collect();
+    if lines.len() <= max_entries {
+        return Ok(());
+    }
+
+    let start = lines.len().saturating_sub(max_entries);
+    let mut trimmed = lines[start..].join("\n");
+    trimmed.push('\n');
+    fs::write(path, trimmed).await?;
+    Ok(())
+}
+
+async fn append_metrics_event(
+    paths: &RuntimePaths,
+    event: Value,
+    max_entries: usize,
+) -> Result<(), ApplicationError> {
+    let metrics_path = paths.company_dir.join("logs").join("metrics.ndjson");
+    if let Some(parent) = metrics_path.parent() {
+        fs::create_dir_all(parent).await?;
+    }
+
+    let encoded = serde_json::to_string(&event)?;
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&metrics_path)
+        .await?;
+    file.write_all(encoded.as_bytes()).await?;
+    file.write_all(b"\n").await?;
+    file.flush().await?;
+    trim_ndjson_file(&metrics_path, max_entries).await?;
+    Ok(())
+}
+
+fn find_approval_rule(
+    operating_mode: &str,
+    from_stage: &str,
+    to_stage: &str,
+) -> Option<ApprovalRuleDef> {
+    approval_rules_for_mode(operating_mode)
         .iter()
-        .map(|(from_stage, to_stage, required_org_levels, requires_user_approval)| {
-            RuntimeApprovalRuleItem {
-                from_stage: (*from_stage).to_string(),
-                to_stage: (*to_stage).to_string(),
-                transition_key: build_transition_key(from_stage, to_stage),
-                required_org_levels: required_org_levels
-                    .iter()
-                    .map(|level| (*level).to_string())
-                    .collect(),
-                requires_user_approval: *requires_user_approval,
-            }
+        .copied()
+        .find(|rule| rule.from_stage == from_stage && rule.to_stage == to_stage)
+}
+
+fn build_approval_rules(operating_mode: &str) -> Vec<RuntimeApprovalRuleItem> {
+    approval_rules_for_mode(operating_mode)
+        .iter()
+        .map(|rule| RuntimeApprovalRuleItem {
+            from_stage: rule.from_stage.to_string(),
+            to_stage: rule.to_stage.to_string(),
+            transition_key: build_transition_key(rule.from_stage, rule.to_stage),
+            required_org_levels: rule
+                .required_org_levels
+                .iter()
+                .map(|level| (*level).to_string())
+                .collect(),
+            requires_user_approval: rule.requires_user_approval,
         })
         .collect()
 }
@@ -1220,6 +1862,49 @@ fn normalize_agent_field(value: &str, field: &str) -> Result<String, Application
     }
 
     Ok(trimmed.to_string())
+}
+
+fn normalize_message_channel(value: &str) -> Result<String, ApplicationError> {
+    let normalized = value.trim().to_lowercase();
+    if normalized.is_empty() {
+        return Err(ApplicationError::Validation(
+            "channel은 비어있지 않은 문자열이어야 합니다.".to_string(),
+        ));
+    }
+
+    match normalized.as_str() {
+        CHANNEL_PLAN | CHANNEL_WORK | CHANNEL_REVIEW | CHANNEL_RISK => Ok(normalized),
+        _ => Err(ApplicationError::Validation(format!(
+            "지원하지 않는 channel입니다: {}",
+            value
+        ))),
+    }
+}
+
+fn normalize_required_risk_level(value: &str) -> Result<String, ApplicationError> {
+    let normalized = value.trim().to_lowercase();
+    if normalized.is_empty() {
+        return Err(ApplicationError::Validation(
+            "riskLevel은 비어있지 않은 문자열이어야 합니다.".to_string(),
+        ));
+    }
+
+    match normalized.as_str() {
+        RISK_LEVEL_LOW | RISK_LEVEL_HIGH => Ok(normalized),
+        _ => Err(ApplicationError::Validation(format!(
+            "지원하지 않는 riskLevel입니다: {} (지원: {}|{})",
+            value, RISK_LEVEL_LOW, RISK_LEVEL_HIGH
+        ))),
+    }
+}
+
+fn normalize_due_by(value: &str) -> Result<String, ApplicationError> {
+    let normalized = normalize_agent_field(value, "dueBy")?;
+    let parsed = chrono::DateTime::parse_from_rfc3339(&normalized).map_err(|_| {
+        ApplicationError::Validation("dueBy는 RFC3339 UTC 형식이어야 합니다.".to_string())
+    })?;
+
+    Ok(parsed.with_timezone(&Utc).to_rfc3339())
 }
 
 fn normalize_org_level(value: &str) -> Result<String, ApplicationError> {
@@ -1737,6 +2422,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
     let mut task_index = 0usize;
     let mut stage_index = 0usize;
     let mut recent_events: Vec<RuntimeEvent> = Vec::new();
+    let mut last_blocked_transition: Option<String> = None;
     let mut stop_rx = args.stop_rx;
 
     push_stdout(
@@ -1794,6 +2480,16 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
             }
             _ = tokio::time::sleep(Duration::from_millis(args.config.loop_interval_ms)) => {
                 let now = Utc::now().to_rfc3339();
+                let (operating_mode, policy_hash) =
+                    match read_runtime_policy_context(&args.paths).await {
+                        Ok(value) => value,
+                        Err(err) => {
+                            let error_line = format!("policy context read error: {}", err);
+                            push_stderr(&args.logs, error_line.clone()).await;
+                            push_log_message(&args.push_tx, &workdir_string, "stderr", &error_line);
+                            (OPERATING_MODE_GOVERNED.to_string(), "unknown".to_string())
+                        }
+                    };
 
                 let Some(active_task) = tasks.get_mut(task_index) else {
                     let idle_event = RuntimeEvent {
@@ -1801,7 +2497,11 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         level: "info".to_string(),
                         stage: "IDLE".to_string(),
                         agent: "chief-integration".to_string(),
+                        workdir: workdir_string.clone(),
                         work_id: "-".to_string(),
+                        operating_mode: operating_mode.clone(),
+                        risk_level: RISK_LEVEL_UNKNOWN.to_string(),
+                        policy_hash: policy_hash.clone(),
                         title: None,
                         message: "처리할 작업이 없어 대기 중입니다.".to_string(),
                         source: None,
@@ -1836,6 +2536,248 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                 };
 
                 let stage = STAGES[stage_index];
+                let waiting_cycle_end_approval =
+                    stage_index >= STAGES.len() - 1 && active_task.status == "done";
+                if waiting_cycle_end_approval {
+                    let from_stage = STAGES[STAGES.len() - 1];
+                    let to_stage = "CYCLE_END";
+                    if find_approval_rule(&operating_mode, from_stage, to_stage).is_some() {
+                        let transition_key = build_transition_key(from_stage, to_stage);
+                        let blocked_key = format!("{}::{}", active_task.work_id, transition_key);
+                        let approved = match has_approved_transition(
+                            &args.paths,
+                            &active_task.work_id,
+                            &operating_mode,
+                            from_stage,
+                            to_stage,
+                        )
+                        .await
+                        {
+                            Ok(value) => value,
+                            Err(err) => {
+                                let error_line =
+                                    format!("approval check error ({}): {}", transition_key, err);
+                                push_stderr(&args.logs, error_line.clone()).await;
+                                push_log_message(
+                                    &args.push_tx,
+                                    &workdir_string,
+                                    "stderr",
+                                    &error_line,
+                                );
+                                continue;
+                            }
+                        };
+
+                        if !approved {
+                            if last_blocked_transition.as_deref() != Some(blocked_key.as_str()) {
+                                let blocked_event = RuntimeEvent {
+                                    timestamp: now.clone(),
+                                    level: "warning".to_string(),
+                                    stage: "BLOCKED".to_string(),
+                                    agent: "policy-gate".to_string(),
+                                    workdir: workdir_string.clone(),
+                                    work_id: active_task.work_id.clone(),
+                                    operating_mode: operating_mode.clone(),
+                                    risk_level: RISK_LEVEL_HIGH.to_string(),
+                                    policy_hash: policy_hash.clone(),
+                                    title: Some(active_task.title.clone()),
+                                    message: format!(
+                                        "approval required for transition {}. validate approval first.",
+                                        transition_key
+                                    ),
+                                    source: Some("approval-gate".to_string()),
+                                };
+
+                                if let Some(processed) = runtime_state.processed_events.as_mut() {
+                                    *processed += 1;
+                                }
+                                runtime_state.updated_at = now.clone();
+
+                                recent_events.insert(0, blocked_event.clone());
+                                recent_events.truncate(20);
+
+                                let live_state = LiveStateFile {
+                                    active_task: Some(active_task.clone()),
+                                    last_event: Some(blocked_event.clone()),
+                                    recent_events: recent_events.clone(),
+                                };
+
+                                let _ = args.repository.append_event(&args.paths, &blocked_event).await;
+                                let _ = args
+                                    .repository
+                                    .write_runtime_state(&args.paths, &runtime_state)
+                                    .await;
+                                let _ = args.repository.write_live_state(&args.paths, &live_state).await;
+                                let _ = append_metrics_event(
+                                    &args.paths,
+                                    json!({
+                                        "eventType": "approval.blocked",
+                                        "timestamp": blocked_event.timestamp,
+                                        "workdir": blocked_event.workdir,
+                                        "workId": blocked_event.work_id,
+                                        "operatingMode": blocked_event.operating_mode,
+                                        "riskLevel": blocked_event.risk_level,
+                                        "policyHash": blocked_event.policy_hash,
+                                        "transitionKey": transition_key,
+                                        "fromStage": from_stage,
+                                        "toStage": to_stage,
+                                    }),
+                                    args.config.metrics_max_entries,
+                                )
+                                .await;
+
+                                let log_line = format!(
+                                    "[{}] [{}] {}",
+                                    blocked_event.timestamp, blocked_event.agent, blocked_event.message
+                                );
+                                push_stdout(&args.logs, log_line.clone()).await;
+                                push_log_message(&args.push_tx, &workdir_string, "stdout", &log_line);
+                                push_snapshot(
+                                    &args.push_tx,
+                                    &workdir_string,
+                                    &args.repository,
+                                    &args.paths,
+                                    &args.logs,
+                                    true,
+                                )
+                                .await;
+                            }
+
+                            last_blocked_transition = Some(blocked_key);
+                            continue;
+                        }
+
+                        last_blocked_transition = None;
+                    }
+
+                    let _ = active_task;
+                    stage_index = 0;
+                    task_index += 1;
+                    if task_index >= tasks.len() {
+                        task_index = 0;
+                        for task in &mut tasks {
+                            task.status = "pending".to_string();
+                        }
+                    }
+                    let _ = args.repository.write_tasks(&args.paths, &tasks).await;
+                    push_snapshot(
+                        &args.push_tx,
+                        &workdir_string,
+                        &args.repository,
+                        &args.paths,
+                        &args.logs,
+                        true,
+                    )
+                    .await;
+                    continue;
+                }
+
+                if stage_index > 0 {
+                    let from_stage = STAGES[stage_index - 1];
+                    if find_approval_rule(&operating_mode, from_stage, stage).is_some() {
+                        let transition_key = build_transition_key(from_stage, stage);
+                        let blocked_key = format!("{}::{}", active_task.work_id, transition_key);
+                        let approved = match has_approved_transition(
+                            &args.paths,
+                            &active_task.work_id,
+                            &operating_mode,
+                            from_stage,
+                            stage,
+                        )
+                        .await
+                        {
+                            Ok(value) => value,
+                            Err(err) => {
+                                let error_line = format!(
+                                    "approval check error ({}): {}",
+                                    transition_key, err
+                                );
+                                push_stderr(&args.logs, error_line.clone()).await;
+                                push_log_message(&args.push_tx, &workdir_string, "stderr", &error_line);
+                                continue;
+                            }
+                        };
+
+                        if !approved {
+                            if last_blocked_transition.as_deref() != Some(blocked_key.as_str()) {
+                                let blocked_event = RuntimeEvent {
+                                    timestamp: now.clone(),
+                                    level: "warning".to_string(),
+                                    stage: "BLOCKED".to_string(),
+                                    agent: "policy-gate".to_string(),
+                                    workdir: workdir_string.clone(),
+                                    work_id: active_task.work_id.clone(),
+                                    operating_mode: operating_mode.clone(),
+                                    risk_level: RISK_LEVEL_HIGH.to_string(),
+                                    policy_hash: policy_hash.clone(),
+                                    title: Some(active_task.title.clone()),
+                                    message: format!(
+                                        "approval required for transition {}. validate approval first.",
+                                        transition_key
+                                    ),
+                                    source: Some("approval-gate".to_string()),
+                                };
+
+                                if let Some(processed) = runtime_state.processed_events.as_mut() {
+                                    *processed += 1;
+                                }
+                                runtime_state.updated_at = now.clone();
+
+                                recent_events.insert(0, blocked_event.clone());
+                                recent_events.truncate(20);
+
+                                let live_state = LiveStateFile {
+                                    active_task: Some(active_task.clone()),
+                                    last_event: Some(blocked_event.clone()),
+                                    recent_events: recent_events.clone(),
+                                };
+
+                                let _ = args.repository.append_event(&args.paths, &blocked_event).await;
+                                let _ = args.repository.write_runtime_state(&args.paths, &runtime_state).await;
+                                let _ = args.repository.write_live_state(&args.paths, &live_state).await;
+                                let _ = append_metrics_event(
+                                    &args.paths,
+                                    json!({
+                                        "eventType": "approval.blocked",
+                                        "timestamp": blocked_event.timestamp,
+                                        "workdir": blocked_event.workdir,
+                                        "workId": blocked_event.work_id,
+                                        "operatingMode": blocked_event.operating_mode,
+                                        "riskLevel": blocked_event.risk_level,
+                                        "policyHash": blocked_event.policy_hash,
+                                        "transitionKey": transition_key,
+                                        "fromStage": from_stage,
+                                        "toStage": stage,
+                                    }),
+                                    args.config.metrics_max_entries,
+                                )
+                                .await;
+
+                                let log_line = format!(
+                                    "[{}] [{}] {}",
+                                    blocked_event.timestamp, blocked_event.agent, blocked_event.message
+                                );
+                                push_stdout(&args.logs, log_line.clone()).await;
+                                push_log_message(&args.push_tx, &workdir_string, "stdout", &log_line);
+                                push_snapshot(
+                                    &args.push_tx,
+                                    &workdir_string,
+                                    &args.repository,
+                                    &args.paths,
+                                    &args.logs,
+                                    true,
+                                )
+                                .await;
+                            }
+
+                            last_blocked_transition = Some(blocked_key);
+                            continue;
+                        }
+
+                        last_blocked_transition = None;
+                    }
+                }
+
                 let agent = match stage_agent(stage) {
                     Ok(value) => value.to_string(),
                     Err(err) => {
@@ -1859,6 +2801,10 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         stage: stage.to_string(),
                         agent: agent.clone(),
                         role: role.clone(),
+                        workdir: workdir_string.clone(),
+                        operating_mode: operating_mode.clone(),
+                        risk_level: RISK_LEVEL_UNKNOWN.to_string(),
+                        policy_hash: policy_hash.clone(),
                         stage_intent: stage_prompt(stage).to_string(),
                         work_id: active_task.work_id.clone(),
                         title: active_task.title.clone(),
@@ -1886,7 +2832,11 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     level: stage_level(stage).to_string(),
                     stage: stage.to_string(),
                     agent: agent.clone(),
+                    workdir: workdir_string.clone(),
                     work_id: active_task.work_id.clone(),
+                    operating_mode: operating_mode.clone(),
+                    risk_level: RISK_LEVEL_UNKNOWN.to_string(),
+                    policy_hash: policy_hash.clone(),
                     title: Some(active_task.title.clone()),
                     message,
                     source,
@@ -1907,7 +2857,6 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                 };
 
                 let _ = args.repository.append_event(&args.paths, &event).await;
-                let _ = args.repository.write_tasks(&args.paths, &tasks).await;
                 let _ = args.repository.write_runtime_state(&args.paths, &runtime_state).await;
                 let _ = args.repository.write_live_state(&args.paths, &live_state).await;
 
@@ -1916,18 +2865,10 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                 push_log_message(&args.push_tx, &workdir_string, "stdout", &log_line);
                 push_snapshot(&args.push_tx, &workdir_string, &args.repository, &args.paths, &args.logs, true).await;
 
-                if stage_index >= STAGES.len() - 1 {
-                    stage_index = 0;
-                    task_index += 1;
-                    if task_index >= tasks.len() {
-                        task_index = 0;
-                        for task in &mut tasks {
-                            task.status = "pending".to_string();
-                        }
-                    }
-                } else {
+                if stage_index < STAGES.len() - 1 {
                     stage_index += 1;
                 }
+                let _ = args.repository.write_tasks(&args.paths, &tasks).await;
             }
         }
     }

@@ -1,7 +1,12 @@
 import type {
   RuntimeApprovalValidateRequest,
   RuntimeApprovalValidateResult,
+  RuntimeAgentMessageRequest,
+  RuntimeAgentMessageResponse,
   RuntimeAgentGuidelinesResponse,
+  RuntimeOperatingModeRequest,
+  RuntimeOperatingModeResponse,
+  RuntimeMetricsResponse,
   RuntimeOrgChartResponse,
   RuntimeProvidersResponse,
   RuntimeSettings,
@@ -81,6 +86,22 @@ export async function getRuntimeProviders() {
   return await requestRuntime<RuntimeProvidersResponse>("/api/runtime/providers");
 }
 
+export async function getRuntimeOperatingMode(workdir: string) {
+  const encoded = encodeURIComponent(workdir);
+  return await requestRuntime<RuntimeOperatingModeResponse>(
+    `/api/runtime/mode?workdir=${encoded}`,
+  );
+}
+
+export async function saveRuntimeOperatingMode(
+  request: RuntimeOperatingModeRequest,
+) {
+  return await requestRuntime<RuntimeOperatingModeResponse>("/api/runtime/mode", {
+    method: "POST",
+    body: JSON.stringify(request),
+  });
+}
+
 export async function getRuntimeAgentGuidelines(workdir: string) {
   const encoded = encodeURIComponent(workdir);
   return await requestRuntime<RuntimeAgentGuidelinesResponse>(
@@ -104,6 +125,23 @@ export async function validateRuntimeApproval(
       method: "POST",
       body: JSON.stringify(request),
     },
+  );
+}
+
+export async function sendRuntimeAgentMessage(
+  request: RuntimeAgentMessageRequest,
+) {
+  return await requestRuntime<RuntimeAgentMessageResponse>("/api/runtime/messages", {
+    method: "POST",
+    body: JSON.stringify(request),
+  });
+}
+
+export async function getRuntimeMetrics(workdir: string, options?: { limit?: number }) {
+  const encoded = encodeURIComponent(workdir);
+  const limit = Math.max(1, Math.min(options?.limit ?? 200, 2000));
+  return await requestRuntime<RuntimeMetricsResponse>(
+    `/api/runtime/metrics?workdir=${encoded}&limit=${limit}`,
   );
 }
 

@@ -1,5 +1,21 @@
 use serde::{Deserialize, Serialize};
 
+fn default_workdir() -> String {
+    String::new()
+}
+
+fn default_operating_mode() -> String {
+    "governed".to_string()
+}
+
+fn default_risk_level() -> String {
+    "unknown".to_string()
+}
+
+fn default_policy_hash() -> String {
+    "unknown".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkTask {
@@ -17,7 +33,15 @@ pub struct RuntimeEvent {
     pub level: String,
     pub stage: String,
     pub agent: String,
+    #[serde(default = "default_workdir")]
+    pub workdir: String,
     pub work_id: String,
+    #[serde(default = "default_operating_mode")]
+    pub operating_mode: String,
+    #[serde(default = "default_risk_level")]
+    pub risk_level: String,
+    #[serde(default = "default_policy_hash")]
+    pub policy_hash: String,
     pub title: Option<String>,
     pub message: String,
     pub source: Option<String>,

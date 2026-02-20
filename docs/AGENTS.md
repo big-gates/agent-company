@@ -54,28 +54,104 @@
 
 현재 단계가 불분명하면 1~3개 질문으로 먼저 확정한다.
 
+### 3-1) Goal Lifecycle 매핑 (Mandatory)
+
+Stage Router와 Goal Lifecycle 상태를 아래처럼 고정 매핑한다.
+
+| Stage Router | Goal Lifecycle | 설명 |
+|---|---|---|
+| `PLAN` | `draft`, `planned` | 요구사항 정리/승인 |
+| `WORK` | `in-progress` | 구현/실행 |
+| `REVIEW` | `reviewing` | 품질 검증/반려 판정 |
+| `COMPOUND` | `completed`, `archived` | 회고/재발방지 자산화/종료 |
+| (예외) | `blocked` | 어느 단계든 차단 사유와 승인 대기 상태 기록 |
+
+### 3-2) Operating Mode Router (Mandatory)
+
+- 운영 모드는 `WORK_DIR/.agentCompany/config.json`의 `operatingMode`를 1차 기준으로 사용한다.
+- 허용 값: `governed`, `silicon-valley`
+- `operatingMode`가 누락/손상/미지정이면 `governed`로 강등하고 `가정`으로 명시한다.
+- 모드 전환은 기본적으로 새 사이클 시작 시점에만 허용한다.
+- 모드 전환 권한은 `chief(orgLevel)` 또는 사용자에게 있다.
+- P1 위험이 감지되면 현재 모드와 무관하게 즉시 `governed` 규칙으로 전환한다.
+
+### 3-3) Agent Message Contract (Mandatory)
+
+에이전트 간 메시지는 아래 필드를 반드시 포함한다.
+
+- `work-id`
+- `from-agent`
+- `to-agent`
+- `channel` (`plan|work|review|risk`)
+- `operating-mode` (`governed|silicon-valley`)
+- `risk-level` (`low|high`)
+- `summary`
+- `required-action`
+- `required-approver`
+- `due-by` (UTC ISO-8601)
+
+`risk-level=high`이면 `required-approver`는 `chief` 이상으로 강제한다.
+
 ## 4) Approval Gate (Mandatory)
 
 - 승인된 `PLAN` 없이 `WORK`를 수행하지 않는다.
 - `WORK` 결과는 `REVIEW`를 통과하기 전까지 완료로 간주하지 않는다.
 - 각 단계 종료 시 다음 단계 진행 승인 문장을 1줄로 요청한다.
 - 사용자가 `중간 승인 없이 계속`을 명시한 경우에만 연속 진행한다.
-- 아래 Plan Drift가 발생하면 즉시 중단하고 재승인을 요청한다.
-  - 범위 포함/제외 조건 변경
-  - 핵심 불변식 위반 가능성
-  - 완료 기준(DoD) 재정의 필요
-  - 보안/데이터 손실/치명 회귀 위험 발견
+- 모든 전결 판정에는 `operatingMode` + `riskLevel(low|high)`를 함께 기록한다.
+- `riskLevel` 판단이 모호하면 반드시 `high`로 판정한다.
 
-### 4-1) 단계 전환 승인권자 매트릭스
+### 4-0) 전환 키 표준 (Mandatory)
+
+단계 전환 키는 아래 canonical 표기만 사용한다.
+
+- `PLAN->WORK`
+- `WORK->REVIEW`
+- `REVIEW->ADDITIONAL_WORK`
+- `ADDITIONAL_WORK->REVIEW`
+- `REVIEW->COMPOUND`
+- `COMPOUND->CYCLE_END`
+
+### 4-1) 단계 전환 승인권자 매트릭스 (`governed`)
 
 | 전환 | 승인권자(A) | 실행 책임(R) | 협의(C) | 비고 |
 |---|---|---|---|---|
 | `PLAN -> WORK` | 도메인 `chief` | `lead` | `member` | 승인된 PLAN 없으면 시작 금지 |
 | `WORK -> REVIEW` | `lead` | `member` | 도메인 `chief` | 증빙(검증 명령/로그) 필수 |
-| `REVIEW -> ADDITIONAL WORK` | 도메인 `chief` | `lead` | `member` | P1/P2 우선순위 재확정 |
-| `ADDITIONAL WORK -> REVIEW` | `lead` | `member` | 도메인 `chief` | 재작업 증빙 확인 후 재리뷰 |
+| `REVIEW -> ADDITIONAL_WORK` | 도메인 `chief` | `lead` | `member` | P1/P2 우선순위 재확정 |
+| `ADDITIONAL_WORK -> REVIEW` | `lead` | `member` | 도메인 `chief` | 재작업 증빙 확인 후 재리뷰 |
 | `REVIEW -> COMPOUND` | 도메인 `chief` | `lead` | `chief-integration` | 재발 방지 자산 범위 확정 |
-| `COMPOUND -> 사이클 종료` | `chief-integration` + 사용자 | `lead` | 관련 chief 전원 | 최종 종료 승인 |
+| `COMPOUND -> CYCLE_END` | `chief(orgLevel)` + 사용자 | `lead` | 관련 chief 전원 | 최종 종료 승인 |
+
+### 4-2) 단계 전환 승인권자 매트릭스 (`silicon-valley`)
+
+| 전환 | 승인권자(A) | 실행 책임(R) | 협의(C) | 비고 |
+|---|---|---|---|---|
+| `PLAN -> WORK` | `lead`(저위험), 도메인 `chief`(고위험) | `lead` | `member` | 저위험 실험은 리드 위임 허용 |
+| `WORK -> REVIEW` | `lead` 또는 사전 위임된 `member`(저위험), 도메인 `chief`(고위험) | `member` | `lead` | 위임 여부는 PLAN 문서에 명시 |
+| `REVIEW -> ADDITIONAL_WORK` | `lead`(저위험), 도메인 `chief`(고위험) | `lead` | `member` | 빠른 반복 우선 |
+| `ADDITIONAL_WORK -> REVIEW` | `lead` | `member` | 도메인 `chief` | 재검증 증빙 필수 |
+| `REVIEW -> COMPOUND` | `lead`(저위험), 도메인 `chief`(고위험) | `lead` | `chief-integration` | 학습결과/피벗결정 포함 |
+| `COMPOUND -> CYCLE_END` | `chief(orgLevel)` + 사용자 | `lead` | 관련 chief 전원 | 모드와 무관하게 동일 |
+
+### 4-3) 고위험 강제 규칙 (`riskLevel=high`)
+
+아래 항목 중 하나라도 해당하면 `silicon-valley`라도 `governed` 승인 강도를 강제한다.
+
+- 보안/인증/권한/개인정보
+- 결제/정산/청구
+- 데이터 삭제/마이그레이션/복구 난이도 높은 변경
+- 서비스 중단 또는 치명 회귀 가능성
+- 정책/컴플라이언스 영향 변경
+
+### 4-4) Plan Drift 중단 규칙
+
+아래 Plan Drift가 발생하면 즉시 중단하고 재승인을 요청한다.
+
+- 범위 포함/제외 조건 변경
+- 핵심 불변식 위반 가능성
+- 완료 기준(DoD) 재정의 필요
+- 보안/데이터 손실/치명 회귀 위험 발견
 
 ## 5) 작업 불변식
 
@@ -110,7 +186,23 @@
 - 역할 기준 문서: `docs/organization/*.md`
 - 운영 표준 문서: `docs/operations/*.md`
 
-## 8-1) 지침 소스 분리 규칙 (Mandatory)
+### 8-1) 핸드오프 최소 증빙 템플릿 (Mandatory)
+
+핸드오프 메시지/문서에는 아래 템플릿을 최소 포함한다.
+
+```text
+work-id:
+operating-mode:
+risk-level:
+transition-key:
+required-approver:
+decision:
+evidence-log-path:
+evidence-summary:
+next-action:
+```
+
+## 8-2) 지침 소스 분리 규칙 (Mandatory)
 
 - `docs/chiefs/*`는 프로그램 기본 지침(내장 SoT)만 포함한다.
 - 프로젝트별 구현/아키텍처 지침은 선택한 작업 디렉토리 내부 `docs/`에 둔다.
@@ -131,5 +223,5 @@
 
 - PLAN: `PLAN COMPLETE — REQUEST WORK APPROVAL`
 - WORK: `WORK STATUS SHARED — REQUEST NEXT STAGE APPROVAL`
-- REVIEW: `REVIEW COMPLETE — REQUEST APPROVAL FOR NEXT STAGE (COMPOUND OR ADDITIONAL WORK)`
+- REVIEW: `REVIEW COMPLETE — REQUEST APPROVAL FOR NEXT STAGE (COMPOUND OR ADDITIONAL_WORK)`
 - COMPOUND: `COMPOUND COMPLETE — REQUEST REPEAT APPROVAL`

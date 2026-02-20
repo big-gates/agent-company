@@ -57,7 +57,11 @@ function toAgentActivityEvent(message: Extract<RuntimeSocketMessage, { type: "ru
     level,
     stage: stream.toUpperCase(),
     agent: message.payload.agent,
+    workdir: message.payload.workdir,
     workId: message.payload.requestId,
+    operatingMode: "governed",
+    riskLevel: stream === "stderr" ? "high" : "unknown",
+    policyHash: "unknown",
     message: message.payload.content,
     source: "runtime:agent_stream",
   };
@@ -369,6 +373,39 @@ export function DashboardPage() {
 
   return (
     <div style={{ position: "relative", width: "100%", height: "100vh", overflow: "hidden" }}>
+      {/* Executive Summary Bar (상단 고정) */}
+      <div
+        style={{
+          position: "fixed",
+          top: "20px",
+          left: "88px", // 햄버거 메뉴 옆
+          zIndex: 250,
+          display: "flex",
+          gap: "16px",
+          padding: "12px 24px",
+          background: "rgba(15, 23, 42, 0.85)",
+          backdropFilter: "blur(20px)",
+          borderRadius: "16px",
+          border: "1px solid rgba(255, 255, 255, 0.08)",
+          boxShadow: "0 10px 40px rgba(0, 0, 0, 0.3)",
+        }}
+      >
+        <div style={{ display: "flex", flexDirection: "column" }}>
+          <span style={{ fontSize: "10px", color: "var(--ac-ref-color-slate400)", textTransform: "uppercase", letterSpacing: "1px" }}>Active Agents</span>
+          <span style={{ fontSize: "20px", fontWeight: "800", color: "var(--ac-ref-color-slate100)" }}>{summary.agentCount}</span>
+        </div>
+        <div style={{ width: "1px", background: "rgba(255, 255, 255, 0.1)", margin: "4px 0" }} />
+        <div style={{ display: "flex", flexDirection: "column" }}>
+          <span style={{ fontSize: "10px", color: "var(--ac-ref-color-slate400)", textTransform: "uppercase", letterSpacing: "1px" }}>Total Tasks</span>
+          <span style={{ fontSize: "20px", fontWeight: "800", color: "var(--ac-ref-color-slate100)" }}>{summary.goalCount}</span>
+        </div>
+        <div style={{ width: "1px", background: "rgba(255, 255, 255, 0.1)", margin: "4px 0" }} />
+        <div style={{ display: "flex", flexDirection: "column" }}>
+          <span style={{ fontSize: "10px", color: "var(--ac-ref-color-slate400)", textTransform: "uppercase", letterSpacing: "1px" }}>Issues</span>
+          <span style={{ fontSize: "20px", fontWeight: "800", color: "var(--ac-ref-color-red500)" }}>{summary.blockedGoalCount}</span>
+        </div>
+      </div>
+
       <div 
         className="canvas-container" 
         ref={canvasRef}

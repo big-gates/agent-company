@@ -48,11 +48,36 @@ pub struct RuntimeCommandCancelRequest {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RuntimeAgentMessageRequest {
+    pub workdir: Option<String>,
+    pub work_id: Option<String>,
+    pub from_agent: Option<String>,
+    pub to_agent: Option<String>,
+    pub channel: Option<String>,
+    pub operating_mode: Option<String>,
+    pub risk_level: Option<String>,
+    pub summary: Option<String>,
+    pub required_action: Option<String>,
+    pub required_approver: Option<String>,
+    pub due_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RuntimeApprovalValidateRequest {
     pub workdir: Option<String>,
+    pub work_id: Option<String>,
     pub from_stage: Option<String>,
     pub to_stage: Option<String>,
     pub approver_agent_id: Option<String>,
+    pub risk_level: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeOperatingModeRequest {
+    pub workdir: Option<String>,
+    pub operating_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -112,6 +137,14 @@ pub struct RuntimeSettingsResponse {
 pub struct RuntimeCommandResponse {
     pub ok: bool,
     pub request_id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeAgentMessageResponse {
+    pub ok: bool,
+    pub request_id: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -177,6 +210,7 @@ pub struct RuntimeOrgChartNodeItem {
 pub struct RuntimeOrgChartResponse {
     pub workdir: String,
     pub generated_at: String,
+    pub operating_mode: String,
     pub org_levels: Vec<String>,
     pub nodes: Vec<RuntimeOrgChartNodeItem>,
     pub approval_rules: Vec<RuntimeApprovalRuleItem>,
@@ -197,11 +231,31 @@ pub struct RuntimeApprovalValidateResponse {
     pub ok: bool,
     pub allowed: bool,
     pub transition_key: String,
+    pub operating_mode: String,
     pub required_org_levels: Vec<String>,
     pub requires_user_approval: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approver: Option<RuntimeApprovalValidateApprover>,
     pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeMetricsResponse {
+    pub workdir: String,
+    pub count: usize,
+    pub source_path: String,
+    pub events: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeOperatingModeResponse {
+    pub workdir: String,
+    pub operating_mode: String,
+    pub available_modes: Vec<String>,
+    pub initialized: bool,
+    pub config_path: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

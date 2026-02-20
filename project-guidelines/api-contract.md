@@ -117,6 +117,61 @@
 }
 ```
 
+`GET /api/runtime/mode?workdir=<absolute-path>`
+
+응답:
+
+```json
+{
+  "workdir": "/path/to/workdir",
+  "operatingMode": "governed",
+  "availableModes": ["governed", "silicon-valley"],
+  "initialized": true,
+  "configPath": "/path/to/workdir/.agentCompany/config.json"
+}
+```
+
+`POST /api/runtime/mode`
+
+요청:
+
+```json
+{
+  "workdir": "/path/to/workdir",
+  "operatingMode": "silicon-valley"
+}
+```
+
+규칙:
+
+- `operatingMode`는 `governed|silicon-valley` 중 하나여야 한다.
+- 워크스페이스가 초기화되지 않은 경우(설정 파일 부재) `VALIDATION_ERROR`를 반환한다.
+
+`GET /api/runtime/metrics?workdir=<absolute-path>&limit=<number>`
+
+응답:
+
+```json
+{
+  "workdir": "/path/to/workdir",
+  "count": 2,
+  "sourcePath": "/path/to/workdir/.agentCompany/logs/metrics.ndjson",
+  "events": [
+    {
+      "eventType": "mode.changed",
+      "timestamp": "2026-02-21T03:20:00.000Z",
+      "workdir": "/path/to/workdir",
+      "operatingMode": "silicon-valley"
+    }
+  ]
+}
+```
+
+규칙:
+
+- `limit` 기본값은 `200`이며 최대 `2000`까지 허용한다.
+- 파일이 없으면 빈 배열(`events: []`)을 반환한다.
+
 `POST /api/runtime/agents`
 
 요청:
@@ -151,6 +206,7 @@
 {
   "workdir": "/path/to/workdir",
   "generatedAt": "2026-02-21T01:20:00.000Z",
+  "operatingMode": "governed",
   "orgLevels": ["chief", "lead", "member"],
   "nodes": [
     {
@@ -183,11 +239,18 @@
 ```json
 {
   "workdir": "/path/to/workdir",
+  "workId": "landing-auth-r3",
   "fromStage": "WORK",
   "toStage": "REVIEW",
-  "approverAgentId": "agent-uuid"
+  "approverAgentId": "agent-uuid",
+  "riskLevel": "low"
 }
 ```
+
+규칙:
+
+- `riskLevel`은 선택값이며 `low|high|unknown`을 허용한다.
+- `workId`는 필수값이다.
 
 응답:
 
@@ -196,6 +259,7 @@
   "ok": true,
   "allowed": true,
   "transitionKey": "WORK->REVIEW",
+  "operatingMode": "governed",
   "requiredOrgLevels": ["lead"],
   "requiresUserApproval": false,
   "approver": {
@@ -205,6 +269,45 @@
     "roleName": "delivery-lead"
   },
   "reason": "전결 통과"
+}
+```
+
+`POST /api/runtime/messages`
+
+요청:
+
+```json
+{
+  "workdir": "/path/to/workdir",
+  "workId": "landing-auth-r3",
+  "fromAgent": "lead-qa",
+  "toAgent": "chief-tech",
+  "channel": "review",
+  "operatingMode": "governed",
+  "riskLevel": "low",
+  "summary": "회귀 테스트 완료, 릴리즈 승인 필요",
+  "requiredAction": "PLAN->WORK 승인",
+  "requiredApprover": "chief-tech",
+  "dueBy": "2026-02-20T12:00:00Z"
+}
+```
+
+규칙:
+
+- 모든 필드는 필수값이다.
+- `channel`은 `plan|work|review|risk`만 허용한다.
+- `operatingMode`는 런타임 현재 모드와 일치해야 한다.
+- `riskLevel`은 `low|high|unknown`만 허용한다.
+- `riskLevel=high`이면 `requiredApprover`는 `chief` 계층을 포함해야 한다.
+- `dueBy`는 RFC3339 UTC 타임스탬프여야 한다.
+
+응답:
+
+```json
+{
+  "ok": true,
+  "requestId": "req-1234",
+  "message": "에이전트 메시지를 수신하고 스키마 검증/기록했습니다."
 }
 ```
 

@@ -12,9 +12,11 @@ use serde_json::json;
 use crate::{
     application::{
         dto::runtime::{
-            RuntimeAgentGuidelinesResponse, RuntimeApprovalValidateRequest,
+            RuntimeAgentGuidelinesResponse, RuntimeAgentMessageRequest,
+            RuntimeAgentMessageResponse, RuntimeApprovalValidateRequest,
             RuntimeApprovalValidateResponse, RuntimeCommandCancelRequest, RuntimeCommandRequest,
-            RuntimeCommandResponse, RuntimeCreateAgentRequest, RuntimeOrgChartResponse,
+            RuntimeCommandResponse, RuntimeCreateAgentRequest, RuntimeMetricsResponse,
+            RuntimeOperatingModeRequest, RuntimeOperatingModeResponse, RuntimeOrgChartResponse,
             RuntimeProvidersResponse, RuntimeSaveAgentLayoutRequest, RuntimeSettingsRequest,
             RuntimeSettingsResponse, RuntimeSnapshot, RuntimeUpdateAgentRequest, WorkdirRequest,
         },
@@ -33,9 +35,15 @@ pub fn router() -> Router<AppState> {
         .route("/api/runtime/start", post(start))
         .route("/api/runtime/stop", post(stop))
         .route("/api/runtime/providers", get(providers))
+        .route(
+            "/api/runtime/mode",
+            get(operating_mode).post(save_operating_mode),
+        )
+        .route("/api/runtime/metrics", get(runtime_metrics))
         .route("/api/runtime/agent-guidelines", get(agent_guidelines))
         .route("/api/runtime/org-chart", get(org_chart))
         .route("/api/runtime/approval/validate", post(validate_approval))
+        .route("/api/runtime/messages", post(receive_agent_message))
         .route("/api/runtime/settings", get(settings).post(save_settings))
         .route("/api/runtime/agents", get(list_agents).post(create_agent))
         .route(
@@ -60,6 +68,13 @@ struct StatusQuery {
 #[serde(rename_all = "camelCase")]
 struct AgentsQuery {
     workdir: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeMetricsQuery {
+    workdir: Option<String>,
+    limit: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -152,6 +167,41 @@ async fn providers(State(state): State<AppState>) -> Json<RuntimeProvidersRespon
     Json(state.runtime_service.providers())
 }
 
+async fn operating_mode(
+    State(state): State<AppState>,
+    Query(query): Query<AgentsQuery>,
+) -> Result<Json<RuntimeOperatingModeResponse>, ApiError> {
+    let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
+    let response = state.runtime_service.operating_mode(workdir).await?;
+    Ok(Json(response))
+}
+
+async fn save_operating_mode(
+    State(state): State<AppState>,
+    Json(request): Json<RuntimeOperatingModeRequest>,
+) -> Result<Json<RuntimeOperatingModeResponse>, ApiError> {
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let operating_mode =
+        extract_required_string(request.operating_mode, "operatingMode를 지정해 주세요.")?;
+    let response = state
+        .runtime_service
+        .save_operating_mode(workdir, operating_mode)
+        .await?;
+    Ok(Json(response))
+}
+
+async fn runtime_metrics(
+    State(state): State<AppState>,
+    Query(query): Query<RuntimeMetricsQuery>,
+) -> Result<Json<RuntimeMetricsResponse>, ApiError> {
+    let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
+    let response = state
+        .runtime_service
+        .metrics_events(workdir, query.limit.unwrap_or(200))
+        .await?;
+    Ok(Json(response))
+}
+
 async fn agent_guidelines(
     State(state): State<AppState>,
     Query(query): Query<AgentsQuery>,
@@ -175,6 +225,7 @@ async fn validate_approval(
     Json(request): Json<RuntimeApprovalValidateRequest>,
 ) -> Result<Json<RuntimeApprovalValidateResponse>, ApiError> {
     let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let work_id = extract_required_string(request.work_id, "workId를 지정해 주세요.")?;
     let from_stage = extract_required_string(request.from_stage, "fromStage를 지정해 주세요.")?;
     let to_stage = extract_required_string(request.to_stage, "toStage를 지정해 주세요.")?;
     let approver_agent_id = extract_required_string(
@@ -184,7 +235,54 @@ async fn validate_approval(
 
     let response = state
         .runtime_service
-        .validate_approval(workdir, from_stage, to_stage, approver_agent_id)
+        .validate_approval(
+            workdir,
+            work_id,
+            from_stage,
+            to_stage,
+            approver_agent_id,
+            request.risk_level,
+        )
+        .await?;
+    Ok(Json(response))
+}
+
+async fn receive_agent_message(
+    State(state): State<AppState>,
+    Json(request): Json<RuntimeAgentMessageRequest>,
+) -> Result<Json<RuntimeAgentMessageResponse>, ApiError> {
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let work_id = extract_required_string(request.work_id, "workId를 지정해 주세요.")?;
+    let from_agent = extract_required_string(request.from_agent, "fromAgent를 지정해 주세요.")?;
+    let to_agent = extract_required_string(request.to_agent, "toAgent를 지정해 주세요.")?;
+    let channel = extract_required_string(request.channel, "channel을 지정해 주세요.")?;
+    let operating_mode =
+        extract_required_string(request.operating_mode, "operatingMode를 지정해 주세요.")?;
+    let risk_level = extract_required_string(request.risk_level, "riskLevel을 지정해 주세요.")?;
+    let summary = extract_required_string(request.summary, "summary를 지정해 주세요.")?;
+    let required_action =
+        extract_required_string(request.required_action, "requiredAction을 지정해 주세요.")?;
+    let required_approver = extract_required_string(
+        request.required_approver,
+        "requiredApprover를 지정해 주세요.",
+    )?;
+    let due_by = extract_required_string(request.due_by, "dueBy를 지정해 주세요.")?;
+
+    let response = state
+        .runtime_service
+        .receive_agent_message(
+            workdir,
+            work_id,
+            from_agent,
+            to_agent,
+            channel,
+            operating_mode,
+            risk_level,
+            summary,
+            required_action,
+            required_approver,
+            due_by,
+        )
         .await?;
     Ok(Json(response))
 }

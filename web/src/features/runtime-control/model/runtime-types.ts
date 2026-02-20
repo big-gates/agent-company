@@ -3,7 +3,11 @@ export type RuntimeEvent = {
   level: string;
   stage: string;
   agent: string;
+  workdir: string;
   workId: string;
+  operatingMode: RuntimeOperatingMode;
+  riskLevel: "low" | "high" | "unknown";
+  policyHash: string;
   title?: string;
   message: string;
   source?: string;
@@ -53,6 +57,8 @@ export type RuntimeApprovalRule = {
   requiresUserApproval: boolean;
 };
 
+export type RuntimeOperatingMode = "governed" | "silicon-valley";
+
 export type RuntimeOrgChartNode = {
   agentId: string;
   displayName: string;
@@ -67,6 +73,7 @@ export type RuntimeOrgChartNode = {
 export type RuntimeOrgChartResponse = {
   workdir: string;
   generatedAt: string;
+  operatingMode: RuntimeOperatingMode;
   orgLevels: Array<"chief" | "lead" | "member">;
   nodes: RuntimeOrgChartNode[];
   approvalRules: RuntimeApprovalRule[];
@@ -74,15 +81,38 @@ export type RuntimeOrgChartResponse = {
 
 export type RuntimeApprovalValidateRequest = {
   workdir: string;
+  workId: string;
   fromStage: string;
   toStage: string;
   approverAgentId: string;
+  riskLevel?: "low" | "high" | "unknown";
+};
+
+export type RuntimeAgentMessageRequest = {
+  workdir: string;
+  workId: string;
+  fromAgent: string;
+  toAgent: string;
+  channel: "plan" | "work" | "review" | "risk";
+  operatingMode: RuntimeOperatingMode;
+  riskLevel: "low" | "high" | "unknown";
+  summary: string;
+  requiredAction: string;
+  requiredApprover: string;
+  dueBy: string;
+};
+
+export type RuntimeAgentMessageResponse = {
+  ok: boolean;
+  requestId: string;
+  message: string;
 };
 
 export type RuntimeApprovalValidateResult = {
   ok: boolean;
   allowed: boolean;
   transitionKey: string;
+  operatingMode: RuntimeOperatingMode;
   requiredOrgLevels: Array<"chief" | "lead" | "member">;
   requiresUserApproval: boolean;
   approver?: {
@@ -92,6 +122,26 @@ export type RuntimeApprovalValidateResult = {
     roleName: string;
   };
   reason: string;
+};
+
+export type RuntimeMetricsResponse = {
+  workdir: string;
+  count: number;
+  sourcePath: string;
+  events: Array<Record<string, unknown>>;
+};
+
+export type RuntimeOperatingModeResponse = {
+  workdir: string;
+  operatingMode: RuntimeOperatingMode;
+  availableModes: RuntimeOperatingMode[];
+  initialized: boolean;
+  configPath: string;
+};
+
+export type RuntimeOperatingModeRequest = {
+  workdir: string;
+  operatingMode: RuntimeOperatingMode;
 };
 
 export type RuntimeSettings = {
