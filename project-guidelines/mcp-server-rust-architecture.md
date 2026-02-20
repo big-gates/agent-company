@@ -101,6 +101,14 @@ mcp-server/
 - 재전송/중복 수신 대비를 위해 `requestId` 기반 멱등 처리를 적용한다.
 - 하트비트(ping/pong)와 유휴 타임아웃을 강제한다.
 
+## Runtime Workspace 데이터 규칙
+
+- 런타임 작업 디렉토리 산출물은 `<workdir>/.agentCompany` 하위에 저장한다.
+- `tasks/queue.json`은 초기화 시 빈 배열(`[]`)로 생성하며 샘플 seed를 자동 주입하지 않는다.
+- `logs/events.ndjson`은 append-only 이벤트 로그로 취급한다.
+- `state/runtime.json`, `state/live.json`은 런타임 상태 스냅샷으로 사용한다.
+- `.agentCompany/.gitignore`를 생성해 런타임 산출물이 저장소에 유입되지 않게 한다.
+
 ## 오류 및 관측성 규칙
 
 - 오류는 `DomainError`, `ApplicationError`, `TransportError`로 구분한다.
@@ -112,13 +120,11 @@ mcp-server/
 
 - 도메인 규칙은 단위 테스트로 우선 검증한다.
 - 포트-어댑터 경계는 통합 테스트로 검증한다.
-- WebSocket 메시지 스키마는 계약 테스트(contract test)로 검증한다.
-- 신규 기능 또는 변경 PR마다 E2E 테스트 코드를 최소 3개 작성해야 한다.
+- Runtime HTTP/WebSocket 스키마 변경은 계약 테스트(contract test) 또는 동등한 검증 테스트를 포함해야 한다.
+- 버그 수정은 회귀 테스트를 포함해야 한다.
+- 런타임 시작/중지/명령 스트리밍 등 교차 계층 변경은 통합 테스트 또는 E2E 테스트 중 최소 1개를 포함해야 한다.
 - 로컬 및 CI 검증은 `mcp-server/scripts/quality-gate.sh` 실행을 기본으로 한다.
-- CI 품질 게이트:
-  - 단위/통합/계약/E2E 테스트 모두 통과
-  - `clippy` 경고 0 유지
-  - `rustfmt` 포맷 준수
+- CI 품질 게이트는 `quality-gate.sh` 기준(`fmt/check/clippy/test`)을 따른다.
 
 ## 금지 사항
 

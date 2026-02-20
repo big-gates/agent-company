@@ -2,40 +2,64 @@
 
 ## 기본 규약
 
-- 모든 API는 버전 경로를 사용한다. 예: `/api/v1/...`
-- 단, 런타임 제어 호환성 엔드포인트는 `/api/runtime/*`를 예외로 허용한다.
-- 오류 응답은 표준 구조를 사용한다.
+- API는 JSON(`application/json`)을 사용하고 필드 네이밍은 `camelCase`를 기본으로 한다.
+- 신규 일반 API는 `/api/v1/...`를 기본 경로로 사용한다.
+- 런타임 제어 API는 호환성 이유로 `/api/runtime/*`를 예외 경로로 유지한다.
 
-## 오류 응답 예시
+## HTTP 오류 응답 규약
+
+- 현재 Runtime HTTP 오류 응답 포맷은 아래 2개 필드를 사용한다.
+- `requestId`는 WebSocket 오류(`runtime:error`)에서 제공한다.
 
 ```json
 {
   "errorCode": "VALIDATION_ERROR",
-  "message": "agent-id is required",
-  "requestId": "req-1234"
+  "message": "workdir를 지정해 주세요."
 }
 ```
 
-## 엔드포인트 범주
+오류 코드:
 
-- Agent 관리: 생성/조회/수정/비활성화
-- Persona/Role 관리: 문서 및 메타데이터 동기화
-- Goal 관리: 생성/상태 전이/완료 처리
-- Message 로그: 채널별 조회/필터링
+- `VALIDATION_ERROR` (400)
+- `NOT_FOUND` (404)
+- `INTERNAL_ERROR` (500)
 
 ## Runtime API (Web <-> MCP)
 
 ### HTTP
 
-- `GET /api/runtime/health`
-- `GET /api/runtime/status?workdir=<absolute-path>`
-- `GET /api/runtime/providers`
-- `POST /api/runtime/init`
-- `POST /api/runtime/start`
-- `POST /api/runtime/stop`
-- `POST /api/runtime/command`
+`GET /api/runtime/health`
 
-`init`/`start` 요청 body:
+```json
+{
+  "ok": true,
+  "now": "2026-02-20T07:00:00.000Z"
+}
+```
+
+`GET /api/runtime/status?workdir=<absolute-path>`
+
+- `workdir`는 선택값이다.
+- `workdir`가 없으면 서버는 현재 실행 중 런타임의 workdir을 사용한다.
+- 현재 실행 중 런타임이 없고 `workdir`도 없으면 `VALIDATION_ERROR`를 반환한다.
+
+`POST /api/runtime/init`
+
+요청:
+
+```json
+{
+  "workdir": "/path/to/workdir",
+  "reset": false
+}
+```
+
+- `reset=true`이면 기존 `/path/to/workdir/.agentCompany`를 삭제 후 재초기화한다.
+- 초기화 시 `tasks/queue.json`은 샘플 데이터 없이 빈 배열(`[]`)로 생성한다.
+
+`POST /api/runtime/start`
+
+요청:
 
 ```json
 {
@@ -43,21 +67,87 @@
 }
 ```
 
-`command` 요청 body:
+`POST /api/runtime/stop`
+
+요청:
+
+```json
+{
+  "workdir": "/path/to/workdir"
+}
+```
+
+- `workdir`는 선택값이다.
+- 실행 중 런타임이 없는 상태에서 `workdir` 없이 호출하면 빈 스냅샷을 반환한다.
+
+`GET /api/runtime/providers`
+
+응답:
+
+```json
+{
+  "providers": [
+    {
+      "provider": "codex",
+      "binary": "codex",
+      "installed": true,
+      "creatable": true
+    }
+  ]
+}
+```
+
+`POST /api/runtime/command`
+
+요청:
 
 ```json
 {
   "workdir": "/path/to/workdir",
   "agent": "agent-uuid-or-role-id",
   "provider": "codex",
+  "language": "Korean",
   "command": "버그 원인 분석해줘"
 }
 ```
 
-### WebSocket
+규칙:
+
+- `provider`는 선택값이며 누락 시 `agent` 값을 대체 사용한다.
+- 최종 provider는 `claude|gemini|codex` 중 하나로 해석 가능해야 한다.
+- `language`는 선택값이며 최대 64자다.
+- `command`가 `args:`로 시작하면 CLI 인자 모드로 실행한다.
+- `language` 지시문은 프롬프트 모드에서만 자동 부착되고 `args:` 모드에서는 부착되지 않는다.
+
+응답:
+
+```json
+{
+  "ok": true,
+  "requestId": "req-1234"
+}
+```
+
+### RuntimeSnapshot 응답 스키마
+
+```json
+{
+  "workdir": "/path/to/workdir",
+  "initialized": true,
+  "isRunning": false,
+  "runtimeState": {},
+  "liveState": {},
+  "events": [],
+  "stdout": [],
+  "stderr": []
+}
+```
+
+## WebSocket
 
 - 경로: `/ws/runtime`
-- 클라이언트 구독 메시지:
+
+클라이언트 구독 메시지:
 
 ```json
 {
@@ -69,15 +159,37 @@
 }
 ```
 
-- 서버 이벤트 타입:
-  - `runtime:connected`
-  - `runtime:subscribed`
-  - `runtime:snapshot`
-  - `runtime:log`
-  - `runtime:agent_stream`
-  - `runtime:error`
+호환성 규칙:
 
-### Envelope 규약
+- `payload.workdir` 대신 top-level `workdir`도 허용한다.
+- 동일 `requestId` 재전송은 중복 처리하지 않는다.
+
+서버 이벤트 타입:
+
+- `runtime:connected`
+- `runtime:subscribed`
+- `runtime:snapshot`
+- `runtime:log`
+- `runtime:agent_stream`
+- `runtime:error`
+
+`runtime:agent_stream` payload:
+
+```json
+{
+  "workdir": "/path/to/workdir",
+  "agent": "agent-uuid-or-role-id",
+  "stream": "stdout",
+  "content": "line",
+  "requestId": "req-1234",
+  "timestamp": "2026-02-20T07:00:00.000Z"
+}
+```
+
+- `stream` 값은 `stdout|stderr|system`을 사용한다.
+- 명령 시작/종료/타임아웃 같은 시스템 메시지는 `system` 스트림으로 전달한다.
+
+## Envelope 규약
 
 모든 WebSocket 메시지는 아래 envelope를 따른다.
 
@@ -85,8 +197,18 @@
 {
   "type": "runtime:snapshot",
   "version": "1.0",
-  "requestId": "req-1234",
+  "requestId": "req-5678",
   "timestamp": "2026-02-20T07:00:00.000Z",
   "payload": {}
 }
 ```
+
+추적 규칙:
+
+- envelope `requestId`는 서버 이벤트 단위 식별자다.
+- 명령 실행 상관관계는 `runtime:agent_stream.payload.requestId`를 기준으로 추적한다.
+
+## 변경 관리
+
+- Runtime HTTP/WS 스키마 변경 시 본 문서를 먼저 갱신한다.
+- 인증/실행 정책이 변경되면 `project-guidelines/agent-communication-auth.md`를 함께 갱신한다.
