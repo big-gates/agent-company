@@ -40,8 +40,8 @@ use crate::{
     domain::runtime::{
         entities::{LiveStateFile, RuntimeEvent, RuntimeStateFile, WorkTask},
         services::{
-            ROLE_PROMPT_VERSION, STAGES, default_stage_message, role_from_agent, role_prompt,
-            stage_agent, stage_level, stage_prompt, transition_task_status,
+            ROLE_PROMPT_VERSION, STAGES, default_stage_message, role_prompt, stage_level,
+            stage_prompt, transition_task_status,
         },
     },
 };
@@ -158,7 +158,11 @@ const CHANNEL_WORK: &str = "work";
 const CHANNEL_REVIEW: &str = "review";
 const CHANNEL_RISK: &str = "risk";
 const TRANSITION_COMPOUND_TO_CYCLE_END: &str = "COMPOUND->CYCLE_END";
-const GUIDELINE_EXCERPT_LIMIT: usize = 2_500;
+const COMMAND_LEVELS_PLAN: [&str; 2] = ["chief", "lead"];
+const COMMAND_LEVELS_WORK: [&str; 2] = ["lead", "member"];
+const COMMAND_LEVELS_REVIEW_GOVERNED: [&str; 2] = ["chief", "lead"];
+const COMMAND_LEVELS_REVIEW_SILICON_VALLEY: [&str; 3] = ["chief", "lead", "member"];
+const COMMAND_LEVELS_COMPOUND: [&str; 2] = ["chief", "lead"];
 const REQUIRED_CHIEF: [&str; 1] = ["chief"];
 const REQUIRED_LEAD: [&str; 1] = ["lead"];
 const REQUIRED_LEAD_OR_MEMBER: [&str; 2] = ["lead", "member"];
@@ -1269,8 +1273,7 @@ impl RuntimeControlService {
         }
         let tasks = self.repository.read_tasks(&paths).await?;
         let guideline_path = runtime_guideline_path_for_paths(&paths);
-        let guideline_excerpt =
-            read_runtime_guideline_excerpt(&paths, GUIDELINE_EXCERPT_LIMIT).await?;
+        let guideline_content = read_runtime_guideline_content(&paths).await?;
 
         let runtime_state = RuntimeStateFile {
             status: "running".to_string(),
@@ -1311,7 +1314,7 @@ impl RuntimeControlService {
                 workdir: loop_workdir,
                 logs: loop_logs,
                 config: loop_config,
-                guideline_excerpt,
+                guideline_content,
                 tasks,
                 stop_rx,
             })
@@ -1485,7 +1488,52 @@ impl RuntimeControlService {
             ));
         }
 
+        let paths = self.repository.resolve_paths(normalized_workdir.clone());
+        let workdir_key = runtime_workdir_key(&normalized_workdir);
+        let settings = self.repository.read_user_agents().await?;
+        let agents = settings
+            .workdirs
+            .get(workdir_key.as_str())
+            .cloned()
+            .unwrap_or_default();
+        if agents.is_empty() {
+            return Err(ApplicationError::Validation(
+                "현재 workdir에 등록된 에이전트가 없습니다. 에이전트를 먼저 생성해 주세요."
+                    .to_string(),
+            ));
+        }
+        let resolved_agent = resolve_runtime_agent(&agents, &agent_id)
+            .cloned()
+            .ok_or_else(|| {
+                ApplicationError::Validation(format!(
+                    "agent가 현재 workdir 에이전트 목록에 없습니다: {}",
+                    agent_id.trim()
+                ))
+            })?;
+
+        let operating_mode = read_operating_mode_from_config(&paths).await?;
+        let live_state = self.repository.read_live_state_value(&paths).await?;
+        let current_stage = infer_runtime_stage(live_state.as_ref());
+        let allowed_levels = allowed_command_org_levels(&current_stage, &operating_mode);
+        if !allowed_levels
+            .iter()
+            .any(|level| *level == resolved_agent.org_level)
+        {
+            return Err(ApplicationError::Validation(format!(
+                "현재 stage({})에서는 orgLevel={} 명령 실행이 허용되지 않습니다. 허용: {}",
+                current_stage,
+                resolved_agent.org_level,
+                allowed_levels.join("|")
+            )));
+        }
+
         let provider_binary = resolve_provider_binary(&provider)?;
+        if resolved_agent.r#type != provider_binary {
+            return Err(ApplicationError::Validation(format!(
+                "agent type/provider 불일치: agentType={}, provider={}",
+                resolved_agent.r#type, provider_binary
+            )));
+        }
         let normalized_language = normalize_optional_language(language)?;
         let command_with_language =
             apply_language_instruction(&command, normalized_language.as_deref());
@@ -1499,7 +1547,7 @@ impl RuntimeControlService {
 
         let push_tx = self.push_tx.clone();
         let workdir_for_task = normalized_workdir;
-        let stream_agent_for_task = agent_id;
+        let stream_agent_for_task = resolved_agent.id.clone();
         let provider_for_task = provider_binary;
         let request_id_for_task = request_id.clone();
         let state_for_task = self.state.clone();
@@ -1546,6 +1594,22 @@ impl RuntimeControlService {
         let normalized_workdir = normalize_workdir(&workdir)?;
         let normalized_agent = normalize_agent_field(&agent_id, "agent")?;
         let normalized_request_id = normalize_agent_field(&request_id, "requestId")?;
+        let workdir_key = runtime_workdir_key(&normalized_workdir);
+
+        let settings = self.repository.read_user_agents().await?;
+        let agents = settings
+            .workdirs
+            .get(workdir_key.as_str())
+            .cloned()
+            .unwrap_or_default();
+        let resolved_agent_id = resolve_runtime_agent(&agents, &normalized_agent)
+            .map(|agent| agent.id.clone())
+            .ok_or_else(|| {
+                ApplicationError::NotFound(format!(
+                    "요청한 에이전트를 찾을 수 없습니다: {}",
+                    normalized_agent
+                ))
+            })?;
 
         let cancel_tx = {
             let mut state = self.state.lock().await;
@@ -1557,7 +1621,7 @@ impl RuntimeControlService {
             };
 
             if active_command.workdir != normalized_workdir
-                || active_command.agent != normalized_agent
+                || active_command.agent != resolved_agent_id
             {
                 return Err(ApplicationError::NotFound(format!(
                     "요청한 에이전트 명령을 찾을 수 없습니다: {}",
@@ -2075,6 +2139,170 @@ fn build_org_chart_groups(nodes: &[RuntimeOrgChartNodeItem]) -> Vec<RuntimeOrgCh
     groups
 }
 
+fn sorted_agent_refs<'a>(agents: &'a [RuntimeUserAgent]) -> Vec<&'a RuntimeUserAgent> {
+    let mut values: Vec<&RuntimeUserAgent> = agents.iter().collect();
+    values.sort_by(|a, b| {
+        a.display_name
+            .cmp(&b.display_name)
+            .then(a.role_name.cmp(&b.role_name))
+            .then(a.id.cmp(&b.id))
+    });
+    values
+}
+
+fn find_first_agent<F>(agents: &[RuntimeUserAgent], predicate: F) -> Option<RuntimeUserAgent>
+where
+    F: Fn(&RuntimeUserAgent) -> bool,
+{
+    sorted_agent_refs(agents)
+        .into_iter()
+        .find(|agent| predicate(agent))
+        .cloned()
+}
+
+fn resolve_stage_executor(
+    stage: &str,
+    active_task: &WorkTask,
+    agents: &[RuntimeUserAgent],
+    reports_to: &HashMap<String, Option<String>>,
+    org_level_by_id: &HashMap<String, String>,
+) -> Result<RuntimeUserAgent, ApplicationError> {
+    if agents.is_empty() {
+        return Err(ApplicationError::Validation(
+            "현재 workdir에 등록된 에이전트가 없습니다.".to_string(),
+        ));
+    }
+
+    let assignee = resolve_runtime_agent(agents, active_task.assignee.as_str());
+    let assignee_id = assignee.map(|agent| agent.id.clone());
+
+    if stage == "PLAN" {
+        if let Some(agent) = find_first_agent(agents, |agent| {
+            agent.org_level == "chief" && agent.role_name.to_lowercase().contains("integration")
+        }) {
+            return Ok(agent);
+        }
+
+        if let Some(agent) = find_first_agent(agents, |agent| {
+            agent.org_level == "chief"
+                && reports_to
+                    .get(&agent.id)
+                    .and_then(|value| value.as_deref())
+                    .is_none()
+        }) {
+            return Ok(agent);
+        }
+
+        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "chief") {
+            return Ok(agent);
+        }
+        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "lead") {
+            return Ok(agent);
+        }
+    }
+
+    if stage == "WORK" {
+        if let Some(agent) = assignee.cloned()
+            && (agent.org_level == "member" || agent.org_level == "lead")
+        {
+            return Ok(agent);
+        }
+        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "member") {
+            return Ok(agent);
+        }
+        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "lead") {
+            return Ok(agent);
+        }
+    }
+
+    if stage == "REVIEW" {
+        if let Some(assignee_id) = assignee_id.as_deref()
+            && let Some(lead_id) = resolve_team_lead_id(assignee_id, reports_to, org_level_by_id)
+            && let Some(agent) = find_first_agent(agents, |candidate| candidate.id == lead_id)
+        {
+            return Ok(agent);
+        }
+        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "lead") {
+            return Ok(agent);
+        }
+        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "chief") {
+            return Ok(agent);
+        }
+    }
+
+    if stage == "COMPOUND" {
+        if let Some(assignee_id) = assignee_id.as_deref() {
+            let group_root_id = resolve_group_root_id(assignee_id, reports_to);
+            if let Some(agent) = find_first_agent(agents, |candidate| {
+                candidate.id == group_root_id && candidate.org_level == "chief"
+            }) {
+                return Ok(agent);
+            }
+        }
+
+        if let Some(agent) = find_first_agent(agents, |agent| {
+            agent.org_level == "chief" && agent.role_name.to_lowercase().contains("integration")
+        }) {
+            return Ok(agent);
+        }
+
+        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "chief") {
+            return Ok(agent);
+        }
+        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "lead") {
+            return Ok(agent);
+        }
+    }
+
+    find_first_agent(agents, |_| true).ok_or_else(|| {
+        ApplicationError::Validation(format!("stage {} 실행자를 결정하지 못했습니다.", stage))
+    })
+}
+
+fn infer_runtime_stage(live_state: Option<&Value>) -> String {
+    let Some(live_state) = live_state else {
+        return "PLAN".to_string();
+    };
+
+    let status = live_state
+        .get("activeTask")
+        .and_then(|value| value.get("status"))
+        .and_then(Value::as_str)
+        .unwrap_or("pending");
+    normalize_runtime_stage_from_status(status)
+}
+
+fn normalize_runtime_stage_from_status(status: &str) -> String {
+    let normalized = status.trim().to_lowercase();
+    if normalized.is_empty() {
+        return "PLAN".to_string();
+    }
+
+    match normalized.as_str() {
+        "planning" | "draft" | "planned" | "pending" => "PLAN".to_string(),
+        "working" | "in-progress" | "work" => "WORK".to_string(),
+        "reviewing" | "review" => "REVIEW".to_string(),
+        "done" | "completed" | "compound" | "archived" => "COMPOUND".to_string(),
+        _ => "PLAN".to_string(),
+    }
+}
+
+fn allowed_command_org_levels(stage: &str, operating_mode: &str) -> &'static [&'static str] {
+    match stage {
+        "PLAN" => &COMMAND_LEVELS_PLAN,
+        "WORK" => &COMMAND_LEVELS_WORK,
+        "REVIEW" => {
+            if operating_mode == OPERATING_MODE_SILICON_VALLEY {
+                &COMMAND_LEVELS_REVIEW_SILICON_VALLEY
+            } else {
+                &COMMAND_LEVELS_REVIEW_GOVERNED
+            }
+        }
+        "COMPOUND" => &COMMAND_LEVELS_COMPOUND,
+        _ => &ORG_LEVELS,
+    }
+}
+
 fn build_transition_key(from_stage: &str, to_stage: &str) -> String {
     format!("{from_stage}->{to_stage}")
 }
@@ -2229,10 +2457,7 @@ fn runtime_guideline_path_for_paths(paths: &RuntimePaths) -> PathBuf {
     paths.company_dir.join("docs").join("AGENTS.md")
 }
 
-async fn read_runtime_guideline_excerpt(
-    paths: &RuntimePaths,
-    max_chars: usize,
-) -> Result<String, ApplicationError> {
+async fn read_runtime_guideline_content(paths: &RuntimePaths) -> Result<String, ApplicationError> {
     let guideline_path = runtime_guideline_path_for_paths(paths);
     if !guideline_path.exists() {
         return Err(ApplicationError::Validation(format!(
@@ -2249,7 +2474,7 @@ async fn read_runtime_guideline_excerpt(
         )));
     }
 
-    Ok(content.chars().take(max_chars).collect())
+    Ok(content)
 }
 
 async fn read_runtime_policy_context(
@@ -3194,7 +3419,7 @@ struct RuntimeLoopArgs {
     workdir: PathBuf,
     logs: Arc<RwLock<LogBuffers>>,
     config: RuntimeConfig,
-    guideline_excerpt: String,
+    guideline_content: String,
     tasks: Vec<WorkTask>,
     stop_rx: oneshot::Receiver<String>,
 }
@@ -3225,6 +3450,8 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
     let mut stage_index = 0usize;
     let mut recent_events: Vec<RuntimeEvent> = Vec::new();
     let mut last_blocked_transition: Option<String> = None;
+    let mut last_policy_hash: Option<String> = None;
+    let mut policy_reapproval_work_id: Option<String> = None;
     let mut stop_rx = args.stop_rx;
 
     push_stdout(
@@ -3372,6 +3599,36 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         continue;
                     }
                 };
+                if let Some(previous_policy_hash) = last_policy_hash.clone()
+                    && previous_policy_hash != policy_hash
+                {
+                    let tracked_work_id = tasks
+                        .get(task_index)
+                        .map(|task| task.work_id.clone())
+                        .or_else(|| tasks.first().map(|task| task.work_id.clone()));
+                    let tracked_work_id = tracked_work_id.unwrap_or_else(|| "-".to_string());
+                    policy_reapproval_work_id = Some(tracked_work_id.clone());
+                    last_blocked_transition = None;
+                    if let Err(err) = append_metrics_event(
+                        &args.paths,
+                        json!({
+                            "eventType": "policy.changed",
+                            "timestamp": now.clone(),
+                            "workdir": workdir_string.clone(),
+                            "workId": tracked_work_id,
+                            "operatingMode": operating_mode.clone(),
+                            "previousPolicyHash": previous_policy_hash,
+                            "policyHash": policy_hash.clone(),
+                            "requiresReapproval": true,
+                        }),
+                        args.config.metrics_max_entries,
+                    )
+                    .await
+                    {
+                        error!("failed to append policy.changed metric event: {}", err);
+                    }
+                }
+                last_policy_hash = Some(policy_hash.clone());
 
                 let Some(active_task) = tasks.get_mut(task_index) else {
                     let idle_event = RuntimeEvent {
@@ -3416,6 +3673,118 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     push_snapshot(&args.push_tx, &workdir_string, &args.repository, &args.paths, &args.logs, true).await;
                     continue;
                 };
+
+                if let Some(reapproval_work_id) = policy_reapproval_work_id.clone() {
+                    let transition_key = build_transition_key("PLAN", "WORK");
+                    let reapproval_key =
+                        format!("{}::{}::POLICY_REAPPROVAL", reapproval_work_id, transition_key);
+                    let approved = match has_approved_transition(
+                        &args.paths,
+                        &reapproval_work_id,
+                        &operating_mode,
+                        "PLAN",
+                        "WORK",
+                        &policy_hash,
+                    )
+                    .await
+                    {
+                        Ok(value) => value,
+                        Err(err) => {
+                            let error_line = format!(
+                                "policy reapproval check error ({}): {}",
+                                transition_key, err
+                            );
+                            push_stderr(&args.logs, error_line.clone()).await;
+                            push_log_message(&args.push_tx, &workdir_string, "stderr", &error_line);
+                            continue;
+                        }
+                    };
+                    if !approved {
+                        if last_blocked_transition.as_deref() != Some(reapproval_key.as_str()) {
+                            let blocked_event = RuntimeEvent {
+                                timestamp: now.clone(),
+                                level: "warning".to_string(),
+                                stage: "BLOCKED".to_string(),
+                                agent: "policy-gate".to_string(),
+                                workdir: workdir_string.clone(),
+                                work_id: reapproval_work_id.clone(),
+                                operating_mode: operating_mode.clone(),
+                                risk_level: RISK_LEVEL_HIGH.to_string(),
+                                policy_hash: policy_hash.clone(),
+                                title: Some(active_task.title.clone()),
+                                message: format!(
+                                    "policy hash changed. transition {} must be re-approved before continuing.",
+                                    transition_key
+                                ),
+                                source: Some("policy-reapproval".to_string()),
+                            };
+
+                            if let Some(processed) = runtime_state.processed_events.as_mut() {
+                                *processed += 1;
+                            }
+                            runtime_state.updated_at = now.clone();
+
+                            recent_events.insert(0, blocked_event.clone());
+                            recent_events.truncate(20);
+
+                            let live_state = LiveStateFile {
+                                active_task: Some(active_task.clone()),
+                                last_event: Some(blocked_event.clone()),
+                                recent_events: recent_events.clone(),
+                            };
+
+                            let _ = args.repository.append_event(&args.paths, &blocked_event).await;
+                            let _ = args
+                                .repository
+                                .write_runtime_state(&args.paths, &runtime_state)
+                                .await;
+                            let _ = args.repository.write_live_state(&args.paths, &live_state).await;
+                            let _ = append_metrics_event(
+                                &args.paths,
+                                json!({
+                                    "eventType": "approval.blocked",
+                                    "timestamp": blocked_event.timestamp,
+                                    "workdir": blocked_event.workdir,
+                                    "workId": blocked_event.work_id,
+                                    "operatingMode": blocked_event.operating_mode,
+                                    "riskLevel": blocked_event.risk_level,
+                                    "policyHash": blocked_event.policy_hash,
+                                    "transitionKey": transition_key,
+                                    "fromStage": "PLAN",
+                                    "toStage": "WORK",
+                                    "blockedType": "policy-changed-reapproval",
+                                }),
+                                args.config.metrics_max_entries,
+                            )
+                            .await;
+
+                            let log_line = format!(
+                                "[{}] [{}] {}",
+                                blocked_event.timestamp, blocked_event.agent, blocked_event.message
+                            );
+                            push_stdout(&args.logs, log_line.clone()).await;
+                            push_log_message(&args.push_tx, &workdir_string, "stdout", &log_line);
+                            push_snapshot(
+                                &args.push_tx,
+                                &workdir_string,
+                                &args.repository,
+                                &args.paths,
+                                &args.logs,
+                                true,
+                            )
+                            .await;
+                        }
+                        last_blocked_transition = Some(reapproval_key);
+                        continue;
+                    }
+                    policy_reapproval_work_id = None;
+                    if last_blocked_transition
+                        .as_deref()
+                        .is_some_and(|value| value.ends_with("::POLICY_REAPPROVAL"))
+                    {
+                        last_blocked_transition = None;
+                    }
+                }
 
                 let stage = STAGES[stage_index];
                 let waiting_cycle_end_approval =
@@ -3769,8 +4138,106 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     }
                 }
 
-                let agent = match stage_agent(stage) {
-                    Ok(value) => value.to_string(),
+                let settings = match args.repository.read_user_agents().await {
+                    Ok(value) => value,
+                    Err(err) => {
+                        let error_line = format!("agent roster read error: {}", err);
+                        push_stderr(&args.logs, error_line.clone()).await;
+                        push_log_message(&args.push_tx, &workdir_string, "stderr", &error_line);
+                        continue;
+                    }
+                };
+                let agents = settings
+                    .workdirs
+                    .get(workdir_string.as_str())
+                    .cloned()
+                    .unwrap_or_default();
+                if agents.is_empty() {
+                    let blocked_key = "SYSTEM::AGENT_ROUTING";
+                    if last_blocked_transition.as_deref() != Some(blocked_key) {
+                        let blocked_event = RuntimeEvent {
+                            timestamp: now.clone(),
+                            level: "warning".to_string(),
+                            stage: "BLOCKED".to_string(),
+                            agent: "policy-gate".to_string(),
+                            workdir: workdir_string.clone(),
+                            work_id: active_task.work_id.clone(),
+                            operating_mode: operating_mode.clone(),
+                            risk_level: RISK_LEVEL_HIGH.to_string(),
+                            policy_hash: policy_hash.clone(),
+                            title: Some(active_task.title.clone()),
+                            message:
+                                "no registered agents found for this workdir. register agents first."
+                                    .to_string(),
+                            source: Some("agent-routing".to_string()),
+                        };
+
+                        if let Some(processed) = runtime_state.processed_events.as_mut() {
+                            *processed += 1;
+                        }
+                        runtime_state.updated_at = now.clone();
+
+                        recent_events.insert(0, blocked_event.clone());
+                        recent_events.truncate(20);
+
+                        let live_state = LiveStateFile {
+                            active_task: Some(active_task.clone()),
+                            last_event: Some(blocked_event.clone()),
+                            recent_events: recent_events.clone(),
+                        };
+
+                        let _ = args.repository.append_event(&args.paths, &blocked_event).await;
+                        let _ = args.repository.write_runtime_state(&args.paths, &runtime_state).await;
+                        let _ = args.repository.write_live_state(&args.paths, &live_state).await;
+                        let _ = append_metrics_event(
+                            &args.paths,
+                            json!({
+                                "eventType": "agent-routing.blocked",
+                                "timestamp": blocked_event.timestamp,
+                                "workdir": blocked_event.workdir,
+                                "workId": blocked_event.work_id,
+                                "operatingMode": blocked_event.operating_mode,
+                                "riskLevel": blocked_event.risk_level,
+                                "policyHash": blocked_event.policy_hash,
+                                "stage": stage,
+                                "reason": blocked_event.message,
+                            }),
+                            args.config.metrics_max_entries,
+                        )
+                        .await;
+
+                        let log_line = format!(
+                            "[{}] [{}] {}",
+                            blocked_event.timestamp, blocked_event.agent, blocked_event.message
+                        );
+                        push_stdout(&args.logs, log_line.clone()).await;
+                        push_log_message(&args.push_tx, &workdir_string, "stdout", &log_line);
+                        push_snapshot(
+                            &args.push_tx,
+                            &workdir_string,
+                            &args.repository,
+                            &args.paths,
+                            &args.logs,
+                            true,
+                        )
+                        .await;
+                    }
+                    last_blocked_transition = Some(blocked_key.to_string());
+                    continue;
+                }
+                let reports_to_map = build_effective_reports_to_map(&agents);
+                let org_level_by_id: HashMap<String, String> = agents
+                    .iter()
+                    .map(|agent| (agent.id.clone(), agent.org_level.clone()))
+                    .collect();
+                let selected_agent = match resolve_stage_executor(
+                    stage,
+                    active_task,
+                    &agents,
+                    &reports_to_map,
+                    &org_level_by_id,
+                ) {
+                    Ok(value) => value,
                     Err(err) => {
                         let error_line = format!("stage resolve error: {}", err);
                         push_stderr(&args.logs, error_line.clone()).await;
@@ -3778,6 +4245,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         continue;
                     }
                 };
+                let agent = selected_agent.id.clone();
 
                 transition_task_status(active_task, stage);
 
@@ -3785,10 +4253,10 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                 let mut source = Some("template".to_string());
 
                 if args.llm.is_enabled() {
-                    let role = role_from_agent(&agent).to_string();
+                    let role = selected_agent.org_level.clone();
                     let dod_summary = active_task.dod.join(", ");
                     let llm_input = LlmGenerationInput {
-                        guideline_excerpt: args.guideline_excerpt.clone(),
+                        guideline_excerpt: args.guideline_content.clone(),
                         stage: stage.to_string(),
                         agent: agent.clone(),
                         role: role.clone(),
