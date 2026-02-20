@@ -88,3 +88,6 @@ LLM 품질 강화:
 
 - 런타임은 `chief/lead/member` 역할별 분리 프롬프트를 사용한다.
 - 단계(`PLAN/WORK/REVIEW/COMPOUND`)별 의도 프롬프트를 결합해 메시지를 생성한다.
+
+에이전트 카드의 `직접 명령 하사(💬)`로 `codex/gemini/claude` CLI 명령을 전송하면,
+출력 스트림(`stdout/stderr/system`)이 WebSocket 이벤트 `runtime:agent_stream`으로 실시간 반영된다.

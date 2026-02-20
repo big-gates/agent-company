@@ -32,12 +32,23 @@
 - `POST /api/runtime/init`
 - `POST /api/runtime/start`
 - `POST /api/runtime/stop`
+- `POST /api/runtime/command`
 
 `init`/`start` 요청 body:
 
 ```json
 {
   "workdir": "/path/to/workdir"
+}
+```
+
+`command` 요청 body:
+
+```json
+{
+  "workdir": "/path/to/workdir",
+  "agent": "codex",
+  "command": "버그 원인 분석해줘"
 }
 ```
 
@@ -61,6 +72,7 @@
   - `runtime:subscribed`
   - `runtime:snapshot`
   - `runtime:log`
+  - `runtime:agent_stream`
   - `runtime:error`
 
 ### Envelope 규약

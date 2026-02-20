@@ -17,12 +17,18 @@ async function requestRuntime<T>(
     ...init,
   });
 
-  const payload = (await response.json()) as T | { error?: string };
+  const payload = (await response.json().catch(() => null)) as
+    | T
+    | { error?: string; message?: string }
+    | null;
 
   if (!response.ok) {
     const message =
-      typeof payload === "object" && payload !== null && "error" in payload
-        ? payload.error
+      typeof payload === "object" &&
+      payload !== null &&
+      (("error" in payload && payload.error) ||
+        ("message" in payload && payload.message))
+        ? ("error" in payload ? payload.error : payload.message)
         : "런타임 API 호출에 실패했습니다.";
 
     throw new Error(message);
@@ -54,6 +60,13 @@ export async function stopRuntime(workdir?: string) {
   return await requestRuntime<RuntimeSnapshot>("/api/runtime/stop", {
     method: "POST",
     body: JSON.stringify({ workdir }),
+  });
+}
+
+export async function sendRuntimeCommand(workdir: string, agent: string, command: string) {
+  return await requestRuntime<{ ok: boolean; requestId: string }>("/api/runtime/command", {
+    method: "POST",
+    body: JSON.stringify({ workdir, agent, command }),
   });
 }
 

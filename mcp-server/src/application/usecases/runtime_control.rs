@@ -8,6 +8,8 @@ use std::{
 use chrono::Utc;
 use serde_json::Value;
 use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    process::Command,
     sync::{broadcast, oneshot, Mutex, RwLock},
     task::JoinHandle,
 };
@@ -17,7 +19,10 @@ use crate::{
     application::{
         dto::{
             envelope::build_envelope,
-            runtime::{RuntimeErrorPayload, RuntimeLogPayload, RuntimeSnapshot},
+            runtime::{
+                RuntimeAgentStreamPayload, RuntimeCommandResponse, RuntimeErrorPayload,
+                RuntimeLogPayload, RuntimeSnapshot,
+            },
         },
         errors::ApplicationError,
         ports::outbound::{LlmGenerationInput, LlmPort, RuntimePaths, RuntimeRepository},
@@ -315,6 +320,58 @@ impl RuntimeControlService {
         Ok(snapshot)
     }
 
+    pub async fn command(
+        &self,
+        workdir: String,
+        agent: String,
+        command: String,
+    ) -> Result<RuntimeCommandResponse, ApplicationError> {
+        let normalized_workdir = normalize_workdir(&workdir)?;
+        if !normalized_workdir.exists() {
+            return Err(ApplicationError::NotFound(format!(
+                "workdir를 찾을 수 없습니다: {}",
+                normalized_workdir.to_string_lossy()
+            )));
+        }
+
+        if !normalized_workdir.is_dir() {
+            return Err(ApplicationError::Validation(format!(
+                "workdir는 디렉토리여야 합니다: {}",
+                normalized_workdir.to_string_lossy()
+            )));
+        }
+
+        let provider_binary = resolve_provider_binary(&agent)?;
+        let cli_args = resolve_cli_args(&provider_binary, &command)?;
+        let request_id = format!("req-{}", uuid::Uuid::new_v4());
+        let timeout_ms = std::env::var("AGENT_COMPANY_CLI_TIMEOUT_MS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(120_000);
+
+        let push_tx = self.push_tx.clone();
+        let workdir_for_task = normalized_workdir;
+        let agent_for_task = provider_binary;
+        let request_id_for_task = request_id.clone();
+
+        tokio::spawn(async move {
+            execute_agent_command(
+                push_tx,
+                workdir_for_task,
+                agent_for_task,
+                request_id_for_task,
+                cli_args,
+                timeout_ms,
+            )
+            .await;
+        });
+
+        Ok(RuntimeCommandResponse {
+            ok: true,
+            request_id: request_id.clone(),
+        })
+    }
+
     async fn stop_if_other_runtime(&self, target_workdir: &Path) -> Result<(), ApplicationError> {
         let should_stop = {
             let state = self.state.lock().await;
@@ -418,6 +475,232 @@ impl RuntimeControlService {
 
         serde_json::to_value(build_envelope("runtime:error", payload))
             .unwrap_or_else(|_| serde_json::json!({}))
+    }
+}
+
+fn resolve_provider_binary(agent: &str) -> Result<String, ApplicationError> {
+    let normalized = agent.trim().to_lowercase();
+    if normalized.is_empty() {
+        return Err(ApplicationError::Validation(
+            "agent는 비어있지 않은 문자열이어야 합니다.".to_string(),
+        ));
+    }
+
+    if normalized == "claude" || normalized.contains("claude") {
+        return Ok("claude".to_string());
+    }
+
+    if normalized == "gemini" || normalized.contains("gemini") {
+        return Ok("gemini".to_string());
+    }
+
+    if normalized == "codex" || normalized.contains("codex") {
+        return Ok("codex".to_string());
+    }
+
+    Err(ApplicationError::Validation(format!(
+        "지원하지 않는 agent/provider입니다: {}",
+        agent
+    )))
+}
+
+fn resolve_cli_args(provider_binary: &str, raw_command: &str) -> Result<Vec<String>, ApplicationError> {
+    let trimmed = raw_command.trim();
+    if trimmed.is_empty() {
+        return Err(ApplicationError::Validation(
+            "command는 비어있지 않은 문자열이어야 합니다.".to_string(),
+        ));
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("args:") {
+        let raw_args = rest.trim();
+        if raw_args.is_empty() {
+            return Err(ApplicationError::Validation(
+                "args: 뒤에 실행 인자를 입력해 주세요.".to_string(),
+            ));
+        }
+
+        let parsed = shlex::split(raw_args).ok_or_else(|| {
+            ApplicationError::Validation("명령 인자 파싱에 실패했습니다. 따옴표를 확인해 주세요.".to_string())
+        })?;
+
+        if parsed.is_empty() {
+            return Err(ApplicationError::Validation(
+                "실행 인자가 비어 있습니다.".to_string(),
+            ));
+        }
+
+        return Ok(parsed);
+    }
+
+    if provider_binary == "codex" {
+        return Ok(vec!["exec".to_string(), trimmed.to_string()]);
+    }
+
+    Ok(vec![trimmed.to_string()])
+}
+
+async fn execute_agent_command(
+    push_tx: broadcast::Sender<WsPushEvent>,
+    workdir: PathBuf,
+    agent: String,
+    request_id: String,
+    cli_args: Vec<String>,
+    timeout_ms: u64,
+) {
+    let workdir_string = workdir.to_string_lossy().to_string();
+    let rendered_command = format!("{} {}", agent, cli_args.join(" "));
+
+    push_agent_stream_message(
+        &push_tx,
+        &workdir_string,
+        &agent,
+        &request_id,
+        "system",
+        format!("실행 시작: {}", rendered_command),
+    );
+
+    let mut child = match Command::new(&agent)
+        .args(&cli_args)
+        .current_dir(&workdir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => {
+            push_agent_stream_message(
+                &push_tx,
+                &workdir_string,
+                &agent,
+                &request_id,
+                "stderr",
+                format!("실행 실패: {}", error),
+            );
+            return;
+        }
+    };
+
+    let mut stdout_task = None;
+    if let Some(stdout) = child.stdout.take() {
+        let push_tx_clone = push_tx.clone();
+        let workdir_clone = workdir_string.clone();
+        let agent_clone = agent.clone();
+        let request_id_clone = request_id.clone();
+        stdout_task = Some(tokio::spawn(async move {
+            let mut lines = BufReader::new(stdout).lines();
+            loop {
+                match lines.next_line().await {
+                    Ok(Some(line)) => {
+                        push_agent_stream_message(
+                            &push_tx_clone,
+                            &workdir_clone,
+                            &agent_clone,
+                            &request_id_clone,
+                            "stdout",
+                            line,
+                        );
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        push_agent_stream_message(
+                            &push_tx_clone,
+                            &workdir_clone,
+                            &agent_clone,
+                            &request_id_clone,
+                            "stderr",
+                            format!("stdout 읽기 실패: {}", error),
+                        );
+                        break;
+                    }
+                }
+            }
+        }));
+    }
+
+    let mut stderr_task = None;
+    if let Some(stderr) = child.stderr.take() {
+        let push_tx_clone = push_tx.clone();
+        let workdir_clone = workdir_string.clone();
+        let agent_clone = agent.clone();
+        let request_id_clone = request_id.clone();
+        stderr_task = Some(tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            loop {
+                match lines.next_line().await {
+                    Ok(Some(line)) => {
+                        push_agent_stream_message(
+                            &push_tx_clone,
+                            &workdir_clone,
+                            &agent_clone,
+                            &request_id_clone,
+                            "stderr",
+                            line,
+                        );
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        push_agent_stream_message(
+                            &push_tx_clone,
+                            &workdir_clone,
+                            &agent_clone,
+                            &request_id_clone,
+                            "stderr",
+                            format!("stderr 읽기 실패: {}", error),
+                        );
+                        break;
+                    }
+                }
+            }
+        }));
+    }
+
+    let wait_result = tokio::time::timeout(Duration::from_millis(timeout_ms), child.wait()).await;
+    match wait_result {
+        Ok(Ok(status)) => {
+            let status_message = if let Some(code) = status.code() {
+                format!("실행 종료: exitCode={}", code)
+            } else {
+                "실행 종료: signal 종료".to_string()
+            };
+            push_agent_stream_message(
+                &push_tx,
+                &workdir_string,
+                &agent,
+                &request_id,
+                "system",
+                status_message,
+            );
+        }
+        Ok(Err(error)) => {
+            push_agent_stream_message(
+                &push_tx,
+                &workdir_string,
+                &agent,
+                &request_id,
+                "stderr",
+                format!("프로세스 종료 대기 실패: {}", error),
+            );
+        }
+        Err(_) => {
+            let _ = child.kill().await;
+            push_agent_stream_message(
+                &push_tx,
+                &workdir_string,
+                &agent,
+                &request_id,
+                "stderr",
+                format!("실행 시간 초과: {}ms", timeout_ms),
+            );
+        }
+    }
+
+    if let Some(task) = stdout_task {
+        let _ = task.await;
+    }
+    if let Some(task) = stderr_task {
+        let _ = task.await;
     }
 }
 
@@ -739,6 +1022,42 @@ fn push_log_message(push_tx: &broadcast::Sender<WsPushEvent>, workdir: &str, str
             payload: value,
         });
     }
+}
+
+fn push_agent_stream_message(
+    push_tx: &broadcast::Sender<WsPushEvent>,
+    workdir: &str,
+    agent: &str,
+    request_id: &str,
+    stream: &str,
+    content: impl Into<String>,
+) {
+    let content = content.into();
+    let payload = RuntimeAgentStreamPayload {
+        workdir: workdir.to_string(),
+        agent: agent.to_string(),
+        stream: stream.to_string(),
+        content: truncate_stream_content(&content),
+        request_id: request_id.to_string(),
+        timestamp: Utc::now().to_rfc3339(),
+    };
+
+    let envelope = build_envelope("runtime:agent_stream", payload);
+    if let Ok(value) = serde_json::to_value(envelope) {
+        let _ = push_tx.send(WsPushEvent {
+            workdir: Some(workdir.to_string()),
+            payload: value,
+        });
+    }
+}
+
+fn truncate_stream_content(raw: &str) -> String {
+    let max_len = 4_000usize;
+    let mut output: String = raw.chars().take(max_len).collect();
+    if raw.chars().count() > max_len {
+        output.push_str(" ...");
+    }
+    output
 }
 
 async fn push_stdout(logs: &Arc<RwLock<LogBuffers>>, line: String) {

@@ -11,7 +11,9 @@ use serde_json::json;
 
 use crate::{
     application::{
-        dto::runtime::{RuntimeSnapshot, WorkdirRequest},
+        dto::runtime::{
+            RuntimeCommandRequest, RuntimeCommandResponse, RuntimeSnapshot, WorkdirRequest,
+        },
         errors::ApplicationError,
     },
     infrastructure::bootstrap::AppState,
@@ -24,6 +26,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/runtime/init", post(init))
         .route("/api/runtime/start", post(start))
         .route("/api/runtime/stop", post(stop))
+        .route("/api/runtime/command", post(command))
 }
 
 #[derive(Debug, Deserialize)]
@@ -115,14 +118,30 @@ async fn stop(
     Ok(Json(snapshot))
 }
 
+async fn command(
+    State(state): State<AppState>,
+    Json(request): Json<RuntimeCommandRequest>,
+) -> Result<Json<RuntimeCommandResponse>, ApiError> {
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let agent = extract_required_string(request.agent, "agent를 지정해 주세요.")?;
+    let command = extract_required_string(request.command, "command를 지정해 주세요.")?;
+
+    let response = state.runtime_service.command(workdir, agent, command).await?;
+    Ok(Json(response))
+}
+
 fn extract_required_workdir(request: WorkdirRequest) -> Result<String, ApiError> {
-    let Some(workdir) = request.workdir else {
-        return Err(ApplicationError::Validation("workdir를 지정해 주세요.".to_string()).into());
+    extract_required_string(request.workdir, "workdir를 지정해 주세요.")
+}
+
+fn extract_required_string(value: Option<String>, message: &str) -> Result<String, ApiError> {
+    let Some(value) = value else {
+        return Err(ApplicationError::Validation(message.to_string()).into());
     };
 
-    if workdir.trim().is_empty() {
-        return Err(ApplicationError::Validation("workdir를 지정해 주세요.".to_string()).into());
+    if value.trim().is_empty() {
+        return Err(ApplicationError::Validation(message.to_string()).into());
     }
 
-    Ok(workdir)
+    Ok(value)
 }

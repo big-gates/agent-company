@@ -361,6 +361,88 @@ body {
   grid-template-columns: 1fr !important;
 }
 
+.agent-terminal-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  width: 450px;
+  height: 100vh;
+  background: #0f172a;
+  color: #e2e8f0;
+  box-shadow: -10px 0 30px rgba(0, 0, 0, 0.3);
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  animation: slideIn 0.3s ease-out;
+}
+
+@keyframes slideIn {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+
+.terminal-header {
+  padding: 16px;
+  background: #1e293b;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1px solid #334155;
+}
+
+.terminal-header h3 {
+  margin: 0;
+  font-size: 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.terminal-content {
+  flex: 1;
+  overflow: auto;
+  padding: 16px;
+  font-family: "JetBrains Mono", "Fira Code", monospace;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.terminal-line {
+  margin-bottom: 4px;
+}
+
+.terminal-prompt {
+  color: #10b981;
+  margin-right: 8px;
+}
+
+.terminal-cursor {
+  display: inline-block;
+  width: 8px;
+  height: 15px;
+  background: #10b981;
+  vertical-align: middle;
+  margin-left: 4px;
+  animation: blink 1s infinite;
+}
+
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+.close-terminal {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  cursor: pointer;
+  font-size: 20px;
+}
+
+.close-terminal:hover {
+  color: #fff;
+}
+
 .character-info {
   flex-grow: 1;
   min-width: 0;
@@ -436,6 +518,23 @@ body {
   -webkit-box-orient: vertical;
   overflow: hidden;
   line-height: 1.4;
+}
+
+.command-panel {
+  margin-top: 8px;
+  display: grid;
+  gap: 8px;
+}
+
+.command-panel .button {
+  padding: 8px 10px;
+  font-size: 13px;
+}
+
+.command-hint {
+  margin: 0;
+  font-size: 11px;
+  color: #64748b;
 }
 
 .character-actions {

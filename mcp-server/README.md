@@ -30,12 +30,33 @@ cargo run -- --with-web
 - `POST /api/runtime/init`
 - `POST /api/runtime/start`
 - `POST /api/runtime/stop`
+- `POST /api/runtime/command`
 
 요청 본문 예시 (`init`/`start`):
 
 ```json
 {
   "workdir": "/path/to/workdir"
+}
+```
+
+명령 실행 요청 본문 예시 (`command`):
+
+```json
+{
+  "workdir": "/path/to/workdir",
+  "agent": "codex",
+  "command": "버그 원인 분석해줘"
+}
+```
+
+`command`는 기본적으로 프롬프트 문자열로 전달되며, `args:` 접두어를 쓰면 CLI 인자를 직접 전달한다.
+
+```json
+{
+  "workdir": "/path/to/workdir",
+  "agent": "claude",
+  "command": "args: --help"
 }
 ```
 
@@ -60,6 +81,7 @@ cargo run -- --with-web
 - `runtime:subscribed`
 - `runtime:snapshot`
 - `runtime:log`
+- `runtime:agent_stream`
 - `runtime:error`
 
 ## 환경 변수
@@ -70,6 +92,7 @@ cargo run -- --with-web
 - `AGENT_COMPANY_WEB_DEV_HOST` (`--with-web` 사용 시, 기본: `127.0.0.1`)
 - `AGENT_COMPANY_WEB_DEV_PORT` (`--with-web` 사용 시, 기본: `5173`)
 - `AGENT_COMPANY_LOOP_INTERVAL_MS` (기본: `1500`)
+- `AGENT_COMPANY_CLI_TIMEOUT_MS` (기본: `120000`)
 - `AGENT_COMPANY_WS_HEARTBEAT_INTERVAL_MS` (기본: `15000`)
 - `AGENT_COMPANY_WS_IDLE_TIMEOUT_MS` (기본: `90000`)
 - `AGENT_COMPANY_GUIDELINE_PATH` (선택)

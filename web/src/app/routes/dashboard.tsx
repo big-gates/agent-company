@@ -1,10 +1,11 @@
-import { useState, useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useLoaderData } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 
 import { listAgents } from "@/features/agent-management/api/agents-api";
 import { AgentCharacterCard } from "@/features/agent-management/ui/agent-character-card";
 import { AgentCreateForm } from "@/features/agent-management/ui/agent-create-form";
+import { AgentTerminal } from "@/features/agent-management/ui/agent-terminal";
 import { listCommunicationLogs } from "@/features/communication-log/api/logs-api";
 import { listGoalCards } from "@/features/goal-board/api/goals-api";
 import { getRuntimeStatus } from "@/features/runtime-control/api/runtime-api";
@@ -48,20 +49,16 @@ export function DashboardPage() {
     enabled: normalizedWorkdir.length > 0,
   });
 
-  // 에이전트별 최신 이벤트 매핑
   const agentEventsMap = useMemo(() => {
     const events = runtimeStatusQuery.data?.events ?? [];
-    const map: Record<string, any> = {};
-    
-    // 이벤트를 역순으로 훑으며 에이전트별 최신 이벤트 저장
-    [...events].reverse().forEach(event => {
-      // 런타임 이벤트의 agent 필드와 에이전트의 roleName 또는 id 매칭 시도
-      // 런타임 스크립트에서는 agent 필드에 'chief-tech', 'implementation-engineer' 등을 사용함
+    const map: Record<string, (typeof events)[number]> = {};
+
+    [...events].reverse().forEach((event) => {
       if (!map[event.agent]) {
         map[event.agent] = event;
       }
     });
-    
+
     return map;
   }, [runtimeStatusQuery.data?.events]);
 
@@ -82,6 +79,8 @@ export function DashboardPage() {
         </button>
       }
     >
+      <AgentTerminal />
+
       {isAddPanelOpen && (
         <section className="section-card">
           <AgentCreateForm onSuccess={() => setAddPanelOpen(false)} />
@@ -95,16 +94,16 @@ export function DashboardPage() {
               <h3>에이전트 캐릭터 및 실시간 상태</h3>
               <span className="badge">총 {agentsQuery.data?.length ?? 0}명</span>
             </div>
-            
+
             {agentsQuery.isPending ? (
               <p>에이전트를 불러오는 중...</p>
             ) : (
               <div className="agent-character-grid">
                 {agentsQuery.data?.map((agent) => (
-                  <AgentCharacterCard 
-                    key={agent.id} 
-                    agent={agent} 
-                    latestEvent={agentEventsMap[agent.roleName]} 
+                  <AgentCharacterCard
+                    key={agent.id}
+                    agent={agent}
+                    latestEvent={agentEventsMap[agent.roleName]}
                   />
                 ))}
                 {agentsQuery.data?.length === 0 && (
@@ -128,7 +127,13 @@ export function DashboardPage() {
                   <div key={`${event.timestamp}-${idx}`} className="mini-activity-item">
                     <div className="mini-activity-header">
                       <strong className="mini-activity-agent">{event.agent}</strong>
-                      <span className="mini-activity-time">{new Date(event.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
+                      <span className="mini-activity-time">
+                        {new Date(event.timestamp).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                          second: "2-digit",
+                        })}
+                      </span>
                     </div>
                     <p className="mini-activity-message">{event.message}</p>
                   </div>

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { useTerminalStore } from "@/features/agent-management/store/terminal-store";
 import {
   getRuntimeStatus,
   getRuntimeWebSocketUrl,
@@ -75,6 +76,7 @@ function getSocketBadgeClass(status: SocketStatus) {
 export function RuntimeControlPanel({ className }: RuntimeControlPanelProps) {
   const queryClient = useQueryClient();
   const { workdir, setWorkdir } = useRuntimeControlStore();
+  const appendLog = useTerminalStore((state) => state.appendLog);
 
   const [socketStatus, setSocketStatus] = useState<SocketStatus>("disconnected");
   const [socketError, setSocketError] = useState("");
@@ -119,6 +121,12 @@ export function RuntimeControlPanel({ className }: RuntimeControlPanelProps) {
       try {
         const parsed = JSON.parse(String(event.data)) as unknown;
         if (!isRuntimeSocketMessage(parsed)) {
+          return;
+        }
+
+        if (parsed.type === "runtime:agent_stream") {
+          const line = `[${parsed.payload.stream}] ${parsed.payload.content}`;
+          appendLog(parsed.payload.agent, line);
           return;
         }
 
@@ -174,7 +182,7 @@ export function RuntimeControlPanel({ className }: RuntimeControlPanelProps) {
     return () => {
       socket.close();
     };
-  }, [hasWorkdir, normalizedWorkdir, queryClient]);
+  }, [appendLog, hasWorkdir, normalizedWorkdir, queryClient]);
 
   const refreshStatus = async () => {
     if (!hasWorkdir) {

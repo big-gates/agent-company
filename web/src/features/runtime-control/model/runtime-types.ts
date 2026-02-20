@@ -39,6 +39,17 @@ export type RuntimeSocketMessage =
       };
     }
   | {
+      type: "runtime:agent_stream";
+      payload: {
+        workdir: string;
+        agent: string;
+        stream: "stdout" | "stderr" | "system";
+        content: string;
+        requestId: string;
+        timestamp: string;
+      };
+    }
+  | {
       type: "runtime:error";
       payload: { message: string };
     };

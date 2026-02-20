@@ -22,12 +22,38 @@ pub struct WorkdirRequest {
     pub workdir: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeCommandRequest {
+    pub workdir: Option<String>,
+    pub agent: Option<String>,
+    pub command: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeCommandResponse {
+    pub ok: bool,
+    pub request_id: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeLogPayload {
     pub workdir: String,
     pub stream: String,
     pub line: String,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeAgentStreamPayload {
+    pub workdir: String,
+    pub agent: String,
+    pub stream: String,
+    pub content: String,
+    pub request_id: String,
     pub timestamp: String,
 }
 
