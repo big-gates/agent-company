@@ -124,9 +124,16 @@ async fn command(
 ) -> Result<Json<RuntimeCommandResponse>, ApiError> {
     let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
     let agent = extract_required_string(request.agent, "agent를 지정해 주세요.")?;
+    let provider = request.provider.unwrap_or_else(|| agent.clone());
+    if provider.trim().is_empty() {
+        return Err(ApplicationError::Validation("provider를 지정해 주세요.".to_string()).into());
+    }
     let command = extract_required_string(request.command, "command를 지정해 주세요.")?;
 
-    let response = state.runtime_service.command(workdir, agent, command).await?;
+    let response = state
+        .runtime_service
+        .command(workdir, agent, provider, command)
+        .await?;
     Ok(Json(response))
 }
 

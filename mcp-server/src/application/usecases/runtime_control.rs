@@ -323,7 +323,8 @@ impl RuntimeControlService {
     pub async fn command(
         &self,
         workdir: String,
-        agent: String,
+        agent_id: String,
+        provider: String,
         command: String,
     ) -> Result<RuntimeCommandResponse, ApplicationError> {
         let normalized_workdir = normalize_workdir(&workdir)?;
@@ -341,7 +342,13 @@ impl RuntimeControlService {
             )));
         }
 
-        let provider_binary = resolve_provider_binary(&agent)?;
+        if agent_id.trim().is_empty() {
+            return Err(ApplicationError::Validation(
+                "agent는 비어있지 않은 문자열이어야 합니다.".to_string(),
+            ));
+        }
+
+        let provider_binary = resolve_provider_binary(&provider)?;
         let cli_args = resolve_cli_args(&provider_binary, &command)?;
         let request_id = format!("req-{}", uuid::Uuid::new_v4());
         let timeout_ms = std::env::var("AGENT_COMPANY_CLI_TIMEOUT_MS")
@@ -351,14 +358,16 @@ impl RuntimeControlService {
 
         let push_tx = self.push_tx.clone();
         let workdir_for_task = normalized_workdir;
-        let agent_for_task = provider_binary;
+        let stream_agent_for_task = agent_id;
+        let provider_for_task = provider_binary;
         let request_id_for_task = request_id.clone();
 
         tokio::spawn(async move {
             execute_agent_command(
                 push_tx,
                 workdir_for_task,
-                agent_for_task,
+                stream_agent_for_task,
+                provider_for_task,
                 request_id_for_task,
                 cli_args,
                 timeout_ms,
@@ -543,24 +552,25 @@ fn resolve_cli_args(provider_binary: &str, raw_command: &str) -> Result<Vec<Stri
 async fn execute_agent_command(
     push_tx: broadcast::Sender<WsPushEvent>,
     workdir: PathBuf,
-    agent: String,
+    stream_agent: String,
+    provider_binary: String,
     request_id: String,
     cli_args: Vec<String>,
     timeout_ms: u64,
 ) {
     let workdir_string = workdir.to_string_lossy().to_string();
-    let rendered_command = format!("{} {}", agent, cli_args.join(" "));
+    let rendered_command = format!("{} {}", provider_binary, cli_args.join(" "));
 
     push_agent_stream_message(
         &push_tx,
         &workdir_string,
-        &agent,
+        &stream_agent,
         &request_id,
         "system",
         format!("실행 시작: {}", rendered_command),
     );
 
-    let mut child = match Command::new(&agent)
+    let mut child = match Command::new(&provider_binary)
         .args(&cli_args)
         .current_dir(&workdir)
         .stdin(std::process::Stdio::null())
@@ -573,7 +583,7 @@ async fn execute_agent_command(
             push_agent_stream_message(
                 &push_tx,
                 &workdir_string,
-                &agent,
+                &stream_agent,
                 &request_id,
                 "stderr",
                 format!("실행 실패: {}", error),
@@ -586,7 +596,7 @@ async fn execute_agent_command(
     if let Some(stdout) = child.stdout.take() {
         let push_tx_clone = push_tx.clone();
         let workdir_clone = workdir_string.clone();
-        let agent_clone = agent.clone();
+        let stream_agent_clone = stream_agent.clone();
         let request_id_clone = request_id.clone();
         stdout_task = Some(tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
@@ -596,7 +606,7 @@ async fn execute_agent_command(
                         push_agent_stream_message(
                             &push_tx_clone,
                             &workdir_clone,
-                            &agent_clone,
+                            &stream_agent_clone,
                             &request_id_clone,
                             "stdout",
                             line,
@@ -607,7 +617,7 @@ async fn execute_agent_command(
                         push_agent_stream_message(
                             &push_tx_clone,
                             &workdir_clone,
-                            &agent_clone,
+                            &stream_agent_clone,
                             &request_id_clone,
                             "stderr",
                             format!("stdout 읽기 실패: {}", error),
@@ -623,7 +633,7 @@ async fn execute_agent_command(
     if let Some(stderr) = child.stderr.take() {
         let push_tx_clone = push_tx.clone();
         let workdir_clone = workdir_string.clone();
-        let agent_clone = agent.clone();
+        let stream_agent_clone = stream_agent.clone();
         let request_id_clone = request_id.clone();
         stderr_task = Some(tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
@@ -633,7 +643,7 @@ async fn execute_agent_command(
                         push_agent_stream_message(
                             &push_tx_clone,
                             &workdir_clone,
-                            &agent_clone,
+                            &stream_agent_clone,
                             &request_id_clone,
                             "stderr",
                             line,
@@ -644,7 +654,7 @@ async fn execute_agent_command(
                         push_agent_stream_message(
                             &push_tx_clone,
                             &workdir_clone,
-                            &agent_clone,
+                            &stream_agent_clone,
                             &request_id_clone,
                             "stderr",
                             format!("stderr 읽기 실패: {}", error),
@@ -667,7 +677,7 @@ async fn execute_agent_command(
             push_agent_stream_message(
                 &push_tx,
                 &workdir_string,
-                &agent,
+                &stream_agent,
                 &request_id,
                 "system",
                 status_message,
@@ -677,7 +687,7 @@ async fn execute_agent_command(
             push_agent_stream_message(
                 &push_tx,
                 &workdir_string,
-                &agent,
+                &stream_agent,
                 &request_id,
                 "stderr",
                 format!("프로세스 종료 대기 실패: {}", error),
@@ -688,7 +698,7 @@ async fn execute_agent_command(
             push_agent_stream_message(
                 &push_tx,
                 &workdir_string,
-                &agent,
+                &stream_agent,
                 &request_id,
                 "stderr",
                 format!("실행 시간 초과: {}ms", timeout_ms),

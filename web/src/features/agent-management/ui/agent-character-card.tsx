@@ -65,12 +65,12 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
         throw new Error("먼저 Runtime Control에서 Working Directory를 설정해 주세요.");
       }
 
-      return await sendRuntimeCommand(normalizedWorkdir, agent.type, input);
+      return await sendRuntimeCommand(normalizedWorkdir, agent.id, agent.type, input);
     },
     onSuccess: () => {
       setCommandError("");
       setCommandInput("");
-      openTerminal(agent.type);
+      openTerminal(agent.id);
     },
     onError: (error) => {
       setCommandError(getErrorMessage(error));
@@ -193,7 +193,7 @@ export function AgentCharacterCard({ agent, latestEvent }: AgentCharacterCardPro
         <button
           className="icon-button"
           title="터미널 출력 보기"
-          onClick={() => openTerminal(agent.type)}
+          onClick={() => openTerminal(agent.id)}
         >
           🖥️
         </button>

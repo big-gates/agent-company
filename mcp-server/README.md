@@ -45,7 +45,8 @@ cargo run -- --with-web
 ```json
 {
   "workdir": "/path/to/workdir",
-  "agent": "codex",
+  "agent": "agent-uuid-or-role-id",
+  "provider": "codex",
   "command": "버그 원인 분석해줘"
 }
 ```
@@ -55,7 +56,8 @@ cargo run -- --with-web
 ```json
 {
   "workdir": "/path/to/workdir",
-  "agent": "claude",
+  "agent": "agent-uuid-or-role-id",
+  "provider": "claude",
   "command": "args: --help"
 }
 ```

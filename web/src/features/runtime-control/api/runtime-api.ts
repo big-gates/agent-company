@@ -63,10 +63,15 @@ export async function stopRuntime(workdir?: string) {
   });
 }
 
-export async function sendRuntimeCommand(workdir: string, agent: string, command: string) {
+export async function sendRuntimeCommand(
+  workdir: string,
+  agentId: string,
+  provider: "claude" | "gemini" | "codex",
+  command: string,
+) {
   return await requestRuntime<{ ok: boolean; requestId: string }>("/api/runtime/command", {
     method: "POST",
-    body: JSON.stringify({ workdir, agent, command }),
+    body: JSON.stringify({ workdir, agent: agentId, provider, command }),
   });
 }
 

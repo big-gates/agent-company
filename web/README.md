@@ -90,4 +90,5 @@ LLM 품질 강화:
 - 단계(`PLAN/WORK/REVIEW/COMPOUND`)별 의도 프롬프트를 결합해 메시지를 생성한다.
 
 에이전트 카드의 `직접 명령 하사(💬)`로 `codex/gemini/claude` CLI 명령을 전송하면,
-출력 스트림(`stdout/stderr/system`)이 WebSocket 이벤트 `runtime:agent_stream`으로 실시간 반영된다.
+실행은 `provider` 기준으로 수행되고 스트림은 생성된 `agent.id` 기준으로 라우팅된다.
+즉, Web에서 만든 에이전트마다 독립 터미널 출력(`runtime:agent_stream`)을 실시간으로 볼 수 있다.
