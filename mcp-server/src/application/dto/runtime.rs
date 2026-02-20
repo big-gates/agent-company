@@ -1,0 +1,56 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::domain::runtime::entities::RuntimeEvent;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeSnapshot {
+    pub workdir: Option<String>,
+    pub initialized: bool,
+    pub is_running: bool,
+    pub runtime_state: Option<Value>,
+    pub live_state: Option<Value>,
+    pub events: Vec<RuntimeEvent>,
+    pub stdout: Vec<String>,
+    pub stderr: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkdirRequest {
+    pub workdir: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeLogPayload {
+    pub workdir: String,
+    pub stream: String,
+    pub line: String,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeSubscribePayload {
+    pub workdir: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeSubscribeMessage {
+    #[serde(rename = "type")]
+    pub message_type: String,
+    pub payload: Option<RuntimeSubscribePayload>,
+    pub workdir: Option<String>,
+    pub request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeErrorPayload {
+    pub error_code: String,
+    pub message: String,
+    pub request_id: String,
+}

@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { listAgents } from "@/features/agent-management/api/agents-api";
 import { useAgentEditorStore } from "@/features/agent-management/store/agent-editor-store";
 import { AgentCreateForm } from "@/features/agent-management/ui/agent-create-form";
+import { AgentCharacterCard } from "@/features/agent-management/ui/agent-character-card";
 import { queryKeys } from "@/shared/api/query-keys";
 import { PageShell } from "@/shared/ui/components/page-shell";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
@@ -33,27 +34,15 @@ export function AgentManagementPage() {
         </section>
       ) : null}
 
-      <section className="section-card">
+      <section>
         {agentsQuery.isPending ? <p>목록 로딩 중...</p> : null}
         {agentsQuery.isError ? <p>에이전트 목록을 불러오지 못했습니다.</p> : null}
         {agentsQuery.data ? (
-          <ul className="agent-list">
+          <div className="agent-character-grid">
             {agentsQuery.data.map((agent) => (
-              <li key={agent.id} className="agent-card">
-                <div className="row">
-                  <strong>{agent.displayName}</strong>
-                  <span className="badge">{agent.type}</span>
-                </div>
-                <p>{agent.personaSummary}</p>
-                <p>
-                  역할: <strong>{agent.roleName}</strong>
-                </p>
-                <p>
-                  목표: <strong>{agent.primaryGoal}</strong>
-                </p>
-              </li>
+              <AgentCharacterCard key={agent.id} agent={agent} />
             ))}
-          </ul>
+          </div>
         ) : null}
       </section>
     </PageShell>

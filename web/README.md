@@ -55,8 +55,9 @@ npm run company:run -- --workdir /path/to/your/workdir
 웹 대시보드에서 워킹 디렉토리를 설정/제어하려면 API 서버를 함께 실행한다.
 
 ```bash
-# 터미널 1: 런타임 API 서버
-npm run company:api
+# 터미널 1: Rust MCP API 서버
+cd ../mcp-server
+cargo run
 
 # 터미널 2: 웹 앱
 npm run dev
@@ -68,7 +69,6 @@ npm run dev
 - `AGENT_COMPANY_API_HOST` (기본: `127.0.0.1`)
 - `VITE_RUNTIME_API_BASE_URL` (기본: `http://127.0.0.1:4070`)
 - `VITE_RUNTIME_WS_URL` (기본: `ws://127.0.0.1:4070/ws/runtime`)
-- `AGENT_COMPANY_WS_SNAPSHOT_INTERVAL_MS` (기본: `1000`)
 
 실제 LLM 모드(선택):
 

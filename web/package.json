@@ -8,7 +8,6 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "company:api": "node scripts/agent-company-api-server.mjs",
     "company:init": "node scripts/agent-company-runtime.mjs init",
     "company:run": "node scripts/agent-company-runtime.mjs run"
   },
