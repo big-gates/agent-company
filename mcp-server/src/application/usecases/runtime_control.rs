@@ -984,8 +984,15 @@ impl RuntimeControlService {
         let normalized = normalize_workdir(&workdir)?;
         let key = normalized.to_string_lossy().to_string();
         let settings = self.repository.read_user_agents().await?;
+        let mut agents = settings.workdirs.get(&key).cloned().unwrap_or_default();
+        let reports_to_map = build_effective_reports_to_map(&agents);
+        for agent in &mut agents {
+            agent.reports_to = reports_to_map
+                .get(&agent.id)
+                .and_then(|value| value.clone());
+        }
 
-        Ok(settings.workdirs.get(&key).cloned().unwrap_or_default())
+        Ok(agents)
     }
 
     pub async fn agent_layout(
@@ -1898,17 +1905,14 @@ fn build_effective_reports_to_map(agents: &[RuntimeUserAgent]) -> HashMap<String
     let mut reports_to: HashMap<String, Option<String>> = agents
         .iter()
         .map(|agent| {
-            let normalized_parent = agent
-                .reports_to
-                .as_deref()
-                .and_then(|parent_id| {
-                    if parent_id == agent.id {
-                        return None;
-                    }
-                    let parent = by_id.get(parent_id).copied()?;
-                    can_report_to(agent.org_level.as_str(), parent.org_level.as_str())
-                        .then_some(parent_id.to_string())
-                });
+            let normalized_parent = agent.reports_to.as_deref().and_then(|parent_id| {
+                if parent_id == agent.id.as_str() {
+                    return None;
+                }
+                let parent = by_id.get(parent_id).copied()?;
+                can_report_to(agent.org_level.as_str(), parent.org_level.as_str())
+                    .then_some(parent_id.to_string())
+            });
             (agent.id.clone(), normalized_parent)
         })
         .collect();
@@ -1958,10 +1962,7 @@ fn build_effective_reports_to_map(agents: &[RuntimeUserAgent]) -> HashMap<String
     reports_to
 }
 
-fn has_reports_to_cycle(
-    start_id: &str,
-    reports_to: &HashMap<String, Option<String>>,
-) -> bool {
+fn has_reports_to_cycle(start_id: &str, reports_to: &HashMap<String, Option<String>>) -> bool {
     let mut visited = HashSet::new();
     let mut cursor = Some(start_id.to_string());
     while let Some(current_id) = cursor {
@@ -1976,10 +1977,7 @@ fn has_reports_to_cycle(
     false
 }
 
-fn resolve_group_root_id(
-    agent_id: &str,
-    reports_to: &HashMap<String, Option<String>>,
-) -> String {
+fn resolve_group_root_id(agent_id: &str, reports_to: &HashMap<String, Option<String>>) -> String {
     let mut root = agent_id.to_string();
     let mut visited = HashSet::new();
     let mut cursor = Some(agent_id.to_string());
@@ -2034,17 +2032,18 @@ fn build_org_chart_groups(nodes: &[RuntimeOrgChartNodeItem]) -> Vec<RuntimeOrgCh
             .map(|root| format!("{} Group", root.display_name))
             .unwrap_or_else(|| format!("Group {}", node.group_id));
 
-        let group = grouped
-            .entry(node.group_id.clone())
-            .or_insert_with(|| RuntimeOrgChartGroupItem {
-                group_id: node.group_id.clone(),
-                group_name,
-                root_agent_id: node.group_id.clone(),
-                chief_agent_id: None,
-                lead_agent_ids: Vec::new(),
-                member_agent_ids: Vec::new(),
-                agent_ids: Vec::new(),
-            });
+        let group =
+            grouped
+                .entry(node.group_id.clone())
+                .or_insert_with(|| RuntimeOrgChartGroupItem {
+                    group_id: node.group_id.clone(),
+                    group_name,
+                    root_agent_id: node.group_id.clone(),
+                    chief_agent_id: None,
+                    lead_agent_ids: Vec::new(),
+                    member_agent_ids: Vec::new(),
+                    agent_ids: Vec::new(),
+                });
 
         group.agent_ids.push(node.agent_id.clone());
         match node.org_level.as_str() {
@@ -2067,7 +2066,11 @@ fn build_org_chart_groups(nodes: &[RuntimeOrgChartNodeItem]) -> Vec<RuntimeOrgCh
         group.member_agent_ids.sort();
         group.member_agent_ids.dedup();
     }
-    groups.sort_by(|a, b| a.group_name.cmp(&b.group_name).then(a.group_id.cmp(&b.group_id)));
+    groups.sort_by(|a, b| {
+        a.group_name
+            .cmp(&b.group_name)
+            .then(a.group_id.cmp(&b.group_id))
+    });
 
     groups
 }

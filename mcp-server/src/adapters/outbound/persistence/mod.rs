@@ -269,7 +269,7 @@ impl LocalRuntimeRepository {
 
         let reports_to = agent.reports_to.and_then(|value| {
             let trimmed = value.trim();
-            if trimmed.is_empty() || trimmed == id {
+            if trimmed.is_empty() || trimmed == id.as_str() {
                 None
             } else {
                 Some(trimmed.to_string())
