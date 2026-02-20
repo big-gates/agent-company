@@ -4,6 +4,10 @@
 
 `data-analyst`
 
+## Org Level
+
+`member`
+
 ## Responsibilities
 
 - 지표 분석 및 이상 탐지

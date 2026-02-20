@@ -4,6 +4,10 @@
 
 `<role-name>`
 
+## Org Level
+
+`chief | lead | member`
+
 ## Responsibilities
 
 - 

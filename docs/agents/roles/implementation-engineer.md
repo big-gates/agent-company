@@ -4,6 +4,10 @@
 
 `implementation-engineer`
 
+## Org Level
+
+`member`
+
 ## Responsibilities
 
 - 승인된 계획을 코드/테스트로 구현

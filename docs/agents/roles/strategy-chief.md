@@ -4,6 +4,10 @@
 
 `strategy-chief`
 
+## Org Level
+
+`chief`
+
 ## Responsibilities
 
 - 목표/우선순위 확정
