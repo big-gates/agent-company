@@ -1,21 +1,34 @@
 import { createImmerStore } from "@/shared/state/create-store";
 
 export type WindowPosition = { x: number; y: number };
+export type ElementSize = { width: number; height: number };
 
 type AgentTerminalState = {
   logs: string[];
   isOpen: boolean;
   position: WindowPosition;
+  size: ElementSize;
 };
 
 type SpatialCanvasState = {
   zoom: number;
   pan: WindowPosition;
   openWindows: Record<string, AgentTerminalState>;
+  agentPositions: Record<string, WindowPosition>;
+  agentSizes: Record<string, ElementSize>;
+  runtimeControlPosition: WindowPosition;
+  runtimeControlSize: ElementSize;
+  isSidebarOpen: boolean;
   
   // Actions
   toggleWindow: (agentId: string, initialPos?: WindowPosition) => void;
   updatePosition: (agentId: string, position: WindowPosition) => void;
+  updateSize: (agentId: string, size: ElementSize) => void;
+  updateAgentPosition: (agentId: string, position: WindowPosition) => void;
+  updateAgentSize: (agentId: string, size: ElementSize) => void;
+  updateRuntimeControlPosition: (position: WindowPosition) => void;
+  updateRuntimeControlSize: (size: ElementSize) => void;
+  toggleSidebar: () => void;
   appendLog: (agentId: string, content: string) => void;
   setZoom: (zoom: number) => void;
   setPan: (pan: WindowPosition) => void;
@@ -26,6 +39,11 @@ export const useTerminalStore = createImmerStore<SpatialCanvasState>((set) => ({
   zoom: 1,
   pan: { x: 0, y: 0 },
   openWindows: {},
+  agentPositions: {},
+  agentSizes: {},
+  runtimeControlPosition: { x: 40, y: 250 },
+  runtimeControlSize: { width: 400, height: 350 },
+  isSidebarOpen: true,
 
   toggleWindow: (agentId, initialPos = { x: 100, y: 100 }) => set((state) => {
     if (state.openWindows[agentId]) {
@@ -35,6 +53,7 @@ export const useTerminalStore = createImmerStore<SpatialCanvasState>((set) => ({
         logs: [],
         isOpen: true,
         position: initialPos,
+        size: { width: 400, height: 450 },
       };
     }
   }),
@@ -51,16 +70,47 @@ export const useTerminalStore = createImmerStore<SpatialCanvasState>((set) => ({
     }
   }),
 
+  updateSize: (agentId, size) => set((state) => {
+    if (state.openWindows[agentId]) {
+      state.openWindows[agentId].size = size;
+    }
+  }),
+
+  updateAgentPosition: (agentId, position) => set((state) => {
+    state.agentPositions[agentId] = position;
+  }),
+
+  updateAgentSize: (agentId, size) => set((state) => {
+    state.agentSizes[agentId] = size;
+  }),
+
+  updateRuntimeControlPosition: (position) => set((state) => {
+    state.runtimeControlPosition = position;
+  }),
+
+  updateRuntimeControlSize: (size) => set((state) => {
+    state.runtimeControlSize = size;
+  }),
+
+  toggleSidebar: () => set((state) => {
+    state.isSidebarOpen = !state.isSidebarOpen;
+  }),
+
   appendLog: (agentId, content) => set((state) => {
     if (!state.openWindows[agentId]) {
-      state.openWindows[agentId] = { logs: [], isOpen: false, position: { x: 100, y: 100 } };
+      state.openWindows[agentId] = { 
+        logs: [], 
+        isOpen: false, 
+        position: { x: 100, y: 100 },
+        size: { width: 400, height: 450 }
+      };
     }
     state.openWindows[agentId].logs.push(content);
     if (state.openWindows[agentId].logs.length > 500) state.openWindows[agentId].logs.shift();
   }),
 
   setZoom: (zoom) => set((state) => {
-    state.zoom = Math.max(0.2, Math.min(2, zoom));
+    state.zoom = Math.max(0.1, Math.min(3, zoom));
   }),
 
   setPan: (pan) => set((state) => {

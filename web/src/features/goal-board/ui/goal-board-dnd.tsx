@@ -50,7 +50,8 @@ function GoalItem({ goal, status }: GoalItemProps) {
 
   const style = {
     transform: CSS.Transform.toString(transform),
-    transition,
+    transition: isDragging ? "none" : transition,
+    touchAction: "none",
   };
 
   return (

@@ -15,6 +15,7 @@ import type {
 } from "@/features/runtime-control/model/runtime-types";
 import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
 import { queryKeys } from "@/shared/api/query-keys";
+import { cn } from "@/shared/utils/cn";
 
 type RuntimeControlPanelProps = {
   className?: string;
@@ -76,10 +77,71 @@ function getSocketBadgeClass(status: SocketStatus) {
 export function RuntimeControlPanel({ className }: RuntimeControlPanelProps) {
   const queryClient = useQueryClient();
   const { workdir, setWorkdir } = useRuntimeControlStore();
-  const appendLog = useTerminalStore((state) => state.appendLog);
+  const { appendLog, runtimeControlPosition, updateRuntimeControlPosition, runtimeControlSize, updateRuntimeControlSize, zoom } = useTerminalStore();
 
   const [socketStatus, setSocketStatus] = useState<SocketStatus>("disconnected");
   const [socketError, setSocketError] = useState("");
+  const [isDragging, setIsDragging] = useState(false);
+  const [isResizing, setIsResizing] = useState(false);
+
+  const position = runtimeControlPosition;
+  const size = runtimeControlSize;
+
+  const handleMouseDown = (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest(".resize-handle")) return;
+    if ((e.target as HTMLElement).closest("input, button, select, textarea")) return;
+    
+    setIsDragging(true);
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const initialPos = { ...position };
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      const dx = (moveEvent.clientX - startX) / zoom;
+      const dy = (moveEvent.clientY - startY) / zoom;
+
+      updateRuntimeControlPosition({
+        x: initialPos.x + dx,
+        y: initialPos.y + dy,
+      });
+    };
+
+    const handleMouseUp = () => {
+      setIsDragging(false);
+      document.removeEventListener("mousemove", handleMouseMove);
+      document.removeEventListener("mouseup", handleMouseUp);
+    };
+
+    document.addEventListener("mousemove", handleMouseMove, { passive: true });
+    document.addEventListener("mouseup", handleMouseUp);
+  };
+
+  const handleResizeMouseDown = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setIsResizing(true);
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const initialSize = { ...size };
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      const dx = (moveEvent.clientX - startX) / zoom;
+      const dy = (moveEvent.clientY - startY) / zoom;
+
+      updateRuntimeControlSize({
+        width: Math.max(350, initialSize.width + dx),
+        height: Math.max(300, initialSize.height + dy),
+      });
+    };
+
+    const handleMouseUp = () => {
+      setIsResizing(false);
+      document.removeEventListener("mousemove", handleMouseMove);
+      document.removeEventListener("mouseup", handleMouseUp);
+    };
+
+    document.addEventListener("mousemove", handleMouseMove, { passive: true });
+    document.addEventListener("mouseup", handleMouseUp);
+  };
 
   const normalizedWorkdir = workdir.trim();
   const hasWorkdir = normalizedWorkdir.length > 0;
@@ -231,8 +293,31 @@ export function RuntimeControlPanel({ className }: RuntimeControlPanelProps) {
   );
 
   return (
-    <section className={className ? `section-card ${className}` : "section-card"}>
-      <div className="runtime-header">
+    <section 
+      className={cn("section-card", className, isDragging && "dragging")}
+      onMouseDown={handleMouseDown}
+      style={{
+        position: "absolute",
+        left: 0,
+        top: 0,
+        transform: `translate(${position.x}px, ${position.y}px)`,
+        width: `${size.width}px`,
+        height: `${size.height}px`,
+        transition: (isDragging || isResizing) 
+          ? "transform 0.12s ease-out, width 0.12s ease-out, height 0.12s ease-out" 
+          : "transform 0.2s ease, width 0.2s ease, height 0.2s ease",
+        willChange: "transform, width, height",
+        zIndex: (isDragging || isResizing) ? 100 : 5,
+        display: "flex",
+        flexDirection: "column",
+        overflow: "hidden",
+        userSelect: isDragging ? "none" : "auto",
+        cursor: isDragging ? "grabbing" : "grab",
+        borderColor: isDragging ? "#2563eb" : "#e2e8f0",
+        backgroundColor: "#fff",
+      }}
+    >
+      <div className="runtime-header" style={{ cursor: "move", userSelect: "none", borderBottom: "1px solid #f1f5f9", paddingBottom: "12px", marginBottom: "12px" }}>
         <h3>Runtime Control</h3>
         <div className="runtime-header-badges">
           <span className={getSocketBadgeClass(socketStatus)}>ws: {socketStatus}</span>
@@ -242,95 +327,96 @@ export function RuntimeControlPanel({ className }: RuntimeControlPanelProps) {
         </div>
       </div>
 
-      <div className="form-grid">
-        <div className="form-field">
-          <label htmlFor="runtime-workdir">Working Directory</label>
-          <input
-            id="runtime-workdir"
-            placeholder="/Users/you/project 또는 /tmp/demo"
-            value={workdir}
-            onChange={(event) => setWorkdir(event.target.value)}
-          />
+      <div style={{ flex: 1, overflowY: "auto", paddingRight: "4px" }}>
+        <div className="form-grid">
+          <div className="form-field">
+            <label htmlFor="runtime-workdir">Working Directory</label>
+            <input
+              id="runtime-workdir"
+              placeholder="/Users/you/project 또는 /tmp/demo"
+              value={workdir}
+              onChange={(event) => setWorkdir(event.target.value)}
+              onMouseDown={(e) => e.stopPropagation()}
+            />
+          </div>
+        </div>
+
+        <div className="runtime-button-row">
+          <button
+            className="button"
+            disabled={!hasWorkdir || isMutating}
+            onClick={() => initMutation.mutate(normalizedWorkdir)}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            초기화
+          </button>
+
+          <button
+            className="button"
+            disabled={!hasWorkdir || isMutating}
+            onClick={() => startMutation.mutate(normalizedWorkdir)}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            시작
+          </button>
+
+          <button
+            className="button secondary"
+            disabled={!hasWorkdir || isMutating}
+            onClick={() => stopMutation.mutate(normalizedWorkdir)}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            중지
+          </button>
+        </div>
+
+        <div className="runtime-summary-grid">
+          <article className="runtime-summary-item">
+            <h4>status</h4>
+            <p>{runtimeStateStatus}</p>
+          </article>
+          <article className="runtime-summary-item">
+            <h4>events</h4>
+            <p>{runtimeStatusQuery.data?.events.length ?? 0}</p>
+          </article>
+        </div>
+
+        {combinedError ? <p className="runtime-error">{combinedError}</p> : null}
+
+        <div className="runtime-events-wrapper">
+          <h4>실시간 이벤트</h4>
+          {events.length === 0 ? <p>표시할 이벤트가 없습니다.</p> : null}
+          {events.length > 0 ? (
+            <ul className="runtime-events">
+              {events.map((event, index) => (
+                <li key={`${event.timestamp}-${index}`} className="runtime-event-item">
+                  <div className="runtime-event-meta">
+                    <strong>{event.stage}</strong>
+                    <span>{event.agent}</span>
+                  </div>
+                  <p style={{ margin: "4px 0 0", fontSize: "11px" }}>{event.message}</p>
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </div>
       </div>
 
-      <div className="runtime-button-row">
-        <button
-          className="button"
-          disabled={!hasWorkdir || isMutating}
-          onClick={() => initMutation.mutate(normalizedWorkdir)}
-        >
-          .agentCompany 초기화
-        </button>
-
-        <button
-          className="button"
-          disabled={!hasWorkdir || isMutating}
-          onClick={() => startMutation.mutate(normalizedWorkdir)}
-        >
-          런타임 시작
-        </button>
-
-        <button
-          className="button secondary"
-          disabled={!hasWorkdir || isMutating}
-          onClick={() => stopMutation.mutate(normalizedWorkdir)}
-        >
-          런타임 중지
-        </button>
-
-        <button
-          className="button secondary"
-          disabled={!hasWorkdir || runtimeStatusQuery.isFetching}
-          onClick={() => {
-            void refreshStatus();
-          }}
-        >
-          상태 새로고침
-        </button>
-      </div>
-
-      <div className="runtime-summary-grid">
-        <article className="runtime-summary-item">
-          <h4>workdir</h4>
-          <p>{runtimeStatusQuery.data?.workdir ?? "-"}</p>
-        </article>
-        <article className="runtime-summary-item">
-          <h4>initialized</h4>
-          <p>{String(runtimeStatusQuery.data?.initialized ?? false)}</p>
-        </article>
-        <article className="runtime-summary-item">
-          <h4>runtime status</h4>
-          <p>{runtimeStateStatus}</p>
-        </article>
-        <article className="runtime-summary-item">
-          <h4>events</h4>
-          <p>{runtimeStatusQuery.data?.events.length ?? 0}</p>
-        </article>
-      </div>
-
-      {combinedError ? <p className="runtime-error">{combinedError}</p> : null}
-
-      <div className="runtime-events-wrapper">
-        <h4>실시간 이벤트</h4>
-        {events.length === 0 ? <p>표시할 이벤트가 없습니다.</p> : null}
-        {events.length > 0 ? (
-          <ul className="runtime-events">
-            {events.map((event, index) => (
-              <li key={`${event.timestamp}-${index}`} className="runtime-event-item">
-                <div className="runtime-event-meta">
-                  <strong>{event.stage}</strong>
-                  <span>{event.agent}</span>
-                  <span>{event.workId}</span>
-                  <span>{event.source ?? "template"}</span>
-                  <span>{new Date(event.timestamp).toLocaleTimeString()}</span>
-                </div>
-                <p>{event.message}</p>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-      </div>
+      {/* Resize Handle */}
+      <div 
+        className="resize-handle"
+        onMouseDown={handleResizeMouseDown}
+        style={{
+          position: "absolute",
+          right: "0",
+          bottom: "0",
+          width: "20px",
+          height: "20px",
+          cursor: "nwse-resize",
+          zIndex: 10,
+        }}
+      />
     </section>
   );
 }
+

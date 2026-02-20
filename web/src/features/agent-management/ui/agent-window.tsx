@@ -13,12 +13,15 @@ type AgentWindowProps = {
 
 export function AgentWindow({ agent, logs }: AgentWindowProps) {
   const { workdir } = useRuntimeControlStore();
-  const { updatePosition, openWindows, closeWindow } = useTerminalStore();
+  const { updatePosition, updateSize, openWindows, closeWindow, zoom } = useTerminalStore();
   const [commandText, setCommandText] = useState("");
+  const [isDragging, setIsDragging] = useState(false);
+  const [isResizing, setIsResizing] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   
   const windowState = openWindows[agent.roleName];
   const position = windowState?.position || { x: 100, y: 100 };
+  const size = windowState?.size || { width: 400, height: 450 };
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -37,22 +40,57 @@ export function AgentWindow({ agent, logs }: AgentWindowProps) {
   };
 
   const handleMouseDown = (e: React.MouseEvent) => {
-    const startX = e.clientX - position.x;
-    const startY = e.clientY - position.y;
+    if ((e.target as HTMLElement).closest(".resize-handle")) return;
+    
+    setIsDragging(true);
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const initialPos = { ...position };
 
     const handleMouseMove = (moveEvent: MouseEvent) => {
+      const dx = (moveEvent.clientX - startX) / zoom;
+      const dy = (moveEvent.clientY - startY) / zoom;
+
       updatePosition(agent.roleName, {
-        x: moveEvent.clientX - startX,
-        y: moveEvent.clientY - startY,
+        x: initialPos.x + dx,
+        y: initialPos.y + dy,
       });
     };
 
     const handleMouseUp = () => {
+      setIsDragging(false);
       document.removeEventListener("mousemove", handleMouseMove);
       document.removeEventListener("mouseup", handleMouseUp);
     };
 
-    document.addEventListener("mousemove", handleMouseMove);
+    document.addEventListener("mousemove", handleMouseMove, { passive: true });
+    document.addEventListener("mouseup", handleMouseUp);
+  };
+
+  const handleResizeMouseDown = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setIsResizing(true);
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const initialSize = { ...size };
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      const dx = (moveEvent.clientX - startX) / zoom;
+      const dy = (moveEvent.clientY - startY) / zoom;
+
+      updateSize(agent.roleName, {
+        width: Math.max(300, initialSize.width + dx),
+        height: Math.max(200, initialSize.height + dy),
+      });
+    };
+
+    const handleMouseUp = () => {
+      setIsResizing(false);
+      document.removeEventListener("mousemove", handleMouseMove);
+      document.removeEventListener("mouseup", handleMouseUp);
+    };
+
+    document.addEventListener("mousemove", handleMouseMove, { passive: true });
     document.addEventListener("mouseup", handleMouseUp);
   };
 
@@ -60,15 +98,28 @@ export function AgentWindow({ agent, logs }: AgentWindowProps) {
 
   return (
     <div 
-      className="agent-window" 
-      style={{ transform: `translate(${position.x}px, ${position.y}px)` }}
+      className={cn("agent-window", isDragging && "dragging")}
+      style={{ 
+        transform: `translate(${position.x}px, ${position.y}px)`,
+        width: `${size.width}px`,
+        height: `${size.height}px`,
+        transition: (isDragging || isResizing) 
+          ? "transform 0.12s ease-out, width 0.12s ease-out, height 0.12s ease-out" 
+          : "transform 0.2s ease, width 0.2s ease, height 0.2s ease",
+        willChange: "transform, width, height",
+        zIndex: (isDragging || isResizing) ? 1000 : 10,
+        display: "flex",
+        flexDirection: "column",
+        userSelect: isDragging ? "none" : "auto",
+        backgroundColor: "#fff",
+      }}
     >
       <header className="window-header" onMouseDown={handleMouseDown}>
         <span className="window-title">{agent.displayName} ({agent.roleName})</span>
         <button className="close-terminal" onClick={() => closeWindow(agent.roleName)}>×</button>
       </header>
       
-      <div className="window-terminal" ref={scrollRef}>
+      <div className="window-terminal" ref={scrollRef} style={{ flex: 1 }}>
         {logs.map((log, i) => (
           <div key={i} className="terminal-line">
             {i === logs.length - 1 ? <>{log}<span className="terminal-cursor" /></> : log}
@@ -96,6 +147,22 @@ export function AgentWindow({ agent, logs }: AgentWindowProps) {
           </button>
         </div>
       </div>
+
+      {/* Resize Handle */}
+      <div 
+        className="resize-handle"
+        onMouseDown={handleResizeMouseDown}
+        style={{
+          position: "absolute",
+          right: "0",
+          bottom: "0",
+          width: "20px",
+          height: "20px",
+          cursor: "nwse-resize",
+          zIndex: 1001,
+        }}
+      />
     </div>
   );
 }
+
