@@ -1,0 +1,368 @@
+# index-manifest.yaml
+# Knowledge Base 인덱스 메타데이터 매니페스트
+# 벡터 인덱스 구축 시 사용하는 파일 목록 및 메타데이터 정의
+# 최종 수정: 2026-02-23
+
+version: "1.0"
+
+# ──────────────────────────────────────────────────────
+# 인덱스 설정
+# ──────────────────────────────────────────────────────
+index_config:
+  vector_dimension: 3072          # text-embedding-3-large 차원
+  similarity_metric: "cosine"
+  vector_db: "qdrant"             # 권장 벡터 DB (pgvector 대안 가능)
+  bm25_engine: "opensearch"       # BM25 키워드 검색 엔진
+
+# ──────────────────────────────────────────────────────
+# 도메인별 파일 목록 (인덱싱 대상)
+# ──────────────────────────────────────────────────────
+index_entries:
+
+  # ── agents 도메인 ──────────────────────────────────
+  - id: "agents-README"
+    domain: "agents"
+    subdomain: "protocols"
+    path: "knowledge-base/agents/README.md"
+    tags: ["agents", "overview", "structure"]
+
+  - id: "agents-communication-protocol"
+    domain: "agents"
+    subdomain: "protocols"
+    path: "knowledge-base/agents/communication-protocol.md"
+    tags: ["communication", "protocol", "agent-interaction"]
+
+  - id: "agents-goal-lifecycle"
+    domain: "agents"
+    subdomain: "protocols"
+    path: "knowledge-base/agents/goal-lifecycle.md"
+    tags: ["goal", "lifecycle", "dod", "completion"]
+
+  - id: "agents-registry"
+    domain: "agents"
+    subdomain: "protocols"
+    path: "knowledge-base/agents/registry.md"
+    tags: ["registry", "agent-list", "catalog"]
+
+  - id: "persona-claude-strategist"
+    domain: "agents"
+    subdomain: "personas"
+    path: "knowledge-base/agents/personas/claude-strategist.md"
+    agent_type: "claude"
+    tags: ["persona", "strategist", "claude"]
+
+  - id: "persona-codex-builder"
+    domain: "agents"
+    subdomain: "personas"
+    path: "knowledge-base/agents/personas/codex-builder.md"
+    agent_type: "codex"
+    tags: ["persona", "builder", "codex", "engineer"]
+
+  - id: "persona-gemini-analyst"
+    domain: "agents"
+    subdomain: "personas"
+    path: "knowledge-base/agents/personas/gemini-analyst.md"
+    agent_type: "gemini"
+    tags: ["persona", "analyst", "gemini", "data"]
+
+  - id: "persona-rag-data-engineer"
+    domain: "agents"
+    subdomain: "personas"
+    path: "knowledge-base/agents/personas/rag-data-engineer.md"
+    agent_type: "claude"
+    tags: ["persona", "rag", "data-engineer", "knowledge-base"]
+
+  - id: "role-data-analyst"
+    domain: "agents"
+    subdomain: "roles"
+    path: "knowledge-base/agents/roles/data-analyst.md"
+    tags: ["role", "data-analyst", "analysis"]
+
+  - id: "role-delivery-lead"
+    domain: "agents"
+    subdomain: "roles"
+    path: "knowledge-base/agents/roles/delivery-lead.md"
+    tags: ["role", "delivery", "lead", "project-management"]
+
+  - id: "role-implementation-engineer"
+    domain: "agents"
+    subdomain: "roles"
+    path: "knowledge-base/agents/roles/implementation-engineer.md"
+    tags: ["role", "engineer", "implementation", "coding"]
+
+  - id: "role-rag-engineer"
+    domain: "agents"
+    subdomain: "roles"
+    path: "knowledge-base/agents/roles/rag-engineer.md"
+    tags: ["role", "rag", "engineer", "knowledge-base", "search"]
+
+  - id: "role-strategy-chief"
+    domain: "agents"
+    subdomain: "roles"
+    path: "knowledge-base/agents/roles/strategy-chief.md"
+    tags: ["role", "chief", "strategy", "leadership"]
+
+  # ── governance 도메인 ──────────────────────────────
+  - id: "governance-raci"
+    domain: "governance"
+    subdomain: "organization"
+    path: "knowledge-base/governance/organization/chief-lead-member-raci.md"
+    tags: ["raci", "hierarchy", "chief", "lead", "member", "organization"]
+
+  - id: "governance-chief-charter"
+    domain: "governance"
+    subdomain: "charters"
+    path: "knowledge-base/governance/charters/chief-operating-charter.md"
+    tags: ["charter", "chief", "authority", "escalation"]
+
+  - id: "governance-lead-charter"
+    domain: "governance"
+    subdomain: "charters"
+    path: "knowledge-base/governance/charters/lead-operating-charter.md"
+    tags: ["charter", "lead", "team-management", "delegation"]
+
+  - id: "governance-member-charter"
+    domain: "governance"
+    subdomain: "charters"
+    path: "knowledge-base/governance/charters/member-operating-charter.md"
+    tags: ["charter", "member", "execution", "reporting"]
+
+  - id: "governance-approval-delegation"
+    domain: "governance"
+    subdomain: "approval_rules"
+    path: "knowledge-base/governance/approval-rules/approval-delegation.md"
+    tags: ["approval", "delegation", "authority", "ceo", "chief"]
+
+  - id: "governance-operating-modes"
+    domain: "governance"
+    subdomain: "approval_rules"
+    path: "knowledge-base/governance/approval-rules/operating-modes.md"
+    tags: ["mode", "operating", "auto", "supervised", "manual"]
+
+  - id: "governance-role-capacity"
+    domain: "governance"
+    subdomain: "approval_rules"
+    path: "knowledge-base/governance/approval-rules/role-capacity-scaling.md"
+    tags: ["capacity", "scaling", "elastic", "role", "spawn"]
+
+  # governance/chiefs 디렉토리 README 파일들
+  - id: "chiefs-overview"
+    domain: "governance"
+    subdomain: "chiefs"
+    path: "knowledge-base/governance/chiefs/README.md"
+    tags: ["chiefs", "overview", "domains"]
+
+  - id: "chiefs-business"
+    domain: "governance"
+    subdomain: "chiefs"
+    path: "knowledge-base/governance/chiefs/business/README.md"
+    tags: ["chief", "business", "revenue", "growth"]
+
+  - id: "chiefs-tech"
+    domain: "governance"
+    subdomain: "chiefs"
+    path: "knowledge-base/governance/chiefs/tech/README.md"
+    tags: ["chief", "tech", "architecture", "engineering"]
+
+  - id: "chiefs-design"
+    domain: "governance"
+    subdomain: "chiefs"
+    path: "knowledge-base/governance/chiefs/design/README.md"
+    tags: ["chief", "design", "ux", "ui"]
+
+  - id: "chiefs-product"
+    domain: "governance"
+    subdomain: "chiefs"
+    path: "knowledge-base/governance/chiefs/product/README.md"
+    tags: ["chief", "product", "roadmap", "feature"]
+
+  - id: "chiefs-growth"
+    domain: "governance"
+    subdomain: "chiefs"
+    path: "knowledge-base/governance/chiefs/growth/README.md"
+    tags: ["chief", "growth", "marketing", "acquisition"]
+
+  - id: "chiefs-platform"
+    domain: "governance"
+    subdomain: "chiefs"
+    path: "knowledge-base/governance/chiefs/platform/README.md"
+    tags: ["chief", "platform", "infra", "devops"]
+
+  - id: "chiefs-shared"
+    domain: "governance"
+    subdomain: "chiefs"
+    path: "knowledge-base/governance/chiefs/shared/README.md"
+    tags: ["chief", "shared", "cross-functional"]
+
+  # ── operations 도메인 ──────────────────────────────
+  - id: "ops-terminal-session"
+    domain: "operations"
+    path: "knowledge-base/operations/terminal-session-management.md"
+    tags: ["terminal", "session", "management", "tmux", "worktree"]
+
+  - id: "ops-workdir-resolution"
+    domain: "operations"
+    path: "knowledge-base/operations/workdir-guideline-resolution.md"
+    tags: ["workdir", "guideline", "conflict", "resolution"]
+
+  - id: "ops-ceo-command"
+    domain: "operations"
+    path: "knowledge-base/operations/ceo-command-orchestration.md"
+    tags: ["ceo", "command", "orchestration", "directive", "delegation"]
+
+  # ── technical 도메인 ──────────────────────────────
+  - id: "tech-architecture"
+    domain: "technical"
+    subdomain: "architecture"
+    path: "knowledge-base/technical/architecture.md"
+    tags: ["architecture", "system", "overview", "hexagonal"]
+
+  - id: "tech-mcp-server"
+    domain: "technical"
+    subdomain: "architecture"
+    path: "knowledge-base/technical/mcp-server-rust-architecture.md"
+    tags: ["mcp-server", "rust", "architecture", "websocket"]
+
+  - id: "tech-frontend-architecture"
+    domain: "technical"
+    subdomain: "architecture"
+    path: "knowledge-base/technical/frontend-architecture.md"
+    tags: ["frontend", "react", "architecture", "nextjs"]
+
+  - id: "tech-api-contract"
+    domain: "technical"
+    subdomain: "architecture"
+    path: "knowledge-base/technical/api-contract.md"
+    tags: ["api", "contract", "rest", "schema"]
+
+  - id: "tech-data-model"
+    domain: "technical"
+    subdomain: "architecture"
+    path: "knowledge-base/technical/data-model.md"
+    tags: ["data-model", "schema", "entity", "database"]
+
+  - id: "tech-security"
+    domain: "technical"
+    subdomain: "security"
+    path: "knowledge-base/technical/security.md"
+    tags: ["security", "auth", "encryption", "policy"]
+
+  - id: "tech-deploy"
+    domain: "technical"
+    subdomain: "security"
+    path: "knowledge-base/technical/deploy-ops.md"
+    tags: ["deploy", "ci", "cd", "docker", "kubernetes"]
+
+  - id: "tech-agent-auth"
+    domain: "technical"
+    subdomain: "security"
+    path: "knowledge-base/technical/agent-communication-auth.md"
+    tags: ["agent", "auth", "jwt", "communication", "security"]
+
+  - id: "tech-frontend-ux"
+    domain: "technical"
+    path: "knowledge-base/technical/frontend-ux.md"
+    tags: ["ux", "frontend", "design", "user-experience"]
+
+  - id: "tech-design-system"
+    domain: "technical"
+    path: "knowledge-base/technical/design-system-material3.md"
+    tags: ["design-system", "material3", "tokens", "ui"]
+
+  - id: "tech-principles"
+    domain: "technical"
+    path: "knowledge-base/technical/principles.md"
+    tags: ["principles", "engineering", "philosophy", "values"]
+
+  - id: "tech-testing"
+    domain: "technical"
+    path: "knowledge-base/technical/testing.md"
+    tags: ["testing", "unit", "integration", "e2e", "quality"]
+
+  - id: "tech-cross-workdir"
+    domain: "technical"
+    path: "knowledge-base/technical/cross-workdir-collaboration.md"
+    tags: ["worktree", "collaboration", "cross-workdir", "git"]
+
+  - id: "tech-program-composition"
+    domain: "technical"
+    path: "knowledge-base/technical/program-composition.md"
+    tags: ["program", "composition", "compound", "engineering"]
+
+  - id: "tech-roadmap"
+    domain: "technical"
+    path: "knowledge-base/technical/roadmap.md"
+    tags: ["roadmap", "milestones", "planning", "roadmap"]
+
+  - id: "tech-silicon-valley"
+    domain: "technical"
+    path: "knowledge-base/technical/silicon-valley-workstyle.md"
+    tags: ["workstyle", "culture", "silicon-valley", "productivity"]
+
+  - id: "tech-experiment-data"
+    domain: "technical"
+    subdomain: "experiments"
+    path: "knowledge-base/technical/experiments/mode-data-collection.md"
+    tags: ["experiment", "data-collection", "mode", "metrics"]
+
+  - id: "tech-experiment-kpi"
+    domain: "technical"
+    subdomain: "experiments"
+    path: "knowledge-base/technical/experiments/mode-experiment-kpi-schema.md"
+    tags: ["experiment", "kpi", "schema", "measurement"]
+
+  - id: "tech-experiment-impact"
+    domain: "technical"
+    subdomain: "experiments"
+    path: "knowledge-base/technical/experiments/mode-impact-report-template.md"
+    tags: ["experiment", "impact", "report", "template"]
+
+  # ── rag-pipeline 도메인 ──────────────────────────
+  - id: "rag-architecture"
+    domain: "rag_pipeline"
+    path: "knowledge-base/rag-pipeline/advanced-rag-architecture.md"
+    tags: ["rag", "architecture", "pipeline", "advanced", "contextual-retrieval"]
+
+  - id: "rag-chunking"
+    domain: "rag_pipeline"
+    path: "knowledge-base/rag-pipeline/rag-chunking-strategy.md"
+    tags: ["rag", "chunking", "strategy", "context-header", "overlap"]
+
+  - id: "rag-search"
+    domain: "rag_pipeline"
+    path: "knowledge-base/rag-pipeline/rag-search-pipeline.md"
+    tags: ["rag", "search", "hybrid", "bm25", "dense", "reranking", "rrf"]
+
+  # ── history 도메인 ────────────────────────────────
+  - id: "history-plans"
+    domain: "history"
+    subdomain: "plans"
+    path: "knowledge-base/history/plans/README.md"
+    tags: ["history", "plans", "archive"]
+
+  - id: "history-solutions"
+    domain: "history"
+    subdomain: "solutions"
+    path: "knowledge-base/history/solutions/README.md"
+    tags: ["history", "solutions", "patterns", "fixes"]
+
+  - id: "history-reviews"
+    domain: "history"
+    subdomain: "reviews"
+    path: "knowledge-base/history/reviews/README.md"
+    tags: ["history", "reviews", "retrospective", "lessons"]
+
+# ──────────────────────────────────────────────────────
+# 통계 요약
+# ──────────────────────────────────────────────────────
+stats:
+  total_documents: 44
+  by_domain:
+    agents: 13
+    governance: 12
+    operations: 3
+    technical: 16
+    rag_pipeline: 3
+    history: 3
+  last_built: null    # 인덱스 빌드 시 자동 업데이트
+  index_version: "1.0.0"

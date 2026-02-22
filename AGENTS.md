@@ -12,25 +12,42 @@
 
 ## 2) 디렉토리 규칙 (Mandatory)
 
-- `docs/`:
-  - 에이전트 페르소나 및 역할 정의 지침을 저장한다.
-  - 예시: `docs/agents/personas/`, `docs/agents/roles/`, 협업/소통 규칙.
-- `project-guidelines/`:
-  - 프로젝트 전반의 공통 가이드라인을 저장한다.
-  - 예시: 아키텍처 원칙, 코딩 규칙, 테스트/배포 규칙, 보안/운영 정책.
+- `knowledge-base/` — **단일 SoT (RAG 지식 베이스)**:
+  - 에이전트 페르소나·역할·거버넌스·기술 문서를 RAG 최적화 구조로 통합.
+  - 하위 도메인: `agents/`, `governance/`, `operations/`, `technical/`, `rag-pipeline/`, `history/`
+  - RAG 인덱싱 설정: `_rag-config/` (domain-taxonomy, chunking-rules, index-manifest)
+  - 에이전트는 이 KB에서 필요한 청크를 동적으로 검색한다.
+- `rag-agent-core/` — **에이전트 RAG 컨텍스트 모델**:
+  - 에이전트가 RAG를 활용하여 컨텍스트를 동적으로 조립하는 방법 정의.
+  - 하위: `context-model/`, `retrieval-specs/`, `knowledge-base-ops/`
+  - 역할×단계별 36가지 표준 쿼리 패턴 포함.
+- `rag-engine/` — **로컬 RAG 파이프라인 구현체** (Python/uv):
+  - `knowledge-base/`를 인덱싱하고 하이브리드 검색(Dense + BM25 RRF)을 제공.
+  - 진입점: `rag-engine/cli.py` (`ingest` / `search` / `status`)
+  - 임베딩: Gemini > OpenAI > 로컬 sentence-transformers (자동 감지)
+  - 컨텍스트 헤더: Claude API (ANTHROPIC_API_KEY 설정 시)
+  - 스토리지: ChromaDB (`data/.chroma/`) + BM25 (`data/bm25_index.pkl`)
+  - 사용법:
+    ```bash
+    cd rag-engine && uv sync
+    uv run --project rag-engine rag-engine/cli.py ingest
+    uv run --project rag-engine rag-engine/cli.py search "Chief 의사결정 범위"
+    uv run --project rag-engine rag-engine/cli.py status
+    ```
 
 ## 3) 문서 생성 규칙
 
 - 신규 에이전트 생성 시 아래 문서를 함께 만든다.
-  - `docs/agents/personas/<agent-name>.md`
-  - `docs/agents/roles/<role-name>.md`
+  - `knowledge-base/agents/personas/<agent-name>.md`
+  - `knowledge-base/agents/roles/<role-name>.md`
 - 프로젝트 레벨 정책이 추가/변경되면 아래에 기록한다.
-  - `project-guidelines/<topic>.md`
+  - `knowledge-base/governance/` 또는 `knowledge-base/technical/` 적절한 도메인
 - 파일명은 `kebab-case`를 사용한다.
+- 문서 추가/수정 후 `rag-engine/cli.py ingest --domain <domain>` 으로 재인덱싱한다.
 
 ## 4) 에이전트 정의 최소 항목
 
-`docs/agents/personas/*.md`에는 최소 아래 항목을 포함한다.
+`knowledge-base/agents/personas/*.md`에는 최소 아래 항목을 포함한다.
 
 - Agent Type (예: `claude`, `gemini`, `codex`)
 - Display Name
@@ -39,7 +56,7 @@
 - Strengths / Limitations
 - Primary KPIs
 
-`docs/agents/roles/*.md`에는 최소 아래 항목을 포함한다.
+`knowledge-base/agents/roles/*.md`에는 최소 아래 항목을 포함한다.
 
 - Role Name
 - Responsibilities
@@ -55,5 +72,55 @@
 
 ## 6) 우선순위 규칙
 
-- 페르소나/역할 관련 지침은 `docs/`를 단일 기준(SoT)으로 사용한다.
-- 프로젝트 공통 정책은 `project-guidelines/`를 단일 기준(SoT)으로 사용한다.
+- 모든 지식 문서는 `knowledge-base/`가 단일 SoT다.
+- RAG 인덱스는 `rag-engine/`이 관리한다 (ChromaDB + BM25).
+
+---
+
+## 7) RAG 컨텍스트 모델
+
+> **배경:** 에이전트가 57개 파일(158KB)을 전체 로드하는 방식에서, Advanced RAG로 필요한 청크만 동적 검색하는 방식으로 전환한다.
+
+### 7-1. Knowledge Base 구조
+
+```
+knowledge-base/
+├── _rag-config/          ← 인덱싱 설정 (도메인 분류, 청킹 규칙, 인덱스 매니페스트)
+├── agents/               ← 페르소나, 역할, 소통 프로토콜 (docs/agents/ 미러)
+├── governance/           ← 조직, 헌장, 승인 규칙, Chiefs (통합)
+├── operations/           ← 세션 관리, CEO 지휘 절차
+├── technical/            ← 아키텍처, API, 보안, 배포, 실험
+│   └── experiments/      ← 운영 모드 실험 문서
+├── rag-pipeline/         ← RAG 설계 (아키텍처, 청킹, 검색)
+└── history/              ← 계획/솔루션/리뷰 아카이브
+```
+
+### 7-2. 에이전트 컨텍스트 조립 원칙
+
+1. **역할 기반 검색** — Chief/Lead/Member별로 검색 도메인과 Top-K가 다르다.
+2. **단계 기반 쿼리** — PLAN/WORK/REVIEW/COMPOUND 단계마다 표준 쿼리 패턴 사용.
+3. **최소 컨텍스트** — 역할+단계에 필요한 최소 청크만 로드 (5~15KB).
+4. **요약으로 찾고, 원본으로 읽는다** — 검색은 summary 인덱스, LLM 입력은 원본 청크.
+
+### 7-3. 표준 쿼리 패턴
+
+역할(Chief/Lead/Member) × 단계(PLAN/WORK/REVIEW/COMPOUND) × 질문 유형(3가지)의
+36가지 표준 쿼리 패턴은 아래에서 확인:
+→ [`rag-agent-core/context-model/query-patterns.md`](./rag-agent-core/context-model/query-patterns.md)
+
+### 7-4. 문서 생성/수정 시 KB 갱신 규칙
+
+- `knowledge-base/` 하위 문서를 추가/수정하면:
+  1. `knowledge-base/_rag-config/index-manifest.yaml`에 엔트리를 추가한다.
+  2. 증분 인덱싱을 실행한다:
+     ```bash
+     uv run --project rag-engine rag-engine/cli.py ingest --domain <domain>
+     ```
+
+### 7-5. 관련 문서
+
+- [`knowledge-base/README.md`](./knowledge-base/README.md) — KB 전체 구조 및 도메인 가이드
+- [`rag-agent-core/README.md`](./rag-agent-core/README.md) — 에이전트 RAG 컨텍스트 모델 개요
+- [`rag-agent-core/context-model/query-patterns.md`](./rag-agent-core/context-model/query-patterns.md) — 36가지 표준 쿼리 패턴
+- [`rag-agent-core/retrieval-specs/hybrid-search-config.md`](./rag-agent-core/retrieval-specs/hybrid-search-config.md) — 검색 가중치 설정
+- [`rag-engine/README.md`](./rag-engine/README.md) — RAG 파이프라인 구현체 사용법

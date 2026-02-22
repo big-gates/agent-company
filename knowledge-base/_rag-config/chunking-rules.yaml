@@ -1,0 +1,157 @@
+# chunking-rules.yaml
+# 도메인별 청킹 파라미터 정의
+# 이 파일은 RAG 인덱스 구축 파이프라인의 입력 설정으로 사용된다.
+# 최종 수정: 2026-02-23
+# 참조: rag-pipeline/rag-chunking-strategy.md
+
+version: "1.0"
+
+# ──────────────────────────────────────────────────────
+# 전역 기본값
+# ──────────────────────────────────────────────────────
+defaults:
+  chunk_size: 512           # 토큰 기준 (영어); 한국어 약 300자
+  chunk_overlap: 64         # 앞뒤 오버랩 토큰
+  min_chunk_size: 100       # 최소 청크 크기 (미달 시 이전 청크와 병합)
+  max_chunk_size: 1024      # 최대 청크 크기 (초과 시 강제 분할)
+  context_header: true      # Anthropic Contextual Retrieval 헤더 생성 여부
+  summary_generation: true  # 요약문 생성 여부 (Search용)
+  language: "ko"            # 주 언어 (한국어)
+  embedding_model: "text-embedding-3-large"  # 기본 임베딩 모델
+
+# ──────────────────────────────────────────────────────
+# 도메인별 청킹 규칙
+# ──────────────────────────────────────────────────────
+domains:
+  agents:
+    chunk_size: 512
+    chunk_overlap: 64
+    split_strategy: "section"     # H2/H3 섹션 단위 분할
+    context_header: true
+    summary_generation: true
+    boost_fields:                  # BM25 부스트 필드
+      - field: "subtitle"
+        boost: 3.0
+      - field: "keywords"
+        boost: 2.0
+      - field: "original_text"
+        boost: 1.0
+    metadata_fields:               # 청크 메타데이터 추출 필드
+      - "Agent Type"
+      - "Display Name"
+      - "Role Name"
+      - "Primary KPIs"
+    notes: "페르소나/역할 문서는 섹션 단위 분할이 맥락 보존에 유리"
+
+  governance:
+    chunk_size: 512
+    chunk_overlap: 64
+    split_strategy: "section"
+    context_header: true
+    summary_generation: true
+    boost_fields:
+      - field: "subtitle"
+        boost: 3.0
+      - field: "keywords"
+        boost: 2.5
+      - field: "original_text"
+        boost: 1.0
+    metadata_fields:
+      - "Role Name"
+      - "Decision Scope"
+      - "Approval Level"
+      - "Operating Mode"
+    notes: "헌장 및 승인 규칙은 정확한 키워드 검색이 중요 → sparse 부스트 높임"
+
+  operations:
+    chunk_size: 512
+    chunk_overlap: 64
+    split_strategy: "section"
+    context_header: true
+    summary_generation: true
+    boost_fields:
+      - field: "subtitle"
+        boost: 3.0
+      - field: "keywords"
+        boost: 2.0
+      - field: "original_text"
+        boost: 1.0
+    notes: "절차형 문서 - 단계별 구조 보존 중요"
+
+  technical:
+    chunk_size: 768           # 기술 문서는 더 큰 청크로 맥락 보존
+    chunk_overlap: 96
+    split_strategy: "section"
+    context_header: true
+    summary_generation: true
+    boost_fields:
+      - field: "subtitle"
+        boost: 2.5
+      - field: "keywords"
+        boost: 2.0
+      - field: "original_text"
+        boost: 1.0
+    code_block_handling: "preserve"   # 코드 블록은 분할하지 않음
+    notes: "코드 예제 포함 문서 - 코드 블록 분할 금지, 더 큰 청크 사용"
+
+  technical_experiments:
+    chunk_size: 512
+    chunk_overlap: 64
+    split_strategy: "section"
+    context_header: true
+    summary_generation: true
+    metadata_fields:
+      - "Experiment Mode"
+      - "KPI"
+      - "Metrics"
+    notes: "실험 문서는 KPI/지표 메타데이터 추출 중요"
+
+  rag_pipeline:
+    chunk_size: 768
+    chunk_overlap: 96
+    split_strategy: "section"
+    context_header: true
+    summary_generation: true
+    code_block_handling: "preserve"
+    notes: "RAG 설계 문서 - 코드 예제 보존, 큰 청크로 파이프라인 설명 보존"
+
+  history:
+    chunk_size: 512
+    chunk_overlap: 64
+    split_strategy: "section"
+    context_header: true
+    summary_generation: true
+    metadata_fields:
+      - "Date"
+      - "Author"
+      - "Status"
+      - "Tags"
+    date_recency_boost: true    # 최신 기록에 부스트
+    notes: "히스토리 기록은 날짜 기반 최신성 부스트 적용"
+
+# ──────────────────────────────────────────────────────
+# 컨텍스트 헤더 생성 설정
+# ──────────────────────────────────────────────────────
+context_header_config:
+  generation_model: "claude-haiku-4-5-20251001"   # 비용 최적화용 소형 모델
+  optimization_strategy: "document_structure"      # 전체 문서 대신 구조 요약 활용
+  cache_control: true                              # Anthropic prompt_cache_control 활용
+  max_header_length: 300                           # 최대 헤더 길이 (자)
+  include_fields:
+    - "document_name"
+    - "section_path"
+    - "preceding_context"
+    - "following_context"
+
+# ──────────────────────────────────────────────────────
+# 요약 생성 설정
+# ──────────────────────────────────────────────────────
+summary_config:
+  generation_model: "claude-haiku-4-5-20251001"
+  max_summary_length: 200                          # 최대 요약 길이 (자)
+  max_subtitle_length: 50                          # 최대 소제목 길이
+  max_keywords: 5                                  # 최대 키워드 수
+  validation:
+    check_number_preservation: true                # 수치 보존 여부 검증
+    check_key_terms: true                          # 핵심 용어 보존 여부 검증
+    hallucination_check: false                     # 요약 단계에서는 생략 (비용)
