@@ -18,5 +18,9 @@ export const queryKeys = {
     agentGuidelines: (workdir: string) =>
       ["runtime", "agent-guidelines", workdir] as const,
     orgChart: (workdir: string) => ["runtime", "org-chart", workdir] as const,
+    scalingPolicy: (workdir: string) =>
+      ["runtime", "scaling-policy", workdir] as const,
+    scalingStatus: (workdir: string, chiefGroupId: string) =>
+      ["runtime", "scaling-status", workdir, chiefGroupId] as const,
   },
 };

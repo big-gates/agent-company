@@ -37,10 +37,20 @@ import { listCommunicationLogs } from "@/features/communication-log/api/logs-api
 import { listGoalCards } from "@/features/goal-board/api/goals-api";
 import {
   getRuntimeAgentGuidelines,
+  getRuntimeOrgChart,
+  getRuntimeScalingPolicy,
+  getRuntimeScalingStatus,
+  reconcileRuntimeScaling,
+  saveRuntimeScalingPolicy,
+  submitRuntimeDirective,
   getRuntimeWebSocketUrl,
 } from "@/features/runtime-control/api/runtime-api";
 import type {
   RuntimeEvent,
+  RuntimeOperatingMode,
+  RuntimeRiskLevel,
+  RuntimeScalingPolicy,
+  RuntimeScalingStatus,
   RuntimeSocketMessage,
 } from "@/features/runtime-control/model/runtime-types";
 import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
@@ -55,6 +65,15 @@ const DEFAULT_AGENT_SIZE: ElementSize = { width: 453, height: 553 };
 const CENTER_STACK_OFFSET = 24;
 const ACTIVITY_RECENT_MS = 45_000;
 const ACTIVITY_HISTORY_LIMIT = 5;
+const SCALING_FEED_LIMIT = 18;
+
+const DEFAULT_SCALING_POLICY: RuntimeScalingPolicy = {
+  minMembers: 1,
+  maxMembers: 6,
+  targetThroughputPerMember: 2,
+  evaluationIntervalSec: 60,
+  cooldownSec: 600,
+};
 
 function clampZoom(value: number) {
   return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, value));
@@ -106,6 +125,16 @@ type AgentExecutionSnapshot = {
   history: RuntimeEvent[];
 };
 
+type ScalingFeedItem = {
+  id: string;
+  timestamp: string;
+  eventType: string;
+  state: string;
+  chiefGroupId: string;
+  reason: string;
+  decisions: string[];
+};
+
 function truncateMessage(value: string, max = 78) {
   if (value.length <= max) {
     return value;
@@ -136,6 +165,26 @@ function formatRelativeTime(timestamp: string, nowMs: number) {
   return `${day}일 전`;
 }
 
+function formatScalingDecision(decision: {
+  roleType: string;
+  action: string;
+  delta: number;
+}) {
+  return `${decision.roleType}:${decision.action}(${decision.delta})`;
+}
+
+function toDirectiveDueBy(hours: number) {
+  return new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
+}
+
+function toUiErrorMessage(error: unknown, fallback: string) {
+  if (error instanceof Error && error.message.trim()) {
+    return error.message;
+  }
+
+  return fallback;
+}
+
 export async function dashboardLoader() {
   const [agents, logs, goals] = await Promise.all([
     listAgents(),
@@ -162,6 +211,16 @@ export function DashboardPage() {
   const normalizedWorkdir = workdir.trim();
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
   const [activityNowMs, setActivityNowMs] = useState(() => Date.now());
+  const [selectedChiefGroupId, setSelectedChiefGroupId] = useState("");
+  const [directiveInstruction, setDirectiveInstruction] = useState("");
+  const [directivePriority, setDirectivePriority] = useState<"low" | "medium" | "high">("high");
+  const [directiveRiskLevel, setDirectiveRiskLevel] = useState<RuntimeRiskLevel>("low");
+  const [directiveOperatingMode, setDirectiveOperatingMode] =
+    useState<RuntimeOperatingMode>("governed");
+  const [directiveMessage, setDirectiveMessage] = useState("");
+  const [scalingFeed, setScalingFeed] = useState<ScalingFeedItem[]>([]);
+  const [scalingPolicyDraft, setScalingPolicyDraft] =
+    useState<RuntimeScalingPolicy>(DEFAULT_SCALING_POLICY);
   
   const sensors = useSensors(
     useSensor(MouseSensor, {
@@ -323,6 +382,144 @@ export function DashboardPage() {
     queryFn: () => listAgents(normalizedWorkdir),
     enabled: !!normalizedWorkdir,
   });
+
+  const orgChartQuery = useQuery({
+    queryKey: queryKeys.runtime.orgChart(normalizedWorkdir || "none"),
+    queryFn: () => getRuntimeOrgChart(normalizedWorkdir),
+    enabled: !!normalizedWorkdir,
+    staleTime: 10_000,
+  });
+
+  const selectedGroupId =
+    selectedChiefGroupId ||
+    orgChartQuery.data?.groups[0]?.groupId ||
+    "";
+  const hasChiefTarget =
+    (orgChartQuery.data?.groups ?? []).some((group) => !!group.chiefAgentId) ||
+    false;
+
+  const scalingPolicyQuery = useQuery({
+    queryKey: queryKeys.runtime.scalingPolicy(normalizedWorkdir || "none"),
+    queryFn: () => getRuntimeScalingPolicy(normalizedWorkdir),
+    enabled: !!normalizedWorkdir,
+    staleTime: 10_000,
+  });
+
+  const scalingStatusQuery = useQuery({
+    queryKey: queryKeys.runtime.scalingStatus(
+      normalizedWorkdir || "none",
+      selectedGroupId || "none",
+    ),
+    queryFn: () => getRuntimeScalingStatus(normalizedWorkdir, selectedGroupId),
+    enabled: !!normalizedWorkdir && !!selectedGroupId,
+    staleTime: 5_000,
+  });
+
+  const saveScalingPolicyMutation = useMutation({
+    mutationFn: (policy: RuntimeScalingPolicy) =>
+      saveRuntimeScalingPolicy({
+        workdir: normalizedWorkdir,
+        ...policy,
+      }),
+    onSuccess: () => {
+      setDirectiveMessage("Capacity 정책을 저장했습니다.");
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.runtime.scalingPolicy(normalizedWorkdir),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.runtime.scalingStatus(normalizedWorkdir, selectedGroupId || "none"),
+      });
+    },
+    onError: (error) => {
+      setDirectiveMessage(
+        `Capacity 정책 저장 실패: ${toUiErrorMessage(error, "정책 저장 중 오류가 발생했습니다.")}`,
+      );
+    },
+  });
+
+  const reconcileScalingMutation = useMutation({
+    mutationFn: (reason: string) =>
+      reconcileRuntimeScaling({
+        workdir: normalizedWorkdir,
+        chiefGroupId: selectedGroupId || undefined,
+        reason,
+      }),
+    onSuccess: (result) => {
+      setDirectiveMessage(`Capacity reconcile 완료: ${result.state}`);
+      queryClient.setQueryData(
+        queryKeys.runtime.scalingStatus(normalizedWorkdir, result.status.chiefGroupId),
+        result.status,
+      );
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.runtime.orgChart(normalizedWorkdir),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.agents.list(normalizedWorkdir),
+      });
+    },
+    onError: (error) => {
+      setDirectiveMessage(
+        `Capacity reconcile 실패: ${toUiErrorMessage(error, "reconcile 중 오류가 발생했습니다.")}`,
+      );
+    },
+  });
+
+  const submitDirectiveMutation = useMutation({
+    mutationFn: (instruction: string) =>
+      submitRuntimeDirective({
+        workdir: normalizedWorkdir,
+        instruction,
+        priority: directivePriority,
+        operatingMode: directiveOperatingMode,
+        riskLevel: directiveRiskLevel,
+        targetChiefs: selectedGroupId
+          ? orgChartQuery.data?.groups
+              .filter((group) => group.groupId === selectedGroupId)
+              .map((group) => group.chiefAgentId || "")
+              .filter((value) => !!value)
+          : undefined,
+        dueBy: toDirectiveDueBy(24),
+      }),
+    onSuccess: (response) => {
+      setDirectiveInstruction("");
+      setDirectiveMessage(`Directive 등록 완료: ${response.directiveId}`);
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.runtime.status(normalizedWorkdir),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.runtime.scalingStatus(normalizedWorkdir, selectedGroupId || "none"),
+      });
+    },
+    onError: (error) => {
+      setDirectiveMessage(
+        `Directive 실행 실패: ${toUiErrorMessage(error, "directive 실행 중 오류가 발생했습니다.")}`,
+      );
+    },
+  });
+
+  useEffect(() => {
+    if (!normalizedWorkdir) {
+      setSelectedChiefGroupId("");
+      setScalingFeed([]);
+      setDirectiveMessage("");
+      return;
+    }
+
+    if (!selectedChiefGroupId && orgChartQuery.data?.groups.length) {
+      setSelectedChiefGroupId(orgChartQuery.data.groups[0].groupId);
+    }
+    if (orgChartQuery.data?.operatingMode) {
+      setDirectiveOperatingMode(orgChartQuery.data.operatingMode);
+    }
+  }, [normalizedWorkdir, orgChartQuery.data, selectedChiefGroupId]);
+
+  useEffect(() => {
+    if (!scalingPolicyQuery.data?.policy) {
+      return;
+    }
+
+    setScalingPolicyDraft(scalingPolicyQuery.data.policy);
+  }, [scalingPolicyQuery.data]);
 
   useEffect(() => {
     agentsQuery.data?.forEach((agent) => {
@@ -527,6 +724,7 @@ export function DashboardPage() {
     if (!normalizedWorkdir) {
       setAgentActivityMap({});
       setAgentActivityHistoryMap({});
+      setScalingFeed([]);
       return;
     }
 
@@ -573,6 +771,44 @@ export function DashboardPage() {
               ),
             };
           });
+          return;
+        }
+
+        if (
+          parsed.type === "runtime:scaling" &&
+          parsed.payload.workdir === normalizedWorkdir
+        ) {
+          queryClient.setQueryData(
+            queryKeys.runtime.scalingStatus(
+              normalizedWorkdir,
+              parsed.payload.chiefGroupId,
+            ),
+            parsed.payload.status,
+          );
+          setScalingFeed((previous) => {
+            const next: ScalingFeedItem = {
+              id: `${parsed.payload.timestamp}-${parsed.payload.chiefGroupId}-${parsed.payload.eventType}`,
+              timestamp: parsed.payload.timestamp,
+              eventType: parsed.payload.eventType,
+              state: parsed.payload.state,
+              chiefGroupId: parsed.payload.chiefGroupId,
+              reason: parsed.payload.reason,
+              decisions: parsed.payload.decisions.map((decision) =>
+                formatScalingDecision(decision),
+              ),
+            };
+            return [next, ...previous].slice(0, SCALING_FEED_LIMIT);
+          });
+          return;
+        }
+
+        if (
+          parsed.type === "runtime:directive" &&
+          parsed.payload.workdir === normalizedWorkdir
+        ) {
+          setDirectiveMessage(
+            `[${parsed.payload.status}] ${parsed.payload.message}`,
+          );
         }
       } catch {
         // no-op
@@ -798,6 +1034,20 @@ export function DashboardPage() {
     return colorMap;
   }, [agentsQuery.data]);
 
+  const selectedGroup = useMemo(
+    () =>
+      orgChartQuery.data?.groups.find((group) => group.groupId === selectedGroupId) ?? null,
+    [orgChartQuery.data, selectedGroupId],
+  );
+
+  const currentScalingStatus =
+    scalingStatusQuery.data ??
+    (selectedGroupId
+      ? (queryClient.getQueryData(
+          queryKeys.runtime.scalingStatus(normalizedWorkdir, selectedGroupId),
+        ) as RuntimeScalingStatus | undefined)
+      : undefined);
+
   const liveAgentCount = agentsQuery.data?.length ?? summary.agentCount;
 
   return (
@@ -909,6 +1159,246 @@ export function DashboardPage() {
                 </article>
               );
             })
+          )}
+        </div>
+      </section>
+
+      <section className="team-capacity-panel section-card">
+        <header className="team-capacity-header">
+          <div>
+            <p>Team Capacity</p>
+            <h3>Chief Capacity Controller</h3>
+          </div>
+          <select
+            value={selectedGroupId}
+            onChange={(event) => setSelectedChiefGroupId(event.target.value)}
+            disabled={!orgChartQuery.data?.groups.length}
+          >
+            {(orgChartQuery.data?.groups ?? []).map((group) => (
+              <option key={group.groupId} value={group.groupId}>
+                {group.groupName}
+              </option>
+            ))}
+          </select>
+        </header>
+
+        <div className="team-capacity-status-grid">
+          <article>
+            <span>Queue</span>
+            <strong>{currentScalingStatus?.queueDepth ?? 0}</strong>
+          </article>
+          <article>
+            <span>In Progress</span>
+            <strong>{currentScalingStatus?.inProgressWorkOrders ?? 0}</strong>
+          </article>
+          <article>
+            <span>Risk High</span>
+            <strong>{currentScalingStatus?.riskHighCount ?? 0}</strong>
+          </article>
+          <article>
+            <span>Lead</span>
+            <strong>
+              {(currentScalingStatus?.lead.active ? "active" : "off") +
+                ` / ${currentScalingStatus?.lead.required ? "required" : "optional"}`}
+            </strong>
+          </article>
+          <article>
+            <span>Members</span>
+            <strong>
+              {`${currentScalingStatus?.members.active ?? 0} active`}
+            </strong>
+          </article>
+          <article>
+            <span>Desired</span>
+            <strong>
+              {`${currentScalingStatus?.members.desired ?? 0} target`}
+            </strong>
+          </article>
+        </div>
+
+        <form
+          className="team-capacity-directive-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const trimmed = directiveInstruction.trim();
+            if (!trimmed || !normalizedWorkdir) {
+              return;
+            }
+            if (!hasChiefTarget) {
+              setDirectiveMessage(
+                "Directive 실행 전 chief 에이전트를 최소 1명 생성해 주세요.",
+              );
+              return;
+            }
+            submitDirectiveMutation.mutate(trimmed);
+          }}
+        >
+          <label htmlFor="ceo-directive-input">CEO Directive</label>
+          <textarea
+            id="ceo-directive-input"
+            value={directiveInstruction}
+            onChange={(event) => setDirectiveInstruction(event.target.value)}
+            placeholder="예: 결제 이탈률 20% 개선을 위한 실행 사이클을 시작해줘"
+            rows={3}
+          />
+          <div className="team-capacity-inline">
+            <select
+              value={directivePriority}
+              onChange={(event) =>
+                setDirectivePriority(event.target.value as "low" | "medium" | "high")
+              }
+            >
+              <option value="low">priority: low</option>
+              <option value="medium">priority: medium</option>
+              <option value="high">priority: high</option>
+            </select>
+            <select
+              value={directiveRiskLevel}
+              onChange={(event) =>
+                setDirectiveRiskLevel(event.target.value as RuntimeRiskLevel)
+              }
+            >
+              <option value="low">risk: low</option>
+              <option value="unknown">risk: unknown</option>
+              <option value="high">risk: high</option>
+            </select>
+            <button
+              type="submit"
+              className="button"
+              disabled={
+                submitDirectiveMutation.isPending ||
+                !normalizedWorkdir ||
+                !hasChiefTarget
+              }
+            >
+              {submitDirectiveMutation.isPending ? "Directive 실행 중..." : "CEO Directive 실행"}
+            </button>
+          </div>
+        </form>
+
+        <div className="team-capacity-policy-grid">
+          <label>
+            minMembers
+            <input
+              type="number"
+              min={1}
+              value={scalingPolicyDraft.minMembers}
+              onChange={(event) =>
+                setScalingPolicyDraft((previous) => ({
+                  ...previous,
+                  minMembers: Math.max(1, Number(event.target.value) || 1),
+                }))
+              }
+            />
+          </label>
+          <label>
+            maxMembers
+            <input
+              type="number"
+              min={scalingPolicyDraft.minMembers}
+              value={scalingPolicyDraft.maxMembers}
+              onChange={(event) =>
+                setScalingPolicyDraft((previous) => ({
+                  ...previous,
+                  maxMembers: Math.max(previous.minMembers, Number(event.target.value) || previous.minMembers),
+                }))
+              }
+            />
+          </label>
+          <label>
+            throughput/member
+            <input
+              type="number"
+              min={1}
+              value={scalingPolicyDraft.targetThroughputPerMember}
+              onChange={(event) =>
+                setScalingPolicyDraft((previous) => ({
+                  ...previous,
+                  targetThroughputPerMember: Math.max(1, Number(event.target.value) || 1),
+                }))
+              }
+            />
+          </label>
+          <label>
+            evalSec
+            <input
+              type="number"
+              min={10}
+              value={scalingPolicyDraft.evaluationIntervalSec}
+              onChange={(event) =>
+                setScalingPolicyDraft((previous) => ({
+                  ...previous,
+                  evaluationIntervalSec: Math.max(10, Number(event.target.value) || 10),
+                }))
+              }
+            />
+          </label>
+          <label>
+            cooldownSec
+            <input
+              type="number"
+              min={60}
+              value={scalingPolicyDraft.cooldownSec}
+              onChange={(event) =>
+                setScalingPolicyDraft((previous) => ({
+                  ...previous,
+                  cooldownSec: Math.max(60, Number(event.target.value) || 60),
+                }))
+              }
+            />
+          </label>
+        </div>
+
+        <div className="team-capacity-actions">
+          <button
+            type="button"
+            className="button secondary"
+            onClick={() => saveScalingPolicyMutation.mutate(scalingPolicyDraft)}
+            disabled={!normalizedWorkdir || saveScalingPolicyMutation.isPending}
+          >
+            {saveScalingPolicyMutation.isPending ? "정책 저장 중..." : "정책 저장"}
+          </button>
+          <button
+            type="button"
+            className="button"
+            onClick={() => reconcileScalingMutation.mutate("dashboard-manual")}
+            disabled={!normalizedWorkdir || !selectedGroupId || reconcileScalingMutation.isPending}
+          >
+            {reconcileScalingMutation.isPending ? "Reconcile 중..." : "Reconcile 실행"}
+          </button>
+        </div>
+
+        {selectedGroup ? (
+          <p className="team-capacity-meta">
+            selected chief group: {selectedGroup.groupName}
+          </p>
+        ) : null}
+        {directiveMessage ? (
+          <p className="team-capacity-message">{directiveMessage}</p>
+        ) : null}
+        {!hasChiefTarget ? (
+          <p className="team-capacity-message">
+            현재 chief가 없어 Directive가 실행되지 않습니다.
+          </p>
+        ) : null}
+
+        <div className="team-capacity-feed">
+          {scalingFeed.length === 0 ? (
+            <p>스케일링 이벤트를 기다리는 중입니다.</p>
+          ) : (
+            scalingFeed.map((item) => (
+              <article key={item.id}>
+                <header>
+                  <strong>{item.eventType}</strong>
+                  <span>{formatRelativeTime(item.timestamp, activityNowMs)}</span>
+                </header>
+                <p>{`group=${item.chiefGroupId} / state=${item.state}`}</p>
+                <p>{item.reason}</p>
+                {item.decisions.length > 0 ? (
+                  <p>{item.decisions.join(", ")}</p>
+                ) : null}
+              </article>
+            ))
           )}
         </div>
       </section>

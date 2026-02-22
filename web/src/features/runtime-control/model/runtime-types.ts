@@ -6,7 +6,7 @@ export type RuntimeEvent = {
   workdir: string;
   workId: string;
   operatingMode: RuntimeOperatingMode;
-  riskLevel: "low" | "high" | "unknown";
+  riskLevel: RuntimeRiskLevel;
   policyHash: string;
   title?: string;
   message: string;
@@ -58,6 +58,8 @@ export type RuntimeApprovalRule = {
 };
 
 export type RuntimeOperatingMode = "governed" | "silicon-valley";
+export type RuntimePriority = "low" | "medium" | "high";
+export type RuntimeRiskLevel = "low" | "high" | "unknown";
 
 export type RuntimeOrgChartNode = {
   agentId: string;
@@ -98,7 +100,7 @@ export type RuntimeApprovalValidateRequest = {
   fromStage: string;
   toStage: string;
   approverAgentId: string;
-  riskLevel?: "low" | "high" | "unknown";
+  riskLevel?: RuntimeRiskLevel;
 };
 
 export type RuntimeAgentMessageRequest = {
@@ -108,7 +110,7 @@ export type RuntimeAgentMessageRequest = {
   toAgent: string;
   channel: "plan" | "work" | "review" | "risk";
   operatingMode: RuntimeOperatingMode;
-  riskLevel: "low" | "high" | "unknown";
+  riskLevel: RuntimeRiskLevel;
   summary: string;
   requiredAction: string;
   requiredApprover: string;
@@ -177,6 +179,103 @@ export type RuntimeOperatingModeRequest = {
   operatingMode: RuntimeOperatingMode;
 };
 
+export type RuntimeDirectiveRequest = {
+  workdir: string;
+  instruction: string;
+  priority: RuntimePriority;
+  operatingMode: RuntimeOperatingMode;
+  riskLevel: RuntimeRiskLevel;
+  targetChiefs?: string[];
+  dueBy?: string;
+};
+
+export type RuntimeDirectiveResponse = {
+  ok: boolean;
+  directiveId: string;
+  status: string;
+  requestId: string;
+  message: string;
+};
+
+export type RuntimeScalingPolicy = {
+  minMembers: number;
+  maxMembers: number;
+  targetThroughputPerMember: number;
+  evaluationIntervalSec: number;
+  cooldownSec: number;
+};
+
+export type RuntimeScalingPolicyResponse = {
+  workdir: string;
+  policy: RuntimeScalingPolicy;
+};
+
+export type RuntimeScalingPolicySaveResponse = {
+  ok: boolean;
+  requestId: string;
+  message: string;
+};
+
+export type RuntimeScalingStatus = {
+  workdir: string;
+  chiefGroupId: string;
+  queueDepth: number;
+  inProgressWorkOrders: number;
+  riskHighCount: number;
+  lead: {
+    required: boolean;
+    active: boolean;
+  };
+  members: {
+    desired: number;
+    active: number;
+    draining: number;
+  };
+  controllerState: "evaluate" | "drain" | "apply" | string;
+  lastEvaluatedAt?: string;
+};
+
+export type RuntimeScalingDecision = {
+  roleType: "lead" | "member" | string;
+  action: "up" | "down" | "activate" | "deactivate" | string;
+  delta: number;
+  reason: string;
+};
+
+export type RuntimeScalingReconcileRequest = {
+  workdir: string;
+  chiefGroupId?: string;
+  reason?: string;
+};
+
+export type RuntimeScalingReconcileResponse = {
+  ok: boolean;
+  requestId: string;
+  state: "evaluate" | "drain" | "apply" | string;
+  appliedDecisions: RuntimeScalingDecision[];
+  status: RuntimeScalingStatus;
+};
+
+export type RuntimeDirectiveSocketPayload = {
+  directiveId: string;
+  status: string;
+  eventType: string;
+  message: string;
+  workdir: string;
+  timestamp: string;
+};
+
+export type RuntimeScalingSocketPayload = {
+  workdir: string;
+  chiefGroupId: string;
+  state: "evaluate" | "drain" | "apply" | string;
+  eventType: string;
+  reason: string;
+  timestamp: string;
+  decisions: RuntimeScalingDecision[];
+  status: RuntimeScalingStatus;
+};
+
 export type RuntimeSettings = {
   workdir: string | null;
   workdirs: string[];
@@ -215,4 +314,12 @@ export type RuntimeSocketMessage =
   | {
       type: "runtime:error";
       payload: { message: string };
+    }
+  | {
+      type: "runtime:directive";
+      payload: RuntimeDirectiveSocketPayload;
+    }
+  | {
+      type: "runtime:scaling";
+      payload: RuntimeScalingSocketPayload;
     };

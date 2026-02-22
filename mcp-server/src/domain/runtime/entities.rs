@@ -24,6 +24,12 @@ pub struct WorkTask {
     pub dod: Vec<String>,
     pub assignee: String,
     pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directive_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

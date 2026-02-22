@@ -30,6 +30,38 @@ pub struct WorkdirRequest {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RuntimeDirectiveRequest {
+    pub workdir: Option<String>,
+    pub instruction: Option<String>,
+    pub priority: Option<String>,
+    pub operating_mode: Option<String>,
+    pub risk_level: Option<String>,
+    #[serde(default)]
+    pub target_chiefs: Vec<String>,
+    pub due_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeScalingPolicyRequest {
+    pub workdir: Option<String>,
+    pub min_members: Option<u32>,
+    pub max_members: Option<u32>,
+    pub target_throughput_per_member: Option<u32>,
+    pub evaluation_interval_sec: Option<u64>,
+    pub cooldown_sec: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeScalingReconcileRequest {
+    pub workdir: Option<String>,
+    pub chief_group_id: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RuntimeCommandRequest {
     pub workdir: Option<String>,
     pub agent: Option<String>,
@@ -158,6 +190,102 @@ pub struct RuntimeAgentMessageResponse {
     pub ok: bool,
     pub request_id: String,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeDirectiveResponse {
+    pub ok: bool,
+    pub directive_id: String,
+    pub status: String,
+    pub request_id: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeScalingPolicyItem {
+    pub min_members: u32,
+    pub max_members: u32,
+    pub target_throughput_per_member: u32,
+    pub evaluation_interval_sec: u64,
+    pub cooldown_sec: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeScalingPolicyResponse {
+    pub workdir: String,
+    pub policy: RuntimeScalingPolicyItem,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeScalingPolicySaveResponse {
+    pub ok: bool,
+    pub request_id: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeScalingLeadStatus {
+    pub required: bool,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeScalingMembersStatus {
+    pub desired: usize,
+    pub active: usize,
+    pub draining: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeScalingStatusResponse {
+    pub workdir: String,
+    pub chief_group_id: String,
+    pub queue_depth: usize,
+    pub in_progress_work_orders: usize,
+    pub risk_high_count: usize,
+    pub lead: RuntimeScalingLeadStatus,
+    pub members: RuntimeScalingMembersStatus,
+    pub controller_state: String,
+    pub last_evaluated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeScalingDecisionItem {
+    pub role_type: String,
+    pub action: String,
+    pub delta: i32,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeScalingReconcileResponse {
+    pub ok: bool,
+    pub request_id: String,
+    pub state: String,
+    pub applied_decisions: Vec<RuntimeScalingDecisionItem>,
+    pub status: RuntimeScalingStatusResponse,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeScalingSocketPayload {
+    pub workdir: String,
+    pub chief_group_id: String,
+    pub state: String,
+    pub event_type: String,
+    pub reason: String,
+    pub timestamp: String,
+    pub decisions: Vec<RuntimeScalingDecisionItem>,
+    pub status: RuntimeScalingStatusResponse,
 }
 
 #[derive(Debug, Clone, Serialize)]

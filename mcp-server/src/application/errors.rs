@@ -4,6 +4,8 @@ use thiserror::Error;
 pub enum ApplicationError {
     #[error("검증 실패: {0}")]
     Validation(String),
+    #[error("권한 부족: {0}")]
+    Forbidden(String),
     #[error("리소스를 찾을 수 없습니다: {0}")]
     NotFound(String),
     #[error("I/O 오류: {0}")]

@@ -7,6 +7,7 @@ use std::{
 };
 
 use chrono::Utc;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
     fs::{self, OpenOptions},
@@ -25,10 +26,15 @@ use crate::{
                 ProviderStatusItem, RuntimeAgentGuidelineRoleItem, RuntimeAgentGuidelinesResponse,
                 RuntimeAgentMessageResponse, RuntimeAgentStreamPayload, RuntimeApprovalRuleItem,
                 RuntimeApprovalValidateApprover, RuntimeApprovalValidateResponse,
-                RuntimeCommandResponse, RuntimeErrorPayload, RuntimeLogPayload,
-                RuntimeMetricsResponse, RuntimeOperatingModeResponse, RuntimeOrgChartGroupItem,
-                RuntimeOrgChartNodeItem, RuntimeOrgChartResponse, RuntimeProvidersResponse,
-                RuntimeSettingsResponse, RuntimeSnapshot, RuntimeUserApprovalResponse,
+                RuntimeCommandResponse, RuntimeDirectiveResponse, RuntimeErrorPayload,
+                RuntimeLogPayload, RuntimeMetricsResponse, RuntimeOperatingModeResponse,
+                RuntimeOrgChartGroupItem, RuntimeOrgChartNodeItem, RuntimeOrgChartResponse,
+                RuntimeProvidersResponse, RuntimeScalingDecisionItem, RuntimeScalingLeadStatus,
+                RuntimeScalingMembersStatus, RuntimeScalingPolicyItem,
+                RuntimeScalingPolicyResponse, RuntimeScalingPolicySaveResponse,
+                RuntimeScalingReconcileResponse, RuntimeScalingSocketPayload,
+                RuntimeScalingStatusResponse, RuntimeSettingsResponse, RuntimeSnapshot,
+                RuntimeUserApprovalResponse,
             },
         },
         errors::ApplicationError,
@@ -176,6 +182,87 @@ const COMMAND_LEVELS_WORK: [&str; 2] = ["lead", "member"];
 const COMMAND_LEVELS_REVIEW_GOVERNED: [&str; 2] = ["chief", "lead"];
 const COMMAND_LEVELS_REVIEW_SILICON_VALLEY: [&str; 3] = ["chief", "lead", "member"];
 const COMMAND_LEVELS_COMPOUND: [&str; 2] = ["chief", "lead"];
+const DIRECTIVE_STATUS_SUBMITTED: &str = "submitted";
+const DIRECTIVE_STATUS_ROUTED: &str = "routed";
+const CAPACITY_CONTROLLER_EVALUATE: &str = "evaluate";
+const CAPACITY_CONTROLLER_DRAIN: &str = "drain";
+const CAPACITY_CONTROLLER_APPLY: &str = "apply";
+const ROLE_TYPE_LEAD: &str = "lead";
+const ROLE_TYPE_MEMBER: &str = "member";
+const ACTION_UP: &str = "up";
+const ACTION_DOWN: &str = "down";
+const ACTION_ACTIVATE: &str = "activate";
+const ACTION_DEACTIVATE: &str = "deactivate";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DirectiveRecord {
+    directive_id: String,
+    workdir: String,
+    issued_by: String,
+    instruction: String,
+    priority: String,
+    operating_mode: String,
+    risk_level: String,
+    status: String,
+    target_chiefs: Vec<String>,
+    due_by: String,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CapacityControllerStateFile {
+    phase: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_evaluated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_applied_at: Option<String>,
+    #[serde(default)]
+    draining_members: Vec<DrainingMemberState>,
+}
+
+impl Default for CapacityControllerStateFile {
+    fn default() -> Self {
+        Self {
+            phase: CAPACITY_CONTROLLER_EVALUATE.to_string(),
+            last_evaluated_at: None,
+            last_applied_at: None,
+            draining_members: vec![],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DrainingMemberState {
+    agent_id: String,
+    chief_group_id: String,
+    requested_at: String,
+}
+
+#[derive(Debug, Clone)]
+struct CapacityGroupStats {
+    queue_depth: usize,
+    in_progress_work_orders: usize,
+    risk_high_count: usize,
+    weighted_backlog: usize,
+    lead_active: bool,
+    member_active: usize,
+    member_draining: usize,
+    chief_agent_id: Option<String>,
+    lead_agent_ids: Vec<String>,
+    member_agent_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct PlannedScalingDecision {
+    role_type: String,
+    action: String,
+    delta: usize,
+    reason: String,
+}
 
 #[derive(Debug, Clone)]
 pub struct CreateAgentInput {
@@ -1125,6 +1212,791 @@ impl RuntimeControlService {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub async fn submit_directive(
+        &self,
+        workdir: String,
+        issued_by: String,
+        instruction: String,
+        priority: String,
+        operating_mode: Option<String>,
+        risk_level: String,
+        target_chiefs: Vec<String>,
+        due_by: Option<String>,
+    ) -> Result<RuntimeDirectiveResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        if !self.repository.workspace_exists(&normalized).await {
+            return Err(ApplicationError::Validation(
+                "워크스페이스가 초기화되지 않았습니다. 먼저 Runtime 초기화를 실행해 주세요."
+                    .to_string(),
+            ));
+        }
+
+        let workdir_key = normalized.to_string_lossy().to_string();
+        let paths = self.repository.resolve_paths(normalized.clone());
+        let normalized_instruction = normalize_agent_field(&instruction, "instruction")?;
+        let normalized_priority = normalize_priority(&priority)?;
+        let normalized_risk_level = normalize_risk_level(Some(risk_level))?;
+        let normalized_issued_by = normalize_agent_field(&issued_by, "issuedBy")?;
+        let operating_mode_from_runtime = read_operating_mode_from_config(&paths).await?;
+        if let Some(requested_mode) = operating_mode {
+            let normalized_mode = normalize_operating_mode(&requested_mode)?;
+            if normalized_mode != operating_mode_from_runtime {
+                return Err(ApplicationError::Validation(format!(
+                    "operatingMode 불일치: runtime={}, directive={}",
+                    operating_mode_from_runtime, normalized_mode
+                )));
+            }
+        }
+
+        let normalized_due_by = match due_by {
+            Some(value) => normalize_due_by(&value)?,
+            None => (Utc::now() + chrono::Duration::hours(24)).to_rfc3339(),
+        };
+        let settings = self.repository.read_user_agents().await?;
+        let agents = settings
+            .workdirs
+            .get(workdir_key.as_str())
+            .cloned()
+            .unwrap_or_default();
+        if agents.is_empty() {
+            return Err(ApplicationError::Validation(
+                "현재 workdir에 등록된 에이전트가 없습니다. 에이전트를 먼저 생성해 주세요."
+                    .to_string(),
+            ));
+        }
+
+        let mut routed_chiefs = Vec::<RuntimeUserAgent>::new();
+        if target_chiefs.is_empty() {
+            routed_chiefs = sorted_agent_refs(&agents)
+                .into_iter()
+                .filter(|agent| agent.org_level == "chief")
+                .cloned()
+                .collect();
+        } else {
+            for target in target_chiefs {
+                let chief = resolve_runtime_agent(&agents, &target)?
+                    .ok_or_else(|| {
+                        ApplicationError::NotFound(format!("chief를 찾을 수 없습니다: {}", target))
+                    })?
+                    .clone();
+                if chief.org_level != "chief" {
+                    return Err(ApplicationError::Forbidden(format!(
+                        "directive 수신자는 chief만 허용됩니다: {}({})",
+                        chief.display_name, chief.org_level
+                    )));
+                }
+                if routed_chiefs.iter().any(|item| item.id == chief.id) {
+                    continue;
+                }
+                routed_chiefs.push(chief);
+            }
+        }
+        if routed_chiefs.is_empty() {
+            return Err(ApplicationError::Validation(
+                "directive를 라우팅할 chief가 없습니다. chief 에이전트를 먼저 등록해 주세요."
+                    .to_string(),
+            ));
+        }
+
+        let directive_id = format!("directive-{}", uuid::Uuid::new_v4());
+        let request_id = format!("req-{}", uuid::Uuid::new_v4());
+        let now = Utc::now().to_rfc3339();
+        let mut directives = read_directive_records_for_paths(&paths).await?;
+        directives.insert(
+            0,
+            DirectiveRecord {
+                directive_id: directive_id.clone(),
+                workdir: workdir_key.clone(),
+                issued_by: normalized_issued_by.clone(),
+                instruction: normalized_instruction.clone(),
+                priority: normalized_priority.clone(),
+                operating_mode: operating_mode_from_runtime.clone(),
+                risk_level: normalized_risk_level.clone(),
+                status: DIRECTIVE_STATUS_SUBMITTED.to_string(),
+                target_chiefs: routed_chiefs.iter().map(|item| item.id.clone()).collect(),
+                due_by: normalized_due_by.clone(),
+                created_at: now.clone(),
+                updated_at: now.clone(),
+            },
+        );
+        write_directive_records_for_paths(&paths, &directives).await?;
+
+        let policy_hash = read_policy_hash_for_paths(&paths).await?;
+        let submitted_event = RuntimeEvent {
+            timestamp: now.clone(),
+            level: "info".to_string(),
+            stage: "DIRECTIVE".to_string(),
+            agent: normalized_issued_by.clone(),
+            workdir: workdir_key.clone(),
+            work_id: directive_id.clone(),
+            operating_mode: operating_mode_from_runtime.clone(),
+            risk_level: normalized_risk_level.clone(),
+            policy_hash: policy_hash.clone(),
+            title: Some(normalized_instruction.clone()),
+            message: "CEO directive submitted".to_string(),
+            source: Some("directive.submitted".to_string()),
+        };
+        self.repository
+            .append_event(&paths, &submitted_event)
+            .await?;
+        append_metrics_event(
+            &paths,
+            json!({
+                "eventType": "directive.submitted",
+                "timestamp": now.clone(),
+                "workdir": workdir_key.clone(),
+                "directiveId": directive_id.clone(),
+                "requestId": request_id.clone(),
+                "actorType": "ceo-user",
+                "actorId": normalized_issued_by.clone(),
+                "instruction": normalized_instruction.clone(),
+                "priority": normalized_priority.clone(),
+                "operatingMode": operating_mode_from_runtime.clone(),
+                "riskLevel": normalized_risk_level.clone(),
+                "policyHash": policy_hash.clone(),
+            }),
+            self.config.metrics_max_entries,
+        )
+        .await?;
+        self.push_directive_message(
+            &workdir_key,
+            &directive_id,
+            DIRECTIVE_STATUS_SUBMITTED,
+            "directive.submitted",
+            "CEO 지시를 등록했습니다.",
+        );
+
+        let mut tasks = self.repository.read_tasks(&paths).await?;
+        let reports_to_map = build_effective_reports_to_map(&agents);
+        for (index, chief) in routed_chiefs.iter().enumerate() {
+            let work_id = format!(
+                "work-{}-{}",
+                directive_id.chars().skip(10).take(8).collect::<String>(),
+                index + 1
+            );
+            tasks.push(WorkTask {
+                work_id: work_id.clone(),
+                title: truncate_with_ellipsis(&normalized_instruction, 120),
+                dod: vec![
+                    "Chief brief가 작성/확정되었다.".to_string(),
+                    "Lead/Member 실행 결과가 리뷰 완료되었다.".to_string(),
+                    "CEO 대시보드에 완료 상태가 반영되었다.".to_string(),
+                ],
+                assignee: chief.id.clone(),
+                status: "pending".to_string(),
+                directive_id: Some(directive_id.clone()),
+                risk_level: Some(normalized_risk_level.clone()),
+                due_by: Some(normalized_due_by.clone()),
+            });
+
+            let chief_group_id = resolve_group_root_id(&chief.id, &reports_to_map);
+            let routed_event = RuntimeEvent {
+                timestamp: Utc::now().to_rfc3339(),
+                level: "info".to_string(),
+                stage: "DIRECTIVE".to_string(),
+                agent: chief.id.clone(),
+                workdir: workdir_key.clone(),
+                work_id: work_id.clone(),
+                operating_mode: operating_mode_from_runtime.clone(),
+                risk_level: normalized_risk_level.clone(),
+                policy_hash: policy_hash.clone(),
+                title: Some(normalized_instruction.clone()),
+                message: format!("directive routed to chief {}", chief.display_name),
+                source: Some("directive.routed".to_string()),
+            };
+            self.repository.append_event(&paths, &routed_event).await?;
+            append_metrics_event(
+                &paths,
+                json!({
+                    "eventType": "directive.routed",
+                    "timestamp": routed_event.timestamp,
+                    "workdir": workdir_key.clone(),
+                    "directiveId": directive_id.clone(),
+                    "workId": work_id.clone(),
+                    "requestId": request_id.clone(),
+                    "actorType": "system",
+                    "actorId": "orchestrator",
+                    "targetChief": chief.id.clone(),
+                    "chiefGroupId": chief_group_id,
+                    "operatingMode": operating_mode_from_runtime.clone(),
+                    "riskLevel": normalized_risk_level.clone(),
+                    "policyHash": policy_hash.clone(),
+                }),
+                self.config.metrics_max_entries,
+            )
+            .await?;
+            append_auto_approval_events(
+                &paths,
+                &workdir_key,
+                &directive_id,
+                &work_id,
+                &operating_mode_from_runtime,
+                &normalized_risk_level,
+                &policy_hash,
+                &chief.id,
+                &normalized_issued_by,
+                self.config.metrics_max_entries,
+            )
+            .await?;
+        }
+        self.repository.write_tasks(&paths, &tasks).await?;
+
+        if let Some(item) = directives
+            .iter_mut()
+            .find(|item| item.directive_id == directive_id)
+        {
+            item.status = DIRECTIVE_STATUS_ROUTED.to_string();
+            item.updated_at = Utc::now().to_rfc3339();
+        }
+        write_directive_records_for_paths(&paths, &directives).await?;
+        self.push_directive_message(
+            &workdir_key,
+            &directive_id,
+            DIRECTIVE_STATUS_ROUTED,
+            "directive.routed",
+            "Chief 라우팅 및 work-order 생성을 완료했습니다.",
+        );
+
+        let (is_running, _) = self.runtime_status_and_logs(&normalized).await;
+        if is_running {
+            let _ = self.stop(Some(workdir_key.clone())).await?;
+        }
+        let _ = self.start(workdir_key.clone()).await?;
+
+        let mut reconciled_groups = HashSet::<String>::new();
+        for chief in routed_chiefs {
+            let chief_group_id = resolve_group_root_id(&chief.id, &reports_to_map);
+            if !reconciled_groups.insert(chief_group_id.clone()) {
+                continue;
+            }
+            let _ = self
+                .reconcile_scaling(
+                    workdir_key.clone(),
+                    Some(chief_group_id),
+                    Some("directive-submitted".to_string()),
+                )
+                .await;
+        }
+
+        Ok(RuntimeDirectiveResponse {
+            ok: true,
+            directive_id,
+            status: DIRECTIVE_STATUS_ROUTED.to_string(),
+            request_id,
+            message: "CEO 지시를 등록하고 chief 라우팅을 시작했습니다.".to_string(),
+        })
+    }
+
+    pub async fn scaling_policy(
+        &self,
+        workdir: String,
+    ) -> Result<RuntimeScalingPolicyResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let key = normalized.to_string_lossy().to_string();
+        let paths = self.repository.resolve_paths(normalized);
+        let operating_mode = read_operating_mode_from_config(&paths).await?;
+        let policy = read_scaling_policy_for_paths(&paths, &operating_mode).await?;
+
+        Ok(RuntimeScalingPolicyResponse {
+            workdir: key,
+            policy,
+        })
+    }
+
+    pub async fn save_scaling_policy(
+        &self,
+        workdir: String,
+        min_members: u32,
+        max_members: u32,
+        target_throughput_per_member: u32,
+        evaluation_interval_sec: u64,
+        cooldown_sec: u64,
+    ) -> Result<RuntimeScalingPolicySaveResponse, ApplicationError> {
+        if min_members < 1 {
+            return Err(ApplicationError::Validation(
+                "minMembers는 1 이상이어야 합니다.".to_string(),
+            ));
+        }
+        if max_members < min_members {
+            return Err(ApplicationError::Validation(
+                "maxMembers는 minMembers 이상이어야 합니다.".to_string(),
+            ));
+        }
+        if target_throughput_per_member < 1 {
+            return Err(ApplicationError::Validation(
+                "targetThroughputPerMember는 1 이상이어야 합니다.".to_string(),
+            ));
+        }
+        if evaluation_interval_sec < 10 {
+            return Err(ApplicationError::Validation(
+                "evaluationIntervalSec는 10 이상이어야 합니다.".to_string(),
+            ));
+        }
+        if cooldown_sec < 60 {
+            return Err(ApplicationError::Validation(
+                "cooldownSec는 60 이상이어야 합니다.".to_string(),
+            ));
+        }
+
+        let normalized = normalize_workdir(&workdir)?;
+        let key = normalized.to_string_lossy().to_string();
+        let paths = self.repository.resolve_paths(normalized);
+        let policy = RuntimeScalingPolicyItem {
+            min_members,
+            max_members,
+            target_throughput_per_member,
+            evaluation_interval_sec,
+            cooldown_sec,
+        };
+        write_scaling_policy_for_paths(&paths, &policy).await?;
+
+        let request_id = format!("req-{}", uuid::Uuid::new_v4());
+        let now = Utc::now().to_rfc3339();
+        append_scaling_log_event(
+            &paths,
+            json!({
+                "eventType": "scaling.policy.saved",
+                "timestamp": now.clone(),
+                "workdir": key.clone(),
+                "requestId": request_id.clone(),
+                "policy": policy,
+            }),
+            self.config.metrics_max_entries,
+        )
+        .await?;
+        let status_workdir = key.clone();
+        self.push_scaling_message(
+            RuntimeScalingSocketPayload {
+                workdir: key.clone(),
+                chief_group_id: "all".to_string(),
+                state: CAPACITY_CONTROLLER_EVALUATE.to_string(),
+                event_type: "scaling.policy.saved".to_string(),
+                reason: "policy-updated".to_string(),
+                timestamp: now,
+                decisions: vec![],
+                status: RuntimeScalingStatusResponse {
+                    workdir: status_workdir,
+                    chief_group_id: "all".to_string(),
+                    queue_depth: 0,
+                    in_progress_work_orders: 0,
+                    risk_high_count: 0,
+                    lead: RuntimeScalingLeadStatus {
+                        required: false,
+                        active: false,
+                    },
+                    members: RuntimeScalingMembersStatus {
+                        desired: 0,
+                        active: 0,
+                        draining: 0,
+                    },
+                    controller_state: CAPACITY_CONTROLLER_EVALUATE.to_string(),
+                    last_evaluated_at: None,
+                },
+            },
+            Some(&key),
+        );
+
+        Ok(RuntimeScalingPolicySaveResponse {
+            ok: true,
+            request_id,
+            message: "역할 탄력 정책을 저장했습니다.".to_string(),
+        })
+    }
+
+    pub async fn scaling_status(
+        &self,
+        workdir: String,
+        chief_group_id: Option<String>,
+    ) -> Result<RuntimeScalingStatusResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let key = normalized.to_string_lossy().to_string();
+        let paths = self.repository.resolve_paths(normalized);
+        let operating_mode = read_operating_mode_from_config(&paths).await?;
+        let policy = read_scaling_policy_for_paths(&paths, &operating_mode).await?;
+        let controller_state = read_capacity_controller_state_for_paths(&paths).await?;
+        let settings = self.repository.read_user_agents().await?;
+        let agents = settings.workdirs.get(&key).cloned().unwrap_or_default();
+        let tasks = self.repository.read_tasks(&paths).await?;
+        let target_group = chief_group_id
+            .and_then(|value| {
+                let trimmed = value.trim().to_string();
+                (!trimmed.is_empty()).then_some(trimmed)
+            })
+            .or_else(|| first_chief_group_id(&agents));
+
+        let Some(target_group_id) = target_group else {
+            return Err(ApplicationError::Validation(
+                "chief 그룹을 찾을 수 없습니다. chief 에이전트를 먼저 생성해 주세요.".to_string(),
+            ));
+        };
+        let stats_map =
+            compute_capacity_group_stats(&agents, &tasks, &controller_state.draining_members);
+        let status = build_scaling_status_response(
+            &key,
+            &target_group_id,
+            stats_map.get(target_group_id.as_str()),
+            &controller_state,
+            &policy,
+        );
+        Ok(status)
+    }
+
+    pub async fn reconcile_scaling(
+        &self,
+        workdir: String,
+        chief_group_id: Option<String>,
+        reason: Option<String>,
+    ) -> Result<RuntimeScalingReconcileResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let key = normalized.to_string_lossy().to_string();
+        let paths = self.repository.resolve_paths(normalized);
+        let operating_mode = read_operating_mode_from_config(&paths).await?;
+        let policy = read_scaling_policy_for_paths(&paths, &operating_mode).await?;
+        let mut controller_state = read_capacity_controller_state_for_paths(&paths).await?;
+        let reconcile_reason = reason
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "manual-reconcile".to_string());
+        let settings = self.repository.read_user_agents().await?;
+        let mut agents = settings.workdirs.get(&key).cloned().unwrap_or_default();
+        if agents.is_empty() {
+            return Err(ApplicationError::Validation(
+                "스케일링 대상 에이전트가 없습니다. 에이전트를 먼저 생성해 주세요.".to_string(),
+            ));
+        }
+        let tasks = self.repository.read_tasks(&paths).await?;
+        let stats_map =
+            compute_capacity_group_stats(&agents, &tasks, &controller_state.draining_members);
+        let target_group = chief_group_id
+            .and_then(|value| {
+                let trimmed = value.trim().to_string();
+                (!trimmed.is_empty()).then_some(trimmed)
+            })
+            .or_else(|| first_chief_group_id(&agents));
+        let Some(target_group_id) = target_group else {
+            return Err(ApplicationError::Validation(
+                "chief 그룹을 찾을 수 없습니다. chief 에이전트를 먼저 생성해 주세요.".to_string(),
+            ));
+        };
+
+        let target_stats = stats_map
+            .get(target_group_id.as_str())
+            .cloned()
+            .ok_or_else(|| {
+                ApplicationError::NotFound(format!(
+                    "스케일링 그룹을 찾을 수 없습니다: {}",
+                    target_group_id
+                ))
+            })?;
+        let request_id = format!("req-{}", uuid::Uuid::new_v4());
+        let evaluate_at = Utc::now().to_rfc3339();
+        controller_state.phase = CAPACITY_CONTROLLER_EVALUATE.to_string();
+        controller_state.last_evaluated_at = Some(evaluate_at.clone());
+
+        let mut planned = build_reconcile_decisions(&target_stats, &policy);
+        let evaluate_payload_decisions: Vec<RuntimeScalingDecisionItem> = planned
+            .iter()
+            .map(|item| RuntimeScalingDecisionItem {
+                role_type: item.role_type.clone(),
+                action: item.action.clone(),
+                delta: item.delta as i32,
+                reason: item.reason.clone(),
+            })
+            .collect();
+        let evaluated_status = build_scaling_status_response(
+            &key,
+            &target_group_id,
+            Some(&target_stats),
+            &controller_state,
+            &policy,
+        );
+        append_scaling_log_event(
+            &paths,
+            json!({
+                "eventType": "scaling.evaluated",
+                "timestamp": evaluate_at.clone(),
+                "workdir": key.clone(),
+                "requestId": request_id.clone(),
+                "chiefGroupId": target_group_id.clone(),
+                "reason": reconcile_reason.clone(),
+                "policy": policy,
+                "status": evaluated_status,
+                "decisions": evaluate_payload_decisions,
+            }),
+            self.config.metrics_max_entries,
+        )
+        .await?;
+        self.push_scaling_message(
+            RuntimeScalingSocketPayload {
+                workdir: key.clone(),
+                chief_group_id: target_group_id.clone(),
+                state: CAPACITY_CONTROLLER_EVALUATE.to_string(),
+                event_type: "scaling.evaluated".to_string(),
+                reason: reconcile_reason.clone(),
+                timestamp: evaluate_at,
+                decisions: evaluate_payload_decisions.clone(),
+                status: evaluated_status.clone(),
+            },
+            Some(&key),
+        );
+
+        controller_state.phase = CAPACITY_CONTROLLER_APPLY.to_string();
+        if planned.iter().any(|decision| {
+            decision.action == ACTION_DOWN && decision.role_type == ROLE_TYPE_MEMBER
+        }) {
+            controller_state.phase = CAPACITY_CONTROLLER_DRAIN.to_string();
+            let drain_at = Utc::now().to_rfc3339();
+            let mut drained_member_ids = Vec::<String>::new();
+            if let Some(down_decision) = planned.iter().find(|decision| {
+                decision.role_type == ROLE_TYPE_MEMBER && decision.action == ACTION_DOWN
+            }) {
+                let mut candidates = target_stats.member_agent_ids.clone();
+                candidates.retain(|member_id| {
+                    !controller_state
+                        .draining_members
+                        .iter()
+                        .any(|draining| draining.agent_id == *member_id)
+                });
+                candidates.sort();
+                let selected: Vec<String> =
+                    candidates.into_iter().take(down_decision.delta).collect();
+                for member_id in &selected {
+                    controller_state.draining_members.push(DrainingMemberState {
+                        agent_id: member_id.clone(),
+                        chief_group_id: target_group_id.clone(),
+                        requested_at: drain_at.clone(),
+                    });
+                }
+                drained_member_ids = selected;
+            }
+
+            append_scaling_log_event(
+                &paths,
+                json!({
+                    "eventType": "member.drained",
+                    "timestamp": drain_at.clone(),
+                    "workdir": key.clone(),
+                    "requestId": request_id.clone(),
+                    "chiefGroupId": target_group_id.clone(),
+                    "drainingMembers": drained_member_ids,
+                    "state": CAPACITY_CONTROLLER_DRAIN,
+                }),
+                self.config.metrics_max_entries,
+            )
+            .await?;
+            let drain_stats_map =
+                compute_capacity_group_stats(&agents, &tasks, &controller_state.draining_members);
+            let drain_status = build_scaling_status_response(
+                &key,
+                &target_group_id,
+                drain_stats_map.get(target_group_id.as_str()),
+                &controller_state,
+                &policy,
+            );
+            self.push_scaling_message(
+                RuntimeScalingSocketPayload {
+                    workdir: key.clone(),
+                    chief_group_id: target_group_id.clone(),
+                    state: CAPACITY_CONTROLLER_DRAIN.to_string(),
+                    event_type: "member.drained".to_string(),
+                    reason: reconcile_reason.clone(),
+                    timestamp: drain_at,
+                    decisions: planned
+                        .iter()
+                        .map(|item| RuntimeScalingDecisionItem {
+                            role_type: item.role_type.clone(),
+                            action: item.action.clone(),
+                            delta: item.delta as i32,
+                            reason: item.reason.clone(),
+                        })
+                        .collect(),
+                    status: drain_status,
+                },
+                Some(&key),
+            );
+            controller_state.phase = CAPACITY_CONTROLLER_APPLY.to_string();
+        }
+
+        let mut bucket = agents.clone();
+        let mut applied = Vec::<RuntimeScalingDecisionItem>::new();
+        for decision in planned.drain(..) {
+            match (decision.role_type.as_str(), decision.action.as_str()) {
+                (ROLE_TYPE_MEMBER, ACTION_UP) => {
+                    let mut created = 0usize;
+                    for index in 0..decision.delta {
+                        let reports_to = choose_parent_for_new_member(&target_stats, &bucket);
+                        let agent = RuntimeUserAgent {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            r#type: "codex".to_string(),
+                            display_name: format!("Member {} {}", target_group_id, index + 1),
+                            persona_summary: "자동 스케일업으로 생성된 실행 담당".to_string(),
+                            org_level: "member".to_string(),
+                            role_name: "implementation-engineer".to_string(),
+                            primary_goal: "백로그 처리량 안정화".to_string(),
+                            reports_to,
+                            created_at: Utc::now().to_rfc3339(),
+                        };
+                        bucket.push(agent);
+                        created += 1;
+                    }
+                    if created > 0 {
+                        applied.push(RuntimeScalingDecisionItem {
+                            role_type: ROLE_TYPE_MEMBER.to_string(),
+                            action: ACTION_UP.to_string(),
+                            delta: created as i32,
+                            reason: decision.reason,
+                        });
+                    }
+                }
+                (ROLE_TYPE_MEMBER, ACTION_DOWN) => {
+                    let mut removed = 0usize;
+                    let draining_ids: Vec<String> = controller_state
+                        .draining_members
+                        .iter()
+                        .filter(|item| item.chief_group_id == target_group_id)
+                        .map(|item| item.agent_id.clone())
+                        .collect();
+                    for member_id in draining_ids.into_iter().take(decision.delta) {
+                        if let Some(index) = bucket.iter().position(|agent| agent.id == member_id) {
+                            bucket.remove(index);
+                            removed += 1;
+                        }
+                    }
+                    if removed > 0 {
+                        controller_state.draining_members.retain(|item| {
+                            if item.chief_group_id != target_group_id {
+                                return true;
+                            }
+                            bucket.iter().any(|agent| agent.id == item.agent_id)
+                        });
+                        applied.push(RuntimeScalingDecisionItem {
+                            role_type: ROLE_TYPE_MEMBER.to_string(),
+                            action: ACTION_DOWN.to_string(),
+                            delta: removed as i32,
+                            reason: decision.reason,
+                        });
+                    }
+                }
+                (ROLE_TYPE_LEAD, ACTION_ACTIVATE) => {
+                    if !bucket.iter().any(|agent| {
+                        agent.org_level == "lead"
+                            && resolve_group_root_id(
+                                &agent.id,
+                                &build_effective_reports_to_map(&bucket),
+                            ) == target_group_id
+                    }) {
+                        let lead = RuntimeUserAgent {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            r#type: "claude".to_string(),
+                            display_name: format!("Lead {}", target_group_id),
+                            persona_summary: "자동 활성화된 팀 리드".to_string(),
+                            org_level: "lead".to_string(),
+                            role_name: "delivery-lead".to_string(),
+                            primary_goal: "작업 조율 및 리스크 관리".to_string(),
+                            reports_to: target_stats.chief_agent_id.clone(),
+                            created_at: Utc::now().to_rfc3339(),
+                        };
+                        bucket.push(lead);
+                        applied.push(RuntimeScalingDecisionItem {
+                            role_type: ROLE_TYPE_LEAD.to_string(),
+                            action: ACTION_ACTIVATE.to_string(),
+                            delta: 1,
+                            reason: decision.reason,
+                        });
+                    }
+                }
+                (ROLE_TYPE_LEAD, ACTION_DEACTIVATE) => {
+                    let reports_to_map = build_effective_reports_to_map(&bucket);
+                    let removable = bucket
+                        .iter()
+                        .filter(|agent| agent.org_level == "lead")
+                        .filter(|agent| {
+                            resolve_group_root_id(&agent.id, &reports_to_map) == target_group_id
+                        })
+                        .find(|lead| {
+                            !bucket.iter().any(|child| {
+                                child.reports_to.as_deref() == Some(lead.id.as_str())
+                                    && child.org_level == "member"
+                            })
+                        })
+                        .map(|lead| lead.id.clone());
+                    if let Some(lead_id) = removable {
+                        if let Some(index) = bucket.iter().position(|agent| agent.id == lead_id) {
+                            bucket.remove(index);
+                            applied.push(RuntimeScalingDecisionItem {
+                                role_type: ROLE_TYPE_LEAD.to_string(),
+                                action: ACTION_DEACTIVATE.to_string(),
+                                delta: 1,
+                                reason: decision.reason,
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        validate_agent_topology(&bucket)?;
+        let mut next_settings = settings.clone();
+        next_settings.workdirs.insert(key.clone(), bucket.clone());
+        self.repository.write_user_agents(&next_settings).await?;
+        agents = bucket;
+
+        controller_state.phase = CAPACITY_CONTROLLER_APPLY.to_string();
+        controller_state.last_applied_at = Some(Utc::now().to_rfc3339());
+        write_capacity_controller_state_for_paths(&paths, &controller_state).await?;
+
+        let stats_map_after =
+            compute_capacity_group_stats(&agents, &tasks, &controller_state.draining_members);
+        let final_status = build_scaling_status_response(
+            &key,
+            &target_group_id,
+            stats_map_after.get(target_group_id.as_str()),
+            &controller_state,
+            &policy,
+        );
+        let event_type = resolve_scaling_apply_event_type(&applied);
+        let apply_at = Utc::now().to_rfc3339();
+        append_scaling_log_event(
+            &paths,
+            json!({
+                "eventType": event_type,
+                "timestamp": apply_at.clone(),
+                "workdir": key.clone(),
+                "requestId": request_id.clone(),
+                "chiefGroupId": target_group_id.clone(),
+                "state": CAPACITY_CONTROLLER_APPLY,
+                "reason": reconcile_reason.clone(),
+                "appliedDecisions": applied,
+                "status": final_status,
+            }),
+            self.config.metrics_max_entries,
+        )
+        .await?;
+        self.push_scaling_message(
+            RuntimeScalingSocketPayload {
+                workdir: key.clone(),
+                chief_group_id: target_group_id.clone(),
+                state: CAPACITY_CONTROLLER_APPLY.to_string(),
+                event_type: event_type.to_string(),
+                reason: reconcile_reason,
+                timestamp: apply_at,
+                decisions: applied.clone(),
+                status: final_status.clone(),
+            },
+            Some(&key),
+        );
+
+        Ok(RuntimeScalingReconcileResponse {
+            ok: true,
+            request_id,
+            state: CAPACITY_CONTROLLER_APPLY.to_string(),
+            applied_decisions: applied,
+            status: final_status,
+        })
+    }
+
     pub async fn current_workdir(&self) -> Option<String> {
         let mut state = self.state.lock().await;
         state
@@ -1723,6 +2595,41 @@ impl RuntimeControlService {
             serde_json::json!({ "workdir": workdir }),
         ))
         .unwrap_or_else(|_| serde_json::json!({}))
+    }
+
+    fn push_directive_message(
+        &self,
+        workdir: &str,
+        directive_id: &str,
+        status: &str,
+        event_type: &str,
+        message: &str,
+    ) {
+        let payload = json!({
+            "directiveId": directive_id,
+            "status": status,
+            "eventType": event_type,
+            "message": message,
+            "workdir": workdir,
+            "timestamp": Utc::now().to_rfc3339(),
+        });
+        let envelope = build_envelope("runtime:directive", payload);
+        if let Ok(value) = serde_json::to_value(envelope) {
+            let _ = self.push_tx.send(WsPushEvent {
+                workdir: Some(workdir.to_string()),
+                payload: value,
+            });
+        }
+    }
+
+    fn push_scaling_message(&self, payload: RuntimeScalingSocketPayload, workdir: Option<&str>) {
+        let envelope = build_envelope("runtime:scaling", payload);
+        if let Ok(value) = serde_json::to_value(envelope) {
+            let _ = self.push_tx.send(WsPushEvent {
+                workdir: workdir.map(|value| value.to_string()),
+                payload: value,
+            });
+        }
     }
 
     pub fn build_error_message(&self, message: impl Into<String>) -> Value {
@@ -2769,6 +3676,515 @@ async fn append_metrics_event(
     file.write_all(b"\n").await?;
     file.flush().await?;
     trim_ndjson_file(&metrics_path, max_entries).await?;
+    Ok(())
+}
+
+fn directives_path(paths: &RuntimePaths) -> PathBuf {
+    paths.company_dir.join("tasks").join("directives.json")
+}
+
+async fn read_directive_records_for_paths(
+    paths: &RuntimePaths,
+) -> Result<Vec<DirectiveRecord>, ApplicationError> {
+    let path = directives_path(paths);
+    if !path.exists() {
+        return Ok(vec![]);
+    }
+
+    let raw = fs::read_to_string(path).await?;
+    let parsed = serde_json::from_str::<Vec<DirectiveRecord>>(&raw).unwrap_or_default();
+    Ok(parsed)
+}
+
+async fn write_directive_records_for_paths(
+    paths: &RuntimePaths,
+    directives: &[DirectiveRecord],
+) -> Result<(), ApplicationError> {
+    let path = directives_path(paths);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).await?;
+    }
+    let encoded = serde_json::to_string_pretty(directives)?;
+    fs::write(path, format!("{encoded}\n")).await?;
+    Ok(())
+}
+
+fn scaling_policy_path(paths: &RuntimePaths) -> PathBuf {
+    paths.company_dir.join("state").join("capacity-policy.json")
+}
+
+fn capacity_controller_state_path(paths: &RuntimePaths) -> PathBuf {
+    paths
+        .company_dir
+        .join("state")
+        .join("capacity-controller.json")
+}
+
+fn scaling_log_path(paths: &RuntimePaths) -> PathBuf {
+    paths.company_dir.join("logs").join("scaling.ndjson")
+}
+
+fn default_scaling_policy(operating_mode: &str) -> RuntimeScalingPolicyItem {
+    if operating_mode == OPERATING_MODE_SILICON_VALLEY {
+        return RuntimeScalingPolicyItem {
+            min_members: 1,
+            max_members: 8,
+            target_throughput_per_member: 2,
+            evaluation_interval_sec: 30,
+            cooldown_sec: 300,
+        };
+    }
+
+    RuntimeScalingPolicyItem {
+        min_members: 1,
+        max_members: 6,
+        target_throughput_per_member: 2,
+        evaluation_interval_sec: 60,
+        cooldown_sec: 600,
+    }
+}
+
+async fn read_scaling_policy_for_paths(
+    paths: &RuntimePaths,
+    operating_mode: &str,
+) -> Result<RuntimeScalingPolicyItem, ApplicationError> {
+    let path = scaling_policy_path(paths);
+    if !path.exists() {
+        let default = default_scaling_policy(operating_mode);
+        write_scaling_policy_for_paths(paths, &default).await?;
+        return Ok(default);
+    }
+
+    let raw = fs::read_to_string(&path).await?;
+    let parsed = serde_json::from_str::<RuntimeScalingPolicyItem>(&raw)
+        .unwrap_or_else(|_| default_scaling_policy(operating_mode));
+    Ok(parsed)
+}
+
+async fn write_scaling_policy_for_paths(
+    paths: &RuntimePaths,
+    policy: &RuntimeScalingPolicyItem,
+) -> Result<(), ApplicationError> {
+    let path = scaling_policy_path(paths);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).await?;
+    }
+    let encoded = serde_json::to_string_pretty(policy)?;
+    fs::write(path, format!("{encoded}\n")).await?;
+    Ok(())
+}
+
+async fn read_capacity_controller_state_for_paths(
+    paths: &RuntimePaths,
+) -> Result<CapacityControllerStateFile, ApplicationError> {
+    let path = capacity_controller_state_path(paths);
+    if !path.exists() {
+        let default = CapacityControllerStateFile::default();
+        write_capacity_controller_state_for_paths(paths, &default).await?;
+        return Ok(default);
+    }
+
+    let raw = fs::read_to_string(&path).await?;
+    let parsed = serde_json::from_str::<CapacityControllerStateFile>(&raw)
+        .unwrap_or_else(|_| CapacityControllerStateFile::default());
+    Ok(parsed)
+}
+
+async fn write_capacity_controller_state_for_paths(
+    paths: &RuntimePaths,
+    state: &CapacityControllerStateFile,
+) -> Result<(), ApplicationError> {
+    let path = capacity_controller_state_path(paths);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).await?;
+    }
+    let encoded = serde_json::to_string_pretty(state)?;
+    fs::write(path, format!("{encoded}\n")).await?;
+    Ok(())
+}
+
+async fn append_scaling_log_event(
+    paths: &RuntimePaths,
+    event: Value,
+    max_entries: usize,
+) -> Result<(), ApplicationError> {
+    let path = scaling_log_path(paths);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).await?;
+    }
+    let encoded = serde_json::to_string(&event)?;
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .await?;
+    file.write_all(encoded.as_bytes()).await?;
+    file.write_all(b"\n").await?;
+    file.flush().await?;
+    trim_ndjson_file(&path, max_entries).await?;
+    Ok(())
+}
+
+fn normalize_priority(value: &str) -> Result<String, ApplicationError> {
+    let normalized = value.trim().to_lowercase();
+    match normalized.as_str() {
+        "low" | "medium" | "high" => Ok(normalized),
+        _ => Err(ApplicationError::Validation(format!(
+            "priority는 low|medium|high 중 하나여야 합니다: {}",
+            value
+        ))),
+    }
+}
+
+fn truncate_with_ellipsis(value: &str, max_len: usize) -> String {
+    if value.chars().count() <= max_len {
+        return value.to_string();
+    }
+    let keep = max_len.saturating_sub(3);
+    let mut truncated = value.chars().take(keep).collect::<String>();
+    truncated.push_str("...");
+    truncated
+}
+
+fn task_state_bucket(status: &str) -> &'static str {
+    match status.trim().to_lowercase().as_str() {
+        "pending" | "planning" | "draft" | "planned" => "queue",
+        "working" | "work" | "in-progress" | "reviewing" | "review" => "in-progress",
+        "done" | "completed" | "compound" | "archived" => "done",
+        _ => "queue",
+    }
+}
+
+fn normalize_task_risk(task: &WorkTask) -> String {
+    task.risk_level
+        .as_ref()
+        .map(|value| value.trim().to_lowercase())
+        .filter(|value| value == RISK_LEVEL_LOW || value == RISK_LEVEL_HIGH)
+        .unwrap_or_else(|| RISK_LEVEL_UNKNOWN.to_string())
+}
+
+fn compute_capacity_group_stats(
+    agents: &[RuntimeUserAgent],
+    tasks: &[WorkTask],
+    draining_members: &[DrainingMemberState],
+) -> HashMap<String, CapacityGroupStats> {
+    let reports_to_map = build_effective_reports_to_map(agents);
+    let mut group_by_agent = HashMap::<String, String>::new();
+    let mut groups = HashMap::<String, CapacityGroupStats>::new();
+
+    for agent in agents {
+        let group_id = resolve_group_root_id(&agent.id, &reports_to_map);
+        group_by_agent.insert(agent.id.clone(), group_id.clone());
+        let entry = groups
+            .entry(group_id.clone())
+            .or_insert(CapacityGroupStats {
+                queue_depth: 0,
+                in_progress_work_orders: 0,
+                risk_high_count: 0,
+                weighted_backlog: 0,
+                lead_active: false,
+                member_active: 0,
+                member_draining: 0,
+                chief_agent_id: None,
+                lead_agent_ids: vec![],
+                member_agent_ids: vec![],
+            });
+
+        match agent.org_level.as_str() {
+            "chief" => {
+                if entry.chief_agent_id.is_none() {
+                    entry.chief_agent_id = Some(agent.id.clone());
+                }
+            }
+            "lead" => {
+                entry.lead_active = true;
+                entry.lead_agent_ids.push(agent.id.clone());
+            }
+            "member" => {
+                entry.member_active += 1;
+                entry.member_agent_ids.push(agent.id.clone());
+            }
+            _ => {}
+        }
+    }
+
+    let resolved_single_group = if groups.len() == 1 {
+        groups.keys().next().cloned()
+    } else {
+        None
+    };
+
+    for task in tasks {
+        let matched_assignee = resolve_runtime_agent(agents, &task.assignee)
+            .ok()
+            .flatten()
+            .map(|agent| agent.id.clone());
+        let group_id = matched_assignee
+            .as_ref()
+            .and_then(|agent_id| group_by_agent.get(agent_id))
+            .cloned()
+            .or_else(|| resolved_single_group.clone());
+        let Some(group_id) = group_id else {
+            continue;
+        };
+        let Some(group) = groups.get_mut(group_id.as_str()) else {
+            continue;
+        };
+
+        let state = task_state_bucket(&task.status);
+        let risk_level = normalize_task_risk(task);
+        if state == "queue" {
+            group.queue_depth += 1;
+        }
+        if state == "in-progress" {
+            group.in_progress_work_orders += 1;
+        }
+        if state != "done" {
+            if risk_level == RISK_LEVEL_HIGH {
+                group.risk_high_count += 1;
+                group.weighted_backlog += 3;
+            } else {
+                group.weighted_backlog += 1;
+            }
+        }
+    }
+
+    for draining in draining_members {
+        if let Some(group) = groups.get_mut(draining.chief_group_id.as_str()) {
+            group.member_draining += 1;
+        }
+    }
+
+    groups
+}
+
+fn first_chief_group_id(agents: &[RuntimeUserAgent]) -> Option<String> {
+    let reports_to = build_effective_reports_to_map(agents);
+    sorted_agent_refs(agents)
+        .into_iter()
+        .find(|agent| agent.org_level == "chief")
+        .map(|agent| resolve_group_root_id(&agent.id, &reports_to))
+}
+
+fn build_scaling_status_response(
+    workdir: &str,
+    chief_group_id: &str,
+    stats: Option<&CapacityGroupStats>,
+    controller_state: &CapacityControllerStateFile,
+    policy: &RuntimeScalingPolicyItem,
+) -> RuntimeScalingStatusResponse {
+    if let Some(group) = stats {
+        let throughput = std::cmp::max(1, policy.target_throughput_per_member as usize);
+        let mut desired = ((group.weighted_backlog as f64) / throughput as f64).ceil() as usize;
+        desired = desired.max(policy.min_members as usize);
+        desired = desired.min(policy.max_members as usize);
+        return RuntimeScalingStatusResponse {
+            workdir: workdir.to_string(),
+            chief_group_id: chief_group_id.to_string(),
+            queue_depth: group.queue_depth,
+            in_progress_work_orders: group.in_progress_work_orders,
+            risk_high_count: group.risk_high_count,
+            lead: RuntimeScalingLeadStatus {
+                required: group.risk_high_count > 0 || group.in_progress_work_orders >= 2,
+                active: group.lead_active,
+            },
+            members: RuntimeScalingMembersStatus {
+                desired,
+                active: group.member_active,
+                draining: group.member_draining,
+            },
+            controller_state: controller_state.phase.clone(),
+            last_evaluated_at: controller_state.last_evaluated_at.clone(),
+        };
+    }
+
+    RuntimeScalingStatusResponse {
+        workdir: workdir.to_string(),
+        chief_group_id: chief_group_id.to_string(),
+        queue_depth: 0,
+        in_progress_work_orders: 0,
+        risk_high_count: 0,
+        lead: RuntimeScalingLeadStatus {
+            required: false,
+            active: false,
+        },
+        members: RuntimeScalingMembersStatus {
+            desired: 0,
+            active: 0,
+            draining: 0,
+        },
+        controller_state: controller_state.phase.clone(),
+        last_evaluated_at: controller_state.last_evaluated_at.clone(),
+    }
+}
+
+fn build_reconcile_decisions(
+    stats: &CapacityGroupStats,
+    policy: &RuntimeScalingPolicyItem,
+) -> Vec<PlannedScalingDecision> {
+    let mut decisions = Vec::<PlannedScalingDecision>::new();
+    let required_lead =
+        stats.risk_high_count > 0 || stats.in_progress_work_orders >= 2 || stats.queue_depth >= 3;
+    if required_lead && !stats.lead_active {
+        decisions.push(PlannedScalingDecision {
+            role_type: ROLE_TYPE_LEAD.to_string(),
+            action: ACTION_ACTIVATE.to_string(),
+            delta: 1,
+            reason: "lead-required-by-load".to_string(),
+        });
+    }
+    if !required_lead
+        && stats.lead_active
+        && stats.in_progress_work_orders <= 1
+        && stats.risk_high_count == 0
+    {
+        decisions.push(PlannedScalingDecision {
+            role_type: ROLE_TYPE_LEAD.to_string(),
+            action: ACTION_DEACTIVATE.to_string(),
+            delta: 1,
+            reason: "lead-idle-deactivate".to_string(),
+        });
+    }
+
+    let throughput = std::cmp::max(1, policy.target_throughput_per_member as usize);
+    let mut desired_member_count =
+        ((stats.weighted_backlog as f64) / (throughput as f64)).ceil() as usize;
+    desired_member_count = desired_member_count.max(policy.min_members as usize);
+    desired_member_count = desired_member_count.min(policy.max_members as usize);
+
+    if desired_member_count > stats.member_active {
+        decisions.push(PlannedScalingDecision {
+            role_type: ROLE_TYPE_MEMBER.to_string(),
+            action: ACTION_UP.to_string(),
+            delta: (desired_member_count - stats.member_active).min(1),
+            reason: "weighted-backlog-over-target".to_string(),
+        });
+    } else if desired_member_count < stats.member_active && stats.risk_high_count == 0 {
+        decisions.push(PlannedScalingDecision {
+            role_type: ROLE_TYPE_MEMBER.to_string(),
+            action: ACTION_DOWN.to_string(),
+            delta: (stats.member_active - desired_member_count).min(1),
+            reason: "idle-capacity-drain".to_string(),
+        });
+    }
+
+    decisions
+}
+
+fn choose_parent_for_new_member(
+    stats: &CapacityGroupStats,
+    agents: &[RuntimeUserAgent],
+) -> Option<String> {
+    if let Some(lead_id) = stats.lead_agent_ids.first()
+        && agents.iter().any(|agent| agent.id == *lead_id)
+    {
+        return Some(lead_id.clone());
+    }
+
+    stats.chief_agent_id.clone()
+}
+
+fn resolve_scaling_apply_event_type(applied: &[RuntimeScalingDecisionItem]) -> &'static str {
+    if applied.is_empty() {
+        return "scaling.evaluated";
+    }
+
+    if applied
+        .iter()
+        .any(|decision| decision.role_type == ROLE_TYPE_LEAD && decision.action == ACTION_ACTIVATE)
+    {
+        return "lead.activated";
+    }
+    if applied.iter().any(|decision| {
+        decision.role_type == ROLE_TYPE_LEAD && decision.action == ACTION_DEACTIVATE
+    }) {
+        return "lead.deactivated";
+    }
+    if applied.iter().any(|decision| decision.action == ACTION_UP) {
+        return "scaling.up";
+    }
+    if applied
+        .iter()
+        .any(|decision| decision.action == ACTION_DOWN)
+    {
+        return "scaling.down";
+    }
+    "scaling.evaluated"
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn append_auto_approval_events(
+    paths: &RuntimePaths,
+    workdir: &str,
+    directive_id: &str,
+    work_id: &str,
+    operating_mode: &str,
+    risk_level: &str,
+    policy_hash: &str,
+    chief_agent_id: &str,
+    ceo_actor: &str,
+    max_entries: usize,
+) -> Result<(), ApplicationError> {
+    let now = Utc::now().to_rfc3339();
+    let transitions = [
+        ("PLAN", "WORK"),
+        ("WORK", "REVIEW"),
+        ("REVIEW", "COMPOUND"),
+        ("COMPOUND", "CYCLE_END"),
+    ];
+
+    for (from_stage, to_stage) in transitions {
+        let transition_key = build_transition_key(from_stage, to_stage);
+        append_metrics_event(
+            paths,
+            json!({
+                "eventType": "approval.validated",
+                "timestamp": now,
+                "workdir": workdir,
+                "directiveId": directive_id,
+                "workId": work_id,
+                "operatingMode": operating_mode,
+                "riskLevel": risk_level,
+                "policyHash": policy_hash,
+                "transitionKey": transition_key,
+                "fromStage": from_stage,
+                "toStage": to_stage,
+                "requiredOrgLevels": ["chief"],
+                "requiresUserApproval": from_stage == "COMPOUND" && to_stage == "CYCLE_END",
+                "allowed": true,
+                "approver": {
+                    "agentId": chief_agent_id,
+                    "displayName": "auto-chief",
+                    "orgLevel": "chief",
+                    "roleName": "strategy-chief",
+                },
+                "reason": "directive auto-route approval",
+            }),
+            max_entries,
+        )
+        .await?;
+    }
+
+    append_metrics_event(
+        paths,
+        json!({
+            "eventType": "approval.user-confirmed",
+            "timestamp": Utc::now().to_rfc3339(),
+            "workdir": workdir,
+            "directiveId": directive_id,
+            "workId": work_id,
+            "operatingMode": operating_mode,
+            "riskLevel": risk_level,
+            "policyHash": policy_hash,
+            "transitionKey": TRANSITION_COMPOUND_TO_CYCLE_END,
+            "approved": true,
+            "actor": ceo_actor,
+            "note": "directive auto cycle",
+        }),
+        max_entries,
+    )
+    .await?;
+
     Ok(())
 }
 
@@ -4495,7 +5911,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     workdir: workdir_string.clone(),
                     work_id: active_task.work_id.clone(),
                     operating_mode: operating_mode.clone(),
-                    risk_level: RISK_LEVEL_UNKNOWN.to_string(),
+                    risk_level: normalize_task_risk(active_task),
                     policy_hash: policy_hash.clone(),
                     title: Some(active_task.title.clone()),
                     message,

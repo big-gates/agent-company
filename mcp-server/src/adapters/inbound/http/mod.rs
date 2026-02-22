@@ -15,11 +15,15 @@ use crate::{
             RuntimeAgentGuidelinesResponse, RuntimeAgentMessageRequest,
             RuntimeAgentMessageResponse, RuntimeApprovalValidateRequest,
             RuntimeApprovalValidateResponse, RuntimeCommandCancelRequest, RuntimeCommandRequest,
-            RuntimeCommandResponse, RuntimeCreateAgentRequest, RuntimeMetricsResponse,
-            RuntimeOperatingModeRequest, RuntimeOperatingModeResponse, RuntimeOrgChartResponse,
-            RuntimeProvidersResponse, RuntimeSaveAgentLayoutRequest, RuntimeSettingsRequest,
-            RuntimeSettingsResponse, RuntimeSnapshot, RuntimeUpdateAgentRequest,
-            RuntimeUserApprovalRequest, RuntimeUserApprovalResponse, WorkdirRequest,
+            RuntimeCommandResponse, RuntimeCreateAgentRequest, RuntimeDirectiveRequest,
+            RuntimeDirectiveResponse, RuntimeMetricsResponse, RuntimeOperatingModeRequest,
+            RuntimeOperatingModeResponse, RuntimeOrgChartResponse, RuntimeProvidersResponse,
+            RuntimeSaveAgentLayoutRequest, RuntimeScalingPolicyRequest,
+            RuntimeScalingPolicyResponse, RuntimeScalingPolicySaveResponse,
+            RuntimeScalingReconcileRequest, RuntimeScalingReconcileResponse,
+            RuntimeScalingStatusResponse, RuntimeSettingsRequest, RuntimeSettingsResponse,
+            RuntimeSnapshot, RuntimeUpdateAgentRequest, RuntimeUserApprovalRequest,
+            RuntimeUserApprovalResponse, WorkdirRequest,
         },
         errors::ApplicationError,
         ports::outbound::{RuntimeUserAgent, RuntimeUserLayout},
@@ -29,6 +33,7 @@ use crate::{
 };
 
 const USER_APPROVAL_ACTOR_HEADER: &str = "x-agent-company-user-id";
+const USER_ROLE_HEADER: &str = "x-agent-company-user-role";
 const USER_APPROVAL_TOKEN_HEADER: &str = "x-agent-company-user-token";
 const USER_APPROVAL_TOKEN_ENV: &str = "AGENT_COMPANY_USER_APPROVAL_TOKEN";
 
@@ -47,6 +52,13 @@ pub fn router() -> Router<AppState> {
         .route("/api/runtime/metrics", get(runtime_metrics))
         .route("/api/runtime/agent-guidelines", get(agent_guidelines))
         .route("/api/runtime/org-chart", get(org_chart))
+        .route("/api/runtime/directives", post(create_directive))
+        .route(
+            "/api/runtime/scaling/policy",
+            get(scaling_policy).post(save_scaling_policy),
+        )
+        .route("/api/runtime/scaling/status", get(scaling_status))
+        .route("/api/runtime/scaling/reconcile", post(reconcile_scaling))
         .route("/api/runtime/approval/validate", post(validate_approval))
         .route("/api/runtime/approval/user", post(record_user_approval))
         .route("/api/runtime/messages", post(receive_agent_message))
@@ -83,6 +95,13 @@ struct RuntimeMetricsQuery {
     limit: Option<usize>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ScalingStatusQuery {
+    workdir: Option<String>,
+    chief_group_id: Option<String>,
+}
+
 #[derive(Debug)]
 struct ApiError {
     source: ApplicationError,
@@ -98,6 +117,7 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, error_code) = match &self.source {
             ApplicationError::Validation(_) => (StatusCode::BAD_REQUEST, "VALIDATION_ERROR"),
+            ApplicationError::Forbidden(_) => (StatusCode::FORBIDDEN, "FORBIDDEN"),
             ApplicationError::NotFound(_) => (StatusCode::NOT_FOUND, "NOT_FOUND"),
             ApplicationError::Io(_)
             | ApplicationError::Serialization(_)
@@ -226,6 +246,107 @@ async fn org_chart(
     Ok(Json(response))
 }
 
+async fn create_directive(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<RuntimeDirectiveRequest>,
+) -> Result<Json<RuntimeDirectiveResponse>, ApiError> {
+    verify_ceo_role(&headers)?;
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let instruction = extract_required_string(request.instruction, "instruction을 지정해 주세요.")?;
+    let priority = extract_required_string(request.priority, "priority를 지정해 주세요.")?;
+    let risk_level = extract_required_string(request.risk_level, "riskLevel을 지정해 주세요.")?;
+    let actor = headers
+        .get(USER_APPROVAL_ACTOR_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "ceo-user".to_string());
+
+    let response = state
+        .runtime_service
+        .submit_directive(
+            workdir,
+            actor,
+            instruction,
+            priority,
+            request.operating_mode,
+            risk_level,
+            request.target_chiefs,
+            request.due_by,
+        )
+        .await?;
+    Ok(Json(response))
+}
+
+async fn scaling_policy(
+    State(state): State<AppState>,
+    Query(query): Query<AgentsQuery>,
+) -> Result<Json<RuntimeScalingPolicyResponse>, ApiError> {
+    let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
+    let response = state.runtime_service.scaling_policy(workdir).await?;
+    Ok(Json(response))
+}
+
+async fn save_scaling_policy(
+    State(state): State<AppState>,
+    Json(request): Json<RuntimeScalingPolicyRequest>,
+) -> Result<Json<RuntimeScalingPolicySaveResponse>, ApiError> {
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let min_members = request
+        .min_members
+        .ok_or_else(|| ApplicationError::Validation("minMembers를 지정해 주세요.".to_string()))?;
+    let max_members = request
+        .max_members
+        .ok_or_else(|| ApplicationError::Validation("maxMembers를 지정해 주세요.".to_string()))?;
+    let target_throughput_per_member = request.target_throughput_per_member.ok_or_else(|| {
+        ApplicationError::Validation("targetThroughputPerMember를 지정해 주세요.".to_string())
+    })?;
+    let evaluation_interval_sec = request.evaluation_interval_sec.ok_or_else(|| {
+        ApplicationError::Validation("evaluationIntervalSec를 지정해 주세요.".to_string())
+    })?;
+    let cooldown_sec = request
+        .cooldown_sec
+        .ok_or_else(|| ApplicationError::Validation("cooldownSec를 지정해 주세요.".to_string()))?;
+
+    let response = state
+        .runtime_service
+        .save_scaling_policy(
+            workdir,
+            min_members,
+            max_members,
+            target_throughput_per_member,
+            evaluation_interval_sec,
+            cooldown_sec,
+        )
+        .await?;
+    Ok(Json(response))
+}
+
+async fn scaling_status(
+    State(state): State<AppState>,
+    Query(query): Query<ScalingStatusQuery>,
+) -> Result<Json<RuntimeScalingStatusResponse>, ApiError> {
+    let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
+    let response = state
+        .runtime_service
+        .scaling_status(workdir, query.chief_group_id)
+        .await?;
+    Ok(Json(response))
+}
+
+async fn reconcile_scaling(
+    State(state): State<AppState>,
+    Json(request): Json<RuntimeScalingReconcileRequest>,
+) -> Result<Json<RuntimeScalingReconcileResponse>, ApiError> {
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let response = state
+        .runtime_service
+        .reconcile_scaling(workdir, request.chief_group_id, request.reason)
+        .await?;
+    Ok(Json(response))
+}
+
 async fn validate_approval(
     State(state): State<AppState>,
     Json(request): Json<RuntimeApprovalValidateRequest>,
@@ -298,6 +419,7 @@ async fn record_user_approval(
     headers: HeaderMap,
     Json(request): Json<RuntimeUserApprovalRequest>,
 ) -> Result<Json<RuntimeUserApprovalResponse>, ApiError> {
+    verify_ceo_role(&headers)?;
     let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
     let work_id = extract_required_string(request.work_id, "workId를 지정해 주세요.")?;
     let transition_key =
@@ -511,6 +633,22 @@ fn extract_required_header(
         return Err(ApplicationError::Validation(message.to_string()).into());
     }
     Ok(value)
+}
+
+fn verify_ceo_role(headers: &HeaderMap) -> Result<(), ApiError> {
+    let role = extract_required_header(
+        headers,
+        USER_ROLE_HEADER,
+        "x-agent-company-user-role 헤더를 지정해 주세요.",
+    )?;
+    if !role.eq_ignore_ascii_case("ceo") {
+        return Err(ApplicationError::Forbidden(
+            "CEO 역할만 directive를 등록할 수 있습니다.".to_string(),
+        )
+        .into());
+    }
+
+    Ok(())
 }
 
 fn verify_user_approval_actor(headers: &HeaderMap) -> Result<String, ApiError> {

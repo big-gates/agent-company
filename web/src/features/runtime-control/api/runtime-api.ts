@@ -4,6 +4,14 @@ import type {
   RuntimeAgentMessageRequest,
   RuntimeAgentMessageResponse,
   RuntimeAgentGuidelinesResponse,
+  RuntimeDirectiveRequest,
+  RuntimeDirectiveResponse,
+  RuntimeScalingPolicy,
+  RuntimeScalingPolicyResponse,
+  RuntimeScalingPolicySaveResponse,
+  RuntimeScalingReconcileRequest,
+  RuntimeScalingReconcileResponse,
+  RuntimeScalingStatus,
   RuntimeUserApprovalAuth,
   RuntimeUserApprovalRequest,
   RuntimeUserApprovalResponse,
@@ -141,6 +149,7 @@ export async function recordRuntimeUserApproval(
       method: "POST",
       headers: {
         "x-agent-company-user-id": auth.userId,
+        "x-agent-company-user-role": "ceo",
         "x-agent-company-user-token": auth.token,
       },
       body: JSON.stringify(request),
@@ -162,6 +171,62 @@ export async function getRuntimeMetrics(workdir: string, options?: { limit?: num
   const limit = Math.max(1, Math.min(options?.limit ?? 200, 2000));
   return await requestRuntime<RuntimeMetricsResponse>(
     `/api/runtime/metrics?workdir=${encoded}&limit=${limit}`,
+  );
+}
+
+export async function submitRuntimeDirective(
+  request: RuntimeDirectiveRequest,
+  auth?: { userId?: string },
+) {
+  return await requestRuntime<RuntimeDirectiveResponse>("/api/runtime/directives", {
+    method: "POST",
+    headers: {
+      "x-agent-company-user-id": auth?.userId?.trim() || "ceo-user",
+      "x-agent-company-user-role": "ceo",
+    },
+    body: JSON.stringify(request),
+  });
+}
+
+export async function getRuntimeScalingPolicy(workdir: string) {
+  const encoded = encodeURIComponent(workdir);
+  return await requestRuntime<RuntimeScalingPolicyResponse>(
+    `/api/runtime/scaling/policy?workdir=${encoded}`,
+  );
+}
+
+export async function saveRuntimeScalingPolicy(
+  request: { workdir: string } & RuntimeScalingPolicy,
+) {
+  return await requestRuntime<RuntimeScalingPolicySaveResponse>(
+    "/api/runtime/scaling/policy",
+    {
+      method: "POST",
+      body: JSON.stringify(request),
+    },
+  );
+}
+
+export async function getRuntimeScalingStatus(
+  workdir: string,
+  chiefGroupId?: string | null,
+) {
+  const encodedWorkdir = encodeURIComponent(workdir);
+  const encodedGroup = chiefGroupId ? `&chiefGroupId=${encodeURIComponent(chiefGroupId)}` : "";
+  return await requestRuntime<RuntimeScalingStatus>(
+    `/api/runtime/scaling/status?workdir=${encodedWorkdir}${encodedGroup}`,
+  );
+}
+
+export async function reconcileRuntimeScaling(
+  request: RuntimeScalingReconcileRequest,
+) {
+  return await requestRuntime<RuntimeScalingReconcileResponse>(
+    "/api/runtime/scaling/reconcile",
+    {
+      method: "POST",
+      body: JSON.stringify(request),
+    },
   );
 }
 
