@@ -3,9 +3,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
   getRuntimeOperatingMode,
+  getRuntimeSettings,
   getRuntimeStatus,
   getRuntimeWebSocketUrl,
   initRuntime,
+  saveRuntimeSettings,
   saveRuntimeOperatingMode,
 } from "@/features/runtime-control/api/runtime-api";
 import type {
@@ -90,7 +92,7 @@ export function RuntimeControlPanel({
   onClose,
 }: RuntimeControlPanelProps) {
   const queryClient = useQueryClient();
-  const { workdir: selectedWorkdir } = useRuntimeControlStore();
+  const { workdir: selectedWorkdir, workdirs } = useRuntimeControlStore();
 
   const activeWorkdir = (workdir ?? selectedWorkdir).trim();
   const hasWorkdir = activeWorkdir.length > 0;
@@ -103,6 +105,7 @@ export function RuntimeControlPanel({
 
   const [socketStatus, setSocketStatus] = useState<SocketStatus>("disconnected");
   const [socketError, setSocketError] = useState("");
+  const [directiveAutoApproveDraft, setDirectiveAutoApproveDraft] = useState(false);
 
   const runtimeStatusQuery = useQuery({
     queryKey: runtimeQueryKey,
@@ -114,6 +117,12 @@ export function RuntimeControlPanel({
     queryKey: operatingModeQueryKey,
     queryFn: () => getRuntimeOperatingMode(activeWorkdir),
     enabled: hasWorkdir,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+  });
+  const runtimeSettingsQuery = useQuery({
+    queryKey: ["runtime", "settings"],
+    queryFn: getRuntimeSettings,
     staleTime: 30_000,
     refetchOnWindowFocus: false,
   });
@@ -244,15 +253,57 @@ export function RuntimeControlPanel({
       }
     },
   });
+  const executionSettingsMutation = useMutation({
+    mutationFn: (directiveAutoApprove: boolean) => {
+      const mergedWorkdirs = Array.from(
+        new Set(
+          [
+            ...(runtimeSettingsQuery.data?.workdirs ?? []),
+            ...workdirs,
+            activeWorkdir,
+          ]
+            .map((value) => value.trim())
+            .filter((value) => value.length > 0),
+        ),
+      );
+      const workdirToSave =
+        runtimeSettingsQuery.data?.workdir?.trim() ||
+        activeWorkdir ||
+        mergedWorkdirs[0] ||
+        null;
+
+      return saveRuntimeSettings({
+        workdir: workdirToSave,
+        workdirs: mergedWorkdirs,
+        execution: {
+          directiveAutoApprove,
+        },
+      });
+    },
+    onSuccess: (saved) => {
+      queryClient.setQueryData(["runtime", "settings"], saved);
+      setDirectiveAutoApproveDraft(saved.execution.directiveAutoApprove);
+    },
+  });
+
+  useEffect(() => {
+    const loaded = runtimeSettingsQuery.data?.execution.directiveAutoApprove;
+    if (typeof loaded !== "boolean") {
+      return;
+    }
+    setDirectiveAutoApproveDraft(loaded);
+  }, [runtimeSettingsQuery.data?.execution.directiveAutoApprove]);
 
   const isMutating = initMutation.isPending;
 
   const combinedError =
     socketError ||
+    getErrorMessage(runtimeSettingsQuery.error) ||
     getErrorMessage(operatingModeQuery.error) ||
     getErrorMessage(runtimeStatusQuery.error) ||
     getErrorMessage(initMutation.error) ||
     getErrorMessage(modeMutation.error) ||
+    getErrorMessage(executionSettingsMutation.error) ||
     "";
 
   const runtimeStateStatus = formatRuntimeStatus(
@@ -387,6 +438,41 @@ export function RuntimeControlPanel({
               운영 모드 변경은 Runtime 초기화 후 사용할 수 있습니다.
             </p>
           ) : null}
+        </div>
+
+        <div className="runtime-mode-control">
+          <label htmlFor={`runtime-directive-auto-approve-${activeWorkdir || "empty"}`}>
+            Directive Auto Approve
+          </label>
+          <label className="runtime-toggle-row">
+            <input
+              id={`runtime-directive-auto-approve-${activeWorkdir || "empty"}`}
+              type="checkbox"
+              checked={directiveAutoApproveDraft}
+              disabled={!hasWorkdir || executionSettingsMutation.isPending}
+              onChange={(event) =>
+                setDirectiveAutoApproveDraft(event.target.checked)
+              }
+            />
+            <span>
+              활성화 시 directive 등록 시 승인 이벤트를 자동 생성합니다.
+            </span>
+          </label>
+          <div className="runtime-button-row">
+            <button
+              type="button"
+              className="button secondary"
+              disabled={!hasWorkdir || executionSettingsMutation.isPending}
+              onClick={() =>
+                executionSettingsMutation.mutate(directiveAutoApproveDraft)
+              }
+            >
+              {executionSettingsMutation.isPending ? "저장 중..." : "저장"}
+            </button>
+          </div>
+          <p className="runtime-mode-description">
+            OFF 상태에서는 Team Capacity의 Approval Inbox에서 수동으로 승인 이벤트를 생성하세요.
+          </p>
         </div>
 
         {combinedError ? <p className="runtime-error">{combinedError}</p> : null}

@@ -2108,6 +2108,19 @@ body {
   color: var(--ac-ref-color-slate100, #f1f5f9);
 }
 
+.runtime-toggle-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 12px;
+  color: var(--ac-ref-color-slate300, #cbd5e1);
+  font-weight: 400;
+}
+
+.runtime-toggle-row input {
+  margin-top: 2px;
+}
+
 .runtime-mode-description,
 .runtime-mode-meta,
 .runtime-mode-warning {
