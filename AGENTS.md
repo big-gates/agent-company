@@ -12,34 +12,42 @@
 
 ## 2) 디렉토리 규칙 (Mandatory)
 
-- `docs/`:
-  - 에이전트 페르소나 및 역할 정의 지침을 저장한다.
-  - 예시: `docs/agents/personas/`, `docs/agents/roles/`, 협업/소통 규칙.
-- `project-guidelines/`:
-  - 프로젝트 전반의 공통 가이드라인을 저장한다.
-  - 예시: 아키텍처 원칙, 코딩 규칙, 테스트/배포 규칙, 보안/운영 정책.
-- `knowledge-base/` (**NEW — RAG 지식 베이스**):
-  - `docs/`와 `project-guidelines/`의 내용을 RAG 최적화 구조로 통합한 중앙 지식 베이스.
+- `knowledge-base/` — **단일 SoT (RAG 지식 베이스)**:
+  - 에이전트 페르소나·역할·거버넌스·기술 문서를 RAG 최적화 구조로 통합.
   - 하위 도메인: `agents/`, `governance/`, `operations/`, `technical/`, `rag-pipeline/`, `history/`
   - RAG 인덱싱 설정: `_rag-config/` (domain-taxonomy, chunking-rules, index-manifest)
   - 에이전트는 이 KB에서 필요한 청크를 동적으로 검색한다.
-- `rag-agent-core/` (**NEW — 에이전트 RAG 컨텍스트 모델**):
+- `rag-agent-core/` — **에이전트 RAG 컨텍스트 모델**:
   - 에이전트가 RAG를 활용하여 컨텍스트를 동적으로 조립하는 방법 정의.
   - 하위: `context-model/`, `retrieval-specs/`, `knowledge-base-ops/`
   - 역할×단계별 36가지 표준 쿼리 패턴 포함.
+- `rag-engine/` — **로컬 RAG 파이프라인 구현체** (Python/uv):
+  - `knowledge-base/`를 인덱싱하고 하이브리드 검색(Dense + BM25 RRF)을 제공.
+  - 진입점: `rag-engine/cli.py` (`ingest` / `search` / `status`)
+  - 임베딩: Gemini > OpenAI > 로컬 sentence-transformers (자동 감지)
+  - 컨텍스트 헤더: Claude API (ANTHROPIC_API_KEY 설정 시)
+  - 스토리지: ChromaDB (`data/.chroma/`) + BM25 (`data/bm25_index.pkl`)
+  - 사용법:
+    ```bash
+    cd rag-engine && uv sync
+    uv run --project rag-engine rag-engine/cli.py ingest
+    uv run --project rag-engine rag-engine/cli.py search "Chief 의사결정 범위"
+    uv run --project rag-engine rag-engine/cli.py status
+    ```
 
 ## 3) 문서 생성 규칙
 
 - 신규 에이전트 생성 시 아래 문서를 함께 만든다.
-  - `docs/agents/personas/<agent-name>.md`
-  - `docs/agents/roles/<role-name>.md`
+  - `knowledge-base/agents/personas/<agent-name>.md`
+  - `knowledge-base/agents/roles/<role-name>.md`
 - 프로젝트 레벨 정책이 추가/변경되면 아래에 기록한다.
-  - `project-guidelines/<topic>.md`
+  - `knowledge-base/governance/` 또는 `knowledge-base/technical/` 적절한 도메인
 - 파일명은 `kebab-case`를 사용한다.
+- 문서 추가/수정 후 `rag-engine/cli.py ingest --domain <domain>` 으로 재인덱싱한다.
 
 ## 4) 에이전트 정의 최소 항목
 
-`docs/agents/personas/*.md`에는 최소 아래 항목을 포함한다.
+`knowledge-base/agents/personas/*.md`에는 최소 아래 항목을 포함한다.
 
 - Agent Type (예: `claude`, `gemini`, `codex`)
 - Display Name
@@ -48,7 +56,7 @@
 - Strengths / Limitations
 - Primary KPIs
 
-`docs/agents/roles/*.md`에는 최소 아래 항목을 포함한다.
+`knowledge-base/agents/roles/*.md`에는 최소 아래 항목을 포함한다.
 
 - Role Name
 - Responsibilities
@@ -64,9 +72,8 @@
 
 ## 6) 우선순위 규칙
 
-- 페르소나/역할 관련 지침은 `docs/`를 단일 기준(SoT)으로 사용한다.
-- 프로젝트 공통 정책은 `project-guidelines/`를 단일 기준(SoT)으로 사용한다.
-- RAG 검색 기반 지식 베이스: `knowledge-base/`가 통합 SoT (RAG 전환 이후).
+- 모든 지식 문서는 `knowledge-base/`가 단일 SoT다.
+- RAG 인덱스는 `rag-engine/`이 관리한다 (ChromaDB + BM25).
 
 ---
 
@@ -103,10 +110,12 @@ knowledge-base/
 
 ### 7-4. 문서 생성/수정 시 KB 갱신 규칙
 
-- `docs/` 또는 `project-guidelines/`에 문서를 추가/수정하면:
-  1. 동일 내용을 `knowledge-base/` 적절한 도메인에도 반영한다.
-  2. `knowledge-base/_rag-config/index-manifest.yaml`에 엔트리를 추가한다.
-  3. 증분 인덱싱을 실행한다 (`rag-agent-core/knowledge-base-ops/ingestion-pipeline.md` 참조).
+- `knowledge-base/` 하위 문서를 추가/수정하면:
+  1. `knowledge-base/_rag-config/index-manifest.yaml`에 엔트리를 추가한다.
+  2. 증분 인덱싱을 실행한다:
+     ```bash
+     uv run --project rag-engine rag-engine/cli.py ingest --domain <domain>
+     ```
 
 ### 7-5. 관련 문서
 
@@ -114,4 +123,4 @@ knowledge-base/
 - [`rag-agent-core/README.md`](./rag-agent-core/README.md) — 에이전트 RAG 컨텍스트 모델 개요
 - [`rag-agent-core/context-model/query-patterns.md`](./rag-agent-core/context-model/query-patterns.md) — 36가지 표준 쿼리 패턴
 - [`rag-agent-core/retrieval-specs/hybrid-search-config.md`](./rag-agent-core/retrieval-specs/hybrid-search-config.md) — 검색 가중치 설정
-- [`project-guidelines/advanced-rag-architecture.md`](./project-guidelines/advanced-rag-architecture.md) — RAG 파이프라인 기술 설계
+- [`rag-engine/README.md`](./rag-engine/README.md) — RAG 파이프라인 구현체 사용법

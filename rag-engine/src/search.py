@@ -1,0 +1,141 @@
+"""Dense + Sparse 병렬 검색 + RRF(Reciprocal Rank Fusion) 융합."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from .auth import detect_embed_provider
+from .embedder import build_embedder
+from .store import BM25Store, VectorStore
+
+# RRF 상수 (논문 권장값: 60)
+_RRF_K = 60
+
+# 역할×단계 기반 도메인 힌트
+_ROLE_STAGE_DOMAIN_HINTS: dict[str, list[str]] = {
+    "chief:plan": ["governance", "agents", "operations"],
+    "chief:work": ["governance", "technical", "agents"],
+    "chief:review": ["governance", "history", "agents"],
+    "chief:compound": ["governance", "agents", "operations", "technical"],
+    "lead:plan": ["agents", "governance", "technical"],
+    "lead:work": ["agents", "technical", "operations"],
+    "lead:review": ["agents", "history", "governance"],
+    "lead:compound": ["agents", "technical", "governance", "operations"],
+    "member:plan": ["agents", "technical"],
+    "member:work": ["technical", "agents", "operations"],
+    "member:review": ["history", "technical", "agents"],
+    "member:compound": ["technical", "agents", "operations"],
+}
+
+
+@dataclass
+class SearchResult:
+    chunk_id: str
+    document: str
+    metadata: dict[str, Any]
+    rrf_score: float
+    dense_rank: int | None
+    sparse_rank: int | None
+
+
+def _rrf_score(rank: int) -> float:
+    return 1.0 / (_RRF_K + rank)
+
+
+def _fuse(
+    dense_results: list[dict],
+    sparse_results: list[dict],
+    dense_weight: float = 0.7,
+    sparse_weight: float = 0.3,
+) -> list[tuple[str, float, int | None, int | None]]:
+    """RRF 융합. (chunk_id, rrf_score, dense_rank, sparse_rank) 리스트 반환."""
+    scores: dict[str, float] = {}
+    dense_ranks: dict[str, int] = {}
+    sparse_ranks: dict[str, int] = {}
+
+    for rank, item in enumerate(dense_results, 1):
+        cid = item["id"]
+        dense_ranks[cid] = rank
+        scores[cid] = scores.get(cid, 0.0) + dense_weight * _rrf_score(rank)
+
+    for rank, item in enumerate(sparse_results, 1):
+        cid = item["id"]
+        sparse_ranks[cid] = rank
+        scores[cid] = scores.get(cid, 0.0) + sparse_weight * _rrf_score(rank)
+
+    ranked = sorted(scores.items(), key=lambda x: x[1], reverse=True)
+    return [
+        (cid, score, dense_ranks.get(cid), sparse_ranks.get(cid))
+        for cid, score in ranked
+    ]
+
+
+class HybridSearcher:
+    def __init__(self) -> None:
+        self._embedder = build_embedder()
+        self._vector_store = VectorStore(self._embedder.dimension)
+        self._bm25_store = BM25Store()
+
+    def search(
+        self,
+        query: str,
+        top_k: int = 10,
+        role: str | None = None,
+        stage: str | None = None,
+        domain: str | None = None,
+        dense_weight: float = 0.7,
+        sparse_weight: float = 0.3,
+    ) -> list[SearchResult]:
+        # 역할+단계 기반 도메인 힌트
+        hint_domains: list[str] = []
+        if role and stage:
+            key = f"{role.lower()}:{stage.lower()}"
+            hint_domains = _ROLE_STAGE_DOMAIN_HINTS.get(key, [])
+
+        effective_domain = domain  # 명시적 도메인 필터 우선
+
+        # Dense 검색
+        [query_embedding] = self._embedder.embed([query])
+        chroma_where: dict | None = None
+        if effective_domain:
+            chroma_where = {"domain": effective_domain}
+        dense_raw = self._vector_store.query(
+            query_embedding,
+            n_results=min(top_k * 3, 50),
+            where=chroma_where,
+        )
+
+        # Sparse 검색
+        sparse_raw = self._bm25_store.query(
+            query,
+            n_results=min(top_k * 3, 50),
+            domain=effective_domain,
+        )
+
+        # 힌트 도메인 기반 추가 필터링 (도메인 미지정 시 힌트 적용)
+        if hint_domains and not effective_domain:
+            dense_raw = [r for r in dense_raw if r["metadata"].get("domain") in hint_domains] + \
+                        [r for r in dense_raw if r["metadata"].get("domain") not in hint_domains]
+            sparse_raw = [r for r in sparse_raw if r["metadata"].get("domain") in hint_domains] + \
+                         [r for r in sparse_raw if r["metadata"].get("domain") not in hint_domains]
+
+        # RRF 융합
+        fused = _fuse(dense_raw, sparse_raw, dense_weight, sparse_weight)
+
+        # 문서 내용 조합
+        dense_by_id = {r["id"]: r for r in dense_raw}
+        sparse_by_id = {r["id"]: r for r in sparse_raw}
+
+        results: list[SearchResult] = []
+        for cid, score, dr, sr in fused[:top_k]:
+            item = dense_by_id.get(cid) or sparse_by_id.get(cid, {})
+            results.append(SearchResult(
+                chunk_id=cid,
+                document=item.get("document", ""),
+                metadata=item.get("metadata", {}),
+                rrf_score=score,
+                dense_rank=dr,
+                sparse_rank=sr,
+            ))
+        return results

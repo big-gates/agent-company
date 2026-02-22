@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""RAG Engine CLI - ingest | search | status."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import Optional
+
+import typer
+from rich.console import Console
+from rich.table import Table
+from rich import print as rprint
+
+# src/ 패키지를 경로에 추가
+sys.path.insert(0, str(Path(__file__).parent))
+
+app = typer.Typer(
+    name="rag-engine",
+    help="knowledge-base/ RAG 파이프라인 CLI",
+    add_completion=False,
+)
+console = Console()
+
+
+@app.command()
+def ingest(
+    domain: Optional[str] = typer.Option(
+        None, "--domain", "-d", help="특정 도메인만 인덱싱 (예: agents, governance)"
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="파일 탐색만 (실제 인덱싱 없음)"
+    ),
+) -> None:
+    """knowledge-base/ 전체 또는 특정 도메인을 인덱싱합니다."""
+    from src.config import get_config
+    from src.ingest import run_ingest
+    from src.auth import detect_embed_provider, detect_llm_provider
+
+    config = get_config()
+    domains = [domain] if domain else list(config.domains.keys())
+
+    embed_provider = detect_embed_provider()
+    llm_provider = detect_llm_provider()
+
+    console.print(f"\n[bold]RAG Engine — 인덱싱 시작[/bold]")
+    console.print(f"  임베딩 프로바이더: [cyan]{embed_provider.value}[/cyan]")
+    console.print(f"  컨텍스트 헤더: [cyan]{llm_provider.value}[/cyan]")
+    console.print(f"  대상 도메인: [cyan]{', '.join(domains)}[/cyan]")
+    if dry_run:
+        console.print("  [yellow]DRY RUN 모드 — 실제 인덱싱 없음[/yellow]")
+    console.print()
+
+    last_domain = [None]
+
+    def progress_cb(dom: str, step: str, count: int) -> None:
+        if dom != last_domain[0]:
+            last_domain[0] = dom
+            console.print(f"  [bold blue]{dom}[/bold blue]", end="")
+        if step == "chunking":
+            console.print(f" → 청킹 {count}개", end="")
+        elif step == "headers":
+            console.print(f" → 헤더 생성 중 ({count}개)...", end="")
+        elif step == "embedding":
+            console.print(f" → 임베딩 {count}개...", end="")
+
+    try:
+        stats_list = run_ingest(domains=domains, dry_run=dry_run, progress_cb=progress_cb)
+    except Exception as e:
+        console.print(f"\n[red]오류: {e}[/red]")
+        raise typer.Exit(1)
+
+    console.print("\n")
+
+    table = Table(title="인덱싱 결과", show_header=True)
+    table.add_column("도메인", style="cyan")
+    table.add_column("파일", justify="right")
+    table.add_column("청크", justify="right")
+    table.add_column("오류", justify="right")
+
+    total_files = total_chunks = total_errors = 0
+    for stats in stats_list:
+        err_count = len(stats.errors)
+        table.add_row(
+            stats.domain,
+            str(stats.files_processed),
+            str(stats.chunks_created),
+            f"[red]{err_count}[/red]" if err_count else "0",
+        )
+        total_files += stats.files_processed
+        total_chunks += stats.chunks_created
+        total_errors += err_count
+
+    table.add_section()
+    table.add_row("[bold]합계[/bold]", str(total_files), str(total_chunks), str(total_errors))
+    console.print(table)
+
+    if not dry_run:
+        console.print(f"\n[green]✓ 인덱싱 완료 — 총 {total_chunks}개 청크[/green]")
+    else:
+        console.print(f"\n[yellow]Dry-run 완료 — {total_chunks}개 청크 예상[/yellow]")
+
+
+@app.command()
+def search(
+    query: str = typer.Argument(..., help="검색 쿼리"),
+    role: Optional[str] = typer.Option(
+        None, "--role", "-r", help="역할 필터 (chief | lead | member)"
+    ),
+    stage: Optional[str] = typer.Option(
+        None, "--stage", "-s", help="단계 필터 (plan | work | review | compound)"
+    ),
+    domain: Optional[str] = typer.Option(
+        None, "--domain", "-d", help="도메인 필터 (agents | governance | ...)"
+    ),
+    top_k: int = typer.Option(5, "--top-k", "-k", help="반환 결과 수"),
+) -> None:
+    """knowledge-base/ 하이브리드 검색 (Dense + BM25 RRF)."""
+    from src.search import HybridSearcher
+
+    console.print(f"\n[bold]검색:[/bold] {query}")
+    if role:
+        console.print(f"  역할: [cyan]{role}[/cyan]")
+    if stage:
+        console.print(f"  단계: [cyan]{stage}[/cyan]")
+    if domain:
+        console.print(f"  도메인: [cyan]{domain}[/cyan]")
+    console.print()
+
+    try:
+        searcher = HybridSearcher()
+        results = searcher.search(
+            query=query,
+            top_k=top_k,
+            role=role,
+            stage=stage,
+            domain=domain,
+        )
+    except Exception as e:
+        console.print(f"[red]검색 오류: {e}[/red]")
+        raise typer.Exit(1)
+
+    if not results:
+        console.print("[yellow]결과 없음 — 먼저 `ingest` 실행 후 재시도하세요.[/yellow]")
+        raise typer.Exit(0)
+
+    for i, r in enumerate(results, 1):
+        meta = r.metadata
+        domain_tag = meta.get("domain", "?")
+        section = meta.get("section_path", "")
+        source = meta.get("source_path", "")
+        console.print(
+            f"[bold cyan]{i}.[/bold cyan] "
+            f"[bold]{section}[/bold] "
+            f"[dim][{domain_tag}] {source}[/dim]"
+        )
+        console.print(
+            f"   RRF: {r.rrf_score:.4f} "
+            f"(dense #{r.dense_rank}, sparse #{r.sparse_rank})"
+        )
+        # 미리보기: 300자
+        preview = r.document[:300].replace("\n", " ")
+        console.print(f"   {preview}…\n")
+
+
+@app.command()
+def status() -> None:
+    """인덱스 상태 및 프로바이더 정보를 출력합니다."""
+    from src.auth import detect_embed_provider, detect_llm_provider
+    from src.embedder import build_embedder
+    from src.store import BM25Store, VectorStore
+
+    embed_provider = detect_embed_provider()
+    llm_provider = detect_llm_provider()
+
+    console.print("\n[bold]RAG Engine 상태[/bold]\n")
+
+    # 프로바이더
+    prov_table = Table(show_header=True)
+    prov_table.add_column("구분")
+    prov_table.add_column("프로바이더")
+    prov_table.add_column("상태")
+
+    try:
+        embedder = build_embedder()
+        embed_status = f"[green]OK[/green] (dim={embedder.dimension})"
+    except Exception as e:
+        embed_status = f"[red]ERROR: {e}[/red]"
+
+    prov_table.add_row("임베딩", embed_provider.value, embed_status)
+    prov_table.add_row(
+        "컨텍스트 헤더",
+        llm_provider.value,
+        "[green]OK[/green]" if llm_provider.value != "none" else "[yellow]비활성[/yellow]",
+    )
+    console.print(prov_table)
+    console.print()
+
+    # 인덱스 통계
+    try:
+        embedder = build_embedder()
+        vs = VectorStore(embedder.dimension)
+        bm25 = BM25Store()
+        vec_count = vs.count()
+        bm25_count = bm25.count()
+    except Exception as e:
+        console.print(f"[red]인덱스 조회 실패: {e}[/red]")
+        raise typer.Exit(1)
+
+    idx_table = Table(show_header=True)
+    idx_table.add_column("인덱스")
+    idx_table.add_column("청크 수", justify="right")
+    idx_table.add_row("ChromaDB (벡터)", str(vec_count))
+    idx_table.add_row("BM25 (키워드)", str(bm25_count))
+    console.print(idx_table)
+
+    if vec_count == 0:
+        console.print("\n[yellow]인덱스가 비어 있습니다. `ingest` 명령을 실행하세요.[/yellow]")
+    else:
+        console.print(f"\n[green]✓ 인덱스 준비 완료 ({vec_count}개 청크)[/green]")
+
+
+if __name__ == "__main__":
+    app()

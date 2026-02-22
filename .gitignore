@@ -18,6 +18,10 @@ coverage/
 .agentCompany/
 mcp-server/target/
 
+# RAG Engine
+rag-engine/data/
+rag-engine/.venv/
+
 # Env files
 .env
 .env.*
