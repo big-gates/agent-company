@@ -38,16 +38,21 @@ import { listGoalCards } from "@/features/goal-board/api/goals-api";
 import {
   getRuntimeAgentGuidelines,
   getRuntimeOrgChart,
+  getRuntimeSettings,
   getRuntimeStatus,
   getRuntimeScalingPolicy,
   getRuntimeScalingStatus,
+  recordRuntimeUserApproval,
   reconcileRuntimeScaling,
+  saveRuntimeSettings,
   saveRuntimeScalingPolicy,
   submitRuntimeDirective,
+  validateRuntimeApproval,
   getRuntimeWebSocketUrl,
 } from "@/features/runtime-control/api/runtime-api";
 import type {
   RuntimeEvent,
+  RuntimeExecutionSettings,
   RuntimeOperatingMode,
   RuntimeRiskLevel,
   RuntimeScalingPolicy,
@@ -78,8 +83,47 @@ const DEFAULT_SCALING_POLICY: RuntimeScalingPolicy = {
   cooldownSec: 600,
 };
 
+const DEFAULT_EXECUTION_SETTINGS: RuntimeExecutionSettings = {
+  cliTimeoutMs: 3_600_000,
+  directiveAutoApprove: false,
+  codexExtraArgs: "",
+  claudeExtraArgs: "",
+  geminiExtraArgs: "",
+};
+
+const APPROVAL_USER_ID_KEY = "agent-company.approval.user-id";
+const APPROVAL_USER_TOKEN_KEY = "agent-company.approval.user-token";
+
 function clampZoom(value: number) {
   return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, value));
+}
+
+function readLocalStorageValue(key: string, fallback: string) {
+  if (typeof window === "undefined") {
+    return fallback;
+  }
+
+  const loaded = window.localStorage.getItem(key);
+  if (!loaded) {
+    return fallback;
+  }
+
+  const normalized = loaded.trim();
+  return normalized || fallback;
+}
+
+function saveLocalStorageValue(key: string, value: string) {
+  if (typeof window === "undefined") {
+    return;
+  }
+
+  const normalized = value.trim();
+  if (!normalized) {
+    window.localStorage.removeItem(key);
+    return;
+  }
+
+  window.localStorage.setItem(key, normalized);
 }
 
 function isRuntimeSocketMessage(value: unknown): value is RuntimeSocketMessage {
@@ -150,7 +194,92 @@ type StageInboxItem = {
   title: string;
   reason: string;
   updatedAt: string;
+  fromStage?: string;
+  toStage?: string;
+  transitionKey?: string;
+  requiresUserApproval?: boolean;
 };
+
+type StageTransition = {
+  fromStage: string;
+  toStage: string;
+  transitionKey: string;
+};
+
+function buildTransitionKey(fromStage: string, toStage: string) {
+  return `${fromStage}->${toStage}`;
+}
+
+function parseTransitionKey(transitionKey: string): StageTransition | null {
+  const [fromStage, toStage] = transitionKey.split("->");
+  if (!fromStage || !toStage) {
+    return null;
+  }
+
+  return {
+    fromStage,
+    toStage,
+    transitionKey: buildTransitionKey(fromStage, toStage),
+  };
+}
+
+function inferDefaultTransition(stage: ExecutionStage): StageTransition | null {
+  if (stage === "PLAN") {
+    return {
+      fromStage: "PLAN",
+      toStage: "WORK",
+      transitionKey: "PLAN->WORK",
+    };
+  }
+  if (stage === "REVIEW") {
+    return {
+      fromStage: "REVIEW",
+      toStage: "COMPOUND",
+      transitionKey: "REVIEW->COMPOUND",
+    };
+  }
+  if (stage === "COMPOUND") {
+    return {
+      fromStage: "COMPOUND",
+      toStage: "CYCLE_END",
+      transitionKey: "COMPOUND->CYCLE_END",
+    };
+  }
+  if (stage === "WORK") {
+    return {
+      fromStage: "WORK",
+      toStage: "REVIEW",
+      transitionKey: "WORK->REVIEW",
+    };
+  }
+
+  return null;
+}
+
+function extractTransitionKeyFromReason(reason: string) {
+  const matched = reason.toUpperCase().match(/([A-Z_]+->[A-Z_]+)/);
+  return matched?.[1] ?? null;
+}
+
+function resolveInboxTransition(item: StageInboxItem): StageTransition | null {
+  if (item.transitionKey) {
+    return parseTransitionKey(item.transitionKey);
+  }
+
+  if (item.fromStage && item.toStage) {
+    return {
+      fromStage: item.fromStage,
+      toStage: item.toStage,
+      transitionKey: buildTransitionKey(item.fromStage, item.toStage),
+    };
+  }
+
+  if (item.stage !== "BLOCKED") {
+    return inferDefaultTransition(item.stage);
+  }
+
+  return null;
+}
 
 const STAGE_GUIDES: Record<
   ExecutionStage,
@@ -404,7 +533,7 @@ export function DashboardPage() {
   const [isAddPanelOpen, setAddPanelOpen] = useState(false);
   const [isOrgPanelOpen, setOrgPanelOpen] = useState(false);
   const [loadedLayoutWorkdir, setLoadedLayoutWorkdir] = useState("");
-  const { workdir } = useRuntimeControlStore();
+  const { workdir, workdirs } = useRuntimeControlStore();
   const normalizedWorkdir = workdir.trim();
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
   const [activityNowMs, setActivityNowMs] = useState(() => Date.now());
@@ -420,6 +549,15 @@ export function DashboardPage() {
   const [scalingFeed, setScalingFeed] = useState<ScalingFeedItem[]>([]);
   const [scalingPolicyDraft, setScalingPolicyDraft] =
     useState<RuntimeScalingPolicy>(DEFAULT_SCALING_POLICY);
+  const [executionSettingsDraft, setExecutionSettingsDraft] =
+    useState<RuntimeExecutionSettings>(DEFAULT_EXECUTION_SETTINGS);
+  const [approvalActor, setApprovalActor] = useState(() =>
+    readLocalStorageValue(APPROVAL_USER_ID_KEY, "ceo-user"),
+  );
+  const [approvalToken, setApprovalToken] = useState(() =>
+    readLocalStorageValue(APPROVAL_USER_TOKEN_KEY, ""),
+  );
+  const [activeApprovalItemId, setActiveApprovalItemId] = useState("");
   
   const sensors = useSensors(
     useSensor(MouseSensor, {
@@ -625,6 +763,13 @@ export function DashboardPage() {
     staleTime: 5_000,
   });
 
+  const runtimeSettingsQuery = useQuery({
+    queryKey: ["runtime", "settings"],
+    queryFn: getRuntimeSettings,
+    staleTime: 10_000,
+    refetchOnWindowFocus: false,
+  });
+
   const saveScalingPolicyMutation = useMutation({
     mutationFn: (policy: RuntimeScalingPolicy) =>
       saveRuntimeScalingPolicy({
@@ -707,6 +852,161 @@ export function DashboardPage() {
     },
   });
 
+  const saveExecutionSettingsMutation = useMutation({
+    mutationFn: (execution: RuntimeExecutionSettings) => {
+      const mergedWorkdirs = Array.from(
+        new Set(
+          [
+            ...(runtimeSettingsQuery.data?.workdirs ?? []),
+            ...workdirs,
+            normalizedWorkdir,
+          ]
+            .map((value) => value.trim())
+            .filter((value) => value.length > 0),
+        ),
+      );
+      const workdirToSave =
+        runtimeSettingsQuery.data?.workdir?.trim() ||
+        normalizedWorkdir ||
+        mergedWorkdirs[0] ||
+        null;
+
+      return saveRuntimeSettings({
+        workdir: workdirToSave,
+        workdirs: mergedWorkdirs,
+        execution,
+      });
+    },
+    onSuccess: (saved) => {
+      queryClient.setQueryData(["runtime", "settings"], saved);
+      setExecutionSettingsDraft(saved.execution);
+      setDirectiveMessage("실행 권한/타임아웃 설정을 저장했습니다.");
+    },
+    onError: (error) => {
+      setDirectiveMessage(
+        `실행 설정 저장 실패: ${toUiErrorMessage(error, "실행 설정 저장 중 오류가 발생했습니다.")}`,
+      );
+    },
+  });
+
+  const createApprovalEventMutation = useMutation({
+    mutationFn: async (item: StageInboxItem) => {
+      if (!normalizedWorkdir) {
+        throw new Error("workdir를 먼저 선택해 주세요.");
+      }
+      const orgChart = orgChartQuery.data;
+      if (!orgChart) {
+        throw new Error("조직도 데이터를 불러온 뒤 다시 시도해 주세요.");
+      }
+
+      const transition = resolveInboxTransition(item);
+      if (!transition) {
+        throw new Error("승인 이벤트를 만들 전환 정보를 찾지 못했습니다.");
+      }
+
+      const rule = orgChart.approvalRules.find(
+        (approvalRule) => approvalRule.transitionKey === transition.transitionKey,
+      );
+      const requiredLevels: Array<"chief" | "lead" | "member"> =
+        rule?.requiredOrgLevels.length
+          ? [...rule.requiredOrgLevels]
+          : ["chief"];
+
+      const candidates = orgChart.nodes.filter(
+        (node) =>
+          node.approvableTransitions.includes(transition.transitionKey) &&
+          requiredLevels.includes(node.orgLevel),
+      );
+      const scopedCandidates =
+        selectedGroupId
+          ? candidates.filter((node) => node.groupId === selectedGroupId)
+          : candidates;
+      const approver = scopedCandidates[0] ?? candidates[0];
+      if (!approver) {
+        throw new Error(
+          `승인 가능한 에이전트를 찾을 수 없습니다 (${transition.transitionKey}).`,
+        );
+      }
+
+      const validateResult = await validateRuntimeApproval({
+        workdir: normalizedWorkdir,
+        workId: item.workId,
+        fromStage: transition.fromStage,
+        toStage: transition.toStage,
+        approverAgentId: approver.agentId,
+        riskLevel: item.level === "critical" ? "high" : "unknown",
+      });
+      if (!validateResult.allowed) {
+        throw new Error(
+          validateResult.reason || "승인 검증이 거절되었습니다. approver를 점검해 주세요.",
+        );
+      }
+
+      const needsUserApproval =
+        validateResult.requiresUserApproval ||
+        validateResult.transitionKey === "COMPOUND->CYCLE_END" ||
+        item.requiresUserApproval === true;
+
+      if (!needsUserApproval) {
+        return {
+          transitionKey: validateResult.transitionKey,
+          userApproved: false,
+        };
+      }
+
+      const userApproval = await recordRuntimeUserApproval(
+        {
+          workdir: normalizedWorkdir,
+          workId: item.workId,
+          transitionKey: validateResult.transitionKey,
+          approved: true,
+          note: "dashboard approval inbox",
+        },
+        {
+          userId: approvalActor.trim() || "ceo-user",
+          token: approvalToken.trim(),
+        },
+      );
+
+      return {
+        transitionKey: userApproval.transitionKey,
+        userApproved: true,
+      };
+    },
+    onMutate: (item) => {
+      setActiveApprovalItemId(item.id);
+    },
+    onSuccess: async (result, item) => {
+      setDirectiveMessage(
+        result.userApproved
+          ? `승인 이벤트 완료: ${result.transitionKey} (사용자 최종 승인 포함)`
+          : `승인 이벤트 완료: ${result.transitionKey}`,
+      );
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.runtime.status(normalizedWorkdir || "none"),
+      });
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.runtime.orgChart(normalizedWorkdir || "none"),
+      });
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.runtime.scalingStatus(
+          normalizedWorkdir || "none",
+          selectedGroupId || "none",
+        ),
+      });
+      setActiveApprovalItemId((current) => (current === item.id ? "" : current));
+    },
+    onError: (error) => {
+      setDirectiveMessage(
+        `승인 이벤트 생성 실패: ${toUiErrorMessage(error, "승인 이벤트 생성 중 오류가 발생했습니다.")}`,
+      );
+      setActiveApprovalItemId("");
+    },
+    onSettled: () => {
+      setActiveApprovalItemId("");
+    },
+  });
+
   useEffect(() => {
     if (!normalizedWorkdir) {
       setSelectedChiefGroupId("");
@@ -731,6 +1031,21 @@ export function DashboardPage() {
 
     setScalingPolicyDraft(scalingPolicyQuery.data.policy);
   }, [scalingPolicyQuery.data]);
+
+  useEffect(() => {
+    if (!runtimeSettingsQuery.data?.execution) {
+      return;
+    }
+    setExecutionSettingsDraft(runtimeSettingsQuery.data.execution);
+  }, [runtimeSettingsQuery.data]);
+
+  useEffect(() => {
+    saveLocalStorageValue(APPROVAL_USER_ID_KEY, approvalActor);
+  }, [approvalActor]);
+
+  useEffect(() => {
+    saveLocalStorageValue(APPROVAL_USER_TOKEN_KEY, approvalToken);
+  }, [approvalToken]);
 
   useEffect(() => {
     agentsQuery.data?.forEach((agent) => {
@@ -1359,19 +1674,33 @@ export function DashboardPage() {
       const normalizedStage = normalizeExecutionStage(event.stage);
       const stageUpper = (event.stage || "").toUpperCase();
       if (stageUpper === "BLOCKED") {
+        const rawReason = event.message || "승인 대기 상태입니다.";
+        const blockedTransitionKey = extractTransitionKeyFromReason(rawReason);
+        const blockedTransition = blockedTransitionKey
+          ? parseTransitionKey(blockedTransitionKey)
+          : null;
+        const requiresUserApproval =
+          blockedTransitionKey === "COMPOUND->CYCLE_END" ||
+          rawReason.toLowerCase().includes("user final approval");
+
         inbox.push({
           id: `blocked-${workId}-${event.timestamp}`,
           stage: "BLOCKED",
           level: "critical",
           workId,
           title: event.title?.trim() || workId,
-          reason: truncateMessage(event.message || "승인 대기 상태입니다.", 110),
+          reason: truncateMessage(rawReason, 110),
           updatedAt: event.timestamp,
+          fromStage: blockedTransition?.fromStage,
+          toStage: blockedTransition?.toStage,
+          transitionKey: blockedTransition?.transitionKey,
+          requiresUserApproval,
         });
         continue;
       }
 
       if (normalizedStage === "PLAN") {
+        const transition = inferDefaultTransition("PLAN");
         inbox.push({
           id: `plan-${workId}-${event.timestamp}`,
           stage: "PLAN",
@@ -1380,11 +1709,16 @@ export function DashboardPage() {
           title: event.title?.trim() || workId,
           reason: truncateMessage("PLAN 확정 여부를 확인하고 WORK 진입 승인 필요", 110),
           updatedAt: event.timestamp,
+          fromStage: transition?.fromStage,
+          toStage: transition?.toStage,
+          transitionKey: transition?.transitionKey,
+          requiresUserApproval: false,
         });
         continue;
       }
 
       if (normalizedStage === "REVIEW") {
+        const transition = inferDefaultTransition("REVIEW");
         inbox.push({
           id: `review-${workId}-${event.timestamp}`,
           stage: "REVIEW",
@@ -1393,6 +1727,10 @@ export function DashboardPage() {
           title: event.title?.trim() || workId,
           reason: truncateMessage("REVIEW 증빙 확인 후 승인 또는 재작업 지시 필요", 110),
           updatedAt: event.timestamp,
+          fromStage: transition?.fromStage,
+          toStage: transition?.toStage,
+          transitionKey: transition?.transitionKey,
+          requiresUserApproval: false,
         });
       }
     }
@@ -1702,37 +2040,199 @@ export function DashboardPage() {
             <p>현재 승인/리뷰 대기 항목이 없습니다.</p>
           ) : (
             <div className="stage-inbox-list">
-              {runtimeStageContext.inbox.map((item) => (
-                <article key={item.id} className={`stage-inbox-item stage-inbox-${item.level}`}>
-                  <header>
-                    <strong>{item.stage}</strong>
-                    <span>{formatRelativeTime(item.updatedAt, activityNowMs)}</span>
-                  </header>
-                  <p>{truncateMessage(item.title, 72)}</p>
-                  <p>{item.reason}</p>
-                  <button
-                    type="button"
-                    className="button secondary"
-                    onClick={() => {
-                      const templateStage = item.stage === "BLOCKED" ? "REVIEW" : item.stage;
-                      setDirectiveInstruction(
-                        buildStageDirectiveTemplate(templateStage, {
-                          workId: item.workId,
-                          title: item.title,
-                          status: runtimeStageContext.activeStatus,
-                        }),
-                      );
-                      setDirectiveMessage(
-                        `${item.workId} 대응을 위한 ${templateStage} 지시 템플릿을 입력했습니다.`,
-                      );
-                    }}
-                  >
-                    대응 지시 템플릿
-                  </button>
-                </article>
-              ))}
+              {runtimeStageContext.inbox.map((item) => {
+                const templateStage = item.stage === "BLOCKED" ? "REVIEW" : item.stage;
+                const transition = resolveInboxTransition(item);
+                const canCreateApproval = !!transition;
+
+                return (
+                  <article key={item.id} className={`stage-inbox-item stage-inbox-${item.level}`}>
+                    <header>
+                      <strong>{item.stage}</strong>
+                      <span>{formatRelativeTime(item.updatedAt, activityNowMs)}</span>
+                    </header>
+                    <p>{truncateMessage(item.title, 72)}</p>
+                    <p>{item.reason}</p>
+                    {transition ? (
+                      <p className="stage-inbox-transition">
+                        transition: {transition.transitionKey}
+                        {item.requiresUserApproval ? " · user approval 필요" : ""}
+                      </p>
+                    ) : (
+                      <p className="stage-inbox-transition">
+                        승인 전환 키를 자동으로 판단하지 못했습니다.
+                      </p>
+                    )}
+                    <div className="stage-inbox-actions">
+                      <button
+                        type="button"
+                        className="button secondary"
+                        onClick={() => {
+                          setDirectiveInstruction(
+                            buildStageDirectiveTemplate(templateStage, {
+                              workId: item.workId,
+                              title: item.title,
+                              status: runtimeStageContext.activeStatus,
+                            }),
+                          );
+                          setDirectiveMessage(
+                            `${item.workId} 대응을 위한 ${templateStage} 지시 템플릿을 입력했습니다.`,
+                          );
+                        }}
+                      >
+                        대응 지시 템플릿
+                      </button>
+                      <button
+                        type="button"
+                        className="button"
+                        onClick={() => createApprovalEventMutation.mutate(item)}
+                        disabled={
+                          !canCreateApproval ||
+                          createApprovalEventMutation.isPending
+                        }
+                      >
+                        {createApprovalEventMutation.isPending &&
+                        activeApprovalItemId === item.id
+                          ? "승인 이벤트 생성 중..."
+                          : "승인 이벤트 생성"}
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
             </div>
           )}
+        </section>
+
+        <section className="runtime-execution-panel">
+          <header>
+            <strong>Execution & Permission Settings</strong>
+            <span>Codex · Claude · Gemini</span>
+          </header>
+          <label>
+            CLI timeout (ms)
+            <input
+              type="number"
+              min={1000}
+              step={1000}
+              value={executionSettingsDraft.cliTimeoutMs}
+              onChange={(event) =>
+                setExecutionSettingsDraft((previous) => ({
+                  ...previous,
+                  cliTimeoutMs: Math.max(1000, Number(event.target.value) || 1000),
+                }))
+              }
+            />
+          </label>
+          <label className="runtime-execution-toggle">
+            <input
+              type="checkbox"
+              checked={executionSettingsDraft.directiveAutoApprove}
+              onChange={(event) =>
+                setExecutionSettingsDraft((previous) => ({
+                  ...previous,
+                  directiveAutoApprove: event.target.checked,
+                }))
+              }
+            />
+            <span>Directive 자동 승인 사용 (`false`면 Approval Inbox에서 수동 승인)</span>
+          </label>
+          <label>
+            codex extra args
+            <input
+              type="text"
+              value={executionSettingsDraft.codexExtraArgs}
+              onChange={(event) =>
+                setExecutionSettingsDraft((previous) => ({
+                  ...previous,
+                  codexExtraArgs: event.target.value,
+                }))
+              }
+              placeholder="예: --sandbox workspace-write --ask-for-approval on-failure"
+            />
+          </label>
+          <label>
+            claude extra args
+            <input
+              type="text"
+              value={executionSettingsDraft.claudeExtraArgs}
+              onChange={(event) =>
+                setExecutionSettingsDraft((previous) => ({
+                  ...previous,
+                  claudeExtraArgs: event.target.value,
+                }))
+              }
+              placeholder="예: --permission-mode workspace-write"
+            />
+          </label>
+          <label>
+            gemini extra args
+            <input
+              type="text"
+              value={executionSettingsDraft.geminiExtraArgs}
+              onChange={(event) =>
+                setExecutionSettingsDraft((previous) => ({
+                  ...previous,
+                  geminiExtraArgs: event.target.value,
+                }))
+              }
+              placeholder="예: --sandbox workspace-write"
+            />
+          </label>
+          <div className="runtime-execution-actions">
+            <button
+              type="button"
+              className="button secondary"
+              onClick={() => {
+                if (!runtimeSettingsQuery.data?.execution) {
+                  setExecutionSettingsDraft(DEFAULT_EXECUTION_SETTINGS);
+                  return;
+                }
+                setExecutionSettingsDraft(runtimeSettingsQuery.data.execution);
+              }}
+              disabled={saveExecutionSettingsMutation.isPending}
+            >
+              되돌리기
+            </button>
+            <button
+              type="button"
+              className="button"
+              onClick={() => saveExecutionSettingsMutation.mutate(executionSettingsDraft)}
+              disabled={saveExecutionSettingsMutation.isPending}
+            >
+              {saveExecutionSettingsMutation.isPending
+                ? "실행 설정 저장 중..."
+                : "실행 설정 저장"}
+            </button>
+          </div>
+        </section>
+
+        <section className="runtime-execution-panel">
+          <header>
+            <strong>User Approval Actor</strong>
+            <span>최종 승인 이벤트용</span>
+          </header>
+          <label>
+            user id
+            <input
+              type="text"
+              value={approvalActor}
+              onChange={(event) => setApprovalActor(event.target.value)}
+              placeholder="ceo-user"
+            />
+          </label>
+          <label>
+            user token
+            <input
+              type="password"
+              value={approvalToken}
+              onChange={(event) => setApprovalToken(event.target.value)}
+              placeholder="AGENT_COMPANY_USER_APPROVAL_TOKEN"
+            />
+          </label>
+          <p className="team-capacity-meta">
+            서버 토큰이 설정된 경우에만 값이 검증됩니다. 미설정이면 user id만으로 진행됩니다.
+          </p>
         </section>
 
         <form

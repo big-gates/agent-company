@@ -1240,6 +1240,21 @@ body {
   line-height: 1.4;
 }
 
+.stage-inbox-transition {
+  margin: 0;
+  font-size: 10px;
+  color: var(--ac-ref-color-cyan400, #22d3ee);
+}
+
+.stage-inbox-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.stage-inbox-actions .button {
+  flex: 1;
+}
+
 .stage-inbox-critical {
   border-color: rgba(239, 68, 68, 0.45);
 }
@@ -1251,6 +1266,70 @@ body {
 .team-capacity-directive-form {
   display: grid;
   gap: 8px;
+}
+
+.runtime-execution-panel {
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.62);
+  padding: 10px;
+  display: grid;
+  gap: 8px;
+}
+
+.runtime-execution-panel header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.runtime-execution-panel header strong {
+  font-size: 12px;
+  color: var(--ac-ref-color-slate100, #f1f5f9);
+}
+
+.runtime-execution-panel header span {
+  font-size: 10px;
+  color: var(--ac-ref-color-slate400, #94a3b8);
+}
+
+.runtime-execution-panel label {
+  display: grid;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--ac-ref-color-slate300, #cbd5e1);
+}
+
+.runtime-execution-panel input[type="text"],
+.runtime-execution-panel input[type="password"],
+.runtime-execution-panel input[type="number"] {
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.65);
+  color: var(--ac-ref-color-slate100, #f1f5f9);
+  font-size: 12px;
+  padding: 8px 9px;
+}
+
+.runtime-execution-toggle {
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  column-gap: 8px;
+}
+
+.runtime-execution-toggle input {
+  width: 14px;
+  height: 14px;
+}
+
+.runtime-execution-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.runtime-execution-actions .button {
+  flex: 1;
 }
 
 .team-capacity-directive-form label {

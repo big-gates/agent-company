@@ -167,6 +167,28 @@ pub struct RuntimeSettingsRequest {
     pub workdir: Option<String>,
     #[serde(default)]
     pub workdirs: Vec<String>,
+    #[serde(default)]
+    pub execution: Option<RuntimeExecutionSettingsRequest>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeExecutionSettingsRequest {
+    pub cli_timeout_ms: Option<u64>,
+    pub directive_auto_approve: Option<bool>,
+    pub codex_extra_args: Option<String>,
+    pub claude_extra_args: Option<String>,
+    pub gemini_extra_args: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeExecutionSettingsResponse {
+    pub cli_timeout_ms: u64,
+    pub directive_auto_approve: bool,
+    pub codex_extra_args: String,
+    pub claude_extra_args: String,
+    pub gemini_extra_args: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -175,6 +197,7 @@ pub struct RuntimeSettingsResponse {
     pub workdir: Option<String>,
     pub workdirs: Vec<String>,
     pub settings_path: String,
+    pub execution: RuntimeExecutionSettingsResponse,
 }
 
 #[derive(Debug, Clone, Serialize)]

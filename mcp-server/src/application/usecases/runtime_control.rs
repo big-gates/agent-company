@@ -27,6 +27,7 @@ use crate::{
                 RuntimeAgentMessageResponse, RuntimeAgentStreamPayload, RuntimeApprovalRuleItem,
                 RuntimeApprovalValidateApprover, RuntimeApprovalValidateResponse,
                 RuntimeCommandResponse, RuntimeDirectiveResponse, RuntimeErrorPayload,
+                RuntimeExecutionSettingsRequest, RuntimeExecutionSettingsResponse,
                 RuntimeLogPayload, RuntimeMetricsResponse, RuntimeOperatingModeResponse,
                 RuntimeOrgChartGroupItem, RuntimeOrgChartNodeItem, RuntimeOrgChartResponse,
                 RuntimeProvidersResponse, RuntimeScalingDecisionItem, RuntimeScalingLeadStatus,
@@ -40,7 +41,7 @@ use crate::{
         errors::ApplicationError,
         ports::outbound::{
             LlmGenerationInput, LlmPort, RuntimePaths, RuntimeRepository, RuntimeUserAgent,
-            RuntimeUserLayout, RuntimeUserSettings,
+            RuntimeExecutionSettings, RuntimeUserLayout, RuntimeUserSettings,
         },
     },
     domain::runtime::{
@@ -141,6 +142,29 @@ struct RuntimeExecutionState {
     active_runtimes: HashMap<String, ActiveRuntime>,
     last_active_workdir: Option<String>,
     active_commands: HashMap<String, ActiveCommand>,
+}
+
+#[derive(Debug, Clone)]
+enum CommandExecutionOutcome {
+    Succeeded,
+    Failed(String),
+}
+
+impl CommandExecutionOutcome {
+    fn failed(message: impl Into<String>) -> Self {
+        Self::Failed(message.into())
+    }
+
+    fn is_success(&self) -> bool {
+        matches!(self, Self::Succeeded)
+    }
+
+    fn message(&self) -> Option<&str> {
+        match self {
+            Self::Succeeded => None,
+            Self::Failed(message) => Some(message.as_str()),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -331,6 +355,7 @@ impl RuntimeControlService {
             workdir: normalized.workdir,
             workdirs: normalized.workdirs,
             settings_path: settings_path.to_string_lossy().to_string(),
+            execution: to_runtime_execution_settings_response(&normalized.execution),
         })
     }
 
@@ -338,9 +363,16 @@ impl RuntimeControlService {
         &self,
         workdir: Option<String>,
         workdirs: Vec<String>,
+        execution: Option<RuntimeExecutionSettingsRequest>,
     ) -> Result<RuntimeSettingsResponse, ApplicationError> {
         let settings_path = self.repository.user_settings_path()?;
-        let normalized = normalize_runtime_user_settings(RuntimeUserSettings { workdir, workdirs });
+        let current = normalize_runtime_user_settings(self.repository.read_user_settings().await?);
+        let merged_execution = merge_runtime_execution_settings(current.execution, execution);
+        let normalized = normalize_runtime_user_settings(RuntimeUserSettings {
+            workdir,
+            workdirs,
+            execution: merged_execution,
+        });
         self.repository.write_user_settings(&normalized).await?;
         self.reconcile_always_on_runtimes(&normalized.workdirs)
             .await;
@@ -349,6 +381,7 @@ impl RuntimeControlService {
             workdir: normalized.workdir,
             workdirs: normalized.workdirs,
             settings_path: settings_path.to_string_lossy().to_string(),
+            execution: to_runtime_execution_settings_response(&normalized.execution),
         })
     }
 
@@ -1326,6 +1359,8 @@ impl RuntimeControlService {
         write_directive_records_for_paths(&paths, &directives).await?;
 
         let policy_hash = read_policy_hash_for_paths(&paths).await?;
+        let runtime_settings = normalize_runtime_user_settings(self.repository.read_user_settings().await?);
+        let directive_auto_approve = runtime_settings.execution.directive_auto_approve;
         let submitted_event = RuntimeEvent {
             timestamp: now.clone(),
             level: "info".to_string(),
@@ -1429,19 +1464,21 @@ impl RuntimeControlService {
                 self.config.metrics_max_entries,
             )
             .await?;
-            append_auto_approval_events(
-                &paths,
-                &workdir_key,
-                &directive_id,
-                &work_id,
-                &operating_mode_from_runtime,
-                &normalized_risk_level,
-                &policy_hash,
-                &chief.id,
-                &normalized_issued_by,
-                self.config.metrics_max_entries,
-            )
-            .await?;
+            if directive_auto_approve {
+                append_auto_approval_events(
+                    &paths,
+                    &workdir_key,
+                    &directive_id,
+                    &work_id,
+                    &operating_mode_from_runtime,
+                    &normalized_risk_level,
+                    &policy_hash,
+                    &chief.id,
+                    &normalized_issued_by,
+                    self.config.metrics_max_entries,
+                )
+                .await?;
+            }
         }
         write_tasks_with_merge(&self.repository, &paths, &tasks).await?;
 
@@ -2342,15 +2379,15 @@ impl RuntimeControlService {
                 resolved_agent.r#type, provider_binary
             )));
         }
+        let execution_settings =
+            normalize_runtime_user_settings(self.repository.read_user_settings().await?).execution;
         let normalized_language = normalize_optional_language(language)?;
         let command_with_language =
             apply_language_instruction(&command, normalized_language.as_deref());
-        let cli_args = resolve_cli_args(&provider_binary, &command_with_language)?;
+        let cli_args =
+            resolve_cli_args(&provider_binary, &command_with_language, &execution_settings)?;
         let request_id = format!("req-{}", uuid::Uuid::new_v4());
-        let timeout_ms = std::env::var("AGENT_COMPANY_CLI_TIMEOUT_MS")
-            .ok()
-            .and_then(|value| value.parse::<u64>().ok())
-            .unwrap_or(120_000);
+        let timeout_ms = resolve_cli_timeout_ms(&execution_settings);
         let (cancel_tx, cancel_rx) = oneshot::channel::<String>();
 
         let push_tx = self.push_tx.clone();
@@ -2373,7 +2410,7 @@ impl RuntimeControlService {
         }
 
         tokio::spawn(async move {
-            execute_agent_command(ExecuteAgentCommandArgs {
+            let _ = execute_agent_command(ExecuteAgentCommandArgs {
                 push_tx,
                 workdir: workdir_for_task,
                 stream_agent: stream_agent_for_task,
@@ -4649,6 +4686,7 @@ fn windows_executable_suffixes() -> Vec<String> {
 fn resolve_cli_args(
     provider_binary: &str,
     raw_command: &str,
+    execution_settings: &RuntimeExecutionSettings,
 ) -> Result<Vec<String>, ApplicationError> {
     let trimmed = raw_command.trim();
     if trimmed.is_empty() {
@@ -4677,14 +4715,69 @@ fn resolve_cli_args(
             ));
         }
 
-        return Ok(parsed);
+        let mut with_extra = parsed;
+        append_provider_extra_args(provider_binary, execution_settings, &mut with_extra)?;
+        return Ok(with_extra);
     }
 
     if provider_binary == "codex" {
-        return Ok(vec!["exec".to_string(), trimmed.to_string()]);
+        let mut args = vec!["exec".to_string(), trimmed.to_string()];
+        append_provider_extra_args(provider_binary, execution_settings, &mut args)?;
+        return Ok(args);
     }
 
-    Ok(vec![trimmed.to_string()])
+    let mut args = vec![trimmed.to_string()];
+    append_provider_extra_args(provider_binary, execution_settings, &mut args)?;
+    Ok(args)
+}
+
+fn provider_extra_args_from_settings<'a>(
+    provider_binary: &str,
+    settings: &'a RuntimeExecutionSettings,
+) -> Option<&'a str> {
+    match provider_binary {
+        "codex" => Some(settings.codex_extra_args.as_str()),
+        "claude" => Some(settings.claude_extra_args.as_str()),
+        "gemini" => Some(settings.gemini_extra_args.as_str()),
+        _ => None,
+    }
+}
+
+fn append_provider_extra_args(
+    provider_binary: &str,
+    settings: &RuntimeExecutionSettings,
+    args: &mut Vec<String>,
+) -> Result<(), ApplicationError> {
+    let Some(raw_extra_args) = provider_extra_args_from_settings(provider_binary, settings) else {
+        return Ok(());
+    };
+
+    let trimmed = raw_extra_args.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+
+    let parsed = shlex::split(trimmed).ok_or_else(|| {
+        ApplicationError::Validation(format!(
+            "provider extra args 파싱 실패({provider_binary}): 따옴표/공백 구문을 확인해 주세요."
+        ))
+    })?;
+
+    if parsed.is_empty() {
+        return Ok(());
+    }
+
+    if provider_binary == "codex" && args.first().is_some_and(|arg| arg == "exec") {
+        args.splice(1..1, parsed);
+        return Ok(());
+    }
+
+    args.splice(0..0, parsed);
+    Ok(())
+}
+
+fn resolve_cli_timeout_ms(settings: &RuntimeExecutionSettings) -> u64 {
+    settings.cli_timeout_ms.max(1_000)
 }
 
 fn normalize_optional_language(
@@ -4724,12 +4817,16 @@ fn apply_language_instruction(command: &str, language: Option<&str>) -> String {
     )
 }
 
+fn is_truthy_env_value(value: &str) -> bool {
+    matches!(
+        value.trim().to_lowercase().as_str(),
+        "1" | "true" | "yes" | "on" | "enabled"
+    )
+}
+
 fn is_runtime_auto_execute_enabled() -> bool {
     match env::var("AGENT_COMPANY_RUNTIME_AUTO_EXECUTE") {
-        Ok(value) => matches!(
-            value.trim().to_lowercase().as_str(),
-            "1" | "true" | "yes" | "on" | "enabled"
-        ),
+        Ok(value) => is_truthy_env_value(&value),
         Err(_) => true,
     }
 }
@@ -4793,7 +4890,7 @@ struct ExecuteAgentCommandArgs {
     execution_state: Arc<Mutex<RuntimeExecutionState>>,
 }
 
-async fn execute_agent_command(args: ExecuteAgentCommandArgs) {
+async fn execute_agent_command(args: ExecuteAgentCommandArgs) -> CommandExecutionOutcome {
     let ExecuteAgentCommandArgs {
         push_tx,
         workdir,
@@ -4836,7 +4933,7 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) {
                 format!("실행 실패: {}", error),
             );
             remove_active_command(&execution_state, &request_id).await;
-            return;
+            return CommandExecutionOutcome::failed(format!("실행 실패: {}", error));
         }
     };
 
@@ -4914,7 +5011,7 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) {
         }));
     }
 
-    tokio::select! {
+    let outcome = tokio::select! {
         cancel_reason = &mut cancel_rx => {
             let reason = cancel_reason.unwrap_or_else(|_| "USER_CANCEL".to_string());
             if let Err(error) = child.kill().await {
@@ -4947,6 +5044,7 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) {
                 "system",
                 format!("실행 취소: {}", reason),
             );
+            CommandExecutionOutcome::failed(format!("실행 취소: {}", reason))
         }
         wait_result = tokio::time::timeout(Duration::from_millis(timeout_ms), child.wait()) => {
             match wait_result {
@@ -4964,6 +5062,14 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) {
                         "system",
                         status_message,
                     );
+                    if status.success() {
+                        CommandExecutionOutcome::Succeeded
+                    } else {
+                        CommandExecutionOutcome::failed(format!(
+                            "실행 종료: non-zero exit ({})",
+                            status
+                        ))
+                    }
                 }
                 Ok(Err(error)) => {
                     push_agent_stream_message(
@@ -4974,6 +5080,7 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) {
                         "stderr",
                         format!("프로세스 종료 대기 실패: {}", error),
                     );
+                    CommandExecutionOutcome::failed(format!("프로세스 종료 대기 실패: {}", error))
                 }
                 Err(_) => {
                     let _ = child.kill().await;
@@ -4985,10 +5092,11 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) {
                         "stderr",
                         format!("실행 시간 초과: {}ms", timeout_ms),
                     );
+                    CommandExecutionOutcome::failed(format!("실행 시간 초과: {}ms", timeout_ms))
                 }
             }
         }
-    }
+    };
 
     if let Some(task) = stdout_task {
         let _ = task.await;
@@ -4998,6 +5106,7 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) {
     }
 
     remove_active_command(&execution_state, &request_id).await;
+    outcome
 }
 
 async fn execute_auto_stage_command(
@@ -5009,7 +5118,8 @@ async fn execute_auto_stage_command(
     selected_agent: &RuntimeUserAgent,
     operating_mode: &str,
     policy_hash: &str,
-) {
+    execution_settings: &RuntimeExecutionSettings,
+) -> CommandExecutionOutcome {
     let workdir_path = workdir.to_path_buf();
     let workdir_string = workdir_path.to_string_lossy().to_string();
     let request_id = format!("auto-{}", uuid::Uuid::new_v4());
@@ -5025,7 +5135,10 @@ async fn execute_auto_stage_command(
                 "stderr",
                 format!("자동 실행 provider 결정 실패: {}", error),
             );
-            return;
+            return CommandExecutionOutcome::failed(format!(
+                "자동 실행 provider 결정 실패: {}",
+                error
+            ));
         }
     };
 
@@ -5036,9 +5149,15 @@ async fn execute_auto_stage_command(
             &selected_agent.id,
             &request_id,
             "stderr",
-            format!("자동 실행 건너뜀: `{}` CLI가 설치되어 있지 않습니다.", provider_binary),
+            format!(
+                "자동 실행 건너뜀: `{}` CLI가 설치되어 있지 않습니다.",
+                provider_binary
+            ),
         );
-        return;
+        return CommandExecutionOutcome::failed(format!(
+            "자동 실행 불가: `{}` CLI가 설치되어 있지 않습니다.",
+            provider_binary
+        ));
     }
 
     let raw_command = build_auto_stage_command(
@@ -5049,7 +5168,7 @@ async fn execute_auto_stage_command(
         policy_hash,
     );
     let command_with_language = apply_language_instruction(&raw_command, Some("한국어"));
-    let cli_args = match resolve_cli_args(&provider_binary, &command_with_language) {
+    let cli_args = match resolve_cli_args(&provider_binary, &command_with_language, execution_settings) {
         Ok(value) => value,
         Err(error) => {
             push_agent_stream_message(
@@ -5060,14 +5179,11 @@ async fn execute_auto_stage_command(
                 "stderr",
                 format!("자동 실행 명령 생성 실패: {}", error),
             );
-            return;
+            return CommandExecutionOutcome::failed(format!("자동 실행 명령 생성 실패: {}", error));
         }
     };
 
-    let timeout_ms = env::var("AGENT_COMPANY_CLI_TIMEOUT_MS")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(120_000);
+    let timeout_ms = resolve_cli_timeout_ms(execution_settings);
     let (cancel_tx, cancel_rx) = oneshot::channel::<String>();
 
     {
@@ -5093,7 +5209,7 @@ async fn execute_auto_stage_command(
         cancel_rx,
         execution_state: execution_state.clone(),
     })
-    .await;
+    .await
 }
 
 async fn remove_active_command(
@@ -5122,6 +5238,56 @@ fn normalize_workdir(raw: &str) -> Result<PathBuf, ApplicationError> {
     })?;
 
     Ok(current_dir.join(parsed))
+}
+
+fn normalize_runtime_execution_settings(
+    mut settings: RuntimeExecutionSettings,
+) -> RuntimeExecutionSettings {
+    settings.cli_timeout_ms = settings.cli_timeout_ms.max(1_000);
+    settings.codex_extra_args = settings.codex_extra_args.trim().to_string();
+    settings.claude_extra_args = settings.claude_extra_args.trim().to_string();
+    settings.gemini_extra_args = settings.gemini_extra_args.trim().to_string();
+    settings
+}
+
+fn merge_runtime_execution_settings(
+    current: RuntimeExecutionSettings,
+    patch: Option<RuntimeExecutionSettingsRequest>,
+) -> RuntimeExecutionSettings {
+    let Some(patch) = patch else {
+        return current;
+    };
+
+    let mut next = current;
+    if let Some(value) = patch.cli_timeout_ms {
+        next.cli_timeout_ms = value;
+    }
+    if let Some(value) = patch.directive_auto_approve {
+        next.directive_auto_approve = value;
+    }
+    if let Some(value) = patch.codex_extra_args {
+        next.codex_extra_args = value;
+    }
+    if let Some(value) = patch.claude_extra_args {
+        next.claude_extra_args = value;
+    }
+    if let Some(value) = patch.gemini_extra_args {
+        next.gemini_extra_args = value;
+    }
+
+    normalize_runtime_execution_settings(next)
+}
+
+fn to_runtime_execution_settings_response(
+    settings: &RuntimeExecutionSettings,
+) -> RuntimeExecutionSettingsResponse {
+    RuntimeExecutionSettingsResponse {
+        cli_timeout_ms: settings.cli_timeout_ms,
+        directive_auto_approve: settings.directive_auto_approve,
+        codex_extra_args: settings.codex_extra_args.clone(),
+        claude_extra_args: settings.claude_extra_args.clone(),
+        gemini_extra_args: settings.gemini_extra_args.clone(),
+    }
 }
 
 fn normalize_runtime_user_settings(settings: RuntimeUserSettings) -> RuntimeUserSettings {
@@ -5154,7 +5320,13 @@ fn normalize_runtime_user_settings(settings: RuntimeUserSettings) -> RuntimeUser
         workdirs.insert(0, active.clone());
     }
 
-    RuntimeUserSettings { workdir, workdirs }
+    let execution = normalize_runtime_execution_settings(settings.execution);
+
+    RuntimeUserSettings {
+        workdir,
+        workdirs,
+        execution,
+    }
 }
 
 fn runtime_workdir_key(workdir: &Path) -> String {
@@ -6112,6 +6284,18 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     }
                 };
                 let agent = selected_agent.id.clone();
+                let execution_settings = match args.repository.read_user_settings().await {
+                    Ok(value) => normalize_runtime_user_settings(value).execution,
+                    Err(err) => {
+                        let error_line = format!(
+                            "execution settings read error (fallback to default): {}",
+                            err
+                        );
+                        push_stderr(&args.logs, error_line.clone()).await;
+                        push_log_message(&args.push_tx, &workdir_string, "stderr", &error_line);
+                        RuntimeExecutionSettings::default()
+                    }
+                };
 
                 transition_task_status(active_task, stage);
                 let auto_exec_context = if should_auto_execute_stage(stage) {
@@ -6208,7 +6392,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     policy_hash_snapshot,
                 )) = auto_exec_context
                 {
-                    execute_auto_stage_command(
+                    let auto_outcome = execute_auto_stage_command(
                         &args.push_tx,
                         &args.execution_state,
                         &args.workdir,
@@ -6217,8 +6401,104 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         &selected_agent_snapshot,
                         &operating_mode_snapshot,
                         &policy_hash_snapshot,
+                        &execution_settings,
                     )
                     .await;
+
+                    if stage_snapshot == "WORK" && !auto_outcome.is_success() {
+                        active_task.status = "blocked".to_string();
+                        let blocked_key = format!("{}::WORK_EXECUTION", active_task.work_id);
+
+                        if last_blocked_transition.as_deref() != Some(blocked_key.as_str()) {
+                            let reason = auto_outcome
+                                .message()
+                                .unwrap_or("원인을 확인할 수 없습니다.");
+                            let blocked_event = RuntimeEvent {
+                                timestamp: Utc::now().to_rfc3339(),
+                                level: "warning".to_string(),
+                                stage: "BLOCKED".to_string(),
+                                agent: selected_agent_snapshot.id.clone(),
+                                workdir: workdir_string.clone(),
+                                work_id: active_task.work_id.clone(),
+                                operating_mode: operating_mode_snapshot.clone(),
+                                risk_level: normalize_task_risk(active_task),
+                                policy_hash: policy_hash_snapshot.clone(),
+                                title: Some(active_task.title.clone()),
+                                message: format!("WORK 자동 실행 실패: {}", reason),
+                                source: Some("auto-cli".to_string()),
+                            };
+
+                            if let Some(processed) = runtime_state.processed_events.as_mut() {
+                                *processed += 1;
+                            }
+                            runtime_state.updated_at = blocked_event.timestamp.clone();
+
+                            recent_events.insert(0, blocked_event.clone());
+                            recent_events.truncate(20);
+
+                            let blocked_live_state = LiveStateFile {
+                                active_task: Some(active_task.clone()),
+                                last_event: Some(blocked_event.clone()),
+                                recent_events: recent_events.clone(),
+                            };
+
+                            let _ = args.repository.append_event(&args.paths, &blocked_event).await;
+                            let _ = args
+                                .repository
+                                .write_runtime_state(&args.paths, &runtime_state)
+                                .await;
+                            let _ = args
+                                .repository
+                                .write_live_state(&args.paths, &blocked_live_state)
+                                .await;
+                            let _ = append_metrics_event(
+                                &args.paths,
+                                json!({
+                                    "eventType": "work.execution.blocked",
+                                    "timestamp": blocked_event.timestamp,
+                                    "workdir": blocked_event.workdir,
+                                    "workId": blocked_event.work_id,
+                                    "operatingMode": blocked_event.operating_mode,
+                                    "riskLevel": blocked_event.risk_level,
+                                    "policyHash": blocked_event.policy_hash,
+                                    "reason": blocked_event.message,
+                                    "blockedType": "work-cli-failure",
+                                    "stage": "WORK",
+                                    "agent": blocked_event.agent,
+                                }),
+                                args.config.metrics_max_entries,
+                            )
+                            .await;
+
+                            let blocked_line = format!(
+                                "[{}] [{}] {}",
+                                blocked_event.timestamp, blocked_event.agent, blocked_event.message
+                            );
+                            push_stdout(&args.logs, blocked_line.clone()).await;
+                            push_log_message(&args.push_tx, &workdir_string, "stdout", &blocked_line);
+                            push_snapshot(
+                                &args.push_tx,
+                                &workdir_string,
+                                &args.repository,
+                                &args.paths,
+                                &args.logs,
+                                true,
+                            )
+                            .await;
+                        }
+
+                        last_blocked_transition = Some(blocked_key);
+                        let _ = write_tasks_with_merge(&args.repository, &args.paths, &tasks).await;
+                        continue;
+                    }
+
+                    if stage_snapshot == "WORK"
+                        && last_blocked_transition
+                            .as_deref()
+                            .is_some_and(|value| value.ends_with("::WORK_EXECUTION"))
+                    {
+                        last_blocked_transition = None;
+                    }
                 }
 
                 if stage_index < STAGES.len() - 1 {

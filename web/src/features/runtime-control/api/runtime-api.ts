@@ -20,6 +20,7 @@ import type {
   RuntimeMetricsResponse,
   RuntimeOrgChartResponse,
   RuntimeProvidersResponse,
+  RuntimeExecutionSettings,
   RuntimeSettings,
   RuntimeSnapshot,
 } from "@/features/runtime-control/model/runtime-types";
@@ -314,6 +315,7 @@ export async function getRuntimeSettings() {
 export async function saveRuntimeSettings(settings: {
   workdir: string | null;
   workdirs: string[];
+  execution?: Partial<RuntimeExecutionSettings>;
 }) {
   return await requestRuntime<RuntimeSettings>("/api/runtime/settings", {
     method: "POST",

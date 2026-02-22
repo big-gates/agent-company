@@ -280,6 +280,15 @@ export type RuntimeSettings = {
   workdir: string | null;
   workdirs: string[];
   settingsPath: string;
+  execution: RuntimeExecutionSettings;
+};
+
+export type RuntimeExecutionSettings = {
+  cliTimeoutMs: number;
+  directiveAutoApprove: boolean;
+  codexExtraArgs: string;
+  claudeExtraArgs: string;
+  geminiExtraArgs: string;
 };
 
 export type RuntimeSocketMessage =

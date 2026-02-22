@@ -78,6 +78,8 @@
 
 - CEO 입력은 `POST /api/runtime/directives`를 유일한 공개 진입점으로 사용한다.
 - 기존 `POST /api/runtime/command`는 내부 실행 경로(Chief/Lead 오케스트레이션 이후)로 제한한다.
+- 실행 정책(Provider별 권한 인자/CLI timeout/auto-approve)은 `GET|POST /api/runtime/settings`로 관리한다.
+- `directiveAutoApprove=false`일 때는 Approval Inbox에서 `POST /api/runtime/approval/validate`와 필요 시 `POST /api/runtime/approval/user`를 호출해 전환을 진행한다.
 - 대시보드는 `directive` 중심으로 상태를 보여주고, 에이전트 직접 명령 UI는 숨김 또는 관리자 모드로 분리한다.
 
 ## 연계 문서

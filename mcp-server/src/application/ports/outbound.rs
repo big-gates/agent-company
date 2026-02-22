@@ -16,6 +16,37 @@ fn default_org_level() -> String {
     String::new()
 }
 
+fn default_cli_timeout_ms() -> u64 {
+    3_600_000
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeExecutionSettings {
+    #[serde(default = "default_cli_timeout_ms")]
+    pub cli_timeout_ms: u64,
+    #[serde(default)]
+    pub directive_auto_approve: bool,
+    #[serde(default)]
+    pub codex_extra_args: String,
+    #[serde(default)]
+    pub claude_extra_args: String,
+    #[serde(default)]
+    pub gemini_extra_args: String,
+}
+
+impl Default for RuntimeExecutionSettings {
+    fn default() -> Self {
+        Self {
+            cli_timeout_ms: default_cli_timeout_ms(),
+            directive_auto_approve: false,
+            codex_extra_args: String::new(),
+            claude_extra_args: String::new(),
+            gemini_extra_args: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RuntimePaths {
     pub workdir: PathBuf,
@@ -34,6 +65,8 @@ pub struct RuntimeUserSettings {
     pub workdir: Option<String>,
     #[serde(default)]
     pub workdirs: Vec<String>,
+    #[serde(default)]
+    pub execution: RuntimeExecutionSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

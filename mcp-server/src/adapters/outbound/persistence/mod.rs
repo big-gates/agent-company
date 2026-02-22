@@ -207,7 +207,27 @@ impl LocalRuntimeRepository {
             workdirs.insert(0, active.clone());
         }
 
-        RuntimeUserSettings { workdir, workdirs }
+        let execution = Self::normalize_execution_settings(settings.execution);
+
+        RuntimeUserSettings {
+            workdir,
+            workdirs,
+            execution,
+        }
+    }
+
+    fn normalize_extra_args(value: String) -> String {
+        value.trim().to_string()
+    }
+
+    fn normalize_execution_settings(
+        mut settings: crate::application::ports::outbound::RuntimeExecutionSettings,
+    ) -> crate::application::ports::outbound::RuntimeExecutionSettings {
+        settings.cli_timeout_ms = settings.cli_timeout_ms.max(1_000);
+        settings.codex_extra_args = Self::normalize_extra_args(settings.codex_extra_args);
+        settings.claude_extra_args = Self::normalize_extra_args(settings.claude_extra_args);
+        settings.gemini_extra_args = Self::normalize_extra_args(settings.gemini_extra_args);
+        settings
     }
 
     fn infer_org_level_from_role_name(role_name: &str) -> String {
@@ -667,6 +687,7 @@ impl RuntimeRepository for LocalRuntimeRepository {
             return Ok(RuntimeUserSettings {
                 workdir: None,
                 workdirs: vec![],
+                execution: Default::default(),
             });
         }
 

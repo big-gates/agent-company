@@ -558,7 +558,10 @@
 - 이벤트에는 `operatingMode`, `policyHash`를 함께 기록한다.
 - 헤더 `x-agent-company-user-id`가 필요하다.
 - 헤더 `x-agent-company-user-role=ceo`가 필요하다.
-- 헤더 `x-agent-company-user-token`이 필요하며 서버 환경변수 `AGENT_COMPANY_USER_APPROVAL_TOKEN`과 일치해야 한다.
+- 서버 환경변수 `AGENT_COMPANY_USER_APPROVAL_TOKEN`이 설정된 경우:
+  - 헤더 `x-agent-company-user-token`이 필요하며 해당 값과 일치해야 한다.
+- 서버 환경변수가 미설정/빈 값인 경우:
+  - `x-agent-company-user-token` 없이도 `x-agent-company-user-id`로 승인 이벤트를 기록할 수 있다(로컬 개발 기본 경로).
 
 응답:
 

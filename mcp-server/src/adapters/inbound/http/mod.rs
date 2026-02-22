@@ -454,7 +454,7 @@ async fn save_settings(
 ) -> Result<Json<RuntimeSettingsResponse>, ApiError> {
     let settings = state
         .runtime_service
-        .save_settings(request.workdir, request.workdirs)
+        .save_settings(request.workdir, request.workdirs, request.execution)
         .await?;
     Ok(Json(settings))
 }
@@ -657,30 +657,22 @@ fn verify_user_approval_actor(headers: &HeaderMap) -> Result<String, ApiError> {
         USER_APPROVAL_ACTOR_HEADER,
         "x-agent-company-user-id 헤더를 지정해 주세요.",
     )?;
-    let token = extract_required_header(
-        headers,
-        USER_APPROVAL_TOKEN_HEADER,
-        "x-agent-company-user-token 헤더를 지정해 주세요.",
-    )?;
+    let configured_token = std::env::var(USER_APPROVAL_TOKEN_ENV)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
 
-    let configured_token = std::env::var(USER_APPROVAL_TOKEN_ENV).map_err(|_| {
-        ApplicationError::Validation(
-            "서버 사용자 승인 토큰이 설정되지 않았습니다. AGENT_COMPANY_USER_APPROVAL_TOKEN을 설정해 주세요."
-                .to_string(),
-        )
-    })?;
-    if configured_token.trim().is_empty() {
-        return Err(ApplicationError::Validation(
-            "서버 사용자 승인 토큰이 비어 있습니다. AGENT_COMPANY_USER_APPROVAL_TOKEN을 확인해 주세요."
-                .to_string(),
-        )
-        .into());
-    }
-
-    if token != configured_token {
-        return Err(
-            ApplicationError::Validation("사용자 승인 인증에 실패했습니다.".to_string()).into(),
-        );
+    if let Some(configured_token) = configured_token {
+        let token = extract_required_header(
+            headers,
+            USER_APPROVAL_TOKEN_HEADER,
+            "x-agent-company-user-token 헤더를 지정해 주세요.",
+        )?;
+        if token != configured_token {
+            return Err(
+                ApplicationError::Validation("사용자 승인 인증에 실패했습니다.".to_string()).into(),
+            );
+        }
     }
 
     Ok(actor)
