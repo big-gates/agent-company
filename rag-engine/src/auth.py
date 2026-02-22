@@ -12,9 +12,12 @@ from pathlib import Path
 # ── Enum ────────────────────────────────────────────────────────────────────
 
 class EmbedProvider(str, Enum):
-    OPENAI = "openai"          # OPENAI_API_KEY
-    GEMINI = "gemini"          # GEMINI_API_KEY / GOOGLE_API_KEY
-    LOCAL = "local"            # sentence-transformers (폴백)
+    # Anthropic: 공개 임베딩 API 없음 → 제외
+    OPENAI_API = "openai-api"        # OPENAI_API_KEY
+    OPENAI_CLI = "openai-cli"        # `codex` CLI (구독 로그인)
+    GEMINI_API = "gemini-api"        # GEMINI_API_KEY / GOOGLE_API_KEY
+    GEMINI_CLI = "gemini-cli"        # `gemini` CLI (구독 → ADC)
+    LOCAL = "local"                  # sentence-transformers (폴백)
 
 
 class LLMProvider(str, Enum):
@@ -85,7 +88,6 @@ def claude_cli_available() -> bool:
     """claude CLI(Claude Code)가 로그인 상태로 사용 가능한지 확인."""
     if not _cli_available("claude"):
         return False
-    # `claude --version` 으로 빠른 확인
     return _cli_probe(["claude", "--version"])
 
 
@@ -106,22 +108,30 @@ def gemini_cli_available() -> bool:
 # ── 프로바이더 감지 ──────────────────────────────────────────────────────────
 
 def detect_embed_provider() -> EmbedProvider:
-    """임베딩 프로바이더 우선순위: OpenAI > Gemini > local.
+    """임베딩 프로바이더 우선순위: (Anthropic 제외) OpenAI > Gemini > local.
 
-    Note: Anthropic은 공개 임베딩 API가 없으므로 제외.
-          CLI도 벡터 출력 불가 → API 키 기반만 지원.
+    각 제공사마다 API 키 → 로컬 CLI 순으로 시도.
+    CLI 감지 시 SDK가 로컬 인증 정보(env var / ADC)를 사용하도록 시도.
     """
+    # Anthropic: 공개 임베딩 API 없음 → 건너뜀
+    # 1. OpenAI
     if _env("OPENAI_API_KEY"):
-        return EmbedProvider.OPENAI
+        return EmbedProvider.OPENAI_API
+    if codex_cli_available():
+        return EmbedProvider.OPENAI_CLI
+    # 2. Gemini
     if _env("GEMINI_API_KEY", "GOOGLE_API_KEY"):
-        return EmbedProvider.GEMINI
+        return EmbedProvider.GEMINI_API
+    if gemini_cli_available():
+        return EmbedProvider.GEMINI_CLI
+    # 3. 로컬 폴백
     return EmbedProvider.LOCAL
 
 
 def detect_llm_provider() -> LLMProvider:
     """컨텍스트 헤더용 LLM 우선순위: Anthropic > OpenAI > Gemini.
 
-    각 제공사마다 API 키 → CLI 순으로 시도.
+    각 제공사마다 API 키 → 로컬 CLI 순으로 시도.
     """
     # 1. Anthropic
     if _env("ANTHROPIC_API_KEY"):
