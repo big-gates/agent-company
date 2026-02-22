@@ -1,4 +1,8 @@
-"""멀티 프로바이더 임베딩 (Gemini > OpenAI > local sentence-transformers)."""
+"""멀티 프로바이더 임베딩 (OpenAI > Gemini > local sentence-transformers).
+
+Note: Anthropic은 공개 임베딩 API가 없으므로 제외.
+      로컬 CLI(claude/codex/gemini)는 벡터 출력이 불가 → API 키 기반만 지원.
+"""
 
 from __future__ import annotations
 
@@ -14,9 +18,29 @@ class Embedder(Protocol):
     def embed(self, texts: list[str]) -> list[list[float]]: ...
 
 
+class OpenAIEmbedder:
+    """text-embedding-3-small (dim=1536)."""
+
+    provider = EmbedProvider.OPENAI
+    dimension = 1536
+
+    def __init__(self) -> None:
+        from openai import OpenAI
+        self._client = OpenAI(api_key=get_openai_key())
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        response = self._client.embeddings.create(
+            model="text-embedding-3-small",
+            input=texts,
+        )
+        return [item.embedding for item in response.data]
+
+
 class GeminiEmbedder:
+    """text-embedding-004 (dim=768)."""
+
     provider = EmbedProvider.GEMINI
-    dimension = 768  # text-embedding-004
+    dimension = 768
 
     def __init__(self) -> None:
         import google.generativeai as genai
@@ -35,25 +59,11 @@ class GeminiEmbedder:
         return results
 
 
-class OpenAIEmbedder:
-    provider = EmbedProvider.OPENAI
-    dimension = 1536  # text-embedding-3-small
-
-    def __init__(self) -> None:
-        from openai import OpenAI
-        self._client = OpenAI(api_key=get_openai_key())
-
-    def embed(self, texts: list[str]) -> list[list[float]]:
-        response = self._client.embeddings.create(
-            model="text-embedding-3-small",
-            input=texts,
-        )
-        return [item.embedding for item in response.data]
-
-
 class LocalEmbedder:
+    """paraphrase-multilingual-mpnet-base-v2 (dim=768) — 폴백."""
+
     provider = EmbedProvider.LOCAL
-    dimension = 768  # paraphrase-multilingual-mpnet-base-v2
+    dimension = 768
 
     def __init__(self) -> None:
         try:
@@ -70,11 +80,11 @@ class LocalEmbedder:
         return vecs.tolist()
 
 
-def build_embedder() -> GeminiEmbedder | OpenAIEmbedder | LocalEmbedder:
-    """환경에 따라 적절한 임베더를 생성하여 반환."""
+def build_embedder() -> OpenAIEmbedder | GeminiEmbedder | LocalEmbedder:
+    """우선순위에 따라 임베더를 생성하여 반환: OpenAI > Gemini > local."""
     provider = detect_embed_provider()
-    if provider == EmbedProvider.GEMINI:
-        return GeminiEmbedder()
     if provider == EmbedProvider.OPENAI:
         return OpenAIEmbedder()
+    if provider == EmbedProvider.GEMINI:
+        return GeminiEmbedder()
     return LocalEmbedder()

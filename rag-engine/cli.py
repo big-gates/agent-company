@@ -187,11 +187,15 @@ def status() -> None:
     except Exception as e:
         embed_status = f"[red]ERROR: {e}[/red]"
 
-    prov_table.add_row("임베딩", embed_provider.value, embed_status)
+    _cli_tag = " [dim](CLI)[/dim]" if "cli" in embed_provider.value else ""
+    prov_table.add_row("임베딩", embed_provider.value + _cli_tag, embed_status)
+
+    _llm_cli_tag = " [dim](CLI)[/dim]" if "cli" in llm_provider.value else ""
+    _llm_active = llm_provider.value != "none"
     prov_table.add_row(
         "컨텍스트 헤더",
-        llm_provider.value,
-        "[green]OK[/green]" if llm_provider.value != "none" else "[yellow]비활성[/yellow]",
+        llm_provider.value + _llm_cli_tag,
+        "[green]OK[/green]" if _llm_active else "[yellow]비활성[/yellow]",
     )
     console.print(prov_table)
     console.print()
