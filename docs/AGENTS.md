@@ -12,9 +12,11 @@
 
 ## 2) 조직 계층
 
+- `CEO(사용자)`: Dashboard 지시 입력/최종 승인 책임(에이전트 orgLevel에는 포함하지 않음)
 - `chief`: 정책/우선순위/승인 게이트 최종 책임
 - `lead`: 계획 구체화/작업 배분/품질 판정 책임
 - `member`: 구현/검증/증빙 기록 책임
+- `chief`는 고정 계층, `lead/member`는 작업량/리스크 기준 탄력 운영 대상
 
 역할별 상세 책임은 `docs/organization/chief-lead-member-raci.md`를 단일 기준(SoT)으로 사용한다.
 
@@ -43,14 +45,28 @@
 - 합의 실패 또는 P1 위험이면 사용자에게 즉시 최종 승인 요청한다.
 - 타 chief 소유 경로를 직접 수정하지 말고 `docs/chiefs/shared/` 제안 문서로 먼저 등록한다.
 
+### 2-2) 역할 탄력 운영 (Mandatory)
+
+- `chief`는 자동 스케일 대상이 아니다.
+- `lead`는 조건부 활성화한다.
+  - 동일 chief 그룹 `in-progress work-order >= 2`
+  - 고위험(`riskLevel=high`) 작업 존재
+  - 교차 팀 의존 작업 존재
+- `member`는 워커 풀 기반 자동 스케일링을 허용한다.
+- 고위험 작업 진행 중에는 `lead` 비활성화와 `member` 강제 축소를 금지한다.
+
+세부 정책은 `project-guidelines/role-capacity-scaling.md`를 단일 기준(SoT)으로 사용한다.
+
 ## 3) Stage Router
 
-모든 요청은 아래 4개 중 정확히 하나로 분류한다.
+모든 실행 요청은 아래 4개 중 정확히 하나로 분류한다.
 
 - `PLAN`
 - `WORK`
 - `REVIEW`
 - `COMPOUND`
+
+단, `CEO directive`는 Stage Router 진입 전 `Directive Intake`(`submitted -> routed -> briefing`)를 먼저 통과해야 한다.
 
 현재 단계가 불분명하면 1~3개 질문으로 먼저 확정한다.
 
@@ -60,7 +76,7 @@ Stage Router와 Goal Lifecycle 상태를 아래처럼 고정 매핑한다.
 
 | Stage Router | Goal Lifecycle | 설명 |
 |---|---|---|
-| `PLAN` | `draft`, `planned` | 요구사항 정리/승인 |
+| `PLAN` | `submitted`, `routed`, `briefing`, `draft`, `planned` | 지시 수신/요구사항 정리/승인 |
 | `WORK` | `in-progress` | 구현/실행 |
 | `REVIEW` | `reviewing` | 품질 검증/반려 판정 |
 | `COMPOUND` | `completed`, `archived` | 회고/재발방지 자산화/종료 |
@@ -79,10 +95,12 @@ Stage Router와 Goal Lifecycle 상태를 아래처럼 고정 매핑한다.
 
 에이전트 간 메시지는 아래 필드를 반드시 포함한다.
 
+- `directive-id`
 - `work-id`
-- `from-agent`
+- `from-principal-type` (`ceo-user|agent|system`)
+- `from-agent` (`from-principal-type=agent`일 때 필수)
 - `to-agent`
-- `channel` (`plan|work|review|risk`)
+- `channel` (`directive|plan|work|review|risk`)
 - `operating-mode` (`governed|silicon-valley`)
 - `risk-level` (`low|high`)
 - `summary`
@@ -91,9 +109,11 @@ Stage Router와 Goal Lifecycle 상태를 아래처럼 고정 매핑한다.
 - `due-by` (UTC ISO-8601)
 
 `risk-level=high`이면 `required-approver`는 `chief` 이상으로 강제한다.
+`channel=directive`이면 `to-agent`는 `chief`만 허용한다.
 
 ## 4) Approval Gate (Mandatory)
 
+- 신규 작업은 `directive` 라우팅 승인(`DIRECTIVE->ROUTED`) 없이 시작하지 않는다.
 - 승인된 `PLAN` 없이 `WORK`를 수행하지 않는다.
 - `WORK` 결과는 `REVIEW`를 통과하기 전까지 완료로 간주하지 않는다.
 - 각 단계 종료 시 다음 단계 진행 승인 문장을 1줄로 요청한다.
@@ -105,6 +125,9 @@ Stage Router와 Goal Lifecycle 상태를 아래처럼 고정 매핑한다.
 
 단계 전환 키는 아래 canonical 표기만 사용한다.
 
+- `DIRECTIVE->ROUTED`
+- `ROUTED->BRIEFING`
+- `BRIEFING->PLAN`
 - `PLAN->WORK`
 - `WORK->REVIEW`
 - `REVIEW->ADDITIONAL_WORK`
@@ -116,8 +139,11 @@ Stage Router와 Goal Lifecycle 상태를 아래처럼 고정 매핑한다.
 
 | 전환 | 승인권자(A) | 실행 책임(R) | 협의(C) | 비고 |
 |---|---|---|---|---|
-| `PLAN -> WORK` | 도메인 `chief` | `lead` | `member` | 승인된 PLAN 없으면 시작 금지 |
-| `WORK -> REVIEW` | `lead` | `member` | 도메인 `chief` | 증빙(검증 명령/로그) 필수 |
+| `DIRECTIVE -> ROUTED` | 도메인 `chief` | `chief` | 사용자 | CEO 지시를 담당 chief로 확정 |
+| `ROUTED -> BRIEFING` | 도메인 `chief` | `lead`(활성 시), `chief`(비활성 저위험) | `member` | 범위/DoD/리스크 명시 |
+| `BRIEFING -> PLAN` | 도메인 `chief` | `lead`(활성 시), `chief`(비활성 저위험) | `member` | work-id 계획 승인 |
+| `PLAN -> WORK` | 도메인 `chief` | `lead`(활성 시), `chief`(비활성 저위험) | `member` | 승인된 PLAN 없으면 시작 금지 |
+| `WORK -> REVIEW` | `lead`(활성 시), `chief`(비활성 저위험) | `member` | 도메인 `chief` | 증빙(검증 명령/로그) 필수 |
 | `REVIEW -> ADDITIONAL_WORK` | 도메인 `chief` | `lead` | `member` | P1/P2 우선순위 재확정 |
 | `ADDITIONAL_WORK -> REVIEW` | `lead` | `member` | 도메인 `chief` | 재작업 증빙 확인 후 재리뷰 |
 | `REVIEW -> COMPOUND` | 도메인 `chief` | `lead` | `chief-integration` | 재발 방지 자산 범위 확정 |
@@ -127,8 +153,11 @@ Stage Router와 Goal Lifecycle 상태를 아래처럼 고정 매핑한다.
 
 | 전환 | 승인권자(A) | 실행 책임(R) | 협의(C) | 비고 |
 |---|---|---|---|---|
-| `PLAN -> WORK` | `lead`(저위험), 도메인 `chief`(고위험) | `lead` | `member` | 저위험 실험은 리드 위임 허용 |
-| `WORK -> REVIEW` | `lead` 또는 사전 위임된 `member`(저위험), 도메인 `chief`(고위험) | `member` | `lead` | 위임 여부는 PLAN 문서에 명시 |
+| `DIRECTIVE -> ROUTED` | 도메인 `chief` | `chief` | 사용자 | 모드와 무관하게 동일 |
+| `ROUTED -> BRIEFING` | 도메인 `chief` | `lead`(활성 시), `chief`(비활성 저위험) | `member` | 모드와 무관하게 동일 |
+| `BRIEFING -> PLAN` | 도메인 `chief` | `lead`(활성 시), `chief`(비활성 저위험) | `member` | 모드와 무관하게 동일 |
+| `PLAN -> WORK` | `lead`(저위험), 도메인 `chief`(고위험/비활성) | `lead`(활성 시), `chief`(비활성 저위험) | `member` | 저위험 실험은 리드 위임 허용 |
+| `WORK -> REVIEW` | `lead`(활성 시) 또는 사전 위임된 `member`(저위험), 도메인 `chief`(고위험/비활성) | `member` | `lead` | 위임 여부는 PLAN 문서에 명시 |
 | `REVIEW -> ADDITIONAL_WORK` | `lead`(저위험), 도메인 `chief`(고위험) | `lead` | `member` | 빠른 반복 우선 |
 | `ADDITIONAL_WORK -> REVIEW` | `lead` | `member` | 도메인 `chief` | 재검증 증빙 필수 |
 | `REVIEW -> COMPOUND` | `lead`(저위험), 도메인 `chief`(고위험) | `lead` | `chief-integration` | 학습결과/피벗결정 포함 |
@@ -152,6 +181,12 @@ Stage Router와 Goal Lifecycle 상태를 아래처럼 고정 매핑한다.
 - 핵심 불변식 위반 가능성
 - 완료 기준(DoD) 재정의 필요
 - 보안/데이터 손실/치명 회귀 위험 발견
+
+### 4-5) Lead 비활성 시 대행 규칙 (Mandatory)
+
+- `lead`가 비활성인 chief 그룹은 저위험 단일 작업에서만 `chief`가 `lead` 책임을 대행할 수 있다.
+- 고위험(`riskLevel=high`) 작업에서는 `lead`를 반드시 활성화해야 한다.
+- `chief` 대행 시 PLAN 문서에 `lead-bypass-reason` 필드를 기록한다.
 
 ## 5) 작업 불변식
 
@@ -179,6 +214,7 @@ Stage Router와 Goal Lifecycle 상태를 아래처럼 고정 매핑한다.
 
 ## 8) 기본 산출물 경로
 
+- Directive: `docs/plans/<directive-id>-directive.md`
 - Plan: `docs/plans/<work-id>-plan.md`
 - Work Log: `docs/plans/<work-id>-worklog.md`
 - Review Log: `docs/reviews/<work-id>-review.md`
@@ -222,6 +258,7 @@ next-action:
 
 단계별 센티널:
 
+- DIRECTIVE INTAKE: `DIRECTIVE ROUTED — REQUEST BRIEFING APPROVAL`
 - PLAN: `PLAN COMPLETE — REQUEST WORK APPROVAL`
 - WORK: `WORK STATUS SHARED — REQUEST NEXT STAGE APPROVAL`
 - REVIEW: `REVIEW COMPLETE — REQUEST APPROVAL FOR NEXT STAGE (COMPOUND OR ADDITIONAL_WORK)`

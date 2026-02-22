@@ -3,7 +3,7 @@
 ## 1) 목적
 
 - 역할 경계 모호성으로 인한 책임 전가/중복 작업을 방지한다.
-- `chief`, `lead`, `member`의 의사결정권과 실행 책임을 분리한다.
+- `CEO(사용자)`, `chief`, `lead`, `member`의 의사결정권과 실행 책임을 분리한다.
 - 다중 chief 운영 시 소유 경로와 충돌 조정 경로를 고정한다.
 
 ## 2) 다중 Chief 토폴로지
@@ -27,6 +27,20 @@
 
 ## 3) 역할 정의
 
+### CEO (사용자)
+
+- 미션: 회사 목표와 우선순위를 지시하고 최종 승인한다.
+- 핵심 책임:
+  - Dashboard에서 `directive` 제출
+  - Chief 보고를 기반으로 방향/우선순위 결정
+  - `COMPOUND -> CYCLE_END` 최종 승인
+- 권한:
+  - 지시 등록/보류/취소
+  - 최종 승인/중단 결정
+- 금지:
+  - `lead/member` 직접 지시
+  - 승인 경로를 건너뛰는 임의 실행 요청
+
 ### Chief
 
 - 미션: 조직 기준(정책/품질/우선순위) 수립 및 최종 승인
@@ -43,7 +57,7 @@
 
 ### Lead
 
-- 미션: Chief 기준을 실행 가능한 계획으로 변환하고 팀 산출물을 품질 기준에 맞춘다.
+- 미션: (활성화 시) Chief 기준을 실행 가능한 계획으로 변환하고 팀 산출물을 품질 기준에 맞춘다.
 - 핵심 책임:
   - `work-id` 단위 계획 수립(범위/DoD/검증 명령)
   - 작업 배분 및 진행 상태 관리
@@ -57,7 +71,7 @@
 
 ### Member
 
-- 미션: 계획된 작업을 구현/검증하고 재현 가능한 증빙을 남긴다.
+- 미션: 계획된 작업을 구현/검증하고 재현 가능한 증빙을 남긴다(자동 스케일 대상).
 - 핵심 책임:
   - 코드/문서 구현
   - 테스트/린트/타입체크/수동 시나리오 실행
@@ -73,29 +87,36 @@
 
 `R`: Responsible(실행), `A`: Accountable(최종 책임), `C`: Consulted(협의), `I`: Informed(공유)
 
-| 업무 | 도메인 Chief | Chief-Integration | Lead | Member |
-|---|---|---|---|---|
-| 조직 정책/품질 게이트 수립 | A | C | C | I |
-| work-id 범위/비범위 정의 | A | C | R | C |
-| PLAN 승인 | A | I | R | C |
-| 구현/테스트 실행 | I | I | A | R |
-| 리뷰 이슈 판정(P1/P2/P3) | C | I | A/R | R |
-| cross-chief 충돌 조정 | C | A/R | C | I |
-| 배포/릴리즈 승인 | A | C | R | I |
-| 사이클 종료 승인 | C | A | R | I |
-| 사후 분석 및 재발 방지 문서화 | C | C | A/R | R |
+| 업무 | CEO(사용자) | 도메인 Chief | Chief-Integration | Lead | Member |
+|---|---|---|---|---|---|
+| 전략 지시(`directive`) 등록 | A/R | C | I | I | I |
+| `lead` 활성화/비활성 결정 | I | A | C | R(제안) | I |
+| `member` 증원/축소 결정 | I | A(고위험/거버넌스), C(저위험) | I | R | I |
+| 조직 정책/품질 게이트 수립 | C | A | C | C | I |
+| work-id 범위/비범위 정의 | I | A | C | R | C |
+| PLAN 승인 | I | A | I | R | C |
+| 구현/테스트 실행 | I | I | I | A | R |
+| 리뷰 이슈 판정(P1/P2/P3) | I | C | I | A/R | R |
+| cross-chief 충돌 조정 | I | C | A/R | C | I |
+| 배포/릴리즈 승인 | C | A | C | R | I |
+| 사이클 종료 승인 | A | C | A | R | I |
+| 사후 분석 및 재발 방지 문서화 | I | C | C | A/R | R |
 
 ## 5) 승인 게이트 책임
 
 | 게이트 | 승인권자 | 실행 담당 | 설명 |
 |---|---|---|---|
+| 지시 라우팅(`DIRECTIVE -> ROUTED`) | 도메인 Chief | Orchestrator | CEO 지시를 담당 chief로 배정 |
+| 지시 분해(`ROUTED -> BRIEFING`) | 도메인 Chief | Lead | scope/non-scope/DoD 확정 |
+| `lead` 활성화/비활성 | 도메인 Chief | Lead | 조건 충족 시만 변경 |
+| `member` 증원/축소 | 도메인 Chief 또는 Lead(저위험 위임) | Lead + Capacity Controller | drain 후 축소 |
 | 범위 변경 | 도메인 Chief | Lead | Plan Drift 방지 |
 | 보안/데이터/치명 회귀 위험 | 도메인 Chief | Lead + Member | 즉시 중단 후 재승인 |
 | 일반 구현 변경 | Lead | Member | 승인된 PLAN 범위 내 |
 | 리뷰 통과 판정 | Lead | Member | 이슈 분류 및 조치 |
 | cross-chief 충돌 판정 | Chief-Integration | 도메인 Chief + Lead | 공유 의사결정 로그 필수 |
 | 최종 배포 승인 | 도메인 Chief | Lead | 운영 리스크 포함 판단 |
-| 사이클 종료 승인 | Chief-Integration + 사용자 | Lead | 승인 누락 시 종료 금지 |
+| 사이클 종료 승인 | Chief-Integration + CEO(사용자) | Lead | 승인 누락 시 종료 금지 |
 
 ## 6) 에스컬레이션 규칙
 
@@ -118,6 +139,9 @@
 
 ## 8) KPI(역할별 최소 운영 지표)
 
+- CEO:
+  - 지시->Chief 라우팅 지연 시간
+  - 최종 승인 대기 시간
 - Chief:
   - P1 재오픈율
   - 승인 지연 시간
@@ -127,6 +151,8 @@
 - Lead:
   - PLAN 대비 일정 준수율
   - 리뷰 누락 건수
+  - 팀 용량 활용률
 - Member:
   - 검증 명령 재현율
   - Work Log 증빙 완결성
+  - 스케일 이벤트 후 생산성 회복 시간

@@ -28,6 +28,7 @@
 ## 공통 불변 규칙 (Mandatory)
 
 - `orgLevel`과 `roleName`은 항상 분리한다.
+- CEO 지시는 모드와 무관하게 `chief` 계층으로 먼저 라우팅한다.
 - 보안/개인정보/데이터 손실 위험은 모드와 무관하게 `chief` 승인으로 강제한다.
 - 런타임 로그에는 `requestId`, `operatingMode`, `approvalRuleVersion`을 남긴다.
 - 사이클 종료(`CYCLE_END`)는 사용자 승인 없이 확정하지 않는다.
@@ -42,6 +43,15 @@
 | `ADDITIONAL_WORK -> REVIEW` | `lead` | `lead` |
 | `REVIEW -> COMPOUND` | `chief` | `lead` |
 | `COMPOUND -> CYCLE_END` | `chief` + 사용자 | `chief` + 사용자 |
+
+## 모드별 역할 스케일 정책 (권장)
+
+| 항목 | governed | silicon-valley |
+|---|---|---|
+| `chief` | 고정(자동 스케일 금지) | 고정(자동 스케일 금지) |
+| `lead` 활성화 | 보수적(복잡도/고위험 중심) | 공격적(처리량/SLA 중심) |
+| `member` 증원 | 단계적 + 긴 cooldown | 빠른 증원 + 짧은 cooldown |
+| `member` 축소 | drain 필수 + 긴 유휴 조건 | drain 필수 + 짧은 유휴 조건 |
 
 ## 모드 선택 가이드
 
@@ -79,3 +89,4 @@
 - `project-guidelines/approval-delegation.md`
 - `project-guidelines/roadmap.md`
 - `project-guidelines/silicon-valley-workstyle.md`
+- `project-guidelines/role-capacity-scaling.md`

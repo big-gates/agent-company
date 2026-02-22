@@ -9,6 +9,8 @@
 - `docs/agents/roles/`: 역할 책임과 권한
 - `docs/agents/communication-protocol.md`: 에이전트 간 메시지 규약
 - `docs/agents/goal-lifecycle.md`: 목표 생성부터 종료까지의 상태 전이 규칙
+- CEO 지시 오케스트레이션 기준: `project-guidelines/ceo-command-orchestration.md`
+- 역할 탄력 스케일링 기준: `project-guidelines/role-capacity-scaling.md`
 
 ## 작성 원칙
 

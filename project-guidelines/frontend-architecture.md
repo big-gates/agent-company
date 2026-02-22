@@ -45,12 +45,20 @@ src/
     routes/
       root.tsx
       dashboard.tsx
+      directives.tsx
       agents.tsx
       goals.tsx
     styles/
       globals.css
     main.tsx
   features/
+    directive-orchestration/
+      api/
+      model/
+      store/
+      ui/
+      routes/
+      schema/
     agent-management/
       api/
       model/
@@ -77,6 +85,13 @@ src/
       model/
       store/
       ui/
+    capacity-scaling/
+      api/
+      model/
+      store/
+      ui/
+      routes/
+      schema/
   shared/
     api/
       http-client.ts
@@ -105,7 +120,10 @@ src/
 - `Zustand` 스토어는 feature 내부 `store/`를 기본으로 하고, 전역 스토어는 최소화한다.
 - `Zod` 스키마는 feature 내부 `schema/` 또는 `shared/lib/zod`에 배치한다.
 - 라우트 파일은 `features/*/routes` 또는 `app/routes`에 두고, UI 컴포넌트와 분리한다.
-- Runtime 제어(WebSocket 구독/스냅샷 반영/명령 실행)는 `features/runtime-control`에서 관리한다.
+- CEO 지시 입력/라우팅 UI는 `features/directive-orchestration`에서 단일 진입점으로 관리한다.
+- Runtime 제어(WebSocket 구독/스냅샷 반영/내부 명령 실행)는 `features/runtime-control`에서 관리한다.
+- 역할 탄력 운영 UI/상태 조회는 `features/capacity-scaling`에서 관리한다.
+- CEO 화면에서는 에이전트 직접 명령 UI(`POST /api/runtime/command`)를 노출하지 않는다.
 - DnD 공통 센서/유틸은 `shared/lib/dnd`에 두고, 도메인 동작은 feature 내부에서 조합한다.
 - OpenTelemetry/Sentry 초기화 코드는 `app/providers/observability.ts`에서 단일 진입점으로 관리한다.
 - 인메모리 mock/seed 데이터는 개발 편의용으로만 허용하고, 운영 경로 반영 전 제거 계획을 문서화한다.

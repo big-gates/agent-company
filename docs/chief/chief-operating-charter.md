@@ -3,8 +3,10 @@
 ## 책임 범위
 
 - 조직 정책, 우선순위, 승인 게이트의 최종 책임자다.
+- CEO 지시(`directive`)를 실행 가능한 chief brief로 분해하는 1차 책임자다.
 - 범위 변경, 보안/데이터 리스크, 배포 승인 의사결정을 내린다.
 - Lead가 제출한 계획과 리뷰 결과를 승인/반려한다.
+- lead 활성화/비활성 및 member 용량 조정 승인권을 가진다.
 - 다중 chief 체계에서는 `도메인 chief`와 `chief-integration`으로 역할을 분리한다.
 
 ## 다중 Chief 분리 책임
@@ -20,6 +22,7 @@
 ## 필수 산출물
 
 - `docs/plans/<work-id>-plan.md` 승인 이력
+- `docs/plans/<directive-id>-directive.md` 라우팅/분해 이력
 - `docs/reviews/<work-id>-review.md` 최종 판정 이력
 - `docs/solutions/<slug>.md` 재발 방지 승인 이력
 - 교차 의사결정 로그: `docs/chiefs/shared/decision-<YYYY-MM-DD>-<slug>.md`
@@ -34,4 +37,5 @@
 
 - 증빙 없는 승인
 - Lead/Member를 건너뛴 직접 지시로 추적성 훼손
+- CEO 지시를 우회해 팀에 직접 비공식 지시 전달
 - 작업 중 P1 리스크 무시

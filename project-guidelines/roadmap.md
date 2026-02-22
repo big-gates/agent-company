@@ -32,11 +32,14 @@
 
 - 목표: 최소 기능으로 사용자 가치와 운영 리스크를 빠르게 검증
 - 기능:
+  - CEO Dashboard `directive` 입력/조회
+  - `directive -> chief-brief -> work-order` 최소 라우팅 플로우
   - 기본 프로필 3종 제공: `strict`, `balanced`, `fast`
   - 노출 필드: `tone`, `verbosity`, `riskLevel`
   - 워킹 디렉터리별 기본 프로필 저장
   - 에이전트 생성 시 프로필 선택 가능
 - 완료 기준(DoD):
+  - CEO 지시가 Chief 경유 없이 팀에 직접 전달되지 않음
   - 프로필 선택/저장/적용이 한 사이클로 동작
   - 실행 로그에서 적용 프로필 식별 가능
   - 내부 지침 원문 비노출 보장
@@ -101,6 +104,30 @@
   - 단일 workdir 격리 규칙을 깨지 않고 협업 흐름이 동작
   - 실패/중복 전송 상황에서 idempotency 보장
 
+### Track D: CEO 지시 오케스트레이션 정식화 (우선)
+
+- 목표: 사용자(CEO) 입력을 조직 계층(`chief -> lead -> member`)으로 강제 라우팅한다.
+- 기능:
+  - `POST /api/runtime/directives` 진입점 추가
+  - `POST /api/runtime/command` 외부 직접 호출 차단
+  - Directive Routing Board / Team Delegation Board UX 제공
+- 완료 기준(DoD):
+  - CEO direct-to-team 우회 0건
+  - directiveId 기준 상하향 보고 추적률 100%
+  - 지시 생성 후 첫 chief 응답 SLA(2시간) 준수율 측정 가능
+
+### Track E: 역할 탄력 스케일링 자동화 (우선)
+
+- 목표: `chief` 고정, `lead/member` 탄력 운영으로 처리량과 비용 효율을 동시에 확보한다.
+- 기능:
+  - `capacityPolicy` 저장/조회 API
+  - `scaling status/reconcile` API
+  - 대시보드 Team Capacity Panel + 스케일 이벤트 로그
+- 완료 기준(DoD):
+  - queue 대기 p95 개선
+  - 스케일다운 시 drain 누락 0건
+  - 고위험 작업 중 `lead` 비활성화 0건
+
 ## 검증 지표 (MVP)
 
 - 첫 프로필 설정 완료 시간
@@ -117,3 +144,5 @@
 - 이중 모드 운영: `project-guidelines/operating-modes.md`
 - 속도 모드 지침: `project-guidelines/silicon-valley-workstyle.md`
 - workdir 간 협업 지침: `project-guidelines/cross-workdir-collaboration.md`
+- CEO 지시 체계: `project-guidelines/ceo-command-orchestration.md`
+- 역할 탄력 스케일링: `project-guidelines/role-capacity-scaling.md`

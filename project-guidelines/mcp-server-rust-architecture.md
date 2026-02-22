@@ -63,6 +63,8 @@
 mcp-server/
   src/
     domain/
+      directive/
+      capacity/
       agent/
       goal/
       message/
@@ -70,6 +72,9 @@ mcp-server/
     application/
       ports/
       usecases/
+        directives/
+        delegation/
+        scaling/
       dto/
     adapters/
       inbound/
@@ -97,6 +102,8 @@ mcp-server/
 - 메시지 포맷은 envelope 구조를 사용한다.
 - 모든 메시지에는 `type`, `version`, `requestId`, `timestamp`, `payload`가 포함되어야 한다.
 - 클라이언트->서버 명령과 서버->클라이언트 이벤트를 분리된 `type` 네임스페이스로 관리한다.
+- CEO 지시 이벤트(`directive.*`)와 내부 실행 이벤트(`runtime:agent_stream`)를 구분해 다룬다.
+- 스케일링 이벤트(`runtime:scaling`, `scaling.*`)를 별도 타입으로 관리한다.
 - 스키마 검증 실패 메시지는 표준 오류 구조로 응답한다.
 - 재전송/중복 수신 대비를 위해 `requestId` 기반 멱등 처리를 적용한다.
 - 하트비트(ping/pong)와 유휴 타임아웃을 강제한다.
@@ -123,6 +130,7 @@ mcp-server/
 - Runtime HTTP/WebSocket 스키마 변경은 계약 테스트(contract test) 또는 동등한 검증 테스트를 포함해야 한다.
 - 버그 수정은 회귀 테스트를 포함해야 한다.
 - 런타임 시작/중지/명령 스트리밍 등 교차 계층 변경은 통합 테스트 또는 E2E 테스트 중 최소 1개를 포함해야 한다.
+- `directive -> chief-brief -> work-order` 라우팅 변경은 통합 테스트를 최소 1개 포함해야 한다.
 - 로컬 및 CI 검증은 `mcp-server/scripts/quality-gate.sh` 실행을 기본으로 한다.
 - CI 품질 게이트는 `quality-gate.sh` 기준(`fmt/check/clippy/test`)을 따른다.
 

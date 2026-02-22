@@ -21,6 +21,7 @@
 오류 코드:
 
 - `VALIDATION_ERROR` (400)
+- `FORBIDDEN` (403)
 - `NOT_FOUND` (404)
 - `INTERNAL_ERROR` (500)
 
@@ -254,6 +255,243 @@
 }
 ```
 
+`POST /api/runtime/directives`
+
+요청:
+
+```json
+{
+  "workdir": "/path/to/workdir",
+  "instruction": "이번 주 결제 이탈률을 20% 줄이는 실행안을 수립하고 진행해줘",
+  "priority": "high",
+  "operatingMode": "governed",
+  "riskLevel": "low",
+  "targetChiefs": ["chief-product", "chief-tech"],
+  "dueBy": "2026-02-22T12:00:00Z"
+}
+```
+
+규칙:
+
+- CEO Dashboard 공개 진입점이다.
+- 헤더 `x-agent-company-user-role=ceo`가 필요하다.
+- `targetChiefs`는 `orgLevel=chief` 에이전트로 해석 가능해야 한다.
+- `lead/member`를 직접 수신자로 지정하면 `FORBIDDEN`을 반환한다.
+- 생성 성공 시 지시 상태는 `submitted`로 기록한다.
+
+응답:
+
+```json
+{
+  "ok": true,
+  "directiveId": "directive-uuid",
+  "status": "submitted",
+  "requestId": "req-1234",
+  "message": "CEO 지시를 등록하고 chief 라우팅을 시작했습니다."
+}
+```
+
+`GET /api/runtime/directives?workdir=<absolute-path>&status=<submitted|routed|briefing|delegated|in-progress|reviewing|completed|blocked|canceled>&limit=<number>`
+
+응답:
+
+```json
+{
+  "workdir": "/path/to/workdir",
+  "count": 1,
+  "directives": [
+    {
+      "directiveId": "directive-uuid",
+      "instruction": "이번 주 결제 이탈률을 20% 줄이는 실행안",
+      "priority": "high",
+      "status": "routed",
+      "targetChiefs": ["chief-product", "chief-tech"],
+      "createdAt": "2026-02-22T01:00:00Z",
+      "updatedAt": "2026-02-22T01:10:00Z"
+    }
+  ]
+}
+```
+
+규칙:
+
+- `workdir`는 필수값이다.
+- `limit` 기본값은 `50`이며 최대 `500`까지 허용한다.
+- `status`는 선택값이며 지정 시 해당 상태만 필터링한다.
+
+`POST /api/runtime/directives/{directiveId}/chief-briefs`
+
+요청:
+
+```json
+{
+  "workdir": "/path/to/workdir",
+  "chiefAgentId": "agent-uuid",
+  "scope": "결제 실패 상위 원인 3개 개선",
+  "nonScope": "결제 수단 신규 도입은 제외",
+  "dod": "이탈률 20% 개선 검증 로그 제출",
+  "riskLevel": "low"
+}
+```
+
+규칙:
+
+- `chiefAgentId`는 `orgLevel=chief`여야 한다.
+- `directiveId` 상태가 `routed` 또는 `briefing`일 때만 생성 가능하다.
+- `scope`, `nonScope`, `dod`는 빈 문자열일 수 없다.
+
+응답:
+
+```json
+{
+  "ok": true,
+  "briefId": "chief-brief-uuid",
+  "status": "draft",
+  "requestId": "req-1234"
+}
+```
+
+`POST /api/runtime/chief-briefs/{briefId}/work-orders`
+
+요청:
+
+```json
+{
+  "workdir": "/path/to/workdir",
+  "directiveId": "directive-uuid",
+  "ownerAgentId": "agent-uuid",
+  "workId": "checkout-drop-r1",
+  "summary": "결제 실패율 개선 구현",
+  "dueBy": "2026-02-24T12:00:00Z"
+}
+```
+
+규칙:
+
+- `ownerAgentId`는 `orgLevel=lead|chief`여야 한다.
+- `orgLevel=chief`는 `lead` 비활성 + 저위험일 때만 허용한다.
+- 상위 `briefId`가 승인 상태가 아니면 `work-order`를 만들 수 없다.
+- 생성된 `work-order`는 `directiveId`와 반드시 연결되어야 한다.
+
+응답:
+
+```json
+{
+  "ok": true,
+  "workOrderId": "work-order-uuid",
+  "status": "queued",
+  "requestId": "req-1234"
+}
+```
+
+`GET /api/runtime/scaling/policy?workdir=<absolute-path>`
+
+응답:
+
+```json
+{
+  "workdir": "/path/to/workdir",
+  "policy": {
+    "minMembers": 1,
+    "maxMembers": 6,
+    "targetThroughputPerMember": 2,
+    "evaluationIntervalSec": 60,
+    "cooldownSec": 600
+  }
+}
+```
+
+`POST /api/runtime/scaling/policy`
+
+요청:
+
+```json
+{
+  "workdir": "/path/to/workdir",
+  "minMembers": 1,
+  "maxMembers": 8,
+  "targetThroughputPerMember": 2,
+  "evaluationIntervalSec": 60,
+  "cooldownSec": 600
+}
+```
+
+규칙:
+
+- `minMembers`는 `1` 이상이어야 한다.
+- `maxMembers`는 `minMembers` 이상이어야 한다.
+- `evaluationIntervalSec`는 최소 `10` 이상이어야 한다.
+- `cooldownSec`는 최소 `60` 이상이어야 한다.
+- `chief`는 자동 스케일 대상에서 제외한다.
+
+응답:
+
+```json
+{
+  "ok": true,
+  "requestId": "req-1234",
+  "message": "역할 탄력 정책을 저장했습니다."
+}
+```
+
+`GET /api/runtime/scaling/status?workdir=<absolute-path>&chiefGroupId=<id>`
+
+응답:
+
+```json
+{
+  "workdir": "/path/to/workdir",
+  "chiefGroupId": "chief-agent-uuid",
+  "queueDepth": 4,
+  "inProgressWorkOrders": 3,
+  "riskHighCount": 1,
+  "lead": {
+    "required": true,
+    "active": true
+  },
+  "members": {
+    "desired": 3,
+    "active": 2,
+    "draining": 0
+  },
+  "lastEvaluatedAt": "2026-02-22T01:00:00Z"
+}
+```
+
+`POST /api/runtime/scaling/reconcile`
+
+요청:
+
+```json
+{
+  "workdir": "/path/to/workdir",
+  "chiefGroupId": "chief-agent-uuid",
+  "reason": "queue-depth-threshold"
+}
+```
+
+규칙:
+
+- 서버는 현재 backlog/SLA/risk를 평가해 `lead/member`만 증감해야 한다.
+- `chief` 비활성/축소는 허용하지 않는다.
+- 스케일다운은 `drain` 완료 전에는 적용 완료로 간주하지 않는다.
+
+응답:
+
+```json
+{
+  "ok": true,
+  "requestId": "req-1234",
+  "appliedDecisions": [
+    {
+      "roleType": "member",
+      "action": "up",
+      "delta": 1
+    }
+  ]
+}
+```
+
 `POST /api/runtime/approval/validate`
 
 요청:
@@ -261,6 +499,7 @@
 ```json
 {
   "workdir": "/path/to/workdir",
+  "directiveId": "directive-uuid",
   "workId": "landing-auth-r3",
   "fromStage": "WORK",
   "toStage": "REVIEW",
@@ -272,7 +511,9 @@
 규칙:
 
 - `riskLevel`은 선택값이며 `low|high|unknown`을 허용한다.
+- `directiveId`는 필수값이다.
 - `workId`는 필수값이다.
+- `lead` 비활성 + 저위험 작업이면 `chief`를 승인권자로 허용할 수 있다.
 
 응답:
 
@@ -282,7 +523,7 @@
   "allowed": true,
   "transitionKey": "WORK->REVIEW",
   "operatingMode": "governed",
-  "requiredOrgLevels": ["lead"],
+  "requiredOrgLevels": ["lead", "chief"],
   "requiresUserApproval": false,
   "approver": {
     "agentId": "agent-uuid",
@@ -301,6 +542,7 @@
 ```json
 {
   "workdir": "/path/to/workdir",
+  "directiveId": "directive-uuid",
   "workId": "landing-auth-r3",
   "transitionKey": "COMPOUND->CYCLE_END",
   "approved": true,
@@ -311,9 +553,11 @@
 규칙:
 
 - `transitionKey`는 현재 `COMPOUND->CYCLE_END`만 허용한다.
+- `directiveId`와 `workId`는 동일 사이클로 매핑 가능해야 한다.
 - `approved=true`가 기록되어야 `COMPOUND->CYCLE_END` 진행이 가능하다.
 - 이벤트에는 `operatingMode`, `policyHash`를 함께 기록한다.
 - 헤더 `x-agent-company-user-id`가 필요하다.
+- 헤더 `x-agent-company-user-role=ceo`가 필요하다.
 - 헤더 `x-agent-company-user-token`이 필요하며 서버 환경변수 `AGENT_COMPANY_USER_APPROVAL_TOKEN`과 일치해야 한다.
 
 응답:
@@ -323,7 +567,7 @@
   "ok": true,
   "requestId": "req-1234",
   "transitionKey": "COMPOUND->CYCLE_END",
-  "message": "사용자 최종 승인을 기록했습니다."
+  "message": "CEO(사용자) 최종 승인을 기록했습니다."
 }
 ```
 
@@ -334,7 +578,9 @@
 ```json
 {
   "workdir": "/path/to/workdir",
+  "directiveId": "directive-uuid",
   "workId": "landing-auth-r3",
+  "fromPrincipalType": "agent",
   "fromAgent": "lead-qa",
   "toAgent": "chief-tech",
   "channel": "review",
@@ -349,14 +595,16 @@
 
 규칙:
 
-- 모든 필드는 필수값이다.
-- `channel`은 `plan|work|review|risk`만 허용한다.
+- `fromAgent`를 제외한 모든 필드는 필수값이다.
+- `channel`은 `directive|plan|work|review|risk`만 허용한다.
 - `operatingMode`는 런타임 현재 모드와 일치해야 한다.
 - `riskLevel`은 `low|high|unknown`만 허용한다.
 - `riskLevel=high`이면 `requiredApprover`는 `chief` 계층을 포함해야 한다.
 - `dueBy`는 RFC3339 UTC 타임스탬프여야 한다.
 - `fromAgent`, `toAgent`는 현재 workdir에 등록된 에이전트(id/roleName/displayName)로 해석 가능해야 한다.
 - `fromAgent`와 `toAgent`는 서로 달라야 한다.
+- `fromPrincipalType=agent`일 때만 `fromAgent`를 필수로 강제한다.
+- `fromPrincipalType=ceo-user`이면 `toAgent`는 `chief` 계층만 허용한다.
 
 응답:
 
@@ -515,7 +763,23 @@
 - `handoff.completed`
 - `handoff.blocked`
 
-`POST /api/runtime/command`
+Directive 추적 이벤트 타입:
+
+- `directive.submitted`
+- `directive.routed`
+- `chief.brief.created`
+- `work-order.assigned`
+- `directive.closed`
+
+Scaling 추적 이벤트 타입:
+
+- `scaling.evaluated`
+- `scaling.up`
+- `scaling.down`
+- `lead.activated`
+- `lead.deactivated`
+
+`POST /api/runtime/command` (Internal-only)
 
 요청:
 
@@ -531,6 +795,9 @@
 
 규칙:
 
+- CEO Dashboard의 직접 호출 경로로 사용하면 안 된다.
+- 내부 오케스트레이션 경로(`directive -> chief-brief -> work-order`)에서만 허용한다.
+- 헤더 `x-agent-company-call-path=internal-orchestrator`가 필요하다.
 - `provider`는 선택값이며 누락 시 `agent` 값을 대체 사용한다.
 - 최종 provider는 `claude|gemini|codex` 중 하나로 해석 가능해야 한다.
 - `language`는 선택값이며 최대 64자다.
@@ -553,6 +820,7 @@
   "workdir": "/path/to/workdir",
   "initialized": true,
   "isRunning": false,
+  "directiveState": {},
   "runtimeState": {},
   "liveState": {},
   "events": [],
@@ -589,6 +857,8 @@
 - `runtime:snapshot`
 - `runtime:log`
 - `runtime:agent_stream`
+- `runtime:directive`
+- `runtime:scaling`
 - `runtime:error`
 
 `runtime:agent_stream` payload:
@@ -606,6 +876,34 @@
 
 - `stream` 값은 `stdout|stderr|system`을 사용한다.
 - 명령 시작/종료/타임아웃 같은 시스템 메시지는 `system` 스트림으로 전달한다.
+
+`runtime:directive` payload:
+
+```json
+{
+  "workdir": "/path/to/workdir",
+  "directiveId": "directive-uuid",
+  "status": "routed",
+  "chiefAgentIds": ["agent-uuid"],
+  "requestId": "req-1234",
+  "timestamp": "2026-02-20T07:00:00.000Z"
+}
+```
+
+`runtime:scaling` payload:
+
+```json
+{
+  "workdir": "/path/to/workdir",
+  "chiefGroupId": "chief-agent-uuid",
+  "roleType": "member",
+  "action": "up",
+  "delta": 1,
+  "reason": "queue-depth-threshold",
+  "requestId": "req-1234",
+  "timestamp": "2026-02-20T07:00:00.000Z"
+}
+```
 
 ## Envelope 규약
 
@@ -625,8 +923,11 @@
 
 - envelope `requestId`는 서버 이벤트 단위 식별자다.
 - 명령 실행 상관관계는 `runtime:agent_stream.payload.requestId`를 기준으로 추적한다.
+- 스케일링 상관관계는 `runtime:scaling.payload.requestId`를 기준으로 추적한다.
 
 ## 변경 관리
 
 - Runtime HTTP/WS 스키마 변경 시 본 문서를 먼저 갱신한다.
 - 인증/실행 정책이 변경되면 `project-guidelines/agent-communication-auth.md`를 함께 갱신한다.
+- CEO 지시 라우팅 정책이 변경되면 `project-guidelines/ceo-command-orchestration.md`를 함께 갱신한다.
+- 역할 탄력 정책이 변경되면 `project-guidelines/role-capacity-scaling.md`를 함께 갱신한다.

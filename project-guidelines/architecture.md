@@ -2,51 +2,40 @@
 
 ## 시스템 구성
 
-- Web UI: 에이전트 생성/설정/대화 모니터링
-- MCP Server: Rust 기반 실시간 세션/이벤트 처리, Web과 WebSocket 통신
-- Orchestrator: 목표 분해, 에이전트 라우팅, 상태 전이 관리
+- CEO Dashboard: 사용자(CEO)가 지시(`directive`)를 제출/추적/최종 승인하는 UI
+- MCP Server: Rust 기반 실시간 세션/이벤트 처리, Web과 HTTP/WebSocket 통신
+- Orchestrator: `directive -> chief-brief -> work-order` 라우팅과 상태 전이 관리
+- Capacity Controller: `lead/member` 자동 증감 판단 및 적용
 - Agent Runtime: 모델별 어댑터(`claude`, `gemini`, `codex`)
-- Storage: 에이전트 정의, 메시지 로그, 목표 상태 저장
+- Storage: 에이전트 정의, 지시/작업 상태, 메시지/감사 로그 저장
+
+## 실행 토폴로지 (Mandatory)
+
+1. CEO는 Dashboard에서 `directive`를 등록한다.
+2. Orchestrator는 도메인 기준으로 해당 `chief`에게만 지시를 라우팅한다.
+3. `chief`는 지시를 `chief-brief`로 분해해 `lead`에게 위임한다.
+4. `lead`는 `work-order`/팀 작업으로 배분해 `member`에게 할당한다.
+5. 실행 결과는 `member -> lead -> chief -> CEO`로 상향 보고한다.
+6. Capacity Controller는 backlog/SLA/risk 기준으로 `lead/member`를 탄력 조정한다.
+
+세부 운영 기준은 `project-guidelines/ceo-command-orchestration.md`를 단일 기준(SoT)으로 사용한다.
+스케일링 세부 기준은 `project-guidelines/role-capacity-scaling.md`를 단일 기준(SoT)으로 사용한다.
 
 ## 원칙
 
-- 어댑터 계층으로 모델 제공자 교체 비용 최소화
-- 업무 상태 전이는 명시적 상태 머신으로 관리
-- 감사 추적을 위해 모든 의사소통 이벤트 저장
-- MCP 서버 구현은 `project-guidelines/mcp-server-rust-architecture.md`를 준수
+- 사용자(CEO)는 전략 지시와 최종 승인만 수행하고 팀 단위 직접 명령을 하지 않는다.
+- `chief|lead|member` 조직 계층을 건너뛰는 우회 실행을 금지한다.
+- `chief`는 고정 계층으로 유지하고 자동 스케일 대상에서 제외한다.
+- 업무 상태 전이는 명시적 상태 머신으로 관리한다.
+- 감사 추적을 위해 모든 의사소통 이벤트를 저장한다.
+- MCP 서버 구현은 `project-guidelines/mcp-server-rust-architecture.md`를 준수한다.
 
-## 아키텍처 재점검 (이중 운영 모드)
+## 이중 운영 모드 반영
 
-현재 아키텍처는 `orgLevel/roleName` 분리, 전결 검증, 조직도 조회까지 갖춘 상태다.
-다만 전결 매트릭스가 단일 정책으로 고정되어 있어, `현재 방식(거버넌스 중심)`과 `실리콘밸리식(속도 중심)`을 동시에 운영하기에는 정책 해상도가 부족하다.
-
-### 확인된 강점
-
-- 조직 레벨(`chief|lead|member`) 기반 책임 경계가 명확하다.
-- 역할(`roleName`)이 독립되어 실행 전문성을 별도로 표현할 수 있다.
-- UI/API에서 전결 규칙을 공통 기준으로 다룰 수 있는 기반이 이미 있다.
-
-### 보완 필요 지점
-
-- workdir 단위 운영 모드(`governed`, `silicon-valley`) 저장/조회 규약 부재
-- 승인 규칙이 리스크 수준과 운영 모드에 따라 분기되지 않음
-- 모드별 KPI/실험 규칙이 런타임 메타데이터에 포함되지 않음
-- UI에서 현재 운영 모드와 예외 승인 정책을 직관적으로 확인하기 어려움
-
-### 권장 확장 구조
-
-1. `Mode Policy Layer`
-   - `workdir/.agentCompany/config.json`에 `operatingMode`를 저장한다.
-   - Orchestrator는 모든 상태 전이 요청 시 `operatingMode`를 우선 조회한다.
-2. `Approval Policy Engine`
-   - 전환 키(`PLAN->WORK`) + `operatingMode` + `riskLevel`로 승인 규칙을 계산한다.
-   - 고위험(`security`, `data`, `billing`)은 모드와 무관하게 `chief` 이상 승인으로 강제한다.
-3. `Execution Loop Policy`
-   - `governed`: 계획 정확도/재현성 우선
-   - `silicon-valley`: 실험 속도/학습 루프 우선
-4. `Observability`
-   - 이벤트 로그에 `operatingMode`, `riskLevel`, `approvalRuleVersion`을 기록한다.
-   - 모드별 KPI를 동일 대시보드에서 비교 가능하게 유지한다.
+- `operatingMode(governed|silicon-valley)`는 workdir 단위로 저장/조회한다.
+- 승인 규칙은 `transitionKey + operatingMode + riskLevel` 조합으로 계산한다.
+- 고위험(`security`, `data`, `billing`)은 모드와 무관하게 `chief` 이상 승인으로 강제한다.
+- 이벤트 로그에는 `operatingMode`, `riskLevel`, `approvalRuleVersion`을 기록한다.
 
 세부 운영 기준은 `project-guidelines/operating-modes.md`와 `project-guidelines/silicon-valley-workstyle.md`를 따른다.
 

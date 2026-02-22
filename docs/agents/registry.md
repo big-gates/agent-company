@@ -11,6 +11,10 @@
 - `role-doc`: 역할 문서 경로
 - `status`: `active|paused|archived`
 
+참고:
+
+- 사용자(CEO)는 에이전트가 아니며 본 레지스트리에 등록하지 않는다.
+
 ## Registry Table
 
 | agent-id | agent-type | display-name | persona-doc | role-doc | status |

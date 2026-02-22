@@ -29,3 +29,5 @@
 - `mode-experiment-kpi-schema.md`
 - `mode-data-collection.md`
 - `mode-impact-report-template.md`
+- `ceo-command-orchestration.md`
+- `role-capacity-scaling.md`

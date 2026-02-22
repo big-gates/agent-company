@@ -6,7 +6,7 @@
 ## 왜 이 프로젝트를 만들었는가
 
 - 단일 AI 응답만으로는 복잡한 프로젝트에서 역할 분리와 책임 추적이 어렵다.
-- 실제 팀 운영처럼 `의사결정(Chief)`, `실행 조율(Lead)`, `구현(Member)`을 분리해 품질과 속도를 함께 관리하려는 목적이다.
+- 실제 팀 운영처럼 `CEO(사용자) -> Chief(의사결정) -> Lead(실행 조율) -> Member(구현)`으로 책임을 분리해 품질과 속도를 함께 관리하려는 목적이다.
 - 상용화 관점에서 재현성(같은 입력 -> 같은 결과), 감사 가능성(누가/언제/왜 승인했는지), 안전성(고위험 변경 통제)을 기본 구조로 내장하려는 목적이다.
 
 ## 현재 프로젝트 내용
@@ -17,6 +17,12 @@
 - 에이전트 조직 모델
   - `orgLevel(chief|lead|member)` + `roleName` 분리 모델
   - 에이전트 생성/수정/삭제, 역할 문서 기반 가이드라인 로딩
+- CEO 지시 오케스트레이션
+  - 사용자(CEO)는 Dashboard에서만 `directive`를 입력
+  - Orchestrator가 `Chief`로 라우팅하고 `Chief -> Lead -> Member`로 작업을 위임
+- 역할 탄력 스케일링
+  - `Chief`는 고정, `Lead/Member`는 backlog/SLA/risk 기준 자동 증감
+  - 스케일다운은 `drain -> stop` 절차로 안전하게 수행
 - 승인/전결 시스템
   - 단계 전환(`PLAN/WORK/REVIEW/COMPOUND`)별 승인 규칙 검증
   - `operatingMode(governed|silicon-valley)` + `riskLevel` 기반 정책 적용
@@ -50,6 +56,8 @@
 - Track A: `governed`/`silicon-valley` 이중 운영 모드 정합성
 - Track B: 실리콘밸리식 속도 운영 실험 및 KPI 검증
 - Track C: 프로젝트 규모 확장 대비 workdir 간 협업(교차 핸드오프) 확장
+- Track D: CEO 지시 오케스트레이션 정식화
+- Track E: 역할 탄력 스케일링 자동화
 
 ## 빠른 실행
 
@@ -80,5 +88,7 @@ cargo run -- --with-web
 - 운영 헌장: `docs/AGENTS.md`
 - 로드맵: `project-guidelines/roadmap.md`
 - 아키텍처: `project-guidelines/architecture.md`
+- CEO 지시 체계: `project-guidelines/ceo-command-orchestration.md`
+- 역할 스케일링: `project-guidelines/role-capacity-scaling.md`
 - API 계약: `project-guidelines/api-contract.md`
 - 교차 workdir 협업 지침: `project-guidelines/cross-workdir-collaboration.md`

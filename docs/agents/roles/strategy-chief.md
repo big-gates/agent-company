@@ -10,6 +10,7 @@
 
 ## Responsibilities
 
+- CEO 지시(`directive`)를 계획 단위로 분해
 - 목표/우선순위 확정
 - 범위와 비범위 정의
 - 승인 게이트 관리
