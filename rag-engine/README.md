@@ -22,6 +22,25 @@ uv run --project rag-engine rag-engine/cli.py search "Chief 의사결정 범위"
 uv run --project rag-engine rag-engine/cli.py status
 ```
 
+번들(`agent-company-local`)에서 직접 실행할 때:
+
+```bash
+# 번들 루트에서 실행
+uv sync --project ./rag-engine --frozen
+RAG_ENGINE_DATA_DIR=/abs/path/to/workdir/.agentCompany/rag-engine-data \
+  uv run --project ./rag-engine ./rag-engine/cli.py ingest
+```
+
+`cd rag-engine` 후에는 `--project rag-engine rag-engine/cli.py` 형태가 아니라
+아래처럼 실행해야 한다:
+
+```bash
+cd rag-engine
+uv sync --frozen
+uv run cli.py ingest
+uv run cli.py status
+```
+
 ## CLI 명령어
 
 ```bash
@@ -63,3 +82,16 @@ uv run --project rag-engine rag-engine/cli.py status
 | BM25 인덱스 | `rag-engine/data/bm25_index.pkl` |
 
 `data/`는 `.gitignore`에 포함되어 커밋되지 않는다.
+
+## 경로 오버라이드(배포/멀티 사용자)
+
+- `RAG_ENGINE_DATA_DIR`: 인덱스 저장 경로 오버라이드
+- `RAG_ENGINE_KB_ROOT`: 인덱싱 대상 `knowledge-base/` 루트 오버라이드
+- `RAG_ENGINE_CONFIG_DIR`: `_rag-config/` 경로 오버라이드 (기본: `$RAG_ENGINE_KB_ROOT/_rag-config`)
+
+예시(사용자 workdir별 분리):
+
+```bash
+RAG_ENGINE_DATA_DIR=/path/to/workdir/.agentCompany/rag-engine-data \
+uv run --project rag-engine rag-engine/cli.py ingest
+```

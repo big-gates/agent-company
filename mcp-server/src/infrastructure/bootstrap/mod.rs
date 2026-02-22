@@ -1,6 +1,15 @@
-use std::sync::Arc;
+use std::{
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+};
 
-use axum::{Router, http::Method};
+use axum::{
+    Router,
+    extract::State,
+    http::{Method, StatusCode, Uri, header},
+    response::IntoResponse,
+};
+use tokio::fs;
 use tower_http::cors::{Any, CorsLayer};
 
 use crate::{
@@ -20,6 +29,7 @@ pub struct AppState {
     pub runtime_service: Arc<RuntimeControlService>,
     pub ws_heartbeat_interval_ms: u64,
     pub ws_idle_timeout_ms: u64,
+    pub web_dist_dir: Option<PathBuf>,
 }
 
 pub struct BootstrapResult {
@@ -42,6 +52,8 @@ pub fn build_app(config: &AppConfig) -> BootstrapResult {
             loop_interval_ms: config.loop_interval_ms,
             events_tail_limit: config.events_tail_limit,
             metrics_max_entries: config.metrics_max_entries,
+            rag_engine_root: config.rag_engine_root.clone(),
+            rag_reindex_on_init: config.rag_reindex_on_init,
         },
     ));
 
@@ -49,6 +61,7 @@ pub fn build_app(config: &AppConfig) -> BootstrapResult {
         runtime_service,
         ws_heartbeat_interval_ms: config.ws_heartbeat_interval_ms,
         ws_idle_timeout_ms: config.ws_idle_timeout_ms,
+        web_dist_dir: config.web_dist_dir.clone(),
     };
 
     let cors = CorsLayer::new()
@@ -65,8 +78,74 @@ pub fn build_app(config: &AppConfig) -> BootstrapResult {
     let app = Router::new()
         .merge(http::router())
         .merge(websocket::router())
+        .fallback(serve_web_dist)
         .with_state(state.clone())
         .layer(cors);
 
     BootstrapResult { app, state }
+}
+
+async fn serve_web_dist(State(state): State<AppState>, uri: Uri) -> impl IntoResponse {
+    let Some(web_dist_dir) = state.web_dist_dir.as_ref() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+
+    let path = uri.path();
+    if path.starts_with("/api") || path.starts_with("/ws") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
+    let requested = path.trim_start_matches('/');
+    let mut target_path = resolve_requested_web_path(web_dist_dir, requested)
+        .unwrap_or_else(|| web_dist_dir.join("index.html"));
+
+    if !target_path.is_file() {
+        target_path = web_dist_dir.join("index.html");
+    }
+
+    match fs::read(&target_path).await {
+        Ok(bytes) => {
+            let content_type = content_type_for(&target_path);
+            ([(header::CONTENT_TYPE, content_type)], bytes).into_response()
+        }
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+fn resolve_requested_web_path(web_dist_dir: &Path, requested: &str) -> Option<PathBuf> {
+    if requested.is_empty() {
+        return Some(web_dist_dir.join("index.html"));
+    }
+
+    let relative = Path::new(requested);
+    if relative.components().any(|component| {
+        matches!(
+            component,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    }) {
+        return None;
+    }
+
+    Some(web_dist_dir.join(relative))
+}
+
+fn content_type_for(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+    {
+        "html" => "text/html; charset=utf-8",
+        "js" => "application/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        "ttf" => "font/ttf",
+        _ => "application/octet-stream",
+    }
 }

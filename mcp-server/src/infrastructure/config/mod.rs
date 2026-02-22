@@ -1,6 +1,5 @@
 use std::{env, path::PathBuf};
 
-const DEFAULT_GUIDELINE_SOURCE_PATH: &str = "/Users/foodtech/agentCompany/docs/AGENTS.md";
 const DEFAULT_EVENTS_MAX_ENTRIES: usize = 1_000;
 const DEFAULT_METRICS_MAX_ENTRIES: usize = 20_000;
 const MIN_METRICS_ROLLING_ENTRIES: usize = 5_000;
@@ -16,6 +15,9 @@ pub struct AppConfig {
     pub metrics_max_entries: usize,
     pub ws_heartbeat_interval_ms: u64,
     pub ws_idle_timeout_ms: u64,
+    pub web_dist_dir: Option<PathBuf>,
+    pub rag_engine_root: Option<PathBuf>,
+    pub rag_reindex_on_init: bool,
     pub guideline_source_path: Option<PathBuf>,
     pub default_guideline_source_path: PathBuf,
     pub fallback_guideline_source_path: PathBuf,
@@ -76,8 +78,11 @@ impl AppConfig {
             metrics_max_entries,
             ws_heartbeat_interval_ms,
             ws_idle_timeout_ms,
+            web_dist_dir: discover_web_dist_dir(),
+            rag_engine_root: discover_rag_engine_root(),
+            rag_reindex_on_init: env_flag("AGENT_COMPANY_RAG_REINDEX_ON_INIT", true),
             guideline_source_path,
-            default_guideline_source_path: PathBuf::from(DEFAULT_GUIDELINE_SOURCE_PATH),
+            default_guideline_source_path: discover_default_guideline_path(),
             fallback_guideline_source_path: discover_fallback_guideline_path(),
         }
     }
@@ -114,15 +119,94 @@ impl AppConfig {
 fn discover_fallback_guideline_path() -> PathBuf {
     let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
 
-    let direct = cwd.join("docs/AGENTS.md");
-    if direct.exists() {
-        return direct;
+    let direct_root = cwd.join("AGENTS.md");
+    if direct_root.exists() {
+        return direct_root;
     }
 
-    let parent = cwd.join("../docs/AGENTS.md");
-    if parent.exists() {
-        return parent;
+    let parent_root = cwd.join("../AGENTS.md");
+    if parent_root.exists() {
+        return parent_root;
     }
 
-    PathBuf::from("../docs/AGENTS.md")
+    PathBuf::from("../AGENTS.md")
+}
+
+fn discover_default_guideline_path() -> PathBuf {
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+
+    for candidate in [cwd.join("AGENTS.md"), cwd.join("../AGENTS.md")] {
+        if candidate.exists() {
+            return candidate;
+        }
+    }
+
+    cwd.join("AGENTS.md")
+}
+
+fn discover_web_dist_dir() -> Option<PathBuf> {
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    if let Ok(raw) = env::var("AGENT_COMPANY_WEB_DIST_DIR") {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let parsed = PathBuf::from(trimmed);
+        let resolved = if parsed.is_absolute() {
+            parsed
+        } else {
+            cwd.join(parsed)
+        };
+        if resolved.join("index.html").exists() {
+            return Some(resolved);
+        }
+        return None;
+    }
+
+    for candidate in [cwd.join("web/dist"), cwd.join("../web/dist")] {
+        if candidate.join("index.html").exists() {
+            return Some(candidate);
+        }
+    }
+
+    None
+}
+
+fn discover_rag_engine_root() -> Option<PathBuf> {
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    if let Ok(raw) = env::var("AGENT_COMPANY_RAG_ENGINE_ROOT") {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let parsed = PathBuf::from(trimmed);
+        let resolved = if parsed.is_absolute() {
+            parsed
+        } else {
+            cwd.join(parsed)
+        };
+        if resolved.join("cli.py").exists() && resolved.join("pyproject.toml").exists() {
+            return Some(resolved);
+        }
+        return None;
+    }
+
+    for candidate in [cwd.join("rag-engine"), cwd.join("../rag-engine")] {
+        if candidate.join("cli.py").exists() && candidate.join("pyproject.toml").exists() {
+            return Some(candidate);
+        }
+    }
+
+    None
+}
+
+fn env_flag(name: &str, default: bool) -> bool {
+    let Ok(raw) = env::var(name) else {
+        return default;
+    };
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => true,
+        "0" | "false" | "no" | "off" => false,
+        _ => default,
+    }
 }

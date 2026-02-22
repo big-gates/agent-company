@@ -57,7 +57,7 @@
 
 - `reset=true`이면 기존 `/path/to/workdir/.agentCompany`를 삭제 후 재초기화한다.
 - 초기화 시 `tasks/queue.json`은 샘플 데이터 없이 빈 배열(`[]`)로 생성한다.
-- 초기화 시 원본 `@docs` 트리를 `/path/to/workdir/.agentCompany/docs`로 미러 복사한다.
+- 초기화 시 원본 `knowledge-base/` 트리를 `/path/to/workdir/.agentCompany/docs`로 미러 복사한다(`AGENTS.md` 제외).
 
 `POST /api/runtime/start`
 
@@ -200,7 +200,7 @@
 - `roleName`은 빈 문자열일 수 없다.
 - `reportsTo`는 선택값이다.
 - `lead`는 `chief` 아래에만 배치 가능하다.
-- `member`는 `lead|chief` 아래에만 배치 가능하다.
+- `member`는 `lead` 아래에만 배치 가능하다.
 
 `PATCH /api/runtime/agents/{agentId}`
 

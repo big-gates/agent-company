@@ -40,8 +40,8 @@
 
 런타임 산출물은 `<workdir>/.agentCompany` 하위에 저장한다.
 
-- `AGENTS.md`: 실행 시점 운영 지침 복사본
-- `docs/`: 초기화 시점 원본 `@docs` 미러 복사본(역할/페르소나/운영 지침 포함)
+- `AGENTS.md`: 실행 시점 운영 지침 복사본(런타임 SoT)
+- `docs/`: 초기화 시점 원본 `knowledge-base/` 미러 복사본(`AGENTS.md` 제외, 역할/페르소나 등 참고 문서)
 - `config.json`: 런타임 설정/생성 메타데이터
 - `tasks/queue.json`: 작업 큐(JSON 배열, 초기값 `[]`)
 - `tasks/directives.json`: CEO 지시 상태 스냅샷

@@ -54,6 +54,13 @@ async fn main() -> anyhow::Result<()> {
         "[agent-company-api] websocket on ws://{}/ws/runtime",
         bind_address
     );
+    if let Some(web_dist_dir) = config.web_dist_dir.as_ref() {
+        info!(
+            "[agent-company-api] web ui on http://{} (dist={})",
+            bind_address,
+            web_dist_dir.display()
+        );
+    }
 
     let runtime_service = bootstrap.state.runtime_service.clone();
     runtime_service.start_configured_runtimes().await;

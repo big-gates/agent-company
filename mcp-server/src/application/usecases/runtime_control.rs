@@ -2,6 +2,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     env,
     path::{Path, PathBuf},
+    process::Stdio,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -16,7 +17,7 @@ use tokio::{
     sync::{Mutex, RwLock, broadcast, oneshot},
     task::JoinHandle,
 };
-use tracing::{error, warn};
+use tracing::{error, info, warn};
 
 use crate::{
     application::{
@@ -40,8 +41,8 @@ use crate::{
         },
         errors::ApplicationError,
         ports::outbound::{
-            LlmGenerationInput, LlmPort, RuntimePaths, RuntimeRepository, RuntimeUserAgent,
-            RuntimeExecutionSettings, RuntimeUserLayout, RuntimeUserSettings,
+            LlmGenerationInput, LlmPort, RuntimeExecutionSettings, RuntimePaths, RuntimeRepository,
+            RuntimeUserAgent, RuntimeUserLayout, RuntimeUserSettings,
         },
     },
     domain::runtime::{
@@ -72,6 +73,8 @@ pub struct RuntimeConfig {
     pub loop_interval_ms: u64,
     pub events_tail_limit: usize,
     pub metrics_max_entries: usize,
+    pub rag_engine_root: Option<PathBuf>,
+    pub rag_reindex_on_init: bool,
 }
 
 impl Default for RuntimeConfig {
@@ -89,6 +92,8 @@ impl Default for RuntimeConfig {
                 .unwrap_or(20_000)
                 .max(5_000)
                 .max(140),
+            rag_engine_root: None,
+            rag_reindex_on_init: false,
         }
     }
 }
@@ -1166,7 +1171,20 @@ impl RuntimeControlService {
             bucket[index].persona_summary = normalize_agent_field(&value, "personaSummary")?;
         }
         if let Some(value) = org_level {
-            bucket[index].org_level = normalize_org_level(&value)?;
+            let next_level = normalize_org_level(&value)?;
+            if bucket[index].org_level == "chief" && next_level != "chief" {
+                let chief_count = bucket
+                    .iter()
+                    .filter(|agent| agent.org_level == "chief")
+                    .count();
+                if chief_count <= 1 {
+                    return Err(ApplicationError::Validation(
+                        "최소 1명의 chief는 고정 운영되어야 하므로 orgLevel을 변경할 수 없습니다."
+                            .to_string(),
+                    ));
+                }
+            }
+            bucket[index].org_level = next_level;
         }
         if let Some(value) = role_name {
             bucket[index].role_name = normalize_agent_field(&value, "roleName")?;
@@ -1212,6 +1230,17 @@ impl RuntimeControlService {
                 normalized_id
             )));
         };
+        if bucket[index].org_level == "chief" {
+            let chief_count = bucket
+                .iter()
+                .filter(|agent| agent.org_level == "chief")
+                .count();
+            if chief_count <= 1 {
+                return Err(ApplicationError::Validation(
+                    "최소 1명의 chief는 고정 운영되어야 하므로 삭제할 수 없습니다.".to_string(),
+                ));
+            }
+        }
         let removed = bucket.remove(index);
         let parent_level_by_id: HashMap<String, String> = bucket
             .iter()
@@ -1359,7 +1388,8 @@ impl RuntimeControlService {
         write_directive_records_for_paths(&paths, &directives).await?;
 
         let policy_hash = read_policy_hash_for_paths(&paths).await?;
-        let runtime_settings = normalize_runtime_user_settings(self.repository.read_user_settings().await?);
+        let runtime_settings =
+            normalize_runtime_user_settings(self.repository.read_user_settings().await?);
         let directive_auto_approve = runtime_settings.execution.directive_auto_approve;
         let submitted_event = RuntimeEvent {
             timestamp: now.clone(),
@@ -1861,7 +1891,11 @@ impl RuntimeControlService {
                 (ROLE_TYPE_MEMBER, ACTION_UP) => {
                     let mut created = 0usize;
                     for index in 0..decision.delta {
-                        let reports_to = choose_parent_for_new_member(&target_stats, &bucket);
+                        let Some(reports_to) =
+                            choose_parent_for_new_member(&target_group_id, &bucket)
+                        else {
+                            continue;
+                        };
                         let agent = RuntimeUserAgent {
                             id: uuid::Uuid::new_v4().to_string(),
                             r#type: "codex".to_string(),
@@ -1870,7 +1904,7 @@ impl RuntimeControlService {
                             org_level: "member".to_string(),
                             role_name: "implementation-engineer".to_string(),
                             primary_goal: "백로그 처리량 안정화".to_string(),
-                            reports_to,
+                            reports_to: Some(reports_to),
                             created_at: Utc::now().to_rfc3339(),
                         };
                         bucket.push(agent);
@@ -2068,7 +2102,159 @@ impl RuntimeControlService {
         self.repository
             .init_workspace(normalized.clone(), reset)
             .await?;
+        self.ensure_fixed_chief_agent(&normalized_key).await?;
+        self.trigger_rag_reindex_on_init(normalized.clone());
         self.start(normalized_key).await
+    }
+
+    async fn ensure_fixed_chief_agent(&self, workdir_key: &str) -> Result<(), ApplicationError> {
+        let mut settings = self.repository.read_user_agents().await?;
+        let bucket = settings
+            .workdirs
+            .entry(workdir_key.to_string())
+            .or_default();
+        let mut changed = false;
+
+        if !bucket.iter().any(|agent| agent.org_level == "chief") {
+            bucket.insert(
+                0,
+                RuntimeUserAgent {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    r#type: "codex".to_string(),
+                    display_name: "Strategy Chief".to_string(),
+                    persona_summary:
+                        "고정 운영 chief. CEO 지시를 lead/team으로 위임하고 리스크를 통제한다."
+                            .to_string(),
+                    org_level: "chief".to_string(),
+                    role_name: "strategy-chief".to_string(),
+                    primary_goal: "CEO directive를 안정적으로 분해/위임하고 최종 책임을 진다."
+                        .to_string(),
+                    reports_to: None,
+                    created_at: Utc::now().to_rfc3339(),
+                },
+            );
+            changed = true;
+        }
+
+        let Some(chief_id) = bucket
+            .iter()
+            .find(|agent| agent.org_level == "chief")
+            .map(|agent| agent.id.clone())
+        else {
+            return Ok(());
+        };
+
+        for lead in bucket.iter_mut().filter(|agent| agent.org_level == "lead") {
+            if lead.reports_to.as_deref() != Some(chief_id.as_str()) {
+                lead.reports_to = Some(chief_id.clone());
+                changed = true;
+            }
+        }
+
+        let mut lead_id = bucket
+            .iter()
+            .find(|agent| {
+                agent.org_level == "lead" && agent.reports_to.as_deref() == Some(chief_id.as_str())
+            })
+            .map(|agent| agent.id.clone());
+        let has_member = bucket.iter().any(|agent| agent.org_level == "member");
+        if has_member && lead_id.is_none() {
+            let generated_lead = RuntimeUserAgent {
+                id: uuid::Uuid::new_v4().to_string(),
+                r#type: "claude".to_string(),
+                display_name: format!("Lead {}", chief_id.chars().take(8).collect::<String>()),
+                persona_summary: "고정 체계 유지를 위해 자동 생성된 팀 리드".to_string(),
+                org_level: "lead".to_string(),
+                role_name: "delivery-lead".to_string(),
+                primary_goal: "Chief 지시를 팀 실행 단위로 분해/위임한다.".to_string(),
+                reports_to: Some(chief_id.clone()),
+                created_at: Utc::now().to_rfc3339(),
+            };
+            lead_id = Some(generated_lead.id.clone());
+            bucket.push(generated_lead);
+            changed = true;
+        }
+
+        if let Some(lead_id) = lead_id {
+            for member in bucket
+                .iter_mut()
+                .filter(|agent| agent.org_level == "member")
+            {
+                if member.reports_to.as_deref() != Some(lead_id.as_str()) {
+                    member.reports_to = Some(lead_id.clone());
+                    changed = true;
+                }
+            }
+        }
+
+        if !changed {
+            return Ok(());
+        }
+
+        validate_agent_topology(bucket)?;
+        self.repository.write_user_agents(&settings).await?;
+        self.broadcast_org_chart_message(workdir_key).await;
+        Ok(())
+    }
+
+    fn trigger_rag_reindex_on_init(&self, workdir: PathBuf) {
+        if !self.config.rag_reindex_on_init {
+            return;
+        }
+
+        let Some(rag_engine_root) = self.config.rag_engine_root.clone() else {
+            return;
+        };
+
+        let workdir_display = workdir.to_string_lossy().to_string();
+        tokio::spawn(async move {
+            let rag_data_dir = workdir.join(".agentCompany").join("rag-engine-data");
+            if let Err(error) = fs::create_dir_all(&rag_data_dir).await {
+                warn!(
+                    "rag reindex skipped (mkdir failed): workdir={}, error={}",
+                    workdir_display, error
+                );
+                return;
+            }
+
+            let project_arg = rag_engine_root.to_string_lossy().to_string();
+            let cli_path = rag_engine_root.join("cli.py");
+            let cli_arg = cli_path.to_string_lossy().to_string();
+            let rag_data_arg = rag_data_dir.to_string_lossy().to_string();
+
+            match Command::new("uv")
+                .arg("run")
+                .arg("--project")
+                .arg(&project_arg)
+                .arg(&cli_arg)
+                .arg("ingest")
+                .env("RAG_ENGINE_DATA_DIR", &rag_data_arg)
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .output()
+                .await
+            {
+                Ok(output) if output.status.success() => {
+                    info!(
+                        "rag reindex completed: workdir={}, dataDir={}",
+                        workdir_display, rag_data_arg
+                    );
+                }
+                Ok(output) => {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    warn!(
+                        "rag reindex failed: workdir={}, status={}, stderr={}",
+                        workdir_display, output.status, stderr
+                    );
+                }
+                Err(error) => {
+                    warn!(
+                        "rag reindex failed (uv exec): workdir={}, error={}",
+                        workdir_display, error
+                    );
+                }
+            }
+        });
     }
 
     pub async fn status(&self, workdir: String) -> Result<RuntimeSnapshot, ApplicationError> {
@@ -2114,6 +2300,7 @@ impl RuntimeControlService {
                     .to_string(),
             ));
         }
+        self.ensure_fixed_chief_agent(&runtime_key).await?;
         let tasks = self.repository.read_tasks(&paths).await?;
         let guideline_path = runtime_guideline_path_for_paths(&paths);
         let guideline_content = read_runtime_guideline_content(&paths).await?;
@@ -2384,8 +2571,11 @@ impl RuntimeControlService {
         let normalized_language = normalize_optional_language(language)?;
         let command_with_language =
             apply_language_instruction(&command, normalized_language.as_deref());
-        let cli_args =
-            resolve_cli_args(&provider_binary, &command_with_language, &execution_settings)?;
+        let cli_args = resolve_cli_args(
+            &provider_binary,
+            &command_with_language,
+            &execution_settings,
+        )?;
         let request_id = format!("req-{}", uuid::Uuid::new_v4());
         let timeout_ms = resolve_cli_timeout_ms(&execution_settings);
         let (cancel_tx, cancel_rx) = oneshot::channel::<String>();
@@ -2819,22 +3009,22 @@ fn default_guideline_roles() -> Vec<RuntimeAgentGuidelineRoleItem> {
         RuntimeAgentGuidelineRoleItem {
             role_name: "strategy-chief".to_string(),
             org_level: "chief".to_string(),
-            source_path: "docs/agents/roles/strategy-chief.md".to_string(),
+            source_path: "knowledge-base/agents/roles/strategy-chief.md".to_string(),
         },
         RuntimeAgentGuidelineRoleItem {
             role_name: "delivery-lead".to_string(),
             org_level: "lead".to_string(),
-            source_path: "docs/agents/roles/delivery-lead.md".to_string(),
+            source_path: "knowledge-base/agents/roles/delivery-lead.md".to_string(),
         },
         RuntimeAgentGuidelineRoleItem {
             role_name: "implementation-engineer".to_string(),
             org_level: "member".to_string(),
-            source_path: "docs/agents/roles/implementation-engineer.md".to_string(),
+            source_path: "knowledge-base/agents/roles/implementation-engineer.md".to_string(),
         },
         RuntimeAgentGuidelineRoleItem {
             role_name: "data-analyst".to_string(),
             org_level: "member".to_string(),
-            source_path: "docs/agents/roles/data-analyst.md".to_string(),
+            source_path: "knowledge-base/agents/roles/data-analyst.md".to_string(),
         },
     ]
 }
@@ -2912,10 +3102,7 @@ fn build_effective_reports_to_map(agents: &[RuntimeUserAgent]) -> HashMap<String
         let fallback_parent = match agent.org_level.as_str() {
             "chief" => None,
             "lead" => chief_fallback.clone().filter(|id| id != &agent.id),
-            "member" => lead_fallback
-                .clone()
-                .filter(|id| id != &agent.id)
-                .or_else(|| chief_fallback.clone().filter(|id| id != &agent.id)),
+            "member" => lead_fallback.clone().filter(|id| id != &agent.id),
             _ => None,
         };
         reports_to.insert(agent.id.clone(), fallback_parent);
@@ -3105,10 +3292,10 @@ fn resolve_stage_executor(
         {
             return Ok(agent);
         }
-        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "member") {
+        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "lead") {
             return Ok(agent);
         }
-        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "lead") {
+        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "member") {
             return Ok(agent);
         }
     }
@@ -3353,7 +3540,7 @@ async fn read_policy_hash_for_paths(paths: &RuntimePaths) -> Result<String, Appl
 }
 
 fn runtime_guideline_path_for_paths(paths: &RuntimePaths) -> PathBuf {
-    paths.company_dir.join("docs").join("AGENTS.md")
+    paths.guideline_path.clone()
 }
 
 async fn read_runtime_guideline_content(paths: &RuntimePaths) -> Result<String, ApplicationError> {
@@ -4101,7 +4288,10 @@ fn build_scaling_status_response(
             in_progress_work_orders: group.in_progress_work_orders,
             risk_high_count: group.risk_high_count,
             lead: RuntimeScalingLeadStatus {
-                required: group.risk_high_count > 0 || group.in_progress_work_orders >= 2,
+                required: group.risk_high_count > 0
+                    || group.in_progress_work_orders >= 2
+                    || desired > 0
+                    || group.member_active > 0,
                 active: group.lead_active,
             },
             members: RuntimeScalingMembersStatus {
@@ -4139,8 +4329,16 @@ fn build_reconcile_decisions(
     policy: &RuntimeScalingPolicyItem,
 ) -> Vec<PlannedScalingDecision> {
     let mut decisions = Vec::<PlannedScalingDecision>::new();
-    let required_lead =
-        stats.risk_high_count > 0 || stats.in_progress_work_orders >= 2 || stats.queue_depth >= 3;
+    let throughput = std::cmp::max(1, policy.target_throughput_per_member as usize);
+    let mut desired_member_count =
+        ((stats.weighted_backlog as f64) / (throughput as f64)).ceil() as usize;
+    desired_member_count = desired_member_count.max(policy.min_members as usize);
+    desired_member_count = desired_member_count.min(policy.max_members as usize);
+    let required_lead = stats.risk_high_count > 0
+        || stats.in_progress_work_orders >= 2
+        || stats.queue_depth >= 3
+        || desired_member_count > 0
+        || stats.member_active > 0;
     if required_lead && !stats.lead_active {
         decisions.push(PlannedScalingDecision {
             role_type: ROLE_TYPE_LEAD.to_string(),
@@ -4162,12 +4360,6 @@ fn build_reconcile_decisions(
         });
     }
 
-    let throughput = std::cmp::max(1, policy.target_throughput_per_member as usize);
-    let mut desired_member_count =
-        ((stats.weighted_backlog as f64) / (throughput as f64)).ceil() as usize;
-    desired_member_count = desired_member_count.max(policy.min_members as usize);
-    desired_member_count = desired_member_count.min(policy.max_members as usize);
-
     if desired_member_count > stats.member_active {
         decisions.push(PlannedScalingDecision {
             role_type: ROLE_TYPE_MEMBER.to_string(),
@@ -4188,16 +4380,14 @@ fn build_reconcile_decisions(
 }
 
 fn choose_parent_for_new_member(
-    stats: &CapacityGroupStats,
+    chief_group_id: &str,
     agents: &[RuntimeUserAgent],
 ) -> Option<String> {
-    if let Some(lead_id) = stats.lead_agent_ids.first()
-        && agents.iter().any(|agent| agent.id == *lead_id)
-    {
-        return Some(lead_id.clone());
-    }
-
-    stats.chief_agent_id.clone()
+    let reports_to = build_effective_reports_to_map(agents);
+    find_first_agent(agents, |agent| {
+        agent.org_level == "lead" && resolve_group_root_id(&agent.id, &reports_to) == chief_group_id
+    })
+    .map(|agent| agent.id.clone())
 }
 
 fn resolve_scaling_apply_event_type(applied: &[RuntimeScalingDecisionItem]) -> &'static str {
@@ -4436,7 +4626,7 @@ fn can_report_to(org_level: &str, parent_org_level: &str) -> bool {
     match org_level {
         "chief" => false,
         "lead" => parent_org_level == "chief",
-        "member" => parent_org_level == "lead" || parent_org_level == "chief",
+        "member" => parent_org_level == "lead",
         _ => false,
     }
 }
@@ -4452,6 +4642,12 @@ fn validate_agent_topology(agents: &[RuntimeUserAgent]) -> Result<(), Applicatio
             return Err(ApplicationError::Validation(format!(
                 "chief 레벨 에이전트는 reportsTo를 가질 수 없습니다: {}",
                 agent.display_name
+            )));
+        }
+        if agent.org_level != "chief" && agent.reports_to.is_none() {
+            return Err(ApplicationError::Validation(format!(
+                "{}(orgLevel={})는 reportsTo가 필수입니다.",
+                agent.display_name, agent.org_level
             )));
         }
 
@@ -5168,20 +5364,24 @@ async fn execute_auto_stage_command(
         policy_hash,
     );
     let command_with_language = apply_language_instruction(&raw_command, Some("한국어"));
-    let cli_args = match resolve_cli_args(&provider_binary, &command_with_language, execution_settings) {
-        Ok(value) => value,
-        Err(error) => {
-            push_agent_stream_message(
-                push_tx,
-                &workdir_string,
-                &selected_agent.id,
-                &request_id,
-                "stderr",
-                format!("자동 실행 명령 생성 실패: {}", error),
-            );
-            return CommandExecutionOutcome::failed(format!("자동 실행 명령 생성 실패: {}", error));
-        }
-    };
+    let cli_args =
+        match resolve_cli_args(&provider_binary, &command_with_language, execution_settings) {
+            Ok(value) => value,
+            Err(error) => {
+                push_agent_stream_message(
+                    push_tx,
+                    &workdir_string,
+                    &selected_agent.id,
+                    &request_id,
+                    "stderr",
+                    format!("자동 실행 명령 생성 실패: {}", error),
+                );
+                return CommandExecutionOutcome::failed(format!(
+                    "자동 실행 명령 생성 실패: {}",
+                    error
+                ));
+            }
+        };
 
     let timeout_ms = resolve_cli_timeout_ms(execution_settings);
     let (cancel_tx, cancel_rx) = oneshot::channel::<String>();

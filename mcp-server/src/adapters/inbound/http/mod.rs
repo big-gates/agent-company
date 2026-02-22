@@ -669,9 +669,10 @@ fn verify_user_approval_actor(headers: &HeaderMap) -> Result<String, ApiError> {
             "x-agent-company-user-token 헤더를 지정해 주세요.",
         )?;
         if token != configured_token {
-            return Err(
-                ApplicationError::Validation("사용자 승인 인증에 실패했습니다.".to_string()).into(),
-            );
+            return Err(ApplicationError::Validation(
+                "사용자 승인 인증에 실패했습니다.".to_string(),
+            )
+            .into());
         }
     }
 

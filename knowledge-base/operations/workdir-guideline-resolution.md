@@ -7,15 +7,15 @@
 
 ## 2) 런타임 SoT (Mandatory)
 
-- 런타임 지침 SoT는 `WORK_DIR/.agentCompany/docs/AGENTS.md` 단일 파일이다.
+- 런타임 지침 SoT는 `WORK_DIR/.agentCompany/AGENTS.md` 단일 파일이다.
 - 프로그램은 프로젝트 지침 해석 시 현재 저장소의 다른 문서를 자동 로드하지 않는다.
-- `WORK_DIR/.agentCompany/docs/AGENTS.md`가 없으면 즉시 실패(`BLOCKED`)한다.
+- `WORK_DIR/.agentCompany/AGENTS.md`가 없으면 즉시 실패(`BLOCKED`)한다.
 
 ## 3) 결정적 해석 절차
 
 1. `WORK_DIR`를 절대경로로 정규화한다.
-2. 초기화 시 원본 `@docs`를 `WORK_DIR/.agentCompany/docs`로 미러 복사한다.
-3. 입력 파일 경로를 `realpath(WORK_DIR)/.agentCompany/docs/AGENTS.md`로 확정한다.
+2. 초기화 시 원본 `knowledge-base/`를 `WORK_DIR/.agentCompany/docs`로 미러 복사하되 `AGENTS.md`는 제외한다.
+3. 입력 파일 경로를 `realpath(WORK_DIR)/.agentCompany/AGENTS.md`로 확정한다.
 4. UTF-8로 읽고 줄바꿈을 `\n`으로 정규화한다.
 5. 파싱 실패/필수 항목 누락/중복 키는 즉시 실패로 처리한다.
 6. 실패 원인을 로그에 남기고 실행을 중단한다.
@@ -30,8 +30,8 @@
 
 ```bash
 # 필수 파일 존재 확인
-test -f "$WORK_DIR/.agentCompany/docs/AGENTS.md"
+test -f "$WORK_DIR/.agentCompany/AGENTS.md"
 
 # 해시 기록(예시)
-shasum -a 256 "$WORK_DIR/.agentCompany/docs/AGENTS.md"
+shasum -a 256 "$WORK_DIR/.agentCompany/AGENTS.md"
 ```

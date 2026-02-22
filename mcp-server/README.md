@@ -16,7 +16,8 @@ cd mcp-server
 cargo run -- --with-web
 ```
 
-기본 웹 주소: `http://127.0.0.1:5173`
+`web/dist`가 존재하면 정적 UI를 API 서버가 같은 포트에서 함께 서빙한다.
+예: `http://127.0.0.1:4070`
 
 기본 주소:
 
@@ -120,12 +121,15 @@ cargo run -- --with-web
 - `AGENT_COMPANY_WEB_DEV_DIR` (`--with-web` 사용 시, 기본: `../web`)
 - `AGENT_COMPANY_WEB_DEV_HOST` (`--with-web` 사용 시, 기본: `127.0.0.1`)
 - `AGENT_COMPANY_WEB_DEV_PORT` (`--with-web` 사용 시, 기본: `5173`)
+- `AGENT_COMPANY_WEB_DIST_DIR` (선택, 정적 웹 번들 경로. 기본 탐색: `web/dist` 또는 `../web/dist`)
+- `AGENT_COMPANY_RAG_ENGINE_ROOT` (선택, 자동 RAG 재인덱싱용 `rag-engine` 루트)
+- `AGENT_COMPANY_RAG_REINDEX_ON_INIT` (기본: `true`, `POST /api/runtime/init` 시 workdir별 RAG 인덱스 백그라운드 실행)
 - `AGENT_COMPANY_LOOP_INTERVAL_MS` (기본: `1500`)
 - `AGENT_COMPANY_RUNTIME_AUTO_EXECUTE` (기본: `true`, `false`면 WORK 단계 자동 CLI 실행 비활성화)
 - `AGENT_COMPANY_USER_APPROVAL_TOKEN` (선택, 설정 시 `POST /api/runtime/approval/user` 토큰 검증 강제)
 - `AGENT_COMPANY_WS_HEARTBEAT_INTERVAL_MS` (기본: `15000`)
 - `AGENT_COMPANY_WS_IDLE_TIMEOUT_MS` (기본: `90000`)
-- `AGENT_COMPANY_GUIDELINE_PATH` (선택)
+- `AGENT_COMPANY_GUIDELINE_PATH` (선택, 미지정 시 `AGENTS.md` 자동 탐색)
 - `OPENAI_API_KEY` (설정 시 LLM 모드)
 - `AGENT_COMPANY_LLM_MODEL` (기본: `gpt-4.1-mini`)
 - `AGENT_COMPANY_OPENAI_BASE_URL` (기본: `https://api.openai.com/v1/responses`)

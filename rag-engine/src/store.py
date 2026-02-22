@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import pickle
 from pathlib import Path
 from typing import Any
@@ -10,7 +11,9 @@ from rank_bm25 import BM25Okapi
 
 from .chunker import Chunk
 
-_DATA_DIR = Path(__file__).parent.parent / "data"
+_DATA_DIR = Path(
+    os.environ.get("RAG_ENGINE_DATA_DIR", str(Path(__file__).parent.parent / "data"))
+)
 _CHROMA_DIR = _DATA_DIR / ".chroma"
 _BM25_PATH = _DATA_DIR / "bm25_index.pkl"
 _COLLECTION_NAME = "knowledge_base"

@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+COMMAND="${1:-}"
+
+print_usage() {
+  cat <<'EOF'
+usage:
+  agent-company [--no-open]
+  agent-company start [--no-open]
+  agent-company reindex --workdir /abs/path [--domain agents]
+EOF
+}
+
+if [[ -z "$COMMAND" || "$COMMAND" == --* ]]; then
+  exec "$ROOT_DIR/scripts/run-local.sh" "$@"
+fi
+
+case "$COMMAND" in
+  start)
+    shift
+    exec "$ROOT_DIR/scripts/run-local.sh" "$@"
+    ;;
+  reindex)
+    shift
+    exec "$ROOT_DIR/scripts/reindex-rag.sh" "$@"
+    ;;
+  help|--help|-h)
+    print_usage
+    ;;
+  *)
+    echo "[error] unknown command: $COMMAND" >&2
+    print_usage >&2
+    exit 1
+    ;;
+esac

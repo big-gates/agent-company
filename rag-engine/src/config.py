@@ -10,8 +10,8 @@ import yaml
 
 # knowledge-base/는 rag-engine/ 의 한 단계 위(루트)에 있다.
 _REPO_ROOT = Path(__file__).parent.parent.parent
-KB_ROOT = _REPO_ROOT / "knowledge-base"
-RAG_CONFIG_DIR = KB_ROOT / "_rag-config"
+KB_ROOT = Path(os.environ.get("RAG_ENGINE_KB_ROOT", str(_REPO_ROOT / "knowledge-base")))
+RAG_CONFIG_DIR = Path(os.environ.get("RAG_ENGINE_CONFIG_DIR", str(KB_ROOT / "_rag-config")))
 
 
 def _load_yaml(path: Path) -> dict[str, Any]:

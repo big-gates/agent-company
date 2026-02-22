@@ -68,21 +68,35 @@ impl LocalRuntimeRepository {
         ))
     }
 
-    fn resolve_docs_source_path(guideline_source_path: &Path) -> Result<PathBuf, ApplicationError> {
+    fn resolve_docs_source_path(
+        guideline_source_path: &Path,
+    ) -> Result<Option<PathBuf>, ApplicationError> {
         let Some(parent) = guideline_source_path.parent() else {
             return Err(ApplicationError::NotFound(
-                "guideline source의 상위 docs 경로를 찾지 못했습니다.".to_string(),
+                "guideline source의 상위 경로를 찾지 못했습니다.".to_string(),
             ));
         };
 
         if !parent.exists() {
             return Err(ApplicationError::NotFound(format!(
-                "docs source 경로를 찾지 못했습니다: {}",
+                "guideline source 상위 경로를 찾지 못했습니다: {}",
                 parent.to_string_lossy()
             )));
         }
 
-        Ok(parent.to_path_buf())
+        if parent.file_name().and_then(|value| value.to_str()) == Some("knowledge-base") {
+            return Ok(Some(parent.to_path_buf()));
+        }
+
+        let sibling_knowledge_base = parent.join("knowledge-base");
+        if sibling_knowledge_base.exists() {
+            return Ok(Some(sibling_knowledge_base));
+        }
+
+        Err(ApplicationError::NotFound(format!(
+            "knowledge-base source 경로를 찾지 못했습니다: {}",
+            sibling_knowledge_base.to_string_lossy()
+        )))
     }
 
     async fn copy_directory_recursive(
@@ -312,7 +326,7 @@ impl LocalRuntimeRepository {
         match child_level {
             "chief" => false,
             "lead" => parent_level == "chief",
-            "member" => parent_level == "lead" || parent_level == "chief",
+            "member" => parent_level == "lead",
             _ => false,
         }
     }
@@ -518,7 +532,14 @@ impl RuntimeRepository for LocalRuntimeRepository {
         if docs_target_path.exists() {
             fs::remove_dir_all(&docs_target_path).await?;
         }
-        Self::copy_directory_recursive(&docs_source_path, &docs_target_path).await?;
+        fs::create_dir_all(&docs_target_path).await?;
+        if let Some(source_path) = docs_source_path.as_ref() {
+            Self::copy_directory_recursive(source_path, &docs_target_path).await?;
+            let mirrored_guideline_path = docs_target_path.join("AGENTS.md");
+            if mirrored_guideline_path.exists() {
+                fs::remove_file(mirrored_guideline_path).await?;
+            }
+        }
 
         let guideline_content = fs::read_to_string(&guideline_source_path).await?;
         fs::write(&paths.guideline_path, &guideline_content).await?;
@@ -527,6 +548,11 @@ impl RuntimeRepository for LocalRuntimeRepository {
             "sourceGuidelinePath": guideline_source_path,
             "sourceDocsPath": docs_source_path,
             "docsMirrorPath": docs_target_path,
+            "docsBootstrapMode": if docs_source_path.is_some() {
+                "mirror-directory"
+            } else {
+                "agents-only"
+            },
             "operatingMode": DEFAULT_OPERATING_MODE,
             "createdAt": Utc::now().to_rfc3339(),
             "workdir": paths.workdir,

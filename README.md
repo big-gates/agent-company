@@ -30,15 +30,15 @@
   - Rust MCP 서버 + WebSocket 스트림(`runtime:snapshot`, `runtime:agent_stream` 등)
   - 에이전트별 명령 실행/취소 및 로그 추적
 - 문서 중심 운영(SoT)
-  - 운영 헌장: `docs/AGENTS.md`
-  - 프로젝트 공통 정책: `project-guidelines/`
+  - 운영 헌장: `AGENTS.md`
+  - 프로젝트 공통 정책: `knowledge-base/technical/`
 
 ## 시스템 구성
 
 - `web/`: React/Vite 기반 운영 UI
 - `mcp-server/`: Rust 기반 Runtime/API/WebSocket 서버
-- `docs/`: 조직/역할/운영 절차 문서(SoT)
-- `project-guidelines/`: 아키텍처/API/보안/로드맵 등 프로젝트 정책
+- `knowledge-base/`: 조직/역할/운영/기술 문서(SoT)
+- `rag-engine/`: knowledge-base 하이브리드 검색 파이프라인
 - `designsystem/`: Material 3 디자인 토큰
 
 ## 로드맵 요약
@@ -83,13 +83,26 @@ cd mcp-server
 cargo run -- --with-web
 ```
 
+### 4) 로컬 배포 번들 생성/실행
+
+```bash
+# 번들 생성 (rag-engine/data 제외)
+./scripts/package-local.sh
+
+# 번들 실행 (브라우저 자동 오픈)
+./dist/agent-company-local/bin/agent-company
+```
+
+`workdir`는 웹에서 생성/초기화하고, `/api/runtime/init` 시점에 해당 workdir의
+RAG 인덱스가 백그라운드로 자동 생성된다.
+
 ## 핵심 문서
 
-- 운영 헌장: `docs/AGENTS.md`
-- 로드맵: `project-guidelines/roadmap.md`
-- 아키텍처: `project-guidelines/architecture.md`
-- 프로그램 구성 SoT: `project-guidelines/program-composition.md`
-- CEO 지시 체계: `project-guidelines/ceo-command-orchestration.md`
-- 역할 스케일링: `project-guidelines/role-capacity-scaling.md`
-- API 계약: `project-guidelines/api-contract.md`
-- 교차 workdir 협업 지침: `project-guidelines/cross-workdir-collaboration.md`
+- 운영 헌장: `AGENTS.md`
+- 로드맵: `knowledge-base/technical/roadmap.md`
+- 아키텍처: `knowledge-base/technical/architecture.md`
+- 프로그램 구성 SoT: `knowledge-base/technical/program-composition.md`
+- CEO 지시 체계: `knowledge-base/operations/ceo-command-orchestration.md`
+- 역할 스케일링: `knowledge-base/governance/approval-rules/role-capacity-scaling.md`
+- API 계약: `knowledge-base/technical/api-contract.md`
+- 교차 workdir 협업 지침: `knowledge-base/technical/cross-workdir-collaboration.md`

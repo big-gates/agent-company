@@ -45,7 +45,8 @@ npm run sync:designsystem-css
 ## Workdir Runtime
 
 워킹 디렉토리를 지정하면 해당 경로에 `.agentCompany`를 만들고,
-`/Users/foodtech/agentCompany/docs/AGENTS.md`를 복사해 런타임 기준 문서로 사용한다.
+`AGENT_COMPANY_GUIDELINE_PATH`(미지정 시 `AGENTS.md` 자동 탐색)의 내용을 복사해
+`/path/to/your/workdir/.agentCompany/AGENTS.md`를 런타임 기준 문서로 사용한다.
 
 ```bash
 # 1) 워킹 디렉토리 초기화
