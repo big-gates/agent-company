@@ -1,4 +1,4 @@
-"""컨텍스트 헤더 생성 — Anthropic > OpenAI > Gemini 캐스케이드.
+"""컨텍스트 헤더 생성 — OpenAI > Anthropic > Gemini 캐스케이드.
 
 각 제공사마다 API 키 → 로컬 CLI 순으로 자동 시도.
 """
@@ -56,22 +56,6 @@ class BaseHeaderGenerator(ABC):
 
 # ── API 기반 ─────────────────────────────────────────────────────────────────
 
-class AnthropicAPIGenerator(BaseHeaderGenerator):
-    provider_name = "anthropic-api"
-
-    def __init__(self) -> None:
-        import anthropic
-        self._client = anthropic.Anthropic(api_key=get_anthropic_key())
-
-    def _call(self, prompt: str) -> str:
-        msg = self._client.messages.create(
-            model="claude-haiku-4-5-20251001",
-            max_tokens=100,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        return msg.content[0].text
-
-
 class OpenAIAPIGenerator(BaseHeaderGenerator):
     provider_name = "openai-api"
 
@@ -86,6 +70,22 @@ class OpenAIAPIGenerator(BaseHeaderGenerator):
             messages=[{"role": "user", "content": prompt}],
         )
         return resp.choices[0].message.content or ""
+
+
+class AnthropicAPIGenerator(BaseHeaderGenerator):
+    provider_name = "anthropic-api"
+
+    def __init__(self) -> None:
+        import anthropic
+        self._client = anthropic.Anthropic(api_key=get_anthropic_key())
+
+    def _call(self, prompt: str) -> str:
+        msg = self._client.messages.create(
+            model="claude-haiku-4-5-20251001",
+            max_tokens=100,
+            messages=[{"role": "user", "content": prompt}],
+        )
+        return msg.content[0].text
 
 
 class GeminiAPIGenerator(BaseHeaderGenerator):
@@ -107,10 +107,6 @@ class GeminiAPIGenerator(BaseHeaderGenerator):
 # ── CLI 기반 ─────────────────────────────────────────────────────────────────
 
 class _CLIGenerator(BaseHeaderGenerator):
-    """서브프로세스로 로컬 CLI를 호출하는 공통 기반."""
-
-    # 하위 클래스에서 정의: [cmd, ...flag_template...]
-    # {prompt} 플레이스홀더에 프롬프트가 삽입됨
     _cmd_template: list[str] = []
     _timeout: int = 30
 
@@ -129,34 +125,31 @@ class _CLIGenerator(BaseHeaderGenerator):
         return result.stdout.strip()
 
 
-class ClaudeCLIGenerator(_CLIGenerator):
-    """claude CLI (Claude Code) — 구독 로그인 상태에서 API 키 없이 사용."""
-    provider_name = "anthropic-cli"
-    # `claude -p "prompt"` : non-interactive print mode
-    _cmd_template = ["claude", "-p", "{prompt}"]
-
-
 class CodexCLIGenerator(_CLIGenerator):
-    """codex CLI (OpenAI Codex CLI) — 구독 로그인 상태에서 API 키 없이 사용."""
+    """codex CLI (OpenAI) — 구독 로그인 상태에서 API 키 없이 사용."""
     provider_name = "openai-cli"
-    # `codex --quiet "prompt"` : non-interactive quiet mode
     _cmd_template = ["codex", "--quiet", "{prompt}"]
 
 
+class ClaudeCLIGenerator(_CLIGenerator):
+    """claude CLI (Anthropic) — 구독 로그인 상태에서 API 키 없이 사용."""
+    provider_name = "anthropic-cli"
+    _cmd_template = ["claude", "-p", "{prompt}"]
+
+
 class GeminiCLIGenerator(_CLIGenerator):
-    """gemini CLI (Google Gemini CLI) — 구독 로그인 상태에서 API 키 없이 사용."""
+    """gemini CLI (Google) — 구독 로그인 상태에서 API 키 없이 사용."""
     provider_name = "gemini-cli"
-    # `gemini -p "prompt"` : non-interactive print mode
     _cmd_template = ["gemini", "-p", "{prompt}"]
 
 
 # ── 팩토리 ───────────────────────────────────────────────────────────────────
 
 _PROVIDER_MAP: dict[LLMProvider, type[BaseHeaderGenerator]] = {
-    LLMProvider.ANTHROPIC_API: AnthropicAPIGenerator,
-    LLMProvider.ANTHROPIC_CLI: ClaudeCLIGenerator,
     LLMProvider.OPENAI_API: OpenAIAPIGenerator,
     LLMProvider.OPENAI_CLI: CodexCLIGenerator,
+    LLMProvider.ANTHROPIC_API: AnthropicAPIGenerator,
+    LLMProvider.ANTHROPIC_CLI: ClaudeCLIGenerator,
     LLMProvider.GEMINI_API: GeminiAPIGenerator,
     LLMProvider.GEMINI_CLI: GeminiCLIGenerator,
 }
@@ -165,7 +158,7 @@ _PROVIDER_MAP: dict[LLMProvider, type[BaseHeaderGenerator]] = {
 def build_context_header_generator() -> BaseHeaderGenerator | None:
     """우선순위에 따라 사용 가능한 헤더 생성기 반환.
 
-    우선순위: Anthropic(API→CLI) > OpenAI(API→CLI) > Gemini(API→CLI) > None
+    우선순위: OpenAI(API→CLI) > Anthropic(API→CLI) > Gemini(API→CLI) > None
     """
     provider = detect_llm_provider()
     cls = _PROVIDER_MAP.get(provider)
