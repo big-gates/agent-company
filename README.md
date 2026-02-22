@@ -88,6 +88,7 @@ cargo run -- --with-web
 - 운영 헌장: `docs/AGENTS.md`
 - 로드맵: `project-guidelines/roadmap.md`
 - 아키텍처: `project-guidelines/architecture.md`
+- 프로그램 구성 SoT: `project-guidelines/program-composition.md`
 - CEO 지시 체계: `project-guidelines/ceo-command-orchestration.md`
 - 역할 스케일링: `project-guidelines/role-capacity-scaling.md`
 - API 계약: `project-guidelines/api-contract.md`

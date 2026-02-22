@@ -11,6 +11,7 @@
 
 - `principles.md`
 - `architecture.md`
+- `program-composition.md`
 - `frontend-architecture.md`
 - `mcp-server-rust-architecture.md`
 - `agent-communication-auth.md`

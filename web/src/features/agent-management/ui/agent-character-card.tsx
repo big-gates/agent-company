@@ -195,6 +195,12 @@ export function AgentCharacterCard({
       void queryClient.invalidateQueries({
         queryKey: queryKeys.agents.list(workdir.trim() || "none"),
       });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.runtime.orgChart(workdir.trim() || "none"),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["runtime", "scaling-status", workdir.trim() || "none"],
+      });
     },
   });
 
@@ -203,6 +209,12 @@ export function AgentCharacterCard({
     onSuccess: () => {
       void queryClient.invalidateQueries({
         queryKey: queryKeys.agents.list(workdir.trim() || "none"),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.runtime.orgChart(workdir.trim() || "none"),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["runtime", "scaling-status", workdir.trim() || "none"],
       });
       setEditingRole(false);
       setEditingSupervisor(false);

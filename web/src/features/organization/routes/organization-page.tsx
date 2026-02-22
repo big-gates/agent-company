@@ -140,6 +140,9 @@ export function OrganizationPage() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.runtime.orgChart(normalizedWorkdir) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.agents.list(normalizedWorkdir) });
+      void queryClient.invalidateQueries({
+        queryKey: ["runtime", "scaling-status", normalizedWorkdir],
+      });
     },
   });
 

@@ -12,6 +12,8 @@
 - CEO Directive Composer 화면
 - Directive Routing Board(Chief 배정/상태)
 - Team Delegation Board(Chief->Lead->Member 위임 트레이스)
+- Stage Flow Panel(PLAN/WORK/REVIEW/COMPOUND 진행률 + 단계별 CEO 체크리스트)
+- Approval Inbox(PLAN/REVIEW/BLOCKED 우선순위 큐 + 대응 지시 템플릿)
 - Team Capacity Panel(Lead 활성 상태, Member 풀 크기, drain 상태)
 - Agent Registry 화면
 - Persona/Role 편집 화면

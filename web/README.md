@@ -85,6 +85,7 @@ cargo run -- --with-web
 
 - `AGENT_COMPANY_API_PORT` (기본: `4070`)
 - `AGENT_COMPANY_API_HOST` (기본: `127.0.0.1`)
+- `AGENT_COMPANY_RUNTIME_AUTO_EXECUTE` (기본: `true`, `false`면 WORK 단계 자동 CLI 실행 비활성화)
 - `VITE_RUNTIME_API_BASE_URL` (기본: `http://127.0.0.1:4070`)
 - `VITE_RUNTIME_WS_URL` (기본: `ws://127.0.0.1:4070/ws/runtime`)
 

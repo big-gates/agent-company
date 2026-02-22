@@ -175,6 +175,12 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
       await queryClient.invalidateQueries({
         queryKey: queryKeys.agents.list(normalizedWorkdir || "none"),
       });
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.runtime.orgChart(normalizedWorkdir || "none"),
+      });
+      await queryClient.invalidateQueries({
+        queryKey: ["runtime", "scaling-status", normalizedWorkdir || "none"],
+      });
       form.reset({
         ...defaultValues,
         orgLevel: orgLevelOptions[0] ?? "member",

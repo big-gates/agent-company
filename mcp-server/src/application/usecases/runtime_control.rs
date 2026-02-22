@@ -1077,13 +1077,14 @@ impl RuntimeControlService {
         };
 
         let mut settings = self.repository.read_user_agents().await?;
-        let bucket = settings.workdirs.entry(key).or_default();
+        let bucket = settings.workdirs.entry(key.clone()).or_default();
         let mut next_bucket = bucket.clone();
         next_bucket.retain(|item| item.id != agent.id);
         next_bucket.insert(0, agent.clone());
         validate_agent_topology(&next_bucket)?;
         *bucket = next_bucket;
         self.repository.write_user_agents(&settings).await?;
+        self.broadcast_org_chart_message(&key).await;
 
         Ok(agent)
     }
@@ -1151,6 +1152,7 @@ impl RuntimeControlService {
 
         let updated = bucket[index].clone();
         self.repository.write_user_agents(&settings).await?;
+        self.broadcast_org_chart_message(&key).await;
         Ok(updated)
     }
 
@@ -1209,6 +1211,7 @@ impl RuntimeControlService {
         }
 
         self.repository.write_user_agents(&settings).await?;
+        self.broadcast_org_chart_message(&key).await;
         Ok(())
     }
 
@@ -1440,7 +1443,7 @@ impl RuntimeControlService {
             )
             .await?;
         }
-        self.repository.write_tasks(&paths, &tasks).await?;
+        write_tasks_with_merge(&self.repository, &paths, &tasks).await?;
 
         if let Some(item) = directives
             .iter_mut()
@@ -1458,10 +1461,6 @@ impl RuntimeControlService {
             "Chief 라우팅 및 work-order 생성을 완료했습니다.",
         );
 
-        let (is_running, _) = self.runtime_status_and_logs(&normalized).await;
-        if is_running {
-            let _ = self.stop(Some(workdir_key.clone())).await?;
-        }
         let _ = self.start(workdir_key.clone()).await?;
 
         let mut reconciled_groups = HashSet::<String>::new();
@@ -2107,6 +2106,7 @@ impl RuntimeControlService {
         let loop_repo = self.repository.clone();
         let loop_llm = self.llm.clone();
         let loop_push_tx = self.push_tx.clone();
+        let loop_execution_state = self.state.clone();
         let loop_paths = paths.clone();
         let loop_workdir = normalized.clone();
         let loop_config = self.config.clone();
@@ -2117,6 +2117,7 @@ impl RuntimeControlService {
                 repository: loop_repo,
                 llm: loop_llm,
                 push_tx: loop_push_tx,
+                execution_state: loop_execution_state,
                 paths: loop_paths,
                 workdir: loop_workdir,
                 logs: loop_logs,
@@ -2628,6 +2629,24 @@ impl RuntimeControlService {
             let _ = self.push_tx.send(WsPushEvent {
                 workdir: workdir.map(|value| value.to_string()),
                 payload: value,
+            });
+        }
+    }
+
+    async fn broadcast_org_chart_message(&self, workdir: &str) {
+        let response = match self.org_chart(workdir.to_string()).await {
+            Ok(value) => value,
+            Err(error) => {
+                warn!("failed to broadcast runtime:org_chart: {}", error);
+                return;
+            }
+        };
+
+        let envelope = build_envelope("runtime:org_chart", response);
+        if let Ok(payload) = serde_json::to_value(envelope) {
+            let _ = self.push_tx.send(WsPushEvent {
+                workdir: Some(workdir.to_string()),
+                payload,
             });
         }
     }
@@ -3709,6 +3728,41 @@ async fn write_directive_records_for_paths(
     Ok(())
 }
 
+async fn write_tasks_with_merge(
+    repository: &Arc<dyn RuntimeRepository>,
+    paths: &RuntimePaths,
+    updates: &[WorkTask],
+) -> Result<(), ApplicationError> {
+    let current = repository.read_tasks(paths).await?;
+    if current.is_empty() {
+        repository.write_tasks(paths, updates).await?;
+        return Ok(());
+    }
+
+    let mut update_by_work_id: HashMap<String, WorkTask> = updates
+        .iter()
+        .map(|task| (task.work_id.clone(), task.clone()))
+        .collect();
+    let mut merged = Vec::<WorkTask>::with_capacity(current.len().max(updates.len()));
+
+    for task in current {
+        if let Some(updated) = update_by_work_id.remove(&task.work_id) {
+            merged.push(updated);
+        } else {
+            merged.push(task);
+        }
+    }
+
+    for task in updates {
+        if let Some(updated) = update_by_work_id.remove(&task.work_id) {
+            merged.push(updated);
+        }
+    }
+
+    repository.write_tasks(paths, &merged).await?;
+    Ok(())
+}
+
 fn scaling_policy_path(paths: &RuntimePaths) -> PathBuf {
     paths.company_dir.join("state").join("capacity-policy.json")
 }
@@ -3853,6 +3907,31 @@ fn task_state_bucket(status: &str) -> &'static str {
         "done" | "completed" | "compound" | "archived" => "done",
         _ => "queue",
     }
+}
+
+fn is_done_task_status(status: &str) -> bool {
+    task_state_bucket(status) == "done"
+}
+
+fn find_next_runnable_task_index(tasks: &[WorkTask], start_index: usize) -> Option<usize> {
+    if tasks.is_empty() {
+        return None;
+    }
+
+    for index in start_index..tasks.len() {
+        if !is_done_task_status(&tasks[index].status) {
+            return Some(index);
+        }
+    }
+
+    let loop_end = start_index.min(tasks.len());
+    for index in 0..loop_end {
+        if !is_done_task_status(&tasks[index].status) {
+            return Some(index);
+        }
+    }
+
+    None
 }
 
 fn normalize_task_risk(task: &WorkTask) -> String {
@@ -4645,6 +4724,63 @@ fn apply_language_instruction(command: &str, language: Option<&str>) -> String {
     )
 }
 
+fn is_runtime_auto_execute_enabled() -> bool {
+    match env::var("AGENT_COMPANY_RUNTIME_AUTO_EXECUTE") {
+        Ok(value) => matches!(
+            value.trim().to_lowercase().as_str(),
+            "1" | "true" | "yes" | "on" | "enabled"
+        ),
+        Err(_) => true,
+    }
+}
+
+fn should_auto_execute_stage(stage: &str) -> bool {
+    is_runtime_auto_execute_enabled() && stage == "WORK"
+}
+
+fn build_auto_stage_command(
+    task: &WorkTask,
+    stage: &str,
+    agent: &RuntimeUserAgent,
+    operating_mode: &str,
+    policy_hash: &str,
+) -> String {
+    let dod_lines = if task.dod.is_empty() {
+        "- 없음".to_string()
+    } else {
+        task.dod
+            .iter()
+            .map(|item| format!("- {}", item))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    format!(
+        "Virtual AI Agent Company 자동 실행 지시.\n\
+stage={stage}\n\
+workId={work_id}\n\
+role={role}\n\
+agent={agent_name}\n\
+operatingMode={operating_mode}\n\
+policyHash={policy_hash}\n\
+title={title}\n\
+DoD:\n\
+{dod_lines}\n\n\
+지시:\n\
+1) 현재 workdir에서 실제 파일 수정/생성을 통해 제목과 DoD를 충족하세요.\n\
+2) 필요한 검증 명령을 실행하고 실패 시 원인을 수정하세요.\n\
+3) 마지막 응답은 반드시 아래 형식으로 작성하세요.\n\
+- 변경 요약\n\
+- 변경 파일 목록\n\
+- 실행/검증 명령과 결과\n\
+- 남은 리스크",
+        work_id = task.work_id,
+        role = agent.role_name,
+        agent_name = agent.display_name,
+        title = task.title,
+    )
+}
+
 struct ExecuteAgentCommandArgs {
     push_tx: broadcast::Sender<WsPushEvent>,
     workdir: PathBuf,
@@ -4864,6 +5000,102 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) {
     remove_active_command(&execution_state, &request_id).await;
 }
 
+async fn execute_auto_stage_command(
+    push_tx: &broadcast::Sender<WsPushEvent>,
+    execution_state: &Arc<Mutex<RuntimeExecutionState>>,
+    workdir: &Path,
+    active_task: &WorkTask,
+    stage: &str,
+    selected_agent: &RuntimeUserAgent,
+    operating_mode: &str,
+    policy_hash: &str,
+) {
+    let workdir_path = workdir.to_path_buf();
+    let workdir_string = workdir_path.to_string_lossy().to_string();
+    let request_id = format!("auto-{}", uuid::Uuid::new_v4());
+
+    let provider_binary = match resolve_provider_binary(&selected_agent.r#type) {
+        Ok(value) => value,
+        Err(error) => {
+            push_agent_stream_message(
+                push_tx,
+                &workdir_string,
+                &selected_agent.id,
+                &request_id,
+                "stderr",
+                format!("자동 실행 provider 결정 실패: {}", error),
+            );
+            return;
+        }
+    };
+
+    if !is_binary_installed(&provider_binary) {
+        push_agent_stream_message(
+            push_tx,
+            &workdir_string,
+            &selected_agent.id,
+            &request_id,
+            "stderr",
+            format!("자동 실행 건너뜀: `{}` CLI가 설치되어 있지 않습니다.", provider_binary),
+        );
+        return;
+    }
+
+    let raw_command = build_auto_stage_command(
+        active_task,
+        stage,
+        selected_agent,
+        operating_mode,
+        policy_hash,
+    );
+    let command_with_language = apply_language_instruction(&raw_command, Some("한국어"));
+    let cli_args = match resolve_cli_args(&provider_binary, &command_with_language) {
+        Ok(value) => value,
+        Err(error) => {
+            push_agent_stream_message(
+                push_tx,
+                &workdir_string,
+                &selected_agent.id,
+                &request_id,
+                "stderr",
+                format!("자동 실행 명령 생성 실패: {}", error),
+            );
+            return;
+        }
+    };
+
+    let timeout_ms = env::var("AGENT_COMPANY_CLI_TIMEOUT_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(120_000);
+    let (cancel_tx, cancel_rx) = oneshot::channel::<String>();
+
+    {
+        let mut state = execution_state.lock().await;
+        state.active_commands.insert(
+            request_id.clone(),
+            ActiveCommand {
+                workdir: workdir_path.clone(),
+                agent: selected_agent.id.clone(),
+                cancel_tx: Some(cancel_tx),
+            },
+        );
+    }
+
+    execute_agent_command(ExecuteAgentCommandArgs {
+        push_tx: push_tx.clone(),
+        workdir: workdir_path,
+        stream_agent: selected_agent.id.clone(),
+        provider_binary,
+        request_id,
+        cli_args,
+        timeout_ms,
+        cancel_rx,
+        execution_state: execution_state.clone(),
+    })
+    .await;
+}
+
 async fn remove_active_command(
     execution_state: &Arc<Mutex<RuntimeExecutionState>>,
     request_id: &str,
@@ -4946,6 +5178,7 @@ struct RuntimeLoopArgs {
     repository: Arc<dyn RuntimeRepository>,
     llm: Arc<dyn LlmPort>,
     push_tx: broadcast::Sender<WsPushEvent>,
+    execution_state: Arc<Mutex<RuntimeExecutionState>>,
     paths: RuntimePaths,
     workdir: PathBuf,
     logs: Arc<RwLock<LogBuffers>>,
@@ -5005,7 +5238,13 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
         &args.logs,
         format!(
             "[agent-company] mode: {}",
-            if args.llm.is_enabled() {
+            if should_auto_execute_stage("WORK") {
+                if args.llm.is_enabled() {
+                    format!("llm:{}+auto-cli", args.llm.model_name())
+                } else {
+                    "auto-cli".to_string()
+                }
+            } else if args.llm.is_enabled() {
                 format!("llm:{}", args.llm.model_name())
             } else {
                 "simulation".to_string()
@@ -5246,6 +5485,21 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         continue;
                     }
                 };
+
+                if let Ok(latest_tasks) = args.repository.read_tasks(&args.paths).await {
+                    tasks = latest_tasks;
+                    if task_index >= tasks.len() {
+                        task_index = find_next_runnable_task_index(&tasks, 0).unwrap_or(tasks.len());
+                        stage_index = 0;
+                    } else if stage_index == 0
+                        && tasks
+                            .get(task_index)
+                            .is_some_and(|task| is_done_task_status(&task.status))
+                    {
+                        task_index = find_next_runnable_task_index(&tasks, task_index + 1)
+                            .unwrap_or(tasks.len());
+                    }
+                }
 
                 let Some(active_task) = tasks.get_mut(task_index) else {
                     let idle_event = RuntimeEvent {
@@ -5628,14 +5882,9 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
 
                     let _ = active_task;
                     stage_index = 0;
-                    task_index += 1;
-                    if task_index >= tasks.len() {
-                        task_index = 0;
-                        for task in &mut tasks {
-                            task.status = "pending".to_string();
-                        }
-                    }
-                    let _ = args.repository.write_tasks(&args.paths, &tasks).await;
+                    task_index =
+                        find_next_runnable_task_index(&tasks, task_index + 1).unwrap_or(tasks.len());
+                    let _ = write_tasks_with_merge(&args.repository, &args.paths, &tasks).await;
                     push_snapshot(
                         &args.push_tx,
                         &workdir_string,
@@ -5865,6 +6114,17 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                 let agent = selected_agent.id.clone();
 
                 transition_task_status(active_task, stage);
+                let auto_exec_context = if should_auto_execute_stage(stage) {
+                    Some((
+                        active_task.clone(),
+                        selected_agent.clone(),
+                        stage.to_string(),
+                        operating_mode.clone(),
+                        policy_hash.clone(),
+                    ))
+                } else {
+                    None
+                };
 
                 let mut message = default_stage_message(active_task, stage);
                 let mut source = Some("template".to_string());
@@ -5940,11 +6200,31 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                 push_stdout(&args.logs, log_line.clone()).await;
                 push_log_message(&args.push_tx, &workdir_string, "stdout", &log_line);
                 push_snapshot(&args.push_tx, &workdir_string, &args.repository, &args.paths, &args.logs, true).await;
+                if let Some((
+                    task_snapshot,
+                    selected_agent_snapshot,
+                    stage_snapshot,
+                    operating_mode_snapshot,
+                    policy_hash_snapshot,
+                )) = auto_exec_context
+                {
+                    execute_auto_stage_command(
+                        &args.push_tx,
+                        &args.execution_state,
+                        &args.workdir,
+                        &task_snapshot,
+                        &stage_snapshot,
+                        &selected_agent_snapshot,
+                        &operating_mode_snapshot,
+                        &policy_hash_snapshot,
+                    )
+                    .await;
+                }
 
                 if stage_index < STAGES.len() - 1 {
                     stage_index += 1;
                 }
-                let _ = args.repository.write_tasks(&args.paths, &tasks).await;
+                let _ = write_tasks_with_merge(&args.repository, &args.paths, &tasks).await;
             }
         }
     }

@@ -316,6 +316,10 @@ export type RuntimeSocketMessage =
       payload: { message: string };
     }
   | {
+      type: "runtime:org_chart";
+      payload: RuntimeOrgChartResponse;
+    }
+  | {
       type: "runtime:directive";
       payload: RuntimeDirectiveSocketPayload;
     }

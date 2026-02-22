@@ -9,6 +9,8 @@
 - Agent Runtime: 모델별 어댑터(`claude`, `gemini`, `codex`)
 - Storage: 에이전트 정의, 지시/작업 상태, 메시지/감사 로그 저장
 
+전체 프로그램 구성 SoT는 `project-guidelines/program-composition.md`를 단일 기준으로 사용한다.
+
 ## 실행 토폴로지 (Mandatory)
 
 1. CEO는 Dashboard에서 `directive`를 등록한다.
@@ -29,6 +31,7 @@
 - 업무 상태 전이는 명시적 상태 머신으로 관리한다.
 - 감사 추적을 위해 모든 의사소통 이벤트를 저장한다.
 - MCP 서버 구현은 `project-guidelines/mcp-server-rust-architecture.md`를 준수한다.
+- 프로그램 구성 변경 시 `project-guidelines/program-composition.md`를 반드시 함께 갱신한다.
 
 ## 이중 운영 모드 반영
 

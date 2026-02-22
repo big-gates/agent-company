@@ -38,6 +38,7 @@ import { listGoalCards } from "@/features/goal-board/api/goals-api";
 import {
   getRuntimeAgentGuidelines,
   getRuntimeOrgChart,
+  getRuntimeStatus,
   getRuntimeScalingPolicy,
   getRuntimeScalingStatus,
   reconcileRuntimeScaling,
@@ -51,6 +52,7 @@ import type {
   RuntimeRiskLevel,
   RuntimeScalingPolicy,
   RuntimeScalingStatus,
+  RuntimeSnapshot,
   RuntimeSocketMessage,
 } from "@/features/runtime-control/model/runtime-types";
 import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
@@ -66,6 +68,7 @@ const CENTER_STACK_OFFSET = 24;
 const ACTIVITY_RECENT_MS = 45_000;
 const ACTIVITY_HISTORY_LIMIT = 5;
 const SCALING_FEED_LIMIT = 18;
+const EXECUTION_STAGES = ["PLAN", "WORK", "REVIEW", "COMPOUND"] as const;
 
 const DEFAULT_SCALING_POLICY: RuntimeScalingPolicy = {
   minMembers: 1,
@@ -135,6 +138,175 @@ type ScalingFeedItem = {
   decisions: string[];
 };
 
+type ExecutionStage = (typeof EXECUTION_STAGES)[number];
+type ExecutionStageStatus = "done" | "current" | "pending";
+type StageInboxLevel = "critical" | "attention" | "info";
+
+type StageInboxItem = {
+  id: string;
+  stage: ExecutionStage | "BLOCKED";
+  level: StageInboxLevel;
+  workId: string;
+  title: string;
+  reason: string;
+  updatedAt: string;
+};
+
+const STAGE_GUIDES: Record<
+  ExecutionStage,
+  {
+    label: string;
+    owner: string;
+    ceoAction: string;
+    checklist: string[];
+  }
+> = {
+  PLAN: {
+    label: "계획 확정",
+    owner: "Chief",
+    ceoAction: "목표/범위/DoD를 확정하고 리스크 수준을 명시해 실행 진입을 승인합니다.",
+    checklist: [
+      "목표와 완료 기준(DoD)이 명확한가?",
+      "범위 제외 항목이 정의됐는가?",
+      "승인 후 WORK 진입 책임자가 지정됐는가?",
+    ],
+  },
+  WORK: {
+    label: "실행",
+    owner: "Lead/Member",
+    ceoAction: "실행 로그와 산출물을 확인하고 병목이나 리스크를 즉시 제거합니다.",
+    checklist: [
+      "실제 코드/문서 변경이 발생했는가?",
+      "검증 명령과 결과가 남았는가?",
+      "차단 이슈가 있으면 책임 팀이 지정됐는가?",
+    ],
+  },
+  REVIEW: {
+    label: "검증",
+    owner: "Chief/Lead",
+    ceoAction: "결과 증빙을 검토하고 승인 또는 재작업 지시를 명확히 내립니다.",
+    checklist: [
+      "검증 증빙(테스트/로그/리뷰 코멘트)이 충분한가?",
+      "회귀/보안/운영 리스크가 해소됐는가?",
+      "추가 작업 필요 시 범위/우선순위를 재지정했는가?",
+    ],
+  },
+  COMPOUND: {
+    label: "자산화",
+    owner: "Chief Integration",
+    ceoAction: "결과를 표준 자산으로 축적하고 다음 사이클 입력으로 연결합니다.",
+    checklist: [
+      "재사용 가능한 산출물(가이드/템플릿)이 남았는가?",
+      "반복 방지 액션이 정의됐는가?",
+      "다음 directive 입력으로 연결할 포인트가 있는가?",
+    ],
+  },
+};
+
+function normalizeExecutionStage(value: unknown): ExecutionStage | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+
+  const normalized = value.trim().toUpperCase();
+  if (normalized === "ADDITIONAL_WORK") {
+    return "WORK";
+  }
+
+  if (
+    normalized === "PLAN" ||
+    normalized === "WORK" ||
+    normalized === "REVIEW" ||
+    normalized === "COMPOUND"
+  ) {
+    return normalized;
+  }
+
+  return null;
+}
+
+function resolveStageFromTaskStatus(value: unknown): ExecutionStage | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+
+  const normalized = value.trim().toLowerCase();
+  if (["pending", "planning", "draft", "planned"].includes(normalized)) {
+    return "PLAN";
+  }
+  if (["working", "work", "in-progress"].includes(normalized)) {
+    return "WORK";
+  }
+  if (["review", "reviewing"].includes(normalized)) {
+    return "REVIEW";
+  }
+  if (["done", "completed", "compound", "archived"].includes(normalized)) {
+    return "COMPOUND";
+  }
+
+  return null;
+}
+
+function buildStageProgress(
+  currentStage: ExecutionStage | null,
+): Record<ExecutionStage, ExecutionStageStatus> {
+  const fallback: Record<ExecutionStage, ExecutionStageStatus> = {
+    PLAN: "pending",
+    WORK: "pending",
+    REVIEW: "pending",
+    COMPOUND: "pending",
+  };
+  if (!currentStage) {
+    return fallback;
+  }
+
+  const currentIndex = EXECUTION_STAGES.indexOf(currentStage);
+  return {
+    PLAN: currentIndex > 0 ? "done" : currentIndex === 0 ? "current" : "pending",
+    WORK: currentIndex > 1 ? "done" : currentIndex === 1 ? "current" : "pending",
+    REVIEW: currentIndex > 2 ? "done" : currentIndex === 2 ? "current" : "pending",
+    COMPOUND: currentIndex > 3 ? "done" : currentIndex === 3 ? "current" : "pending",
+  };
+}
+
+function buildStageDirectiveTemplate(
+  stage: ExecutionStage,
+  context?: { workId?: string; title?: string; status?: string },
+) {
+  const workRef = context?.workId?.trim() || "new-work";
+  const title = context?.title?.trim() || "우선순위 업무";
+  const status = context?.status?.trim() || "unknown";
+
+  if (stage === "PLAN") {
+    return `[PLAN] ${title}
+- workId: ${workRef}
+- 현재상태: ${status}
+- 목표/범위/비범위를 확정하고 DoD 3개를 명시해줘.
+- 리스크(low/high)와 승인 필요 조건을 함께 보고해줘.`;
+  }
+
+  if (stage === "WORK") {
+    return `[WORK] ${title}
+- workId: ${workRef}
+- 실제 구현/수정 작업을 진행하고 변경 파일 목록을 보고해줘.
+- 실행한 검증 명령과 결과를 증빙으로 남겨줘.
+- 차단 이슈가 있으면 원인/대안/요청사항을 명확히 보고해줘.`;
+  }
+
+  if (stage === "REVIEW") {
+    return `[REVIEW] ${title}
+- workId: ${workRef}
+- 변경 결과를 품질/회귀/리스크 관점으로 검토해줘.
+- 승인 가능 여부와 필요한 추가작업을 분리해서 보고해줘.
+- 승인 시 COMPOUND에 남길 표준 자산 항목을 제안해줘.`;
+  }
+
+  return `[COMPOUND] ${title}
+- workId: ${workRef}
+- 이번 사이클의 핵심 결과를 재사용 가능한 가이드로 정리해줘.
+- 반복 방지 액션 1개와 다음 사이클 입력 1개를 제안해줘.`;
+}
+
 function truncateMessage(value: string, max = 78) {
   if (value.length <= max) {
     return value;
@@ -185,6 +357,31 @@ function toUiErrorMessage(error: unknown, fallback: string) {
   return fallback;
 }
 
+function summarizeActiveTask(snapshot: RuntimeSnapshot) {
+  const liveState = snapshot.liveState;
+  if (!liveState || typeof liveState !== "object") {
+    return null;
+  }
+
+  const activeTask = (liveState as Record<string, unknown>).activeTask;
+  if (!activeTask || typeof activeTask !== "object") {
+    return null;
+  }
+
+  const workId = (activeTask as Record<string, unknown>).workId;
+  const status = (activeTask as Record<string, unknown>).status;
+  const title = (activeTask as Record<string, unknown>).title;
+  if (typeof workId !== "string" || !workId.trim()) {
+    return null;
+  }
+
+  return {
+    workId: workId.trim(),
+    status: typeof status === "string" && status.trim() ? status.trim() : "unknown",
+    title: typeof title === "string" && title.trim() ? title.trim() : "",
+  };
+}
+
 export async function dashboardLoader() {
   const [agents, logs, goals] = await Promise.all([
     listAgents(),
@@ -218,6 +415,8 @@ export function DashboardPage() {
   const [directiveOperatingMode, setDirectiveOperatingMode] =
     useState<RuntimeOperatingMode>("governed");
   const [directiveMessage, setDirectiveMessage] = useState("");
+  const [activeExecutionMessage, setActiveExecutionMessage] = useState("");
+  const [focusedStage, setFocusedStage] = useState<ExecutionStage>("PLAN");
   const [scalingFeed, setScalingFeed] = useState<ScalingFeedItem[]>([]);
   const [scalingPolicyDraft, setScalingPolicyDraft] =
     useState<RuntimeScalingPolicy>(DEFAULT_SCALING_POLICY);
@@ -247,6 +446,9 @@ export function DashboardPage() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.agents.list(normalizedWorkdir) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.runtime.orgChart(normalizedWorkdir) });
+      void queryClient.invalidateQueries({
+        queryKey: ["runtime", "scaling-status", normalizedWorkdir],
+      });
     },
   });
 
@@ -390,6 +592,14 @@ export function DashboardPage() {
     staleTime: 10_000,
   });
 
+  const runtimeStatusQuery = useQuery({
+    queryKey: queryKeys.runtime.status(normalizedWorkdir || "none"),
+    queryFn: () => getRuntimeStatus(normalizedWorkdir),
+    enabled: !!normalizedWorkdir,
+    staleTime: 2_000,
+    refetchInterval: 8_000,
+  });
+
   const selectedGroupId =
     selectedChiefGroupId ||
     orgChartQuery.data?.groups[0]?.groupId ||
@@ -502,6 +712,7 @@ export function DashboardPage() {
       setSelectedChiefGroupId("");
       setScalingFeed([]);
       setDirectiveMessage("");
+      setActiveExecutionMessage("");
       return;
     }
 
@@ -751,6 +962,37 @@ export function DashboardPage() {
             queryKeys.runtime.status(parsed.payload.workdir),
             parsed.payload,
           );
+          const summary = summarizeActiveTask(parsed.payload);
+          if (!summary) {
+            setActiveExecutionMessage("");
+            return;
+          }
+          setActiveExecutionMessage(
+            `실행 중: ${summary.workId} (${summary.status})${summary.title ? ` - ${summary.title}` : ""}`,
+          );
+          return;
+        }
+
+        if (parsed.type === "runtime:org_chart") {
+          queryClient.setQueryData(
+            queryKeys.runtime.orgChart(parsed.payload.workdir),
+            parsed.payload,
+          );
+          setSelectedChiefGroupId((previous) => {
+            if (!parsed.payload.groups.length) {
+              return "";
+            }
+            if (
+              previous &&
+              parsed.payload.groups.some((group) => group.groupId === previous)
+            ) {
+              return previous;
+            }
+            return parsed.payload.groups[0]!.groupId;
+          });
+          void queryClient.invalidateQueries({
+            queryKey: ["runtime", "scaling-status", parsed.payload.workdir],
+          });
           return;
         }
 
@@ -1048,6 +1290,180 @@ export function DashboardPage() {
         ) as RuntimeScalingStatus | undefined)
       : undefined);
 
+  const runtimeSnapshot =
+    runtimeStatusQuery.data ??
+    (normalizedWorkdir
+      ? (queryClient.getQueryData(
+          queryKeys.runtime.status(normalizedWorkdir),
+        ) as RuntimeSnapshot | undefined)
+      : undefined);
+
+  const runtimeStageContext = useMemo(() => {
+    const fallback = {
+      activeWorkId: "",
+      activeTitle: "",
+      activeStatus: "",
+      currentStage: null as ExecutionStage | null,
+      stageProgress: buildStageProgress(null),
+      stageSummary: "",
+      inbox: [] as StageInboxItem[],
+    };
+    if (!runtimeSnapshot) {
+      return fallback;
+    }
+
+    const sortedEvents = [...(runtimeSnapshot.events ?? [])].sort(
+      (a, b) =>
+        Date.parse(b.timestamp || "1970-01-01T00:00:00Z") -
+        Date.parse(a.timestamp || "1970-01-01T00:00:00Z"),
+    );
+    const liveState =
+      runtimeSnapshot.liveState && typeof runtimeSnapshot.liveState === "object"
+        ? (runtimeSnapshot.liveState as Record<string, unknown>)
+        : null;
+    const activeTaskRaw = liveState?.activeTask;
+    const activeTask =
+      activeTaskRaw && typeof activeTaskRaw === "object"
+        ? (activeTaskRaw as Record<string, unknown>)
+        : null;
+    const activeWorkId =
+      typeof activeTask?.workId === "string" ? activeTask.workId.trim() : "";
+    const activeTitle =
+      typeof activeTask?.title === "string" ? activeTask.title.trim() : "";
+    const activeStatus =
+      typeof activeTask?.status === "string" ? activeTask.status.trim() : "";
+
+    const scopedEvents = activeWorkId
+      ? sortedEvents.filter((event) => event.workId === activeWorkId)
+      : sortedEvents;
+    const latestStageEvent = scopedEvents.find(
+      (event) => normalizeExecutionStage(event.stage) !== null,
+    );
+    const currentStageFromEvent = latestStageEvent
+      ? normalizeExecutionStage(latestStageEvent.stage)
+      : null;
+    const currentStage =
+      currentStageFromEvent ?? resolveStageFromTaskStatus(activeStatus);
+
+    const latestByWork = new Map<string, RuntimeEvent>();
+    for (const event of sortedEvents) {
+      const workId = event.workId?.trim();
+      if (!workId || workId === "-" || latestByWork.has(workId)) {
+        continue;
+      }
+      latestByWork.set(workId, event);
+    }
+
+    const inbox: StageInboxItem[] = [];
+    for (const [workId, event] of latestByWork) {
+      const normalizedStage = normalizeExecutionStage(event.stage);
+      const stageUpper = (event.stage || "").toUpperCase();
+      if (stageUpper === "BLOCKED") {
+        inbox.push({
+          id: `blocked-${workId}-${event.timestamp}`,
+          stage: "BLOCKED",
+          level: "critical",
+          workId,
+          title: event.title?.trim() || workId,
+          reason: truncateMessage(event.message || "승인 대기 상태입니다.", 110),
+          updatedAt: event.timestamp,
+        });
+        continue;
+      }
+
+      if (normalizedStage === "PLAN") {
+        inbox.push({
+          id: `plan-${workId}-${event.timestamp}`,
+          stage: "PLAN",
+          level: "attention",
+          workId,
+          title: event.title?.trim() || workId,
+          reason: truncateMessage("PLAN 확정 여부를 확인하고 WORK 진입 승인 필요", 110),
+          updatedAt: event.timestamp,
+        });
+        continue;
+      }
+
+      if (normalizedStage === "REVIEW") {
+        inbox.push({
+          id: `review-${workId}-${event.timestamp}`,
+          stage: "REVIEW",
+          level: "attention",
+          workId,
+          title: event.title?.trim() || workId,
+          reason: truncateMessage("REVIEW 증빙 확인 후 승인 또는 재작업 지시 필요", 110),
+          updatedAt: event.timestamp,
+        });
+      }
+    }
+
+    const priority: Record<StageInboxLevel, number> = {
+      critical: 0,
+      attention: 1,
+      info: 2,
+    };
+    inbox.sort((a, b) => {
+      const priorityDiff = priority[a.level] - priority[b.level];
+      if (priorityDiff !== 0) {
+        return priorityDiff;
+      }
+
+      return (
+        Date.parse(b.updatedAt || "1970-01-01T00:00:00Z") -
+        Date.parse(a.updatedAt || "1970-01-01T00:00:00Z")
+      );
+    });
+
+    return {
+      activeWorkId,
+      activeTitle,
+      activeStatus,
+      currentStage,
+      stageProgress: buildStageProgress(currentStage),
+      stageSummary: latestStageEvent?.message?.trim() || "",
+      inbox: inbox.slice(0, 6),
+    };
+  }, [runtimeSnapshot]);
+
+  useEffect(() => {
+    if (runtimeStageContext.currentStage) {
+      setFocusedStage(runtimeStageContext.currentStage);
+    }
+  }, [runtimeStageContext.currentStage]);
+
+  useEffect(() => {
+    if (!runtimeSnapshot) {
+      setActiveExecutionMessage("");
+      return;
+    }
+
+    const summary = summarizeActiveTask(runtimeSnapshot);
+    if (!summary) {
+      setActiveExecutionMessage("");
+      return;
+    }
+
+    setActiveExecutionMessage(
+      `실행 중: ${summary.workId} (${summary.status})${summary.title ? ` - ${summary.title}` : ""}`,
+    );
+  }, [runtimeSnapshot]);
+
+  const focusedStageGuide = STAGE_GUIDES[focusedStage];
+  const focusedStageTemplate = useMemo(
+    () =>
+      buildStageDirectiveTemplate(focusedStage, {
+        workId: runtimeStageContext.activeWorkId,
+        title: runtimeStageContext.activeTitle,
+        status: runtimeStageContext.activeStatus,
+      }),
+    [
+      focusedStage,
+      runtimeStageContext.activeStatus,
+      runtimeStageContext.activeTitle,
+      runtimeStageContext.activeWorkId,
+    ],
+  );
+
   const liveAgentCount = agentsQuery.data?.length ?? summary.agentCount;
 
   return (
@@ -1216,6 +1632,109 @@ export function DashboardPage() {
           </article>
         </div>
 
+        <section className="stage-flow-panel">
+          <header className="stage-flow-header">
+            <div>
+              <p>Cycle Stage</p>
+              <h4>PLAN · WORK · REVIEW · COMPOUND</h4>
+            </div>
+            <span>
+              {runtimeStageContext.activeWorkId
+                ? `work: ${runtimeStageContext.activeWorkId}`
+                : "work: 없음"}
+            </span>
+          </header>
+          <div className="stage-flow-track" role="tablist" aria-label="cycle-stage-track">
+            {EXECUTION_STAGES.map((stage) => {
+              const progress = runtimeStageContext.stageProgress[stage];
+              return (
+                <button
+                  key={stage}
+                  type="button"
+                  className={`stage-flow-chip stage-flow-chip-${progress} ${
+                    focusedStage === stage ? "stage-flow-chip-focused" : ""
+                  }`}
+                  onClick={() => setFocusedStage(stage)}
+                >
+                  <strong>{stage}</strong>
+                  <span>{STAGE_GUIDES[stage].label}</span>
+                </button>
+              );
+            })}
+          </div>
+          <article className="stage-flow-brief">
+            <header>
+              <strong>{focusedStageGuide.label}</strong>
+              <span>Owner: {focusedStageGuide.owner}</span>
+            </header>
+            <p>{focusedStageGuide.ceoAction}</p>
+            {runtimeStageContext.stageSummary ? (
+              <p className="stage-flow-summary">
+                latest: {truncateMessage(runtimeStageContext.stageSummary, 96)}
+              </p>
+            ) : null}
+            <ul>
+              {focusedStageGuide.checklist.map((item) => (
+                <li key={`${focusedStage}-${item}`}>{item}</li>
+              ))}
+            </ul>
+            <div className="stage-flow-actions">
+              <button
+                type="button"
+                className="button secondary"
+                onClick={() => {
+                  setDirectiveInstruction(focusedStageTemplate);
+                  setDirectiveMessage(`${focusedStage} 단계 지시 템플릿을 입력했습니다.`);
+                }}
+              >
+                단계 지시 템플릿 입력
+              </button>
+            </div>
+          </article>
+        </section>
+
+        <section className="stage-inbox-panel">
+          <header>
+            <strong>Approval Inbox</strong>
+            <span>{runtimeStageContext.inbox.length} items</span>
+          </header>
+          {runtimeStageContext.inbox.length === 0 ? (
+            <p>현재 승인/리뷰 대기 항목이 없습니다.</p>
+          ) : (
+            <div className="stage-inbox-list">
+              {runtimeStageContext.inbox.map((item) => (
+                <article key={item.id} className={`stage-inbox-item stage-inbox-${item.level}`}>
+                  <header>
+                    <strong>{item.stage}</strong>
+                    <span>{formatRelativeTime(item.updatedAt, activityNowMs)}</span>
+                  </header>
+                  <p>{truncateMessage(item.title, 72)}</p>
+                  <p>{item.reason}</p>
+                  <button
+                    type="button"
+                    className="button secondary"
+                    onClick={() => {
+                      const templateStage = item.stage === "BLOCKED" ? "REVIEW" : item.stage;
+                      setDirectiveInstruction(
+                        buildStageDirectiveTemplate(templateStage, {
+                          workId: item.workId,
+                          title: item.title,
+                          status: runtimeStageContext.activeStatus,
+                        }),
+                      );
+                      setDirectiveMessage(
+                        `${item.workId} 대응을 위한 ${templateStage} 지시 템플릿을 입력했습니다.`,
+                      );
+                    }}
+                  >
+                    대응 지시 템플릿
+                  </button>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+
         <form
           className="team-capacity-directive-form"
           onSubmit={(event) => {
@@ -1376,6 +1895,9 @@ export function DashboardPage() {
         {directiveMessage ? (
           <p className="team-capacity-message">{directiveMessage}</p>
         ) : null}
+        {activeExecutionMessage ? (
+          <p className="team-capacity-meta">{activeExecutionMessage}</p>
+        ) : null}
         {!hasChiefTarget ? (
           <p className="team-capacity-message">
             현재 chief가 없어 Directive가 실행되지 않습니다.
@@ -1465,7 +1987,7 @@ export function DashboardPage() {
             position: "fixed",
             top: "20px",
             right: "20px",
-            zIndex: 220,
+            zIndex: 360,
             display: "flex",
             gap: "12px",
             alignItems: "flex-start",
@@ -1495,6 +2017,7 @@ export function DashboardPage() {
                 position: "absolute",
                 top: "60px",
                 right: "0",
+                zIndex: 370,
                 width: "400px", 
                 maxWidth: "calc(100vw - 48px)",
                 animation: "fadeIn 0.2s ease-out"
@@ -1526,7 +2049,7 @@ export function DashboardPage() {
                 maxHeight: "calc(100vh - 100px)",
                 overflowY: "auto",
                 overscrollBehavior: "contain", // 스크롤 전파 방지
-                zIndex: 300,
+                zIndex: 380,
                 padding: 0,
                 animation: "fadeIn 0.2s ease-out",
                 boxShadow: "0 20px 60px rgba(0, 0, 0, 0.6)",

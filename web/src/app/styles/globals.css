@@ -1034,6 +1034,220 @@ body {
   color: var(--ac-ref-color-slate100, #f1f5f9);
 }
 
+.stage-flow-panel {
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 12px;
+  padding: 10px;
+  background: rgba(15, 23, 42, 0.62);
+  display: grid;
+  gap: 10px;
+}
+
+.stage-flow-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.stage-flow-header p {
+  margin: 0;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--ac-ref-color-slate400, #94a3b8);
+}
+
+.stage-flow-header h4 {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--ac-ref-color-slate100, #f1f5f9);
+}
+
+.stage-flow-header > span {
+  margin: 0;
+  font-size: 11px;
+  color: var(--ac-ref-color-slate300, #cbd5e1);
+}
+
+.stage-flow-track {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.stage-flow-chip {
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(15, 23, 42, 0.65);
+  color: var(--ac-ref-color-slate200, #e2e8f0);
+  padding: 8px 6px;
+  display: grid;
+  gap: 2px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.stage-flow-chip strong {
+  font-size: 11px;
+}
+
+.stage-flow-chip span {
+  font-size: 10px;
+  color: var(--ac-ref-color-slate400, #94a3b8);
+}
+
+.stage-flow-chip-focused {
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.55) inset;
+}
+
+.stage-flow-chip-current {
+  border-color: rgba(56, 189, 248, 0.5);
+  background: rgba(14, 116, 144, 0.3);
+}
+
+.stage-flow-chip-done {
+  border-color: rgba(74, 222, 128, 0.5);
+  background: rgba(21, 128, 61, 0.28);
+}
+
+.stage-flow-chip-pending {
+  opacity: 0.85;
+}
+
+.stage-flow-brief {
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 10px;
+  background: rgba(2, 6, 23, 0.56);
+  padding: 10px;
+  display: grid;
+  gap: 8px;
+}
+
+.stage-flow-brief header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.stage-flow-brief header strong {
+  font-size: 12px;
+  color: var(--ac-ref-color-slate100, #f1f5f9);
+}
+
+.stage-flow-brief header span {
+  font-size: 10px;
+  color: var(--ac-ref-color-slate400, #94a3b8);
+}
+
+.stage-flow-brief p {
+  margin: 0;
+  font-size: 11px;
+  color: var(--ac-ref-color-slate300, #cbd5e1);
+  line-height: 1.45;
+}
+
+.stage-flow-summary {
+  color: var(--ac-ref-color-cyan400, #22d3ee) !important;
+}
+
+.stage-flow-brief ul {
+  margin: 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 4px;
+}
+
+.stage-flow-brief li {
+  font-size: 11px;
+  color: var(--ac-ref-color-slate300, #cbd5e1);
+  line-height: 1.4;
+}
+
+.stage-flow-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.stage-inbox-panel {
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.6);
+  padding: 10px;
+  display: grid;
+  gap: 8px;
+}
+
+.stage-inbox-panel header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.stage-inbox-panel header strong {
+  font-size: 12px;
+  color: var(--ac-ref-color-slate100, #f1f5f9);
+}
+
+.stage-inbox-panel header span {
+  font-size: 10px;
+  color: var(--ac-ref-color-slate400, #94a3b8);
+}
+
+.stage-inbox-panel > p {
+  margin: 0;
+  font-size: 11px;
+  color: var(--ac-ref-color-slate400, #94a3b8);
+}
+
+.stage-inbox-list {
+  display: grid;
+  gap: 8px;
+}
+
+.stage-inbox-item {
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 10px;
+  background: rgba(2, 6, 23, 0.56);
+  padding: 8px;
+  display: grid;
+  gap: 6px;
+}
+
+.stage-inbox-item header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.stage-inbox-item header strong {
+  font-size: 11px;
+  color: var(--ac-ref-color-slate100, #f1f5f9);
+}
+
+.stage-inbox-item header span {
+  font-size: 10px;
+  color: var(--ac-ref-color-slate400, #94a3b8);
+}
+
+.stage-inbox-item p {
+  margin: 0;
+  font-size: 11px;
+  color: var(--ac-ref-color-slate300, #cbd5e1);
+  line-height: 1.4;
+}
+
+.stage-inbox-critical {
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+.stage-inbox-attention {
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
 .team-capacity-directive-form {
   display: grid;
   gap: 8px;
@@ -1172,6 +1386,10 @@ body {
     right: 16px;
     bottom: 16px;
     max-height: 46vh;
+  }
+
+  .stage-flow-track {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
