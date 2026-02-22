@@ -18,6 +18,15 @@
 - `project-guidelines/`:
   - 프로젝트 전반의 공통 가이드라인을 저장한다.
   - 예시: 아키텍처 원칙, 코딩 규칙, 테스트/배포 규칙, 보안/운영 정책.
+- `knowledge-base/` (**NEW — RAG 지식 베이스**):
+  - `docs/`와 `project-guidelines/`의 내용을 RAG 최적화 구조로 통합한 중앙 지식 베이스.
+  - 하위 도메인: `agents/`, `governance/`, `operations/`, `technical/`, `rag-pipeline/`, `history/`
+  - RAG 인덱싱 설정: `_rag-config/` (domain-taxonomy, chunking-rules, index-manifest)
+  - 에이전트는 이 KB에서 필요한 청크를 동적으로 검색한다.
+- `rag-agent-core/` (**NEW — 에이전트 RAG 컨텍스트 모델**):
+  - 에이전트가 RAG를 활용하여 컨텍스트를 동적으로 조립하는 방법 정의.
+  - 하위: `context-model/`, `retrieval-specs/`, `knowledge-base-ops/`
+  - 역할×단계별 36가지 표준 쿼리 패턴 포함.
 
 ## 3) 문서 생성 규칙
 
@@ -57,3 +66,52 @@
 
 - 페르소나/역할 관련 지침은 `docs/`를 단일 기준(SoT)으로 사용한다.
 - 프로젝트 공통 정책은 `project-guidelines/`를 단일 기준(SoT)으로 사용한다.
+- RAG 검색 기반 지식 베이스: `knowledge-base/`가 통합 SoT (RAG 전환 이후).
+
+---
+
+## 7) RAG 컨텍스트 모델
+
+> **배경:** 에이전트가 57개 파일(158KB)을 전체 로드하는 방식에서, Advanced RAG로 필요한 청크만 동적 검색하는 방식으로 전환한다.
+
+### 7-1. Knowledge Base 구조
+
+```
+knowledge-base/
+├── _rag-config/          ← 인덱싱 설정 (도메인 분류, 청킹 규칙, 인덱스 매니페스트)
+├── agents/               ← 페르소나, 역할, 소통 프로토콜 (docs/agents/ 미러)
+├── governance/           ← 조직, 헌장, 승인 규칙, Chiefs (통합)
+├── operations/           ← 세션 관리, CEO 지휘 절차
+├── technical/            ← 아키텍처, API, 보안, 배포, 실험
+│   └── experiments/      ← 운영 모드 실험 문서
+├── rag-pipeline/         ← RAG 설계 (아키텍처, 청킹, 검색)
+└── history/              ← 계획/솔루션/리뷰 아카이브
+```
+
+### 7-2. 에이전트 컨텍스트 조립 원칙
+
+1. **역할 기반 검색** — Chief/Lead/Member별로 검색 도메인과 Top-K가 다르다.
+2. **단계 기반 쿼리** — PLAN/WORK/REVIEW/COMPOUND 단계마다 표준 쿼리 패턴 사용.
+3. **최소 컨텍스트** — 역할+단계에 필요한 최소 청크만 로드 (5~15KB).
+4. **요약으로 찾고, 원본으로 읽는다** — 검색은 summary 인덱스, LLM 입력은 원본 청크.
+
+### 7-3. 표준 쿼리 패턴
+
+역할(Chief/Lead/Member) × 단계(PLAN/WORK/REVIEW/COMPOUND) × 질문 유형(3가지)의
+36가지 표준 쿼리 패턴은 아래에서 확인:
+→ [`rag-agent-core/context-model/query-patterns.md`](./rag-agent-core/context-model/query-patterns.md)
+
+### 7-4. 문서 생성/수정 시 KB 갱신 규칙
+
+- `docs/` 또는 `project-guidelines/`에 문서를 추가/수정하면:
+  1. 동일 내용을 `knowledge-base/` 적절한 도메인에도 반영한다.
+  2. `knowledge-base/_rag-config/index-manifest.yaml`에 엔트리를 추가한다.
+  3. 증분 인덱싱을 실행한다 (`rag-agent-core/knowledge-base-ops/ingestion-pipeline.md` 참조).
+
+### 7-5. 관련 문서
+
+- [`knowledge-base/README.md`](./knowledge-base/README.md) — KB 전체 구조 및 도메인 가이드
+- [`rag-agent-core/README.md`](./rag-agent-core/README.md) — 에이전트 RAG 컨텍스트 모델 개요
+- [`rag-agent-core/context-model/query-patterns.md`](./rag-agent-core/context-model/query-patterns.md) — 36가지 표준 쿼리 패턴
+- [`rag-agent-core/retrieval-specs/hybrid-search-config.md`](./rag-agent-core/retrieval-specs/hybrid-search-config.md) — 검색 가중치 설정
+- [`project-guidelines/advanced-rag-architecture.md`](./project-guidelines/advanced-rag-architecture.md) — RAG 파이프라인 기술 설계

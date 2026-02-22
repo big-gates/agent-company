@@ -1,0 +1,123 @@
+# domain-taxonomy.yaml
+# Knowledge Base 도메인 분류 체계
+# 이 파일은 RAG 인덱스 구축 및 검색 필터링에 사용된다.
+# 최종 수정: 2026-02-23
+
+version: "1.0"
+
+domains:
+  agents:
+    label: "에이전트 정의"
+    description: "에이전트 페르소나, 역할, 소통 프로토콜, 목표 라이프사이클"
+    directory: "knowledge-base/agents/"
+    subdomain:
+      personas:
+        label: "페르소나"
+        description: "에이전트 유형별 성격, 어조, KPI 정의"
+        path: "agents/personas/"
+        primary_tags: ["persona", "agent-type", "kpi", "tone"]
+      roles:
+        label: "역할"
+        description: "역할별 책임, 의사결정 범위, 인풋/아웃풋 계약"
+        path: "agents/roles/"
+        primary_tags: ["role", "responsibility", "decision-scope", "handoff"]
+      protocols:
+        label: "소통 프로토콜"
+        description: "에이전트 간 소통 규칙, 목표 라이프사이클"
+        path: "agents/"
+        primary_tags: ["protocol", "communication", "goal", "lifecycle"]
+
+  governance:
+    label: "거버넌스"
+    description: "조직 구조, 운영 헌장, 승인 위임, 운영 모드, 역할 확장 정책"
+    directory: "knowledge-base/governance/"
+    subdomain:
+      organization:
+        label: "조직 구조"
+        description: "RACI 매트릭스, 계층 구조"
+        path: "governance/organization/"
+        primary_tags: ["raci", "hierarchy", "organization", "chief", "lead", "member"]
+      charters:
+        label: "운영 헌장"
+        description: "Chief/Lead/Member 운영 헌장 및 행동 규범"
+        path: "governance/charters/"
+        primary_tags: ["charter", "operating-rules", "authority", "escalation"]
+      approval_rules:
+        label: "승인 규칙"
+        description: "승인 위임, 운영 모드, 역할 확장 정책"
+        path: "governance/approval-rules/"
+        primary_tags: ["approval", "delegation", "mode", "capacity", "scaling"]
+      chiefs:
+        label: "Chiefs 팀"
+        description: "각 도메인 Chief 팀 구성 및 책임"
+        path: "governance/chiefs/"
+        primary_tags: ["chief", "team", "domain", "business", "tech", "design"]
+
+  operations:
+    label: "운영 절차"
+    description: "세션 관리, 작업 디렉토리 가이드, CEO 지휘 절차"
+    directory: "knowledge-base/operations/"
+    primary_tags: ["operations", "session", "terminal", "ceo", "command", "orchestration"]
+
+  technical:
+    label: "기술 문서"
+    description: "아키텍처, API, 데이터 모델, 보안, 배포, 프론트엔드, 실험"
+    directory: "knowledge-base/technical/"
+    subdomain:
+      architecture:
+        label: "아키텍처"
+        description: "시스템 아키텍처, MCP 서버, 프론트엔드 아키텍처"
+        path: "technical/"
+        primary_tags: ["architecture", "mcp", "rust", "frontend", "api", "data-model"]
+      security:
+        label: "보안/운영"
+        description: "보안 정책, 배포 운영, 인증"
+        path: "technical/"
+        primary_tags: ["security", "deploy", "auth", "ci", "cd"]
+      experiments:
+        label: "실험 프레임워크"
+        description: "운영 모드별 실험 데이터 수집, KPI 스키마, 임팩트 리포트"
+        path: "technical/experiments/"
+        primary_tags: ["experiment", "kpi", "mode", "data-collection", "impact"]
+
+  rag_pipeline:
+    label: "RAG 파이프라인"
+    description: "Advanced RAG 아키텍처, 청킹 전략, 하이브리드 검색 파이프라인"
+    directory: "knowledge-base/rag-pipeline/"
+    primary_tags: ["rag", "chunking", "search", "embedding", "reranking", "hybrid"]
+
+  history:
+    label: "히스토리 아카이브"
+    description: "과거 계획, 솔루션, 리뷰 기록 (Compound Engineering 아카이브)"
+    directory: "knowledge-base/history/"
+    subdomain:
+      plans:
+        label: "계획 기록"
+        path: "history/plans/"
+        primary_tags: ["plan", "goal", "sprint"]
+      solutions:
+        label: "솔루션 기록"
+        path: "history/solutions/"
+        primary_tags: ["solution", "fix", "pattern"]
+      reviews:
+        label: "리뷰 기록"
+        path: "history/reviews/"
+        primary_tags: ["review", "retrospective", "lesson"]
+
+# 도메인 우선순위 (검색 시 기본 부스트 순서)
+domain_priority:
+  - agents
+  - governance
+  - operations
+  - technical
+  - rag_pipeline
+  - history
+
+# 도메인 간 관계 (cross-domain 검색 힌트)
+domain_relations:
+  agents.roles:
+    related: ["governance.charters", "governance.organization"]
+  governance.approval_rules:
+    related: ["governance.charters", "operations"]
+  rag_pipeline:
+    related: ["technical.architecture", "agents.personas"]
