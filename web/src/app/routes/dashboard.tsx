@@ -53,6 +53,8 @@ const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 3;
 const DEFAULT_AGENT_SIZE: ElementSize = { width: 453, height: 553 };
 const CENTER_STACK_OFFSET = 24;
+const ACTIVITY_RECENT_MS = 45_000;
+const ACTIVITY_HISTORY_LIMIT = 5;
 
 function clampZoom(value: number) {
   return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, value));
@@ -90,6 +92,50 @@ function toAgentActivityEvent(message: Extract<RuntimeSocketMessage, { type: "ru
   };
 }
 
+type AgentExecutionStatus = "busy" | "active" | "warning" | "idle";
+
+type AgentExecutionSnapshot = {
+  agentId: string;
+  status: AgentExecutionStatus;
+  statusLabel: string;
+  statusColor: string;
+  headline: string;
+  detail: string;
+  updatedAgo: string;
+  workRef: string;
+  history: RuntimeEvent[];
+};
+
+function truncateMessage(value: string, max = 78) {
+  if (value.length <= max) {
+    return value;
+  }
+
+  return `${value.slice(0, max - 1)}…`;
+}
+
+function formatRelativeTime(timestamp: string, nowMs: number) {
+  const parsed = Date.parse(timestamp);
+  if (!Number.isFinite(parsed)) {
+    return "시간 미확인";
+  }
+
+  const diff = Math.max(0, nowMs - parsed);
+  const sec = Math.floor(diff / 1000);
+
+  if (sec < 5) return "방금 전";
+  if (sec < 60) return `${sec}초 전`;
+
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}분 전`;
+
+  const hour = Math.floor(min / 60);
+  if (hour < 24) return `${hour}시간 전`;
+
+  const day = Math.floor(hour / 24);
+  return `${day}일 전`;
+}
+
 export async function dashboardLoader() {
   const [agents, logs, goals] = await Promise.all([
     listAgents(),
@@ -115,6 +161,7 @@ export function DashboardPage() {
   const { workdir } = useRuntimeControlStore();
   const normalizedWorkdir = workdir.trim();
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
+  const [activityNowMs, setActivityNowMs] = useState(() => Date.now());
   
   const sensors = useSensors(
     useSensor(MouseSensor, {
@@ -178,6 +225,7 @@ export function DashboardPage() {
   };
 
   const [agentActivityMap, setAgentActivityMap] = useState<Record<string, RuntimeEvent>>({});
+  const [agentActivityHistoryMap, setAgentActivityHistoryMap] = useState<Record<string, RuntimeEvent[]>>({});
   const [reportingPulses, setReportingPulses] = useState<Array<{ from: string; to: string; id: string }>>([]);
   const [commandPulses, setCommandPulses] = useState<Array<{ from: string; to: string; id: string }>>([]);
   const [receivingState, setReceivingState] = useState<Record<string, boolean>>({});
@@ -209,12 +257,12 @@ export function DashboardPage() {
     updateAgentPosition,
     updateAgentSize,
     registerAgentAliases,
+    agentBusy,
   } = useTerminalStore();
 
   // 줌을 고려한 커스텀 충돌 감지 로직
   const zoomAwareCollisionDetection: CollisionDetection = ({
     active,
-    collisionTimes,
     droppableContainers,
     pointerCoordinates,
   }) => {
@@ -229,9 +277,12 @@ export function DashboardPage() {
     );
 
     // 마우스 포인터 아래에 있는 카드 찾기
-    const collisions = agentContainers.map(container => {
+    const collisions = agentContainers
+      .map((container) => {
       const rect = container.rect.current;
-      if (!rect) return { id: container.id, data: 0 };
+      if (!rect) {
+        return null;
+      }
 
       // dnd-kit이 이미 Viewport rect를 제공하므로, 
       // 포인터가 해당 사각형 안에 있는지 확인
@@ -241,11 +292,11 @@ export function DashboardPage() {
         pointerCoordinates.y >= rect.top &&
         pointerCoordinates.y <= rect.bottom;
 
-      return {
-        id: container.id,
-        data: isHit ? 1 : 0, // 겹치면 우선순위 1
-      };
-    }).filter(c => c.data > 0);
+      return isHit ? { id: container.id } : null;
+    })
+      .filter(
+        (collision): collision is { id: string | number } => collision !== null,
+      );
 
     // 겹치는 카드가 있다면 가장 위에 있는 것(또는 첫 번째 것) 반환
     if (collisions.length > 0) {
@@ -256,6 +307,16 @@ export function DashboardPage() {
     return backgroundContainer ? [{ id: backgroundContainer.id }] : [];
   };
   const canvasRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setActivityNowMs(Date.now());
+    }, 15_000);
+
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, []);
 
   const agentsQuery = useQuery({
     queryKey: queryKeys.agents.list(normalizedWorkdir || "none"),
@@ -465,6 +526,7 @@ export function DashboardPage() {
   useEffect(() => {
     if (!normalizedWorkdir) {
       setAgentActivityMap({});
+      setAgentActivityHistoryMap({});
       return;
     }
 
@@ -496,10 +558,21 @@ export function DashboardPage() {
 
         if (parsed.type === "runtime:agent_stream") {
           // Server-side websocket subscription already filters by workdir.
+          const activityEvent = toAgentActivityEvent(parsed);
           setAgentActivityMap((previous) => ({
             ...previous,
-            [parsed.payload.agent]: toAgentActivityEvent(parsed),
+            [parsed.payload.agent]: activityEvent,
           }));
+          setAgentActivityHistoryMap((previous) => {
+            const history = previous[parsed.payload.agent] ?? [];
+            return {
+              ...previous,
+              [parsed.payload.agent]: [activityEvent, ...history].slice(
+                0,
+                ACTIVITY_HISTORY_LIMIT,
+              ),
+            };
+          });
         }
       } catch {
         // no-op
@@ -530,6 +603,133 @@ export function DashboardPage() {
   };
 
   const agentEventsMap = useMemo(() => agentActivityMap, [agentActivityMap]);
+
+  const agentExecutionSnapshots = useMemo<AgentExecutionSnapshot[]>(() => {
+    const agents = agentsQuery.data ?? [];
+
+    const statusPriority: Record<AgentExecutionStatus, number> = {
+      busy: 0,
+      warning: 1,
+      active: 2,
+      idle: 3,
+    };
+
+    return agents
+      .map((agent) => {
+        const latestEvent = agentEventsMap[agent.id] ?? agentEventsMap[agent.roleName];
+        const historyFromId = agentActivityHistoryMap[agent.id] ?? [];
+        const historyFromRole = agentActivityHistoryMap[agent.roleName] ?? [];
+        const mergedHistory = [...historyFromId, ...historyFromRole]
+          .sort(
+            (a, b) =>
+              Date.parse(b.timestamp || "1970-01-01T00:00:00Z") -
+              Date.parse(a.timestamp || "1970-01-01T00:00:00Z"),
+          )
+          .filter((event, index, array) => {
+            if (index === 0) {
+              return true;
+            }
+
+            const previous = array[index - 1];
+            return !(
+              previous.timestamp === event.timestamp &&
+              previous.message === event.message
+            );
+          })
+          .slice(0, ACTIVITY_HISTORY_LIMIT);
+
+        const busyRequestId = agentBusy[agent.id];
+        const eventTimestampMs = latestEvent
+          ? Date.parse(latestEvent.timestamp)
+          : Number.NaN;
+        const isRecentEvent =
+          Number.isFinite(eventTimestampMs) &&
+          activityNowMs - eventTimestampMs <= ACTIVITY_RECENT_MS;
+
+        let status: AgentExecutionStatus = "idle";
+        if (busyRequestId) {
+          status = "busy";
+        } else if (latestEvent && (latestEvent.level === "warning" || latestEvent.riskLevel === "high")) {
+          status = "warning";
+        } else if (isRecentEvent) {
+          status = "active";
+        }
+
+        const statusLabelMap: Record<AgentExecutionStatus, string> = {
+          busy: "실행 중",
+          warning: "주의",
+          active: "작업 중",
+          idle: "대기",
+        };
+
+        const statusColorMap: Record<AgentExecutionStatus, string> = {
+          busy: "#38bdf8",
+          warning: "#fb7185",
+          active: "#4ade80",
+          idle: "#94a3b8",
+        };
+
+        const headline = busyRequestId
+          ? "명령 실행 중"
+          : latestEvent
+            ? `${latestEvent.stage || "EVENT"} · ${truncateMessage(latestEvent.message || "작업 진행 업데이트")}`
+            : "할당된 신규 작업 대기";
+        const workRef = latestEvent?.workId || busyRequestId || "미지정";
+        const detail = latestEvent
+          ? `work: ${workRef} · source: ${latestEvent.source ?? "runtime"}`
+          : "work: 없음";
+        const updatedAgo = latestEvent
+          ? formatRelativeTime(latestEvent.timestamp, activityNowMs)
+          : "업데이트 없음";
+
+        return {
+          agentId: agent.id,
+          status,
+          statusLabel: statusLabelMap[status],
+          statusColor: statusColorMap[status],
+          headline,
+          detail,
+          updatedAgo,
+          workRef,
+          history: mergedHistory,
+        };
+      })
+      .sort((a, b) => {
+        const priorityDiff = statusPriority[a.status] - statusPriority[b.status];
+        if (priorityDiff !== 0) {
+          return priorityDiff;
+        }
+
+        return a.agentId.localeCompare(b.agentId);
+      });
+  }, [
+    agentsQuery.data,
+    agentActivityHistoryMap,
+    agentBusy,
+    agentEventsMap,
+    activityNowMs,
+  ]);
+
+  const agentExecutionSummaryMap = useMemo(
+    () =>
+      Object.fromEntries(
+        agentExecutionSnapshots.map((snapshot) => [snapshot.agentId, snapshot]),
+      ),
+    [agentExecutionSnapshots],
+  );
+
+  const executionStatusCounts = useMemo(
+    () =>
+      agentExecutionSnapshots.reduce(
+        (acc, snapshot) => {
+          acc.total += 1;
+          acc[snapshot.status] += 1;
+          return acc;
+        },
+        { total: 0, busy: 0, active: 0, warning: 0, idle: 0 },
+      ),
+    [agentExecutionSnapshots],
+  );
 
   // 보고 애니메이션 트리거 (활동 종료 감지)
   useEffect(() => {
@@ -598,6 +798,8 @@ export function DashboardPage() {
     return colorMap;
   }, [agentsQuery.data]);
 
+  const liveAgentCount = agentsQuery.data?.length ?? summary.agentCount;
+
   return (
     <div style={{ position: "relative", width: "100%", height: "100vh", overflow: "hidden" }}>
       {/* Executive Summary Bar (상단 고정) */}
@@ -620,7 +822,7 @@ export function DashboardPage() {
       >
         <div style={{ display: "flex", flexDirection: "column" }}>
           <span style={{ fontSize: "10px", color: "var(--ac-ref-color-slate400)", textTransform: "uppercase", letterSpacing: "1px" }}>Active Agents</span>
-          <span style={{ fontSize: "20px", fontWeight: "800", color: "var(--ac-ref-color-slate100)" }}>{summary.agentCount}</span>
+          <span style={{ fontSize: "20px", fontWeight: "800", color: "var(--ac-ref-color-slate100)" }}>{liveAgentCount}</span>
         </div>
         <div style={{ width: "1px", background: "rgba(255, 255, 255, 0.1)", margin: "4px 0" }} />
         <div style={{ display: "flex", flexDirection: "column" }}>
@@ -633,6 +835,83 @@ export function DashboardPage() {
           <span style={{ fontSize: "20px", fontWeight: "800", color: "var(--ac-ref-color-red500)" }}>{summary.blockedGoalCount}</span>
         </div>
       </div>
+
+      <section className="agent-activity-rail">
+        <header className="agent-activity-rail-header">
+          <div>
+            <p>Agent Activity Radar</p>
+            <h3>누가 지금 무엇을 하는지</h3>
+          </div>
+          <span>{executionStatusCounts.total} agents</span>
+        </header>
+        <div className="agent-activity-rail-stats">
+          <div>
+            <span>실행 중</span>
+            <strong>{executionStatusCounts.busy}</strong>
+          </div>
+          <div>
+            <span>작업 중</span>
+            <strong>{executionStatusCounts.active}</strong>
+          </div>
+          <div>
+            <span>주의</span>
+            <strong>{executionStatusCounts.warning}</strong>
+          </div>
+          <div>
+            <span>대기</span>
+            <strong>{executionStatusCounts.idle}</strong>
+          </div>
+        </div>
+
+        <div className="agent-activity-rail-list">
+          {agentExecutionSnapshots.length === 0 ? (
+            <p className="agent-activity-empty">에이전트 데이터를 기다리는 중입니다.</p>
+          ) : (
+            agentExecutionSnapshots.map((snapshot) => {
+              const agent = agentsQuery.data?.find((item) => item.id === snapshot.agentId);
+              if (!agent) {
+                return null;
+              }
+
+              return (
+                <article key={`activity-${agent.id}`} className="agent-activity-card">
+                  <div className="agent-activity-card-head">
+                    <div>
+                      <strong>{agent.displayName}</strong>
+                      <span>{agent.orgLevel} · {agent.roleName}</span>
+                    </div>
+                    <span
+                      className="agent-activity-status"
+                      style={{
+                        borderColor: `${snapshot.statusColor}55`,
+                        color: snapshot.statusColor,
+                        background: `${snapshot.statusColor}1a`,
+                      }}
+                    >
+                      {snapshot.statusLabel}
+                    </span>
+                  </div>
+                  <p className="agent-activity-headline">{snapshot.headline}</p>
+                  <p className="agent-activity-detail">{snapshot.detail}</p>
+                  <p className="agent-activity-meta">
+                    최신 업데이트 {snapshot.updatedAgo}
+                  </p>
+                  {snapshot.history.length > 0 ? (
+                    <ul className="agent-activity-history">
+                      {snapshot.history.slice(0, 3).map((event, index) => (
+                        <li key={`${agent.id}-${event.timestamp}-${index}`}>
+                          <span>{event.stage || event.source || "EVENT"}</span>
+                          <p>{truncateMessage(event.message || "업데이트 없음", 68)}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </article>
+              );
+            })
+          )}
+        </div>
+      </section>
 
       <div 
         className="canvas-container" 
@@ -671,6 +950,7 @@ export function DashboardPage() {
                   key={agent.id} 
                   agent={agent} 
                   latestEvent={agentEventsMap[agent.id] ?? agentEventsMap[agent.roleName]}
+                  activitySummary={agentExecutionSummaryMap[agent.id]}
                   branchColor={branchColorMap[agent.id]}
                   isReceivingReport={receivingState[agent.id]}
                 />

@@ -18,6 +18,13 @@ import { cn } from "@/shared/utils/cn";
 type AgentCharacterCardProps = {
   agent: Agent;
   latestEvent?: RuntimeEvent;
+  activitySummary?: {
+    statusLabel: string;
+    statusColor: string;
+    headline: string;
+    detail: string;
+    updatedAgo: string;
+  };
   branchColor?: string;
   isReceivingReport?: boolean;
 };
@@ -46,7 +53,13 @@ const MIN_CARD_WIDTH = 250;
 const MIN_CARD_HEIGHT = 150;
 const DEFAULT_CARD_SIZE = { width: 453, height: 553 };
 
-export function AgentCharacterCard({ agent, latestEvent, branchColor, isReceivingReport }: AgentCharacterCardProps) {
+export function AgentCharacterCard({
+  agent,
+  latestEvent,
+  activitySummary,
+  branchColor,
+  isReceivingReport,
+}: AgentCharacterCardProps) {
   const queryClient = useQueryClient();
   const { workdir } = useRuntimeControlStore();
   const { toggleWindow, agentPositions, updateAgentPosition, agentSizes, updateAgentSize, zoom, openWindows } = useTerminalStore();
@@ -429,6 +442,69 @@ export function AgentCharacterCard({ agent, latestEvent, branchColor, isReceivin
                 {agent.roleName}
               </p>
             )}
+
+            {activitySummary ? (
+              <div
+                style={{
+                  marginTop: "8px",
+                  padding: "8px",
+                  borderRadius: "10px",
+                  border: `1px solid ${activitySummary.statusColor}33`,
+                  background: `${activitySummary.statusColor}12`,
+                  display: "grid",
+                  gap: "4px",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "8px",
+                  }}
+                >
+                  <span
+                    style={{
+                      fontSize: "10px",
+                      fontWeight: "700",
+                      color: activitySummary.statusColor,
+                      textTransform: "uppercase",
+                      letterSpacing: "0.08em",
+                    }}
+                  >
+                    {activitySummary.statusLabel}
+                  </span>
+                  <span
+                    style={{
+                      fontSize: "10px",
+                      color: "var(--ac-ref-color-slate400, #94a3b8)",
+                    }}
+                  >
+                    {activitySummary.updatedAgo}
+                  </span>
+                </div>
+                <p
+                  style={{
+                    margin: 0,
+                    fontSize: "11px",
+                    color: "var(--ac-ref-color-slate100, #f1f5f9)",
+                    lineHeight: 1.35,
+                  }}
+                >
+                  {activitySummary.headline}
+                </p>
+                <p
+                  style={{
+                    margin: 0,
+                    fontSize: "10px",
+                    color: "var(--ac-ref-color-slate400, #94a3b8)",
+                    lineHeight: 1.35,
+                  }}
+                >
+                  {activitySummary.detail}
+                </p>
+              </div>
+            ) : null}
 
             {/* 상급자 변경 (그룹 이동) UI */}
             <div style={{ marginTop: "6px", display: "flex", alignItems: "center", gap: "6px" }}>
