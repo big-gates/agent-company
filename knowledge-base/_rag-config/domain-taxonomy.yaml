@@ -88,9 +88,14 @@ domains:
 
   history:
     label: "히스토리 아카이브"
-    description: "과거 계획, 솔루션, 리뷰 기록 (Compound Engineering 아카이브)"
+    description: "과거 계획, 솔루션, 리뷰 기록 및 사이클 요약 (Compound Engineering 아카이브)"
     directory: "knowledge-base/history/"
     subdomain:
+      summaries:
+        label: "사이클 요약"
+        description: "CYCLE_END 시 자동 생성된 사이클 압축 요약본 — 검색 정밀도 우선"
+        path: "history/summaries/"
+        primary_tags: ["cycle-summary", "result", "pattern", "lesson", "decision"]
       plans:
         label: "계획 기록"
         path: "history/plans/"

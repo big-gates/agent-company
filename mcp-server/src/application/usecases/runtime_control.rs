@@ -6487,6 +6487,282 @@ async fn archive_stage_record_to_history(
     Ok(Some(history_path))
 }
 
+/// work_id에 해당하는 모든 history 파일(plans/solutions/reviews)을 수집한다.
+async fn collect_history_files_for_work(
+    workdir: &Path,
+    work_id: &str,
+) -> Vec<(String, String)> {
+    let history_root = workdir
+        .join(".agentCompany")
+        .join("knowledge-base")
+        .join("history");
+
+    let subdirs = ["plans", "solutions", "reviews"];
+    let mut result = Vec::new();
+
+    for subdir in &subdirs {
+        let dir = history_root.join(subdir);
+        if !dir.exists() {
+            continue;
+        }
+
+        let mut entries = match fs::read_dir(&dir).await {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+
+        loop {
+            let entry = match entries.next_entry().await {
+                Ok(Some(e)) => e,
+                _ => break,
+            };
+            let file_name = entry.file_name().to_string_lossy().to_string();
+            if !file_name.ends_with(".md") || file_name == "README.md" {
+                continue;
+            }
+            if !file_name.contains(work_id) {
+                continue;
+            }
+            if let Ok(content) = fs::read_to_string(entry.path()).await {
+                result.push((file_name, content));
+            }
+        }
+    }
+
+    result.sort_by(|a, b| a.0.cmp(&b.0));
+    result
+}
+
+/// ANTHROPIC_API_KEY 가 없을 때 사용하는 템플릿 기반 요약본을 생성한다.
+fn build_template_summary(
+    work_id: &str,
+    task_title: &str,
+    history_files: &[(String, String)],
+) -> String {
+    let now = Utc::now();
+    let date = now.format("%Y-%m-%d").to_string();
+
+    let mut md = String::new();
+    md.push_str("---\n");
+    md.push_str(&format!("date: \"{}\"\n", date));
+    md.push_str(&format!("work_id: \"{}\"\n", work_id));
+    md.push_str(&format!("title: {}\n", yaml_quoted(task_title)));
+    md.push_str("tags:\n  - cycle-summary\n  - template\n---\n\n");
+    md.push_str(&format!("# Cycle Summary: {}\n\n", task_title));
+    md.push_str(&format!("**work_id**: `{}`  \n**date**: {}  \n\n", work_id, date));
+
+    for (name, content) in history_files {
+        md.push_str(&format!("## {}\n\n", name));
+        // YAML 헤더(---)를 제거하고 본문만 추출
+        let body = if content.starts_with("---") {
+            content.splitn(3, "---").nth(2).unwrap_or("").trim()
+        } else {
+            content.trim()
+        };
+        let excerpt = if body.len() > 600 { &body[..600] } else { body };
+        md.push_str(excerpt);
+        md.push_str("\n\n");
+    }
+
+    md
+}
+
+/// Claude API (claude-haiku-4-5)를 이용해 사이클 요약을 생성한다.
+/// ANTHROPIC_API_KEY 환경변수가 필요하며 실패 시 Err를 반환한다.
+async fn summarize_with_claude_api(
+    api_key: &str,
+    combined_content: &str,
+    task_title: &str,
+    work_id: &str,
+) -> Result<String, String> {
+    let client = reqwest::Client::new();
+
+    let prompt = format!(
+        "다음은 AI 에이전트 사이클(work_id: {work_id})의 PLAN · WORK · REVIEW 기록입니다.\n\
+         태스크: {task_title}\n\n\
+         ---\n{combined_content}\n---\n\n\
+         위 기록을 아래 마크다운 형식으로 간결하게 요약하세요. \
+         각 섹션은 1~3문장으로 제한하고 한국어로 작성하세요.\n\n\
+         ## 목표\n(무엇을 달성하려 했는가)\n\n\
+         ## 결과\n(실제로 달성한 것, 구체적 수치나 파일명 포함)\n\n\
+         ## 핵심 결정\n(중요한 기술적·운영적 선택과 이유)\n\n\
+         ## 실패/장애물\n(발생한 문제와 해결 방법. 없으면 '없음')\n\n\
+         ## 재사용 패턴\n(다음 사이클에 참고할 패턴이나 교훈)"
+    );
+
+    let body = serde_json::json!({
+        "model": "claude-haiku-4-5-20251001",
+        "max_tokens": 1024,
+        "messages": [{"role": "user", "content": prompt}]
+    });
+
+    let response = client
+        .post("https://api.anthropic.com/v1/messages")
+        .header("x-api-key", api_key)
+        .header("anthropic-version", "2023-06-01")
+        .header("content-type", "application/json")
+        .json(&body)
+        .timeout(std::time::Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(|e| format!("HTTP 오류: {e}"))?;
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        let preview = &text[..text.len().min(300)];
+        return Err(format!("API {status}: {preview}"));
+    }
+
+    let json: serde_json::Value = response
+        .json()
+        .await
+        .map_err(|e| format!("응답 파싱 오류: {e}"))?;
+
+    let text = json["content"][0]["text"]
+        .as_str()
+        .ok_or_else(|| "응답에 text 필드 없음".to_string())?
+        .to_string();
+
+    let now = Utc::now();
+    let date = now.format("%Y-%m-%d").to_string();
+    let markdown = format!(
+        "---\ndate: \"{date}\"\nwork_id: \"{work_id}\"\ntitle: {title}\ntags:\n  - cycle-summary\n---\n\n\
+         # Cycle Summary: {task_title}\n\n{text}\n",
+        title = yaml_quoted(task_title),
+    );
+
+    Ok(markdown)
+}
+
+/// CYCLE_END 이후 백그라운드에서 호출되어 사이클 요약본을 생성·저장·RAG 재인덱스한다.
+async fn generate_cycle_summary(
+    workdir: &Path,
+    work_id: &str,
+    task_title: &str,
+    rag_engine_root: Option<&PathBuf>,
+    push_tx: &broadcast::Sender<WsPushEvent>,
+    workdir_string: &str,
+    logs: &Arc<RwLock<LogBuffers>>,
+    company_dir: &Path,
+) {
+    let msg = format!("[cycle-summary] {} 요약 생성 중...", work_id);
+    push_log_message(push_tx, workdir_string, "stdout", &msg);
+
+    // 1. 해당 work_id의 history 파일 수집
+    let history_files = collect_history_files_for_work(workdir, work_id).await;
+    if history_files.is_empty() {
+        push_log_message(
+            push_tx,
+            workdir_string,
+            "stderr",
+            &format!("[cycle-summary] {} history 파일 없음, 요약 건너뜀", work_id),
+        );
+        return;
+    }
+
+    // 2. 내용 합치기 (API 입력 크기 제한)
+    const MAX_COMBINED_CHARS: usize = 8_000;
+    const MAX_PER_FILE_CHARS: usize = 3_000;
+    let mut combined = String::new();
+    for (name, content) in &history_files {
+        let excerpt = if content.len() > MAX_PER_FILE_CHARS {
+            &content[..MAX_PER_FILE_CHARS]
+        } else {
+            content.as_str()
+        };
+        combined.push_str(&format!("## {name}\n\n{excerpt}\n\n---\n\n"));
+        if combined.len() >= MAX_COMBINED_CHARS {
+            break;
+        }
+    }
+
+    // 3. 요약 생성 (Claude API 또는 템플릿 폴백)
+    let summary_content = if let Ok(api_key) = std::env::var("ANTHROPIC_API_KEY") {
+        if api_key.trim().is_empty() {
+            build_template_summary(work_id, task_title, &history_files)
+        } else {
+            match summarize_with_claude_api(&api_key, &combined, task_title, work_id).await {
+                Ok(content) => {
+                    push_log_message(
+                        push_tx,
+                        workdir_string,
+                        "stdout",
+                        &format!("[cycle-summary] Claude API 요약 완료: {}", work_id),
+                    );
+                    content
+                }
+                Err(err) => {
+                    push_log_message(
+                        push_tx,
+                        workdir_string,
+                        "stderr",
+                        &format!("[cycle-summary] Claude API 실패, 템플릿 사용: {}", err),
+                    );
+                    build_template_summary(work_id, task_title, &history_files)
+                }
+            }
+        }
+    } else {
+        build_template_summary(work_id, task_title, &history_files)
+    };
+
+    // 4. summaries/ 에 저장
+    let summaries_dir = workdir
+        .join(".agentCompany")
+        .join("knowledge-base")
+        .join("history")
+        .join("summaries");
+
+    if let Err(err) = fs::create_dir_all(&summaries_dir).await {
+        push_log_message(
+            push_tx,
+            workdir_string,
+            "stderr",
+            &format!("[cycle-summary] 디렉터리 생성 실패: {}", err),
+        );
+        return;
+    }
+
+    let timestamp_slug = Utc::now().format("%Y%m%d-%H%M%S%3f").to_string();
+    let file_name = format!("{}-{}-summary.md", timestamp_slug, work_id);
+    let summary_path = summaries_dir.join(&file_name);
+
+    if let Err(err) = fs::write(&summary_path, &summary_content).await {
+        push_log_message(
+            push_tx,
+            workdir_string,
+            "stderr",
+            &format!("[cycle-summary] 저장 실패: {}", err),
+        );
+        return;
+    }
+
+    let saved_msg = format!(
+        "[cycle-summary] 저장 완료: .agentCompany/knowledge-base/history/summaries/{}",
+        file_name
+    );
+    push_stdout(logs, saved_msg.clone()).await;
+    push_log_message(push_tx, workdir_string, "stdout", &saved_msg);
+
+    // 5. RAG 재인덱싱
+    match reindex_rag_history_domain(rag_engine_root, workdir, company_dir).await {
+        Ok(summary) => {
+            let msg = format!("[cycle-summary] RAG 재인덱싱 완료: {}", summary);
+            push_stdout(logs, msg.clone()).await;
+            push_log_message(push_tx, workdir_string, "stdout", &msg);
+        }
+        Err(err) => {
+            push_log_message(
+                push_tx,
+                workdir_string,
+                "stderr",
+                &format!("[cycle-summary] RAG 재인덱싱 실패(비차단): {}", err),
+            );
+        }
+    }
+}
+
 fn build_auto_stage_command(
     task: &WorkTask,
     stage: &str,
@@ -8204,6 +8480,31 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         }
 
                         last_blocked_transition = None;
+                    }
+
+                    // CYCLE_END 완료 — 백그라운드에서 사이클 요약본 생성
+                    {
+                        let summary_work_id = active_task.work_id.clone();
+                        let summary_title = active_task.title.clone();
+                        let summary_workdir = args.workdir.clone();
+                        let summary_company_dir = args.paths.company_dir.clone();
+                        let summary_rag_root = args.config.rag_engine_root.clone();
+                        let summary_push_tx = args.push_tx.clone();
+                        let summary_workdir_string = workdir_string.clone();
+                        let summary_logs = args.logs.clone();
+                        tokio::spawn(async move {
+                            generate_cycle_summary(
+                                &summary_workdir,
+                                &summary_work_id,
+                                &summary_title,
+                                summary_rag_root.as_ref(),
+                                &summary_push_tx,
+                                &summary_workdir_string,
+                                &summary_logs,
+                                &summary_company_dir,
+                            )
+                            .await;
+                        });
                     }
 
                     let _ = active_task;
