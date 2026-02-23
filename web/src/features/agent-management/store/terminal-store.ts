@@ -21,7 +21,9 @@ type SpatialCanvasState = {
   runtimeControlPosition: WindowPosition;
   runtimeControlSize: ElementSize;
   isSidebarOpen: boolean;
-  
+  /** 모든 에이전트 출력을 시간순으로 모은 통합 로그 (최대 GLOBAL_LOG_LIMIT 줄) */
+  globalLogs: string[];
+
   // Actions
   toggleWindow: (agentId: string, initialPos?: WindowPosition) => void;
   updatePosition: (agentId: string, position: WindowPosition) => void;
@@ -35,6 +37,7 @@ type SpatialCanvasState = {
   setAgentBusy: (agentId: string, requestId: string) => void;
   clearAgentBusy: (agentId: string) => void;
   appendLog: (agentId: string, content: string) => void;
+  clearGlobalLogs: () => void;
   setZoom: (zoom: number) => void;
   setPan: (pan: WindowPosition) => void;
   closeWindow: (agentId: string) => void;
@@ -43,6 +46,8 @@ type SpatialCanvasState = {
 function normalizeAlias(value: string) {
   return value.trim().toLowerCase();
 }
+
+const GLOBAL_LOG_LIMIT = 3000;
 
 export const useTerminalStore = createImmerStore<SpatialCanvasState>((set) => ({
   zoom: 1,
@@ -55,6 +60,7 @@ export const useTerminalStore = createImmerStore<SpatialCanvasState>((set) => ({
   runtimeControlPosition: { x: 40, y: 250 },
   runtimeControlSize: { width: 400, height: 350 },
   isSidebarOpen: true,
+  globalLogs: [],
 
   toggleWindow: (agentId, initialPos = { x: 100, y: 100 }) => set((state) => {
     if (state.openWindows[agentId]) {
@@ -149,9 +155,9 @@ export const useTerminalStore = createImmerStore<SpatialCanvasState>((set) => ({
       state.agentAliasToId[normalizeAlias(normalizedInput)] ?? normalizedInput;
 
     if (!state.openWindows[canonicalAgentId]) {
-      state.openWindows[canonicalAgentId] = { 
-        logs: [], 
-        isOpen: false, 
+      state.openWindows[canonicalAgentId] = {
+        logs: [],
+        isOpen: false,
         position: { x: 100, y: 100 },
         size: { width: 400, height: 450 }
       };
@@ -160,6 +166,16 @@ export const useTerminalStore = createImmerStore<SpatialCanvasState>((set) => ({
     if (state.openWindows[canonicalAgentId].logs.length > 500) {
       state.openWindows[canonicalAgentId].logs.shift();
     }
+
+    // 통합 로그에도 추가
+    state.globalLogs.push(content);
+    if (state.globalLogs.length > GLOBAL_LOG_LIMIT) {
+      state.globalLogs.shift();
+    }
+  }),
+
+  clearGlobalLogs: () => set((state) => {
+    state.globalLogs = [];
   }),
 
   setZoom: (zoom) => set((state) => {

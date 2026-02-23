@@ -63,6 +63,7 @@ import type {
   RuntimeSocketMessage,
   WorkTask,
 } from "@/features/runtime-control/model/runtime-types";
+import { RuntimeLogTerminal } from "@/features/runtime-control/ui/runtime-log-terminal";
 import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
 import { queryKeys } from "@/shared/api/query-keys";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
@@ -535,6 +536,7 @@ export function DashboardPage() {
   const summary = useLoaderData() as Awaited<ReturnType<typeof dashboardLoader>>;
   const [isAddPanelOpen, setAddPanelOpen] = useState(false);
   const [isOrgPanelOpen, setOrgPanelOpen] = useState(false);
+  const [isLogTerminalOpen, setIsLogTerminalOpen] = useState(false);
   const [loadedLayoutWorkdir, setLoadedLayoutWorkdir] = useState("");
   const { workdir, workdirs } = useRuntimeControlStore();
   const normalizedWorkdir = workdir.trim();
@@ -1868,6 +1870,13 @@ export function DashboardPage() {
 
   return (
     <div style={{ position: "relative", width: "100%", height: "100vh", overflow: "hidden" }}>
+      {/* 터미널 로그 모달 */}
+      {isLogTerminalOpen && normalizedWorkdir && (
+        <RuntimeLogTerminal
+          workdir={normalizedWorkdir}
+          onClose={() => setIsLogTerminalOpen(false)}
+        />
+      )}
       {/* Executive Summary Bar (상단 고정) */}
       <div
         style={{
@@ -2516,6 +2525,27 @@ export function DashboardPage() {
         {activeExecutionMessage ? (
           <p className="team-capacity-meta">{activeExecutionMessage}</p>
         ) : null}
+
+        {normalizedWorkdir ? (
+          <button
+            onClick={() => setIsLogTerminalOpen(true)}
+            style={{
+              marginTop: 6,
+              padding: "5px 12px",
+              background: "rgba(99,102,241,0.12)",
+              border: "1px solid rgba(99,102,241,0.35)",
+              borderRadius: 6,
+              color: "#a5b4fc",
+              fontSize: 12,
+              cursor: "pointer",
+              fontFamily: "monospace",
+              letterSpacing: "0.02em",
+            }}
+          >
+            ❯_ 터미널 열기
+          </button>
+        ) : null}
+
         {!hasChiefTarget ? (
           <p className="team-capacity-message">
             현재 chief가 없어 Directive가 실행되지 않습니다.

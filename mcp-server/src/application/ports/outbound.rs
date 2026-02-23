@@ -67,6 +67,9 @@ pub struct RuntimePaths {
     pub events_path: PathBuf,
     pub runtime_state_path: PathBuf,
     pub live_state_path: PathBuf,
+    /// WORK 단계 전체 출력(stdout+stderr)을 실시간으로 기록하는 파일.
+    /// WORK 단계 시작 시 초기화(truncate)되며, "터미널 열기" 기능이 이 파일을 읽는다.
+    pub latest_log_path: PathBuf,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

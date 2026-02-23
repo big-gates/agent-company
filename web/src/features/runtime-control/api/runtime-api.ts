@@ -371,6 +371,11 @@ export async function resumeTask(workdir: string, workId: string) {
   );
 }
 
+export async function getLatestLogs(workdir: string): Promise<string> {
+  const encoded = encodeURIComponent(workdir);
+  return await requestRuntime<string>(`/api/runtime/logs?workdir=${encoded}`);
+}
+
 export function getRuntimeWebSocketUrl() {
   if (RUNTIME_WS_URL_FROM_ENV.trim()) {
     return RUNTIME_WS_URL_FROM_ENV;

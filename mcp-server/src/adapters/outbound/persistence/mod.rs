@@ -936,6 +936,7 @@ impl RuntimeRepository for LocalRuntimeRepository {
             events_path: company_dir.join("logs/events.ndjson"),
             runtime_state_path: company_dir.join("state/runtime.json"),
             live_state_path: company_dir.join("state/live.json"),
+            latest_log_path: company_dir.join("logs/latest.log"),
         }
     }
 }

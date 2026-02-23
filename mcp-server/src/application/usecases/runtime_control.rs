@@ -2922,6 +2922,17 @@ impl RuntimeControlService {
             .await
     }
 
+    /// WORK 단계 통합 로그 파일(latest.log) 내용을 반환한다.
+    /// 파일이 없으면 빈 문자열을 반환한다.
+    pub async fn get_latest_logs(&self, workdir: String) -> Result<String, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let paths = self.repository.resolve_paths(normalized);
+        let content = tokio::fs::read_to_string(&paths.latest_log_path)
+            .await
+            .unwrap_or_default();
+        Ok(content)
+    }
+
     pub async fn start(&self, workdir: String) -> Result<RuntimeSnapshot, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
         let paths = self.repository.resolve_paths(normalized.clone());
@@ -3318,6 +3329,7 @@ impl RuntimeControlService {
                 cancel_rx,
                 execution_state: state_for_task,
                 stdout_capture_path: None, // 수동 명령 실행은 파일 캡처 없음
+                log_tail_path: None,       // 수동 명령은 터미널 로그 파일에 기록하지 않음
             })
             .await;
         });
@@ -5739,6 +5751,9 @@ struct ExecuteAgentCommandArgs {
     execution_state: Arc<Mutex<RuntimeExecutionState>>,
     /// CLI stdout을 저장할 파일 경로 (None이면 저장 안 함)
     stdout_capture_path: Option<PathBuf>,
+    /// WORK 단계 통합 로그 파일 경로: stdout+stderr 모두 append.
+    /// "터미널 열기" 기능이 이 파일을 읽는다.
+    log_tail_path: Option<PathBuf>,
 }
 
 #[cfg(unix)]
@@ -5825,6 +5840,7 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) -> CommandExecutio
         mut cancel_rx,
         execution_state,
         stdout_capture_path,
+        log_tail_path,
     } = args;
     let workdir_string = workdir.to_string_lossy().to_string();
     let rendered_command = format!("{} {}", provider_binary, cli_args.join(" "));
@@ -5885,12 +5901,23 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) -> CommandExecutio
         let workdir_clone = workdir_string.clone();
         let stream_agent_clone = stream_agent.clone();
         let request_id_clone = request_id.clone();
+        let log_tail_path_clone = log_tail_path.clone();
         // stdout_capture_path가 있으면 UI 스트림과 동시에 파일로도 저장한다.
         // 파일은 .agentCompany/work/{work_id}/{stage}/{agent_id}/output.md 경로이며
         // 서버 재시작 후에도 스테이지 산출물을 파일로 조회할 수 있다.
         stdout_task = Some(tokio::spawn(async move {
             use tokio::io::AsyncWriteExt as _;
             let mut capture_file = if let Some(ref path) = stdout_capture_path {
+                tokio::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .await
+                    .ok()
+            } else {
+                None
+            };
+            let mut tail_file = if let Some(ref path) = log_tail_path_clone {
                 tokio::fs::OpenOptions::new()
                     .create(true)
                     .append(true)
@@ -5914,6 +5941,11 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) -> CommandExecutio
                         );
                         // 산출물 파일에도 한 줄씩 append
                         if let Some(ref mut f) = capture_file {
+                            let _ = f.write_all(line.as_bytes()).await;
+                            let _ = f.write_all(b"\n").await;
+                        }
+                        // 터미널 로그 파일에도 append
+                        if let Some(ref mut f) = tail_file {
                             let _ = f.write_all(line.as_bytes()).await;
                             let _ = f.write_all(b"\n").await;
                         }
@@ -5941,7 +5973,19 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) -> CommandExecutio
         let workdir_clone = workdir_string.clone();
         let stream_agent_clone = stream_agent.clone();
         let request_id_clone = request_id.clone();
+        let log_tail_path_clone = log_tail_path.clone();
         stderr_task = Some(tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt as _;
+            let mut tail_file = if let Some(ref path) = log_tail_path_clone {
+                tokio::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .await
+                    .ok()
+            } else {
+                None
+            };
             let mut lines = BufReader::new(stderr).lines();
             loop {
                 match lines.next_line().await {
@@ -5952,8 +5996,13 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) -> CommandExecutio
                             &stream_agent_clone,
                             &request_id_clone,
                             "stderr",
-                            line,
+                            line.clone(),
                         );
+                        if let Some(ref mut f) = tail_file {
+                            let _ = f.write_all(b"[stderr] ").await;
+                            let _ = f.write_all(line.as_bytes()).await;
+                            let _ = f.write_all(b"\n").await;
+                        }
                     }
                     Ok(None) => break,
                     Err(error) => {
@@ -7448,6 +7497,24 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     let mut failed_agent_id: Option<String> = None;
                     let mut failed_reason: Option<String> = None;
 
+                    // WORK 단계 시작 시 latest.log 초기화 (이번 사이클 출력만 보관)
+                    if stage_execution_key == "WORK" {
+                        if let Some(parent) = args.paths.latest_log_path.parent() {
+                            let _ = tokio::fs::create_dir_all(parent).await;
+                        }
+                        let _ = tokio::fs::OpenOptions::new()
+                            .write(true)
+                            .truncate(true)
+                            .create(true)
+                            .open(&args.paths.latest_log_path)
+                            .await;
+                    }
+                    let log_tail = if stage_execution_key == "WORK" {
+                        Some(args.paths.latest_log_path.clone())
+                    } else {
+                        None
+                    };
+
                     if stage_execution_key == "WORK" && selected_agents_snapshot.len() > 1 {
                         let pre_worktree_changed_paths = read_git_changed_paths(&args.workdir).await;
                         let work_plan =
@@ -7490,6 +7557,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 &policy_hash_snapshot,
                                 &execution_settings,
                                 false,
+                                log_tail.clone(),
                             )
                             .await;
                             if !lead_outcome.is_success() {
@@ -7531,6 +7599,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                     &policy_hash_snapshot,
                                     &execution_settings,
                                     false,
+                                    log_tail.clone(),
                                 )
                                 .await;
                                 if !member_outcome.is_success() {
@@ -7562,6 +7631,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 &policy_hash_snapshot,
                                 &execution_settings,
                                 false,
+                                log_tail.clone(),
                             )
                             .await;
                             if !fallback_outcome.is_success() {
@@ -7655,6 +7725,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             &policy_hash_snapshot,
                             &execution_settings,
                             true,
+                            log_tail.clone(),
                         )
                         .await;
                         if !auto_outcome.is_success() {

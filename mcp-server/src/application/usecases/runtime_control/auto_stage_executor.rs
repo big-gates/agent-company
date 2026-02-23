@@ -1,4 +1,4 @@
-use std::{collections::HashSet, path::Path, process::Stdio, sync::Arc};
+use std::{collections::HashSet, path::{Path, PathBuf}, process::Stdio, sync::Arc};
 
 use tokio::{
     process::Command,
@@ -26,6 +26,7 @@ pub(super) async fn execute_auto_stage_command(
     policy_hash: &str,
     execution_settings: &RuntimeExecutionSettings,
     enforce_work_change: bool,
+    log_tail_path: Option<PathBuf>,
 ) -> super::CommandExecutionOutcome {
     let workdir_path = workdir.to_path_buf();
     let workdir_string = workdir_path.to_string_lossy().to_string();
@@ -169,6 +170,7 @@ pub(super) async fn execute_auto_stage_command(
         cancel_rx,
         execution_state: execution_state.clone(),
         stdout_capture_path,
+        log_tail_path,
     })
     .await;
 
