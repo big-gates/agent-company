@@ -15,7 +15,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Command,
     sync::{Mutex, RwLock, broadcast, oneshot},
-    task::JoinHandle,
+    task::{JoinHandle, JoinSet},
 };
 use tracing::{error, info, warn};
 
@@ -224,6 +224,7 @@ const ACTION_ACTIVATE: &str = "activate";
 const ACTION_DEACTIVATE: &str = "deactivate";
 const RAG_CONTEXT_MAX_CHARS: usize = 2_400;
 const LLM_GUIDELINE_MAX_CHARS: usize = 12_000;
+const HISTORY_OUTPUT_EXCERPT_MAX_CHARS: usize = 12_000;
 const AGENT_DOCS_DOMAIN: &str = "agents";
 const AGENT_DOCS_SUBDOMAIN_PERSONAS: &str = "personas";
 const AGENT_DOCS_SUBDOMAIN_ROLES: &str = "roles";
@@ -3655,6 +3656,87 @@ fn resolve_stage_executor(
     })
 }
 
+fn resolve_stage_executors(
+    stage: &str,
+    active_task: &WorkTask,
+    agents: &[RuntimeUserAgent],
+    reports_to: &HashMap<String, Option<String>>,
+    org_level_by_id: &HashMap<String, String>,
+) -> Result<Vec<RuntimeUserAgent>, ApplicationError> {
+    let primary = resolve_stage_executor(stage, active_task, agents, reports_to, org_level_by_id)?;
+    if stage != "WORK" {
+        return Ok(vec![primary]);
+    }
+
+    let assignee = resolve_runtime_agent(agents, active_task.assignee.as_str())?;
+    let assignee_id = assignee
+        .map(|agent| agent.id.clone())
+        .unwrap_or_else(|| primary.id.clone());
+    let group_root_id = resolve_group_root_id(&assignee_id, reports_to);
+
+    let mut selected = Vec::<RuntimeUserAgent>::new();
+
+    if let Some(chief) = find_first_agent(agents, |agent| {
+        agent.org_level == "chief" && agent.id == group_root_id
+    }) {
+        selected.push(chief);
+    } else if let Some(chief) = find_first_agent(agents, |agent| agent.org_level == "chief") {
+        selected.push(chief);
+    }
+
+    if let Some(lead) = find_first_agent(agents, |agent| {
+        agent.org_level == "lead" && resolve_group_root_id(&agent.id, reports_to) == group_root_id
+    }) {
+        selected.push(lead);
+    } else if let Some(lead) = find_first_agent(agents, |agent| agent.org_level == "lead") {
+        selected.push(lead);
+    }
+
+    let selected_lead_id = selected
+        .iter()
+        .find(|agent| agent.org_level == "lead")
+        .map(|agent| agent.id.clone());
+
+    let mut member_candidates = sorted_agent_refs(agents)
+        .into_iter()
+        .filter(|agent| agent.org_level == "member")
+        .filter(|agent| match selected_lead_id.as_deref() {
+            Some(lead_id) => agent.reports_to.as_deref() == Some(lead_id),
+            None => resolve_group_root_id(&agent.id, reports_to) == group_root_id,
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+
+    if member_candidates.is_empty() {
+        member_candidates = sorted_agent_refs(agents)
+            .into_iter()
+            .filter(|agent| agent.org_level == "member")
+            .take(2)
+            .cloned()
+            .collect::<Vec<_>>();
+    } else {
+        member_candidates.truncate(2);
+    }
+    selected.extend(member_candidates);
+    selected.push(primary);
+
+    let mut deduped = Vec::<RuntimeUserAgent>::new();
+    let mut seen = HashSet::<String>::new();
+    for agent in selected {
+        if seen.insert(agent.id.clone()) {
+            deduped.push(agent);
+        }
+    }
+
+    if deduped.is_empty() {
+        return Err(ApplicationError::Validation(
+            "WORK 단계 실행자를 결정하지 못했습니다.".to_string(),
+        ));
+    }
+
+    Ok(deduped)
+}
+
 fn infer_runtime_stage(live_state: Option<&Value>) -> Result<String, ApplicationError> {
     let Some(live_state) = live_state else {
         return Ok("PLAN".to_string());
@@ -5854,6 +5936,194 @@ fn summarize_paths(paths: &[String], max_items: usize) -> String {
     format!("{shown} ... (+{} more)", paths.len() - max_items)
 }
 
+fn stage_history_subdirectory(stage: &str) -> Option<&'static str> {
+    match stage {
+        "PLAN" => Some("plans"),
+        "WORK" | "COMPOUND" => Some("solutions"),
+        "REVIEW" => Some("reviews"),
+        _ => None,
+    }
+}
+
+fn yaml_quoted(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+async fn list_output_artifact_files(output_dir: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut pending_dirs = vec![output_dir.to_path_buf()];
+
+    while let Some(current_dir) = pending_dirs.pop() {
+        let mut entries = match fs::read_dir(&current_dir).await {
+            Ok(value) => value,
+            Err(_) => continue,
+        };
+
+        loop {
+            let next = match entries.next_entry().await {
+                Ok(value) => value,
+                Err(_) => break,
+            };
+            let Some(entry) = next else {
+                break;
+            };
+            let path = entry.path();
+            let file_type = match entry.file_type().await {
+                Ok(value) => value,
+                Err(_) => continue,
+            };
+            if file_type.is_dir() {
+                pending_dirs.push(path);
+                continue;
+            }
+            if !file_type.is_file() {
+                continue;
+            }
+
+            if let Ok(relative) = path.strip_prefix(output_dir) {
+                files.push(relative.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+
+    files.sort();
+    files
+}
+
+async fn archive_stage_record_to_history(
+    workdir: &Path,
+    task: &WorkTask,
+    stage: &str,
+    selected_agents: &[RuntimeUserAgent],
+    operating_mode: &str,
+    policy_hash: &str,
+) -> Result<Option<PathBuf>, ApplicationError> {
+    let Some(history_subdir) = stage_history_subdirectory(stage) else {
+        return Ok(None);
+    };
+
+    let stage_lower = stage.to_lowercase();
+    let now = Utc::now();
+    let date = now.format("%Y-%m-%d").to_string();
+    let timestamp_slug = now.format("%Y%m%d-%H%M%S%3f").to_string();
+    let history_root = workdir
+        .join(".agentCompany")
+        .join("knowledge-base")
+        .join("history")
+        .join(history_subdir);
+    fs::create_dir_all(&history_root).await?;
+
+    let file_name = format!("{}-{}-{}.md", timestamp_slug, task.work_id, stage_lower);
+    let history_path = history_root.join(file_name);
+
+    let author = if selected_agents.len() == 1 {
+        selected_agents[0].id.clone()
+    } else if selected_agents.is_empty() {
+        "system".to_string()
+    } else {
+        "multi-agent".to_string()
+    };
+    let operating_mode_tag = operating_mode.trim().to_lowercase();
+
+    let mut markdown = String::new();
+    markdown.push_str("---\n");
+    markdown.push_str(&format!("date: {}\n", yaml_quoted(&date)));
+    markdown.push_str(&format!("author: {}\n", yaml_quoted(&author)));
+    markdown.push_str(&format!("cycle: {}\n", yaml_quoted(stage)));
+    markdown.push_str(&format!("goal_id: {}\n", yaml_quoted(&task.work_id)));
+    markdown.push_str("status: \"completed\"\n");
+    markdown.push_str("tags:\n");
+    markdown.push_str("  - \"runtime-auto-archive\"\n");
+    markdown.push_str(&format!("  - {}\n", yaml_quoted(&stage_lower)));
+    markdown.push_str(&format!("  - {}\n", yaml_quoted(&operating_mode_tag)));
+    markdown.push_str("---\n\n");
+
+    markdown.push_str(&format!(
+        "# {} {} 기록\n\n",
+        task.work_id,
+        stage.trim().to_uppercase()
+    ));
+    markdown.push_str(&format!(
+        "- taskTitle: {}\n",
+        task.title.replace('\n', " ").trim()
+    ));
+    markdown.push_str(&format!("- riskLevel: {}\n", normalize_task_risk(task)));
+    markdown.push_str(&format!("- operatingMode: {}\n", operating_mode));
+    markdown.push_str(&format!("- policyHash: {}\n", policy_hash));
+    markdown.push_str(&format!("- archivedAt: {}\n\n", now.to_rfc3339()));
+
+    if selected_agents.is_empty() {
+        markdown.push_str("## Agents\n\n- system\n\n");
+    } else {
+        markdown.push_str("## Agents\n\n");
+        for agent in selected_agents {
+            markdown.push_str(&format!("- `{}` ({})\n", agent.id, agent.org_level));
+        }
+        markdown.push('\n');
+    }
+
+    let mut wrote_agent_artifacts = false;
+    for agent in selected_agents {
+        let output_dir = workdir
+            .join(".agentCompany")
+            .join("work")
+            .join(&task.work_id)
+            .join(stage_lower.as_str())
+            .join(&agent.id);
+        if !output_dir.exists() {
+            continue;
+        }
+        wrote_agent_artifacts = true;
+
+        markdown.push_str(&format!("## Artifact `{}`\n\n", agent.id));
+
+        let artifact_files = list_output_artifact_files(&output_dir).await;
+        if artifact_files.is_empty() {
+            markdown.push_str("- files: (none)\n\n");
+        } else {
+            markdown.push_str("### Files\n\n");
+            for file in artifact_files {
+                markdown.push_str(&format!("- `{}`\n", file));
+            }
+            markdown.push('\n');
+        }
+
+        let output_path = output_dir.join("output.md");
+        let output_excerpt = match fs::read_to_string(&output_path).await {
+            Ok(value) => {
+                let trimmed = value.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(truncate_with_ellipsis(
+                        trimmed,
+                        HISTORY_OUTPUT_EXCERPT_MAX_CHARS,
+                    ))
+                }
+            }
+            Err(_) => None,
+        };
+        if let Some(text) = output_excerpt {
+            markdown.push_str("### output.md (excerpt)\n\n");
+            markdown.push_str("```text\n");
+            markdown.push_str(&text);
+            if !text.ends_with('\n') {
+                markdown.push('\n');
+            }
+            markdown.push_str("```\n\n");
+        } else {
+            markdown.push_str("### output.md\n\n- not found or empty\n\n");
+        }
+    }
+
+    if !wrote_agent_artifacts {
+        markdown.push_str("## Artifacts\n\n- outputDir artifact not found for this stage.\n");
+    }
+
+    fs::write(&history_path, markdown).await?;
+    Ok(Some(history_path))
+}
+
 fn build_auto_stage_command(
     task: &WorkTask,
     stage: &str,
@@ -6030,7 +6300,7 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) -> CommandExecutio
         let stream_agent_clone = stream_agent.clone();
         let request_id_clone = request_id.clone();
         // stdout_capture_path가 있으면 UI 스트림과 동시에 파일로도 저장한다.
-        // 파일은 .agentCompany/work/{work_id}/{stage}/output.md 경로이며
+        // 파일은 .agentCompany/work/{work_id}/{stage}/{agent_id}/output.md 경로이며
         // 서버 재시작 후에도 스테이지 산출물을 파일로 조회할 수 있다.
         stdout_task = Some(tokio::spawn(async move {
             use tokio::io::AsyncWriteExt as _;
@@ -6262,6 +6532,7 @@ async fn execute_auto_stage_command(
     operating_mode: &str,
     policy_hash: &str,
     execution_settings: &RuntimeExecutionSettings,
+    enforce_work_change: bool,
 ) -> CommandExecutionOutcome {
     let workdir_path = workdir.to_path_buf();
     let workdir_string = workdir_path.to_string_lossy().to_string();
@@ -6309,7 +6580,8 @@ async fn execute_auto_stage_command(
         .join(".agentCompany")
         .join("work")
         .join(&active_task.work_id)
-        .join(stage.to_lowercase());
+        .join(stage.to_lowercase())
+        .join(&selected_agent.id);
     let _ = tokio::fs::create_dir_all(&work_output_dir).await;
     let output_dir_str = work_output_dir.to_string_lossy().to_string();
 
@@ -6343,7 +6615,7 @@ async fn execute_auto_stage_command(
 
     let timeout_ms = resolve_cli_timeout_ms(execution_settings);
     let (cancel_tx, cancel_rx) = oneshot::channel::<String>();
-    let pre_worktree_changed_paths = if stage == "WORK" {
+    let pre_worktree_changed_paths = if stage == "WORK" && enforce_work_change {
         read_git_changed_paths(&workdir_path).await
     } else {
         None
@@ -6362,7 +6634,7 @@ async fn execute_auto_stage_command(
     }
 
     // CLI stdout을 UI 스트림과 함께 work_output_dir/output.md 파일에도 저장한다.
-    // 서버 재시작 후에도 각 스테이지 산출물을 파일로 조회할 수 있다.
+    // 병렬 실행 충돌을 피하기 위해 stage/agent-id 단위 경로로 분리한다.
     let stdout_capture_path = Some(work_output_dir.join("output.md"));
 
     let outcome = execute_agent_command(ExecuteAgentCommandArgs {
@@ -6380,7 +6652,7 @@ async fn execute_auto_stage_command(
     })
     .await;
 
-    if stage != "WORK" || !outcome.is_success() {
+    if stage != "WORK" || !outcome.is_success() || !enforce_work_change {
         return outcome;
     }
 
@@ -6698,6 +6970,82 @@ async fn search_rag_context_excerpt(
     }
 
     Some(truncate_with_ellipsis(&normalized, RAG_CONTEXT_MAX_CHARS))
+}
+
+async fn reindex_rag_history_domain(
+    rag_engine_root: Option<&PathBuf>,
+    workdir: &Path,
+    company_dir: &Path,
+) -> Result<String, String> {
+    let resolved_root = rag_engine_root
+        .cloned()
+        .or_else(discover_rag_engine_root_runtime)
+        .ok_or_else(|| {
+            "rag-engine root unresolved (set AGENT_COMPANY_RAG_ENGINE_ROOT or install ~/.agentCompany/rag-engine/<version>)"
+                .to_string()
+        })?;
+    let cli_path = resolved_root.join("cli.py");
+    if !cli_path.exists() {
+        return Err(format!(
+            "rag-engine cli.py not found: {}",
+            cli_path.to_string_lossy()
+        ));
+    }
+
+    let rag_data_dir = workdir.join(".agentCompany").join("rag-engine-data");
+    let rag_docs_root = company_dir.join("knowledge-base");
+    if !rag_docs_root.exists() {
+        return Err(format!(
+            "kb root not found for reindex: {}",
+            rag_docs_root.to_string_lossy()
+        ));
+    }
+    let output = Command::new("uv")
+        .arg("run")
+        .arg("--project")
+        .arg(resolved_root.to_string_lossy().to_string())
+        .arg(cli_path.to_string_lossy().to_string())
+        .arg("ingest")
+        .arg("--domain")
+        .arg("history")
+        .env(
+            "RAG_ENGINE_DATA_DIR",
+            rag_data_dir.to_string_lossy().to_string(),
+        )
+        .env(
+            "RAG_ENGINE_KB_ROOT",
+            rag_docs_root.to_string_lossy().to_string(),
+        )
+        .env("NO_COLOR", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .await
+        .map_err(|err| format!("uv run ingest failed: {}", err))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let status = format_exit_status_detail(&output.status);
+        let detail = if stderr.is_empty() {
+            status
+        } else {
+            format!(
+                "{status}, stderr={}",
+                truncate_with_ellipsis(stderr.as_str(), 400)
+            )
+        };
+        return Err(detail);
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let summary = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .rev()
+        .find(|line| line.contains("인덱싱 완료") || line.contains("Dry-run 완료"))
+        .unwrap_or("history domain reindex completed")
+        .to_string();
+    Ok(summary)
 }
 
 async fn build_llm_guideline_excerpt_with_rag(
@@ -7638,7 +7986,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     .iter()
                     .map(|agent| (agent.id.clone(), agent.org_level.clone()))
                     .collect();
-                let selected_agent = match resolve_stage_executor(
+                let selected_agents = match resolve_stage_executors(
                     stage,
                     active_task,
                     &agents,
@@ -7653,7 +8001,6 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         continue;
                     }
                 };
-                let agent = selected_agent.id.clone();
                 let execution_settings = match args.repository.read_user_settings().await {
                     Ok(value) => normalize_runtime_user_settings(value).execution,
                     Err(err) => {
@@ -7671,7 +8018,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                 let auto_exec_context = if should_auto_execute_stage(stage) {
                     Some((
                         active_task.clone(),
-                        selected_agent.clone(),
+                        selected_agents.clone(),
                         stage.to_string(),
                         operating_mode.clone(),
                         policy_hash.clone(),
@@ -7680,119 +8027,274 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     None
                 };
 
-                let mut message = default_stage_message(active_task, stage);
-                let mut source = Some("template".to_string());
+                for selected_agent in &selected_agents {
+                    let agent = selected_agent.id.clone();
+                    let mut message = default_stage_message(active_task, stage);
+                    let mut source = Some("template".to_string());
 
-                if args.llm.is_enabled() {
-                    let role = selected_agent.org_level.clone();
-                    let dod_summary = active_task.dod.join(", ");
-                    let guideline_excerpt = build_llm_guideline_excerpt_with_rag(
-                        &args.guideline_content,
-                        args.config.rag_engine_root.as_ref(),
-                        &args.workdir,
-                        &args.paths.company_dir,
-                        stage,
-                        &role,
-                        active_task,
-                        &mut rag_context_cache,
-                    )
-                    .await;
-                    let llm_input = LlmGenerationInput {
-                        guideline_excerpt,
-                        stage: stage.to_string(),
-                        agent: agent.clone(),
-                        role: role.clone(),
-                        workdir: workdir_string.clone(),
-                        operating_mode: operating_mode.clone(),
-                        risk_level: RISK_LEVEL_UNKNOWN.to_string(),
-                        policy_hash: policy_hash.clone(),
-                        stage_intent: stage_prompt(stage).to_string(),
-                        work_id: active_task.work_id.clone(),
-                        title: active_task.title.clone(),
-                        dod_summary,
-                        role_prompt: role_prompt(&role).to_string(),
-                        role_prompt_version: ROLE_PROMPT_VERSION.to_string(),
-                    };
+                    if args.llm.is_enabled() {
+                        let role = selected_agent.org_level.clone();
+                        let dod_summary = active_task.dod.join(", ");
+                        let guideline_excerpt = build_llm_guideline_excerpt_with_rag(
+                            &args.guideline_content,
+                            args.config.rag_engine_root.as_ref(),
+                            &args.workdir,
+                            &args.paths.company_dir,
+                            stage,
+                            &role,
+                            active_task,
+                            &mut rag_context_cache,
+                        )
+                        .await;
+                        let llm_input = LlmGenerationInput {
+                            guideline_excerpt,
+                            stage: stage.to_string(),
+                            agent: agent.clone(),
+                            role: role.clone(),
+                            workdir: workdir_string.clone(),
+                            operating_mode: operating_mode.clone(),
+                            risk_level: RISK_LEVEL_UNKNOWN.to_string(),
+                            policy_hash: policy_hash.clone(),
+                            stage_intent: stage_prompt(stage).to_string(),
+                            work_id: active_task.work_id.clone(),
+                            title: active_task.title.clone(),
+                            dod_summary,
+                            role_prompt: role_prompt(&role).to_string(),
+                            role_prompt_version: ROLE_PROMPT_VERSION.to_string(),
+                        };
 
-                    match args.llm.generate_stage_message(llm_input).await {
-                        Ok(Some(llm_message)) => {
-                            message = llm_message;
-                            source = Some("llm".to_string());
-                        }
-                        Ok(None) => {}
-                        Err(err) => {
-                            let error_line = format!("llm error: {}", err);
-                            push_stderr(&args.logs, error_line.clone()).await;
-                            push_log_message(&args.push_tx, &workdir_string, "stderr", &error_line);
+                        match args.llm.generate_stage_message(llm_input).await {
+                            Ok(Some(llm_message)) => {
+                                message = llm_message;
+                                source = Some("llm".to_string());
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                let error_line = format!("llm error: {}", err);
+                                push_stderr(&args.logs, error_line.clone()).await;
+                                push_log_message(
+                                    &args.push_tx,
+                                    &workdir_string,
+                                    "stderr",
+                                    &error_line,
+                                );
+                            }
                         }
                     }
+
+                    let event = RuntimeEvent {
+                        timestamp: now.clone(),
+                        level: stage_level(stage).to_string(),
+                        stage: stage.to_string(),
+                        agent: agent.clone(),
+                        workdir: workdir_string.clone(),
+                        work_id: active_task.work_id.clone(),
+                        operating_mode: operating_mode.clone(),
+                        risk_level: normalize_task_risk(active_task),
+                        policy_hash: policy_hash.clone(),
+                        title: Some(active_task.title.clone()),
+                        message,
+                        source,
+                    };
+
+                    if let Some(processed) = runtime_state.processed_events.as_mut() {
+                        *processed += 1;
+                    }
+                    runtime_state.updated_at = now.clone();
+
+                    recent_events.insert(0, event.clone());
+                    recent_events.truncate(20);
+
+                    let live_state = LiveStateFile {
+                        active_task: Some(active_task.clone()),
+                        last_event: Some(event.clone()),
+                        recent_events: recent_events.clone(),
+                    };
+
+                    let _ = args.repository.append_event(&args.paths, &event).await;
+                    let _ = args.repository.write_runtime_state(&args.paths, &runtime_state).await;
+                    let _ = args.repository.write_live_state(&args.paths, &live_state).await;
+
+                    let log_line =
+                        format!("[{}] [{}] {}", event.timestamp, event.agent, event.message);
+                    push_stdout(&args.logs, log_line.clone()).await;
+                    push_log_message(&args.push_tx, &workdir_string, "stdout", &log_line);
+                    push_snapshot(
+                        &args.push_tx,
+                        &workdir_string,
+                        &args.repository,
+                        &args.paths,
+                        &args.logs,
+                        true,
+                    )
+                    .await;
                 }
-
-                let event = RuntimeEvent {
-                    timestamp: now.clone(),
-                    level: stage_level(stage).to_string(),
-                    stage: stage.to_string(),
-                    agent: agent.clone(),
-                    workdir: workdir_string.clone(),
-                    work_id: active_task.work_id.clone(),
-                    operating_mode: operating_mode.clone(),
-                    risk_level: normalize_task_risk(active_task),
-                    policy_hash: policy_hash.clone(),
-                    title: Some(active_task.title.clone()),
-                    message,
-                    source,
-                };
-
-                if let Some(processed) = runtime_state.processed_events.as_mut() {
-                    *processed += 1;
-                }
-                runtime_state.updated_at = now;
-
-                recent_events.insert(0, event.clone());
-                recent_events.truncate(20);
-
-                let live_state = LiveStateFile {
-                    active_task: Some(active_task.clone()),
-                    last_event: Some(event.clone()),
-                    recent_events: recent_events.clone(),
-                };
-
-                let _ = args.repository.append_event(&args.paths, &event).await;
-                let _ = args.repository.write_runtime_state(&args.paths, &runtime_state).await;
-                let _ = args.repository.write_live_state(&args.paths, &live_state).await;
-
-                let log_line = format!("[{}] [{}] {}", event.timestamp, event.agent, event.message);
-                push_stdout(&args.logs, log_line.clone()).await;
-                push_log_message(&args.push_tx, &workdir_string, "stdout", &log_line);
-                push_snapshot(&args.push_tx, &workdir_string, &args.repository, &args.paths, &args.logs, true).await;
                 if let Some((
                     task_snapshot,
-                    selected_agent_snapshot,
+                    selected_agents_snapshot,
                     stage_snapshot,
                     operating_mode_snapshot,
                     policy_hash_snapshot,
                 )) = auto_exec_context
                 {
-                    let auto_outcome = execute_auto_stage_command(
-                        &args.push_tx,
-                        &args.execution_state,
-                        &args.workdir,
-                        &task_snapshot,
-                        &stage_snapshot,
-                        &selected_agent_snapshot,
-                        &operating_mode_snapshot,
-                        &policy_hash_snapshot,
-                        &execution_settings,
-                    )
-                    .await;
-
                     let stage_execution_key = stage_snapshot.trim().to_uppercase();
                     let blocked_key = format!(
                         "{}::{}_EXECUTION",
                         active_task.work_id, stage_execution_key
                     );
+                    let mut failed_agent_id: Option<String> = None;
+                    let mut failed_reason: Option<String> = None;
 
-                    if !auto_outcome.is_success() {
+                    if stage_execution_key == "WORK" && selected_agents_snapshot.len() > 1 {
+                        let pre_worktree_changed_paths = read_git_changed_paths(&args.workdir).await;
+                        let mut join_set = JoinSet::new();
+
+                        for selected_agent_snapshot in selected_agents_snapshot.clone() {
+                            let push_tx = args.push_tx.clone();
+                            let execution_state = args.execution_state.clone();
+                            let workdir = args.workdir.clone();
+                            let task = task_snapshot.clone();
+                            let stage_value = stage_snapshot.clone();
+                            let operating_mode_value = operating_mode_snapshot.clone();
+                            let policy_hash_value = policy_hash_snapshot.clone();
+                            let execution_settings_value = execution_settings.clone();
+
+                            join_set.spawn(async move {
+                                let outcome = execute_auto_stage_command(
+                                    &push_tx,
+                                    &execution_state,
+                                    &workdir,
+                                    &task,
+                                    &stage_value,
+                                    &selected_agent_snapshot,
+                                    &operating_mode_value,
+                                    &policy_hash_value,
+                                    &execution_settings_value,
+                                    false,
+                                )
+                                .await;
+                                (selected_agent_snapshot.id.clone(), outcome)
+                            });
+                        }
+
+                        while let Some(joined) = join_set.join_next().await {
+                            match joined {
+                                Ok((agent_id, outcome)) => {
+                                    if !outcome.is_success() && failed_reason.is_none() {
+                                        failed_agent_id = Some(agent_id);
+                                        failed_reason = Some(
+                                            outcome
+                                                .message()
+                                                .unwrap_or("원인을 확인할 수 없습니다.")
+                                                .to_string(),
+                                        );
+                                    }
+                                }
+                                Err(err) => {
+                                    if failed_reason.is_none() {
+                                        failed_reason = Some(format!(
+                                            "병렬 자동 실행 태스크 조인 실패: {}",
+                                            err
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+
+                        if failed_reason.is_none() {
+                            if let (Some(before_paths), Some(after_paths)) = (
+                                pre_worktree_changed_paths,
+                                read_git_changed_paths(&args.workdir).await,
+                            ) {
+                                let (
+                                    new_source_paths,
+                                    new_artifact_paths,
+                                    new_runtime_internal_paths,
+                                ) = classify_new_work_changes(
+                                    &before_paths,
+                                    &after_paths,
+                                    &active_task.work_id,
+                                );
+
+                                if new_source_paths.is_empty() && new_artifact_paths.is_empty() {
+                                    let runtime_summary = summarize_paths(&new_runtime_internal_paths, 6);
+                                    failed_agent_id = selected_agents_snapshot
+                                        .first()
+                                        .map(|agent| agent.id.clone());
+                                    failed_reason = Some(format!(
+                                        "프로젝트 소스 변경(.agentCompany/ 밖) 또는 outputDir 산출물 변경이 감지되지 않았습니다. 신규 내부 상태 변경: {}",
+                                        runtime_summary
+                                    ));
+                                } else if new_source_paths.is_empty() {
+                                    let summary =
+                                        summarize_paths(&new_artifact_paths, 8);
+                                    for agent in &selected_agents_snapshot {
+                                        push_agent_stream_message(
+                                            &args.push_tx,
+                                            &workdir_string,
+                                            &agent.id,
+                                            "work-change-verifier",
+                                            "system",
+                                            format!(
+                                                "WORK 비코드 결과 확인(병렬): output artifact changes={}",
+                                                summary
+                                            ),
+                                        );
+                                    }
+                                } else {
+                                    let summary = summarize_paths(&new_source_paths, 8);
+                                    for agent in &selected_agents_snapshot {
+                                        push_agent_stream_message(
+                                            &args.push_tx,
+                                            &workdir_string,
+                                            &agent.id,
+                                            "work-change-verifier",
+                                            "system",
+                                            format!("WORK 소스 변경 확인(병렬): {}", summary),
+                                        );
+                                    }
+                                }
+                            } else {
+                                for agent in &selected_agents_snapshot {
+                                    push_agent_stream_message(
+                                        &args.push_tx,
+                                        &workdir_string,
+                                        &agent.id,
+                                        "work-change-verifier",
+                                        "system",
+                                        "WORK 소스 변경 검증을 건너뜀(병렬): git 상태를 읽지 못했습니다.",
+                                    );
+                                }
+                            }
+                        }
+                    } else if let Some(selected_agent_snapshot) =
+                        selected_agents_snapshot.first().cloned()
+                    {
+                        let auto_outcome = execute_auto_stage_command(
+                            &args.push_tx,
+                            &args.execution_state,
+                            &args.workdir,
+                            &task_snapshot,
+                            &stage_snapshot,
+                            &selected_agent_snapshot,
+                            &operating_mode_snapshot,
+                            &policy_hash_snapshot,
+                            &execution_settings,
+                            true,
+                        )
+                        .await;
+                        if !auto_outcome.is_success() {
+                            failed_agent_id = Some(selected_agent_snapshot.id.clone());
+                            failed_reason = Some(
+                                auto_outcome
+                                    .message()
+                                    .unwrap_or("원인을 확인할 수 없습니다.")
+                                    .to_string(),
+                            );
+                        }
+                    }
+
+                if let Some(reason) = failed_reason.as_deref() {
                         active_task.status = "blocked".to_string();
                         let active_task_snapshot = active_task.clone();
                         let active_work_id = active_task_snapshot.work_id.clone();
@@ -7801,14 +8303,19 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         let mut readjust_task: Option<WorkTask> = None;
 
                         if last_blocked_transition.as_deref() != Some(blocked_key.as_str()) {
-                            let reason = auto_outcome
-                                .message()
-                                .unwrap_or("원인을 확인할 수 없습니다.");
+                            let failed_agent = failed_agent_id
+                                .clone()
+                                .or_else(|| {
+                                    selected_agents_snapshot
+                                        .first()
+                                        .map(|agent| agent.id.clone())
+                                })
+                                .unwrap_or_else(|| "unknown-agent".to_string());
                             let blocked_event = RuntimeEvent {
                                 timestamp: Utc::now().to_rfc3339(),
                                 level: "warning".to_string(),
                                 stage: "BLOCKED".to_string(),
-                                agent: selected_agent_snapshot.id.clone(),
+                                agent: failed_agent,
                                 workdir: workdir_string.clone(),
                                 work_id: active_work_id.clone(),
                                 operating_mode: operating_mode_snapshot.clone(),
@@ -7987,6 +8494,69 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         .is_some_and(|value| value.ends_with(blocked_suffix.as_str()))
                     {
                         last_blocked_transition = None;
+                    }
+                }
+
+                match archive_stage_record_to_history(
+                    &args.workdir,
+                    active_task,
+                    stage,
+                    &selected_agents,
+                    &operating_mode,
+                    &policy_hash,
+                )
+                .await
+                {
+                    Ok(Some(history_path)) => {
+                        let relative_path = history_path
+                            .strip_prefix(&args.workdir)
+                            .unwrap_or(history_path.as_path())
+                            .to_string_lossy()
+                            .to_string();
+                        let line = format!(
+                            "[{}] [history-archive] {} {} -> {}",
+                            Utc::now().to_rfc3339(),
+                            active_task.work_id,
+                            stage,
+                            relative_path
+                        );
+                        push_stdout(&args.logs, line.clone()).await;
+                        push_log_message(&args.push_tx, &workdir_string, "stdout", &line);
+
+                        match reindex_rag_history_domain(
+                            args.config.rag_engine_root.as_ref(),
+                            &args.workdir,
+                            &args.paths.company_dir,
+                        )
+                        .await
+                        {
+                            Ok(summary) => {
+                                let msg = format!(
+                                    "[{}] [history-reindex] {}",
+                                    Utc::now().to_rfc3339(),
+                                    summary
+                                );
+                                push_stdout(&args.logs, msg.clone()).await;
+                                push_log_message(&args.push_tx, &workdir_string, "stdout", &msg);
+                            }
+                            Err(err) => {
+                                let msg = format!(
+                                    "[history-reindex] history 도메인 재인덱싱 실패(비차단): {}",
+                                    err
+                                );
+                                push_stderr(&args.logs, msg.clone()).await;
+                                push_log_message(&args.push_tx, &workdir_string, "stderr", &msg);
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        let line = format!(
+                            "history archive write failed (workId={}, stage={}): {}",
+                            active_task.work_id, stage, err
+                        );
+                        push_stderr(&args.logs, line.clone()).await;
+                        push_log_message(&args.push_tx, &workdir_string, "stderr", &line);
                     }
                 }
 
