@@ -222,6 +222,13 @@ const ACTION_UP: &str = "up";
 const ACTION_DOWN: &str = "down";
 const ACTION_ACTIVATE: &str = "activate";
 const ACTION_DEACTIVATE: &str = "deactivate";
+const RAG_CONTEXT_MAX_CHARS: usize = 2_400;
+const LLM_GUIDELINE_MAX_CHARS: usize = 12_000;
+const AGENT_DOCS_DOMAIN: &str = "agents";
+const AGENT_DOCS_SUBDOMAIN_PERSONAS: &str = "personas";
+const AGENT_DOCS_SUBDOMAIN_ROLES: &str = "roles";
+const AGENT_DOCS_MANIFEST_STATS_MARKER: &str =
+    "\n# ──────────────────────────────────────────────────────\n# 통계 요약";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -303,6 +310,11 @@ pub struct CreateAgentInput {
     pub role_name: String,
     pub primary_goal: String,
     pub reports_to: Option<String>,
+    // AGENTS.md Section 4 — persona minimum fields
+    pub tone: Option<String>,
+    pub strengths: Vec<String>,
+    pub limitations: Vec<String>,
+    pub primary_kpis: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -316,6 +328,11 @@ pub struct UpdateAgentInput {
     pub role_name: Option<String>,
     pub primary_goal: Option<String>,
     pub reports_to: Option<Option<String>>,
+    // AGENTS.md Section 4 — persona minimum fields (all optional for partial update)
+    pub tone: Option<String>,
+    pub strengths: Option<Vec<String>>,
+    pub limitations: Option<Vec<String>>,
+    pub primary_kpis: Option<Vec<String>>,
 }
 
 impl RuntimeControlService {
@@ -1096,13 +1113,17 @@ impl RuntimeControlService {
             role_name,
             primary_goal,
             reports_to,
+            tone,
+            strengths,
+            limitations,
+            primary_kpis,
         } = input;
         let normalized = normalize_workdir(&workdir)?;
         let key = normalized.to_string_lossy().to_string();
         let normalized_org_level = normalize_org_level(&org_level)?;
         let normalized_reports_to = normalize_optional_agent_reference(reports_to, "reportsTo")?;
 
-        let agent = RuntimeUserAgent {
+        let mut agent = RuntimeUserAgent {
             id: uuid::Uuid::new_v4().to_string(),
             r#type: normalize_agent_type(&agent_type)?,
             display_name: normalize_agent_field(&display_name, "displayName")?,
@@ -1112,16 +1133,40 @@ impl RuntimeControlService {
             primary_goal: normalize_agent_field(&primary_goal, "primaryGoal")?,
             reports_to: normalized_reports_to,
             created_at: Utc::now().to_rfc3339(),
+            tone: normalize_optional_string(tone),
+            strengths,
+            limitations,
+            primary_kpis,
         };
 
         let mut settings = self.repository.read_user_agents().await?;
         let bucket = settings.workdirs.entry(key.clone()).or_default();
         let mut next_bucket = bucket.clone();
         next_bucket.retain(|item| item.id != agent.id);
+        if agent.org_level != "chief" && agent.reports_to.is_none() {
+            agent.reports_to =
+                default_parent_for_org_level(&next_bucket, &agent.id, &agent.org_level);
+            if agent.reports_to.is_none() {
+                let required_parent_level = if agent.org_level == "lead" {
+                    "chief"
+                } else {
+                    "lead"
+                };
+                return Err(ApplicationError::Validation(format!(
+                    "{} 생성에는 reportsTo가 필요합니다. {} 에이전트를 먼저 생성하거나 reportsTo를 지정해 주세요.",
+                    agent.org_level, required_parent_level
+                )));
+            }
+        }
         next_bucket.insert(0, agent.clone());
         validate_agent_topology(&next_bucket)?;
+        let paths = self.repository.resolve_paths(normalized.clone());
+        let docs_changed = sync_agent_knowledge_docs(&paths, &agent).await?;
         *bucket = next_bucket;
         self.repository.write_user_agents(&settings).await?;
+        if docs_changed {
+            self.trigger_rag_reindex_for_domain(normalized.clone(), Some("agents"));
+        }
         self.broadcast_org_chart_message(&key).await;
 
         Ok(agent)
@@ -1141,6 +1186,10 @@ impl RuntimeControlService {
             role_name,
             primary_goal,
             reports_to,
+            tone,
+            strengths,
+            limitations,
+            primary_kpis,
         } = input;
         let normalized = normalize_workdir(&workdir)?;
         let key = normalized.to_string_lossy().to_string();
@@ -1195,14 +1244,49 @@ impl RuntimeControlService {
         if let Some(value) = reports_to {
             bucket[index].reports_to = normalize_optional_agent_reference(value, "reportsTo")?;
         }
+        if let Some(value) = tone {
+            bucket[index].tone = normalize_optional_string(Some(value));
+        }
+        if let Some(value) = strengths {
+            bucket[index].strengths = value;
+        }
+        if let Some(value) = limitations {
+            bucket[index].limitations = value;
+        }
+        if let Some(value) = primary_kpis {
+            bucket[index].primary_kpis = value;
+        }
         if bucket[index].org_level == "chief" {
             bucket[index].reports_to = None;
+        } else if bucket[index].reports_to.is_none() {
+            let fallback_parent = {
+                let target = &bucket[index];
+                default_parent_for_org_level(bucket, &target.id, &target.org_level)
+            };
+            if let Some(parent_id) = fallback_parent {
+                bucket[index].reports_to = Some(parent_id);
+            } else {
+                let required_parent_level = if bucket[index].org_level == "lead" {
+                    "chief"
+                } else {
+                    "lead"
+                };
+                return Err(ApplicationError::Validation(format!(
+                    "{}(orgLevel={}) 업데이트에는 reportsTo가 필요합니다. {} 에이전트를 먼저 생성하거나 reportsTo를 지정해 주세요.",
+                    bucket[index].display_name, bucket[index].org_level, required_parent_level
+                )));
+            }
         }
 
         validate_agent_topology(bucket)?;
 
         let updated = bucket[index].clone();
+        let paths = self.repository.resolve_paths(normalized.clone());
+        let docs_changed = sync_agent_knowledge_docs(&paths, &updated).await?;
         self.repository.write_user_agents(&settings).await?;
+        if docs_changed {
+            self.trigger_rag_reindex_for_domain(normalized.clone(), Some("agents"));
+        }
         self.broadcast_org_chart_message(&key).await;
         Ok(updated)
     }
@@ -1246,6 +1330,14 @@ impl RuntimeControlService {
             .iter()
             .map(|agent| (agent.id.clone(), agent.org_level.clone()))
             .collect();
+        let fallback_lead_parent = sorted_agent_refs(bucket)
+            .into_iter()
+            .find(|agent| agent.org_level == "lead")
+            .map(|agent| agent.id.clone());
+        let fallback_chief_parent = sorted_agent_refs(bucket)
+            .into_iter()
+            .find(|agent| agent.org_level == "chief")
+            .map(|agent| agent.id.clone());
 
         for child in bucket.iter_mut() {
             let reports_to = child.reports_to.as_deref();
@@ -1258,7 +1350,12 @@ impl RuntimeControlService {
                 can_report_to(child.org_level.as_str(), parent_level.as_str())
                     .then_some(parent_id.clone())
             });
-            child.reports_to = inherited_parent;
+            let fallback_parent = match child.org_level.as_str() {
+                "lead" => fallback_chief_parent.clone().filter(|id| id != &child.id),
+                "member" => fallback_lead_parent.clone().filter(|id| id != &child.id),
+                _ => None,
+            };
+            child.reports_to = inherited_parent.or(fallback_parent);
         }
 
         validate_agent_topology(bucket)?;
@@ -1906,6 +2003,10 @@ impl RuntimeControlService {
                             primary_goal: "백로그 처리량 안정화".to_string(),
                             reports_to: Some(reports_to),
                             created_at: Utc::now().to_rfc3339(),
+                            tone: None,
+                            strengths: vec![],
+                            limitations: vec![],
+                            primary_kpis: vec![],
                         };
                         bucket.push(agent);
                         created += 1;
@@ -1966,6 +2067,10 @@ impl RuntimeControlService {
                             primary_goal: "작업 조율 및 리스크 관리".to_string(),
                             reports_to: target_stats.chief_agent_id.clone(),
                             created_at: Utc::now().to_rfc3339(),
+                            tone: None,
+                            strengths: vec![],
+                            limitations: vec![],
+                            primary_kpis: vec![],
                         };
                         bucket.push(lead);
                         applied.push(RuntimeScalingDecisionItem {
@@ -2131,6 +2236,10 @@ impl RuntimeControlService {
                         .to_string(),
                     reports_to: None,
                     created_at: Utc::now().to_rfc3339(),
+                    tone: None,
+                    strengths: vec![],
+                    limitations: vec![],
+                    primary_kpis: vec![],
                 },
             );
             changed = true;
@@ -2169,6 +2278,10 @@ impl RuntimeControlService {
                 primary_goal: "Chief 지시를 팀 실행 단위로 분해/위임한다.".to_string(),
                 reports_to: Some(chief_id.clone()),
                 created_at: Utc::now().to_rfc3339(),
+                tone: None,
+                strengths: vec![],
+                limitations: vec![],
+                primary_kpis: vec![],
             };
             lead_id = Some(generated_lead.id.clone());
             bucket.push(generated_lead);
@@ -2202,17 +2315,31 @@ impl RuntimeControlService {
             return;
         }
 
+        self.trigger_rag_reindex_for_domain(workdir, None);
+    }
+
+    fn trigger_rag_reindex_for_domain(&self, workdir: PathBuf, domain: Option<&str>) {
         let Some(rag_engine_root) = self.config.rag_engine_root.clone() else {
             return;
         };
+        let domain = domain.map(str::to_string);
 
         let workdir_display = workdir.to_string_lossy().to_string();
         tokio::spawn(async move {
             let rag_data_dir = workdir.join(".agentCompany").join("rag-engine-data");
+            let rag_docs_root = workdir.join(".agentCompany").join("docs");
             if let Err(error) = fs::create_dir_all(&rag_data_dir).await {
                 warn!(
                     "rag reindex skipped (mkdir failed): workdir={}, error={}",
                     workdir_display, error
+                );
+                return;
+            }
+            if !rag_docs_root.exists() {
+                warn!(
+                    "rag reindex skipped (kb root missing): workdir={}, kbRoot={}",
+                    workdir_display,
+                    rag_docs_root.to_string_lossy()
                 );
                 return;
             }
@@ -2221,14 +2348,21 @@ impl RuntimeControlService {
             let cli_path = rag_engine_root.join("cli.py");
             let cli_arg = cli_path.to_string_lossy().to_string();
             let rag_data_arg = rag_data_dir.to_string_lossy().to_string();
-
-            match Command::new("uv")
+            let rag_docs_arg = rag_docs_root.to_string_lossy().to_string();
+            let mut command = Command::new("uv");
+            command
                 .arg("run")
                 .arg("--project")
                 .arg(&project_arg)
                 .arg(&cli_arg)
-                .arg("ingest")
+                .arg("ingest");
+            if let Some(domain_name) = domain.as_ref() {
+                command.arg("--domain").arg(domain_name);
+            }
+
+            match command
                 .env("RAG_ENGINE_DATA_DIR", &rag_data_arg)
+                .env("RAG_ENGINE_KB_ROOT", &rag_docs_arg)
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
                 .output()
@@ -2236,21 +2370,29 @@ impl RuntimeControlService {
             {
                 Ok(output) if output.status.success() => {
                     info!(
-                        "rag reindex completed: workdir={}, dataDir={}",
-                        workdir_display, rag_data_arg
+                        "rag reindex completed: workdir={}, dataDir={}, kbRoot={}, domain={}",
+                        workdir_display,
+                        rag_data_arg,
+                        rag_docs_arg,
+                        domain.as_deref().unwrap_or("all")
                     );
                 }
                 Ok(output) => {
                     let stderr = String::from_utf8_lossy(&output.stderr);
                     warn!(
-                        "rag reindex failed: workdir={}, status={}, stderr={}",
-                        workdir_display, output.status, stderr
+                        "rag reindex failed: workdir={}, domain={}, status={}, stderr={}",
+                        workdir_display,
+                        domain.as_deref().unwrap_or("all"),
+                        output.status,
+                        stderr
                     );
                 }
                 Err(error) => {
                     warn!(
-                        "rag reindex failed (uv exec): workdir={}, error={}",
-                        workdir_display, error
+                        "rag reindex failed (uv exec): workdir={}, domain={}, error={}",
+                        workdir_display,
+                        domain.as_deref().unwrap_or("all"),
+                        error
                     );
                 }
             }
@@ -3025,6 +3167,11 @@ fn default_guideline_roles() -> Vec<RuntimeAgentGuidelineRoleItem> {
             role_name: "data-analyst".to_string(),
             org_level: "member".to_string(),
             source_path: "knowledge-base/agents/roles/data-analyst.md".to_string(),
+        },
+        RuntimeAgentGuidelineRoleItem {
+            role_name: "rag-engineer".to_string(),
+            org_level: "member".to_string(),
+            source_path: "knowledge-base/agents/roles/rag-engineer.md".to_string(),
         },
     ]
 }
@@ -4606,6 +4753,22 @@ fn normalize_agent_field(value: &str, field: &str) -> Result<String, Application
     Ok(trimmed.to_string())
 }
 
+fn normalize_optional_string(value: Option<String>) -> Option<String> {
+    value
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+// AGENTS.md 7-2: Chief/Lead/Member별로 검색 도메인과 Top-K가 다르다
+fn rag_top_k_for_role(role: &str) -> &'static str {
+    match role {
+        "chief" => "5",
+        "lead" => "3",
+        "member" => "2",
+        _ => "3",
+    }
+}
+
 fn normalize_optional_agent_reference(
     value: Option<String>,
     field: &str,
@@ -4629,6 +4792,273 @@ fn can_report_to(org_level: &str, parent_org_level: &str) -> bool {
         "member" => parent_org_level == "lead",
         _ => false,
     }
+}
+
+fn default_parent_for_org_level(
+    agents: &[RuntimeUserAgent],
+    agent_id: &str,
+    org_level: &str,
+) -> Option<String> {
+    match org_level {
+        "lead" => sorted_agent_refs(agents)
+            .into_iter()
+            .find(|agent| agent.org_level == "chief" && agent.id != agent_id)
+            .map(|agent| agent.id.clone()),
+        "member" => sorted_agent_refs(agents)
+            .into_iter()
+            .find(|agent| agent.org_level == "lead" && agent.id != agent_id)
+            .map(|agent| agent.id.clone()),
+        _ => None,
+    }
+}
+
+fn to_kebab_case(value: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_hyphen = false;
+
+    for ch in value.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_hyphen = false;
+            continue;
+        }
+
+        if !prev_hyphen {
+            slug.push('-');
+            prev_hyphen = true;
+        }
+    }
+
+    slug.trim_matches('-').to_string()
+}
+
+fn to_kebab_or_hash(value: &str, prefix: &str) -> String {
+    let slug = to_kebab_case(value);
+    if !slug.is_empty() {
+        return slug;
+    }
+
+    let hash = fnv1a64_hex(value.as_bytes());
+    let short = hash.chars().take(8).collect::<String>();
+    format!("{prefix}-{short}")
+}
+
+fn persona_doc_relative_path(agent: &RuntimeUserAgent) -> String {
+    let slug = to_kebab_or_hash(&agent.display_name, "persona");
+    format!(
+        "{}/{}/{}.md",
+        AGENT_DOCS_DOMAIN, AGENT_DOCS_SUBDOMAIN_PERSONAS, slug
+    )
+}
+
+fn role_doc_relative_path(agent: &RuntimeUserAgent) -> String {
+    let slug = to_kebab_or_hash(&agent.role_name, "role");
+    format!(
+        "{}/{}/{}.md",
+        AGENT_DOCS_DOMAIN, AGENT_DOCS_SUBDOMAIN_ROLES, slug
+    )
+}
+
+fn render_persona_doc(agent: &RuntimeUserAgent) -> String {
+    let default_tone = match agent.org_level.as_str() {
+        "chief" => "전략적이고 리스크 중심의 의사결정 커뮤니케이션",
+        "lead" => "명확한 위임/조율 중심의 실행 커뮤니케이션",
+        _ => "간결하고 결과 중심의 구현 커뮤니케이션",
+    };
+    let tone = agent
+        .tone
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_tone);
+
+    let (default_strengths, default_limitations) = match agent.org_level.as_str() {
+        "chief" => (
+            "방향성 정렬, 우선순위 결정, 리스크 통제",
+            "세부 구현은 lead/member 위임 필요",
+        ),
+        "lead" => (
+            "작업 분해, 핸드오프 관리, 팀 조율",
+            "최종 정책 승인 권한은 chief 의존",
+        ),
+        _ => (
+            "빠른 실행, 구체적 검증, 이슈 에스컬레이션",
+            "전략 결정 및 승인 권한은 상위 조직 의존",
+        ),
+    };
+    let strengths_line = if agent.strengths.is_empty() {
+        default_strengths.to_string()
+    } else {
+        agent.strengths.join(", ")
+    };
+    let limitations_line = if agent.limitations.is_empty() {
+        default_limitations.to_string()
+    } else {
+        agent.limitations.join(", ")
+    };
+
+    let default_kpis = "- Task throughput per cycle\n- DoD completion rate\n- Handoff latency reduction";
+    let kpis_block = if agent.primary_kpis.is_empty() {
+        default_kpis.to_string()
+    } else {
+        agent
+            .primary_kpis
+            .iter()
+            .map(|kpi| format!("- {kpi}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    format!(
+        "# {display_name}\n\n## Agent Type\n`{agent_type}`\n\n## Display Name\n{display_name}\n\n## Persona Summary\n{persona_summary}\n\n## Tone / Communication Style\n{tone}\n\n## Strengths\n{strengths_line}\n\n## Limitations\n{limitations_line}\n\n## Primary KPIs\n{kpis_block}\n",
+        display_name = agent.display_name,
+        agent_type = agent.r#type,
+        persona_summary = agent.persona_summary,
+        tone = tone,
+        strengths_line = strengths_line,
+        limitations_line = limitations_line,
+        kpis_block = kpis_block,
+    )
+}
+
+fn render_role_doc(agent: &RuntimeUserAgent) -> String {
+    let (responsibilities, decision_scope, io_contract, handoff_rules) = match agent
+        .org_level
+        .as_str()
+    {
+        "chief" => (
+            "CEO 지시를 해석해 PLAN/WORK/REVIEW 흐름으로 위임하고 리스크를 통제한다.",
+            "조직 단위 우선순위, 승인 경계, 최종 책임 결정.",
+            "Input: CEO directive, runtime policy. Output: 위임 계획, 승인/보류 결정, 최종 리뷰 결과.",
+            "Chief -> Lead로 작업을 위임하고, REVIEW/COMPOUND 결과를 CEO에 보고한다.",
+        ),
+        "lead" => (
+            "Chief 지시를 팀 실행 단위로 분해하고 member 실행을 조율한다.",
+            "작업 분해, 일정/품질 조정, member 작업 재할당.",
+            "Input: Chief directive, task backlog. Output: 실행 계획, 중간 점검, 리뷰 제출.",
+            "Lead -> Member로 실행 지시, Member -> Lead 보고를 받아 REVIEW로 넘긴다.",
+        ),
+        _ => (
+            "할당된 작업을 구현하고 증거(DoD)를 남긴다.",
+            "구현 방식 선택, 테스트/검증 수행, 이슈 즉시 에스컬레이션.",
+            "Input: Lead 작업 지시, DoD. Output: 구현 결과, 검증 로그, 리스크 보고.",
+            "Member는 Lead에게만 보고하고, 완료 기준 충족 시 REVIEW 요청한다.",
+        ),
+    };
+
+    format!(
+        "# {role_name}\n\n## Role Name\n{role_name}\n\n## Responsibilities\n{responsibilities}\n\n## Decision Scope\n{decision_scope}\n\n## Input / Output Contract\n{io_contract}\n\n## Handoff Rules\n{handoff_rules}\n\n## Runtime Goal Mapping\n{primary_goal}\n",
+        role_name = agent.role_name,
+        responsibilities = responsibilities,
+        decision_scope = decision_scope,
+        io_contract = io_contract,
+        handoff_rules = handoff_rules,
+        primary_goal = agent.primary_goal,
+    )
+}
+
+async fn write_text_if_changed(path: &Path, content: &str) -> Result<bool, ApplicationError> {
+    if path.exists() {
+        let current = fs::read_to_string(path).await?;
+        if current == content {
+            return Ok(false);
+        }
+    }
+
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).await?;
+    }
+    fs::write(path, content).await?;
+    Ok(true)
+}
+
+async fn ensure_index_manifest_entry(
+    manifest_path: &Path,
+    entry_id: &str,
+    subdomain: &str,
+    relative_path: &str,
+    tags: &[String],
+) -> Result<bool, ApplicationError> {
+    if !manifest_path.exists() {
+        return Ok(false);
+    }
+
+    let raw = fs::read_to_string(manifest_path).await?;
+    let path_value = format!("knowledge-base/{relative_path}");
+    let path_marker = format!("path: \"{path_value}\"");
+    if raw.contains(&path_marker) {
+        return Ok(false);
+    }
+
+    let tags_line = tags
+        .iter()
+        .map(|tag| format!("\"{}\"", tag))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let entry = format!(
+        "  - id: \"{entry_id}\"\n    domain: \"{AGENT_DOCS_DOMAIN}\"\n    subdomain: \"{subdomain}\"\n    path: \"{path_value}\"\n    tags: [{tags_line}]"
+    );
+
+    let next = if let Some(index) = raw.find(AGENT_DOCS_MANIFEST_STATS_MARKER) {
+        let head = raw[..index].trim_end_matches('\n');
+        let tail = &raw[index..];
+        format!("{head}\n\n{entry}\n{tail}")
+    } else {
+        let head = raw.trim_end_matches('\n');
+        format!("{head}\n\n{entry}\n")
+    };
+
+    fs::write(manifest_path, next).await?;
+    Ok(true)
+}
+
+async fn sync_agent_knowledge_docs(
+    paths: &RuntimePaths,
+    agent: &RuntimeUserAgent,
+) -> Result<bool, ApplicationError> {
+    let docs_root = paths.company_dir.join("docs");
+    let persona_relative = persona_doc_relative_path(agent);
+    let role_relative = role_doc_relative_path(agent);
+    let persona_path = docs_root.join(&persona_relative);
+    let role_path = docs_root.join(&role_relative);
+
+    let mut changed = false;
+    changed |= write_text_if_changed(&persona_path, &render_persona_doc(agent)).await?;
+    changed |= write_text_if_changed(&role_path, &render_role_doc(agent)).await?;
+
+    let manifest_path = docs_root.join("_rag-config").join("index-manifest.yaml");
+    let persona_slug = to_kebab_or_hash(&agent.display_name, "persona");
+    let role_slug = to_kebab_or_hash(&agent.role_name, "role");
+    let persona_tags = vec![
+        "persona".to_string(),
+        to_kebab_or_hash(&agent.r#type, "type"),
+        agent.org_level.clone(),
+        "auto-generated".to_string(),
+    ];
+    let role_tags = vec![
+        "role".to_string(),
+        role_slug.clone(),
+        agent.org_level.clone(),
+        "auto-generated".to_string(),
+    ];
+
+    changed |= ensure_index_manifest_entry(
+        &manifest_path,
+        &format!("persona-{persona_slug}"),
+        AGENT_DOCS_SUBDOMAIN_PERSONAS,
+        &persona_relative,
+        &persona_tags,
+    )
+    .await?;
+    changed |= ensure_index_manifest_entry(
+        &manifest_path,
+        &format!("role-{role_slug}"),
+        AGENT_DOCS_SUBDOMAIN_ROLES,
+        &role_relative,
+        &role_tags,
+    )
+    .await?;
+
+    Ok(changed)
 }
 
 fn validate_agent_topology(agents: &[RuntimeUserAgent]) -> Result<(), ApplicationError> {
@@ -5560,6 +5990,128 @@ struct RuntimeLoopArgs {
     stop_rx: oneshot::Receiver<String>,
 }
 
+fn normalize_stage_for_rag(stage: &str) -> Option<&'static str> {
+    match stage {
+        "PLAN" => Some("plan"),
+        "WORK" => Some("work"),
+        "REVIEW" => Some("review"),
+        "COMPOUND" => Some("compound"),
+        _ => None,
+    }
+}
+
+fn build_rag_query_for_stage(task: &WorkTask, role: &str, stage: &str) -> String {
+    let dod = task
+        .dod
+        .iter()
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let base = format!("{role} {stage} {} {dod}", task.title);
+    truncate_with_ellipsis(base.trim(), 300)
+}
+
+async fn search_rag_context_excerpt(
+    rag_engine_root: Option<&PathBuf>,
+    workdir: &Path,
+    company_dir: &Path,
+    stage: &str,
+    role: &str,
+    task: &WorkTask,
+) -> Option<String> {
+    let rag_stage = normalize_stage_for_rag(stage)?;
+    let rag_engine_root = rag_engine_root?;
+    let cli_path = rag_engine_root.join("cli.py");
+    if !cli_path.exists() {
+        return None;
+    }
+
+    let query = build_rag_query_for_stage(task, role, stage);
+    if query.is_empty() {
+        return None;
+    }
+
+    let rag_data_dir = workdir.join(".agentCompany").join("rag-engine-data");
+    let rag_docs_root = company_dir.join("docs");
+    let output = Command::new("uv")
+        .arg("run")
+        .arg("--project")
+        .arg(rag_engine_root.to_string_lossy().to_string())
+        .arg(cli_path.to_string_lossy().to_string())
+        .arg("search")
+        .arg(query)
+        .arg("--role")
+        .arg(role)
+        .arg("--stage")
+        .arg(rag_stage)
+        .arg("--top-k")
+        .arg(rag_top_k_for_role(role))
+        .env(
+            "RAG_ENGINE_DATA_DIR",
+            rag_data_dir.to_string_lossy().to_string(),
+        )
+        .env(
+            "RAG_ENGINE_KB_ROOT",
+            rag_docs_root.to_string_lossy().to_string(),
+        )
+        .env("NO_COLOR", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .await
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let normalized = raw
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .filter(|line| !line.starts_with("검색:"))
+        .filter(|line| !line.starts_with("역할:"))
+        .filter(|line| !line.starts_with("단계:"))
+        .filter(|line| !line.starts_with("도메인:"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if normalized.is_empty() || normalized.contains("결과 없음") {
+        return None;
+    }
+
+    Some(truncate_with_ellipsis(&normalized, RAG_CONTEXT_MAX_CHARS))
+}
+
+async fn build_llm_guideline_excerpt_with_rag(
+    base_guideline: &str,
+    rag_engine_root: Option<&PathBuf>,
+    workdir: &Path,
+    company_dir: &Path,
+    stage: &str,
+    role: &str,
+    task: &WorkTask,
+    cache: &mut HashMap<String, String>,
+) -> String {
+    let cache_key = format!("{}::{stage}::{role}", task.work_id);
+    if let Some(cached) = cache.get(&cache_key) {
+        return cached.clone();
+    }
+
+    let base = base_guideline.to_string();
+    let Some(rag_excerpt) =
+        search_rag_context_excerpt(rag_engine_root, workdir, company_dir, stage, role, task).await
+    else {
+        cache.insert(cache_key, base.clone());
+        return base;
+    };
+
+    let merged = format!("{base_guideline}\n\n## Runtime RAG Context\n{rag_excerpt}");
+    let final_excerpt = truncate_with_ellipsis(&merged, LLM_GUIDELINE_MAX_CHARS);
+    cache.insert(cache_key, final_excerpt.clone());
+    final_excerpt
+}
+
 async fn run_runtime_loop(args: RuntimeLoopArgs) {
     let mut tasks = args.tasks;
 
@@ -5588,6 +6140,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
     let mut last_blocked_transition: Option<String> = None;
     let mut last_policy_hash: Option<String> = None;
     let mut policy_reapproval_work_id: Option<String> = None;
+    let mut rag_context_cache = HashMap::<String, String>::new();
     let mut stop_rx = args.stop_rx;
 
     push_stdout(
@@ -6516,8 +7069,19 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                 if args.llm.is_enabled() {
                     let role = selected_agent.org_level.clone();
                     let dod_summary = active_task.dod.join(", ");
+                    let guideline_excerpt = build_llm_guideline_excerpt_with_rag(
+                        &args.guideline_content,
+                        args.config.rag_engine_root.as_ref(),
+                        &args.workdir,
+                        &args.paths.company_dir,
+                        stage,
+                        &role,
+                        active_task,
+                        &mut rag_context_cache,
+                    )
+                    .await;
                     let llm_input = LlmGenerationInput {
-                        guideline_excerpt: args.guideline_content.clone(),
+                        guideline_excerpt,
                         stage: stage.to_string(),
                         agent: agent.clone(),
                         role: role.clone(),

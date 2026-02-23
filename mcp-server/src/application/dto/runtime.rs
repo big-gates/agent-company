@@ -134,6 +134,14 @@ pub struct RuntimeCreateAgentRequest {
     pub role_name: Option<String>,
     pub primary_goal: Option<String>,
     pub reports_to: Option<String>,
+    // AGENTS.md Section 4 — persona minimum fields
+    pub tone: Option<String>,
+    #[serde(default)]
+    pub strengths: Vec<String>,
+    #[serde(default)]
+    pub limitations: Vec<String>,
+    #[serde(default)]
+    pub primary_kpis: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -148,6 +156,11 @@ pub struct RuntimeUpdateAgentRequest {
     pub role_name: Option<String>,
     pub primary_goal: Option<String>,
     pub reports_to: Option<Option<String>>,
+    // AGENTS.md Section 4 — persona minimum fields (all optional for partial update)
+    pub tone: Option<String>,
+    pub strengths: Option<Vec<String>>,
+    pub limitations: Option<Vec<String>>,
+    pub primary_kpis: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

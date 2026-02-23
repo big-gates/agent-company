@@ -319,6 +319,10 @@ impl LocalRuntimeRepository {
             primary_goal,
             reports_to,
             created_at,
+            tone: None,
+            strengths: vec![],
+            limitations: vec![],
+            primary_kpis: vec![],
         })
     }
 

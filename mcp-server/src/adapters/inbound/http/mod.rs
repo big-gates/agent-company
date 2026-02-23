@@ -520,6 +520,10 @@ async fn create_agent(
             role_name,
             primary_goal,
             reports_to: request.reports_to,
+            tone: request.tone,
+            strengths: request.strengths,
+            limitations: request.limitations,
+            primary_kpis: request.primary_kpis,
         })
         .await?;
     Ok(Json(agent))
@@ -543,6 +547,10 @@ async fn update_agent(
             role_name: request.role_name,
             primary_goal: request.primary_goal,
             reports_to: request.reports_to,
+            tone: request.tone,
+            strengths: request.strengths,
+            limitations: request.limitations,
+            primary_kpis: request.primary_kpis,
         })
         .await?;
     Ok(Json(agent))

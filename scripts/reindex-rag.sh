@@ -39,16 +39,25 @@ if ! command -v uv >/dev/null 2>&1; then
 fi
 
 RAG_DATA_DIR="$WORKDIR/.agentCompany/rag-engine-data"
+RAG_KB_ROOT="$WORKDIR/.agentCompany/docs"
 mkdir -p "$RAG_DATA_DIR"
 
 echo "[info] rag data dir: $RAG_DATA_DIR"
+if [[ ! -d "$RAG_KB_ROOT" ]]; then
+  echo "[error] rag kb root not found: $RAG_KB_ROOT" >&2
+  echo "[hint] run agent-company once to initialize .agentCompany first" >&2
+  exit 1
+fi
+echo "[info] rag kb root: $RAG_KB_ROOT"
 uv sync --project "$ROOT_DIR/rag-engine" --frozen
 
 if [[ -n "$DOMAIN" ]]; then
   RAG_ENGINE_DATA_DIR="$RAG_DATA_DIR" \
+    RAG_ENGINE_KB_ROOT="$RAG_KB_ROOT" \
     uv run --project "$ROOT_DIR/rag-engine" "$ROOT_DIR/rag-engine/cli.py" ingest --domain "$DOMAIN"
 else
   RAG_ENGINE_DATA_DIR="$RAG_DATA_DIR" \
+    RAG_ENGINE_KB_ROOT="$RAG_KB_ROOT" \
     uv run --project "$ROOT_DIR/rag-engine" "$ROOT_DIR/rag-engine/cli.py" ingest
 fi
 
