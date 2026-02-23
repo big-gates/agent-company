@@ -45,3 +45,31 @@ pub fn stage_prompt(stage: &str) -> &'static str {
         _ => "현재 상태를 간결하게 요약하고 다음 행동을 제시한다.",
     }
 }
+
+pub fn stage_collaboration_instruction(stage: &str) -> &'static str {
+    match stage {
+        "PLAN" => {
+            "Chief가 목표/DoD를 확정하고 Lead에게 실행 계획을 위임한다. 위임 근거와 책임자를 명시한다."
+        }
+        "WORK" => {
+            "Lead가 Member 작업을 조율하고, Member 결과를 통합해 검증 가능한 실행 결과를 남긴다."
+        }
+        "REVIEW" => {
+            "Lead/Chief가 실행 증빙을 교차 검토하고 회귀/리스크를 판단해 승인 또는 추가 작업을 결정한다."
+        }
+        "COMPOUND" => {
+            "Chief가 리뷰 결과를 통합해 CEO 보고용 최종 결과를 확정하고 후속 액션을 정리한다."
+        }
+        _ => "조직 체계(chief -> lead -> member)를 유지하며 실행/검증/보고를 기록한다.",
+    }
+}
+
+pub fn stage_required_outputs(stage: &str) -> &'static str {
+    match stage {
+        "PLAN" => "- chief-brief.md\n- execution-plan.md",
+        "WORK" => "- lead-member-execution.md\n- verification-log.md",
+        "REVIEW" => "- review-report.md\n- risk-register.md",
+        "COMPOUND" => "- final-integration.md\n- output.md",
+        _ => "- output.md",
+    }
+}
