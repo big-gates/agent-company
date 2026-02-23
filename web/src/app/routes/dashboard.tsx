@@ -738,7 +738,8 @@ export function DashboardPage() {
     queryFn: () => getRuntimeStatus(normalizedWorkdir),
     enabled: !!normalizedWorkdir,
     staleTime: 2_000,
-    refetchInterval: 8_000,
+    // WebSocket이 실시간으로 캐시를 업데이트하므로 HTTP 폴링 불필요
+    refetchInterval: false,
   });
 
   const selectedGroupId =
@@ -1271,10 +1272,12 @@ export function DashboardPage() {
   }, [zoom, pan, setZoom, setPan]);
 
   useEffect(() => {
+    // workdir 변경(또는 초기화) 시 에이전트 활동 기록 초기화
+    setAgentActivityMap({});
+    setAgentActivityHistoryMap({});
+    setScalingFeed([]);
+
     if (!normalizedWorkdir) {
-      setAgentActivityMap({});
-      setAgentActivityHistoryMap({});
-      setScalingFeed([]);
       return;
     }
 
@@ -1297,6 +1300,7 @@ export function DashboardPage() {
         }
 
         if (parsed.type === "runtime:snapshot" && parsed.payload.workdir) {
+          // Dashboard에서도 스냅샷 캐시를 갱신해야 Stage UI가 즉시 반영된다.
           queryClient.setQueryData(
             queryKeys.runtime.status(parsed.payload.workdir),
             parsed.payload,
