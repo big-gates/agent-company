@@ -9,8 +9,8 @@ use tokio::process::Command;
 use crate::domain::runtime::{
     entities::WorkTask,
     token_budget::{
-        build_rag_query_for_stage, extract_rag_hint_line, normalize_stage_for_rag,
-        rag_token_profile, truncate_with_ellipsis,
+        build_rag_query_for_stage, compact_multiline_context, extract_rag_hint_line,
+        normalize_stage_for_rag, rag_token_profile, truncate_with_ellipsis,
     },
 };
 
@@ -72,22 +72,17 @@ pub(super) async fn search_rag_context_excerpt(
     }
 
     let raw = String::from_utf8_lossy(&output.stdout);
-    let normalized = raw
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .filter(|line| !line.starts_with("검색:"))
-        .filter(|line| !line.starts_with("역할:"))
-        .filter(|line| !line.starts_with("단계:"))
-        .filter(|line| !line.starts_with("도메인:"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    if normalized.is_empty() || normalized.contains("결과 없음") {
+    let compacted = compact_multiline_context(
+        &raw,
+        profile.rag_context_max_lines,
+        profile.rag_context_line_max_chars,
+    );
+    if compacted.is_empty() || compacted.contains("결과 없음") {
         return None;
     }
 
     Some(truncate_with_ellipsis(
-        &normalized,
+        &compacted,
         profile.rag_context_max_chars,
     ))
 }

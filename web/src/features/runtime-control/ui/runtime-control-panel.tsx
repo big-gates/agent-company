@@ -146,24 +146,6 @@ function inferRagProgressFromSnapshot(snapshot?: RuntimeSnapshot) {
   return { status, lines };
 }
 
-function patchSnapshotWithLog(
-  previous: RuntimeSnapshot,
-  payload: { stream: string; line: string },
-): RuntimeSnapshot {
-  if (payload.stream !== "stdout" && payload.stream !== "stderr") {
-    return previous;
-  }
-
-  const key = payload.stream;
-  const lines = [...previous[key]];
-  lines.unshift(payload.line);
-  lines.splice(80);
-
-  return {
-    ...previous,
-    [key]: lines,
-  };
-}
 
 function getSocketBadgeClass(status: SocketStatus) {
   if (status === "connected") {
@@ -311,20 +293,7 @@ export function RuntimeControlPanel({
             return;
           }
 
-          queryClient.setQueryData<RuntimeSnapshot | undefined>(
-            queryKeys.runtime.status(activeWorkdir),
-            (previous) => {
-              if (!previous) {
-                return previous;
-              }
-
-              return patchSnapshotWithLog(previous, {
-                stream: parsed.payload.stream,
-                line: parsed.payload.line,
-              });
-            },
-          );
-
+          // RAG progress만 로컬 state로 추적. React Query 캐시 패치는 스냅샷 이벤트가 담당.
           const normalizedLine = normalizeLogLine(parsed.payload.line);
           if (isRagProgressLine(normalizedLine)) {
             setRagProgressLines((previous) =>

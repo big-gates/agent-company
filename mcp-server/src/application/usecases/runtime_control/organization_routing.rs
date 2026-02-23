@@ -1,0 +1,593 @@
+use std::collections::{HashMap, HashSet};
+
+use crate::{
+    application::{
+        dto::runtime::{RuntimeOrgChartGroupItem, RuntimeOrgChartNodeItem},
+        errors::ApplicationError,
+        ports::outbound::RuntimeUserAgent,
+    },
+    domain::runtime::entities::WorkTask,
+};
+
+use super::{can_report_to, normalize_task_risk, policy::RISK_LEVEL_HIGH, resolve_runtime_agent};
+
+pub(super) fn infer_org_level_from_role_name(role_name: &str) -> String {
+    let normalized = role_name.trim().to_lowercase();
+    if normalized.contains("chief") {
+        return "chief".to_string();
+    }
+    if normalized.contains("lead") {
+        return "lead".to_string();
+    }
+    "member".to_string()
+}
+
+pub(super) fn org_level_priority(level: &str) -> usize {
+    match level {
+        "chief" => 0,
+        "lead" => 1,
+        "member" => 2,
+        _ => 3,
+    }
+}
+
+pub(super) fn build_effective_reports_to_map(
+    agents: &[RuntimeUserAgent],
+) -> HashMap<String, Option<String>> {
+    let by_id: HashMap<&str, &RuntimeUserAgent> = agents
+        .iter()
+        .map(|agent| (agent.id.as_str(), agent))
+        .collect();
+    let mut reports_to: HashMap<String, Option<String>> = agents
+        .iter()
+        .map(|agent| {
+            let normalized_parent = agent.reports_to.as_deref().and_then(|parent_id| {
+                if parent_id == agent.id.as_str() {
+                    return None;
+                }
+                let parent = by_id.get(parent_id).copied()?;
+                can_report_to(agent.org_level.as_str(), parent.org_level.as_str())
+                    .then_some(parent_id.to_string())
+            });
+            (agent.id.clone(), normalized_parent)
+        })
+        .collect();
+
+    let ids: Vec<String> = agents.iter().map(|agent| agent.id.clone()).collect();
+    for id in &ids {
+        if has_reports_to_cycle(id, &reports_to) {
+            reports_to.insert(id.clone(), None);
+        }
+    }
+
+    let chief_ids: Vec<String> = agents
+        .iter()
+        .filter(|agent| agent.org_level == "chief")
+        .map(|agent| agent.id.clone())
+        .collect();
+    let lead_ids: Vec<String> = agents
+        .iter()
+        .filter(|agent| agent.org_level == "lead")
+        .map(|agent| agent.id.clone())
+        .collect();
+
+    let chief_fallback = (chief_ids.len() == 1).then(|| chief_ids[0].clone());
+    let lead_fallback = (lead_ids.len() == 1).then(|| lead_ids[0].clone());
+
+    for agent in agents {
+        let has_parent = reports_to
+            .get(&agent.id)
+            .and_then(|value| value.as_deref())
+            .is_some();
+        if has_parent {
+            continue;
+        }
+
+        let fallback_parent = match agent.org_level.as_str() {
+            "chief" => None,
+            "lead" => chief_fallback.clone().filter(|id| id != &agent.id),
+            "member" => lead_fallback.clone().filter(|id| id != &agent.id),
+            _ => None,
+        };
+        reports_to.insert(agent.id.clone(), fallback_parent);
+    }
+
+    reports_to
+}
+
+fn has_reports_to_cycle(start_id: &str, reports_to: &HashMap<String, Option<String>>) -> bool {
+    let mut visited = HashSet::new();
+    let mut cursor = Some(start_id.to_string());
+    while let Some(current_id) = cursor {
+        if !visited.insert(current_id.clone()) {
+            return true;
+        }
+        cursor = reports_to
+            .get(&current_id)
+            .and_then(|next| next.as_ref().cloned());
+    }
+
+    false
+}
+
+pub(super) fn resolve_group_root_id(
+    agent_id: &str,
+    reports_to: &HashMap<String, Option<String>>,
+) -> String {
+    let mut root = agent_id.to_string();
+    let mut visited = HashSet::new();
+    let mut cursor = Some(agent_id.to_string());
+
+    while let Some(current_id) = cursor {
+        if !visited.insert(current_id.clone()) {
+            break;
+        }
+        root = current_id.clone();
+        cursor = reports_to
+            .get(&current_id)
+            .and_then(|next| next.as_ref().cloned());
+    }
+
+    root
+}
+
+pub(super) fn resolve_team_lead_id(
+    agent_id: &str,
+    reports_to: &HashMap<String, Option<String>>,
+    org_level_by_id: &HashMap<String, String>,
+) -> Option<String> {
+    let mut visited = HashSet::new();
+    let mut cursor = Some(agent_id.to_string());
+    while let Some(current_id) = cursor {
+        if !visited.insert(current_id.clone()) {
+            return None;
+        }
+
+        let level = org_level_by_id.get(&current_id)?;
+        if level == "lead" {
+            return Some(current_id);
+        }
+        cursor = reports_to
+            .get(&current_id)
+            .and_then(|next| next.as_ref().cloned());
+    }
+
+    None
+}
+
+pub(super) fn build_org_chart_groups(
+    nodes: &[RuntimeOrgChartNodeItem],
+) -> Vec<RuntimeOrgChartGroupItem> {
+    let node_by_id: HashMap<&str, &RuntimeOrgChartNodeItem> = nodes
+        .iter()
+        .map(|node| (node.agent_id.as_str(), node))
+        .collect();
+    let mut grouped: HashMap<String, RuntimeOrgChartGroupItem> = HashMap::new();
+
+    for node in nodes {
+        let root_node = node_by_id.get(node.group_id.as_str()).copied();
+        let group_name = root_node
+            .map(|root| format!("{} Group", root.display_name))
+            .unwrap_or_else(|| format!("Group {}", node.group_id));
+
+        let group =
+            grouped
+                .entry(node.group_id.clone())
+                .or_insert_with(|| RuntimeOrgChartGroupItem {
+                    group_id: node.group_id.clone(),
+                    group_name,
+                    root_agent_id: node.group_id.clone(),
+                    chief_agent_id: None,
+                    lead_agent_ids: Vec::new(),
+                    member_agent_ids: Vec::new(),
+                    agent_ids: Vec::new(),
+                });
+
+        group.agent_ids.push(node.agent_id.clone());
+        match node.org_level.as_str() {
+            "chief" => {
+                if group.chief_agent_id.is_none() {
+                    group.chief_agent_id = Some(node.agent_id.clone());
+                }
+            }
+            "lead" => group.lead_agent_ids.push(node.agent_id.clone()),
+            _ => group.member_agent_ids.push(node.agent_id.clone()),
+        }
+    }
+
+    let mut groups: Vec<RuntimeOrgChartGroupItem> = grouped.into_values().collect();
+    for group in &mut groups {
+        group.agent_ids.sort();
+        group.agent_ids.dedup();
+        group.lead_agent_ids.sort();
+        group.lead_agent_ids.dedup();
+        group.member_agent_ids.sort();
+        group.member_agent_ids.dedup();
+    }
+    groups.sort_by(|a, b| {
+        a.group_name
+            .cmp(&b.group_name)
+            .then(a.group_id.cmp(&b.group_id))
+    });
+
+    groups
+}
+
+pub(super) fn sorted_agent_refs(agents: &[RuntimeUserAgent]) -> Vec<&RuntimeUserAgent> {
+    let mut values: Vec<&RuntimeUserAgent> = agents.iter().collect();
+    values.sort_by(|a, b| {
+        a.display_name
+            .cmp(&b.display_name)
+            .then(a.role_name.cmp(&b.role_name))
+            .then(a.id.cmp(&b.id))
+    });
+    values
+}
+
+pub(super) fn find_first_agent<F>(
+    agents: &[RuntimeUserAgent],
+    predicate: F,
+) -> Option<RuntimeUserAgent>
+where
+    F: Fn(&RuntimeUserAgent) -> bool,
+{
+    sorted_agent_refs(agents)
+        .into_iter()
+        .find(|agent| predicate(agent))
+        .cloned()
+}
+
+fn resolve_stage_executor(
+    stage: &str,
+    active_task: &WorkTask,
+    agents: &[RuntimeUserAgent],
+    reports_to: &HashMap<String, Option<String>>,
+    org_level_by_id: &HashMap<String, String>,
+) -> Result<RuntimeUserAgent, ApplicationError> {
+    if agents.is_empty() {
+        return Err(ApplicationError::Validation(
+            "현재 workdir에 등록된 에이전트가 없습니다.".to_string(),
+        ));
+    }
+
+    let assignee = resolve_runtime_agent(agents, active_task.assignee.as_str())?;
+    let assignee_id = assignee.map(|agent| agent.id.clone());
+
+    if stage == "PLAN" {
+        if let Some(agent) = find_first_agent(agents, |agent| {
+            agent.org_level == "chief" && agent.role_name.to_lowercase().contains("integration")
+        }) {
+            return Ok(agent);
+        }
+
+        if let Some(agent) = find_first_agent(agents, |agent| {
+            agent.org_level == "chief"
+                && reports_to
+                    .get(&agent.id)
+                    .and_then(|value| value.as_deref())
+                    .is_none()
+        }) {
+            return Ok(agent);
+        }
+
+        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "chief") {
+            return Ok(agent);
+        }
+        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "lead") {
+            return Ok(agent);
+        }
+    }
+
+    if stage == "WORK" {
+        if let Some(agent) = assignee.cloned()
+            && (agent.org_level == "member" || agent.org_level == "lead")
+        {
+            return Ok(agent);
+        }
+        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "lead") {
+            return Ok(agent);
+        }
+        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "member") {
+            return Ok(agent);
+        }
+        return Err(ApplicationError::Validation(
+            "WORK 단계 실행 가능한 lead/member 에이전트가 없습니다. chief는 WORK 자동 실행 대상이 아닙니다."
+                .to_string(),
+        ));
+    }
+
+    if stage == "REVIEW" {
+        if let Some(assignee_id) = assignee_id.as_deref()
+            && let Some(lead_id) = resolve_team_lead_id(assignee_id, reports_to, org_level_by_id)
+            && let Some(agent) = find_first_agent(agents, |candidate| candidate.id == lead_id)
+        {
+            return Ok(agent);
+        }
+        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "lead") {
+            return Ok(agent);
+        }
+        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "chief") {
+            return Ok(agent);
+        }
+    }
+
+    if stage == "COMPOUND" {
+        if let Some(assignee_id) = assignee_id.as_deref() {
+            let group_root_id = resolve_group_root_id(assignee_id, reports_to);
+            if let Some(agent) = find_first_agent(agents, |candidate| {
+                candidate.id == group_root_id && candidate.org_level == "chief"
+            }) {
+                return Ok(agent);
+            }
+        }
+
+        if let Some(agent) = find_first_agent(agents, |agent| {
+            agent.org_level == "chief" && agent.role_name.to_lowercase().contains("integration")
+        }) {
+            return Ok(agent);
+        }
+
+        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "chief") {
+            return Ok(agent);
+        }
+        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "lead") {
+            return Ok(agent);
+        }
+    }
+
+    find_first_agent(agents, |_| true).ok_or_else(|| {
+        ApplicationError::Validation(format!("stage {} 실행자를 결정하지 못했습니다.", stage))
+    })
+}
+
+pub(super) fn resolve_stage_executors(
+    stage: &str,
+    active_task: &WorkTask,
+    agents: &[RuntimeUserAgent],
+    reports_to: &HashMap<String, Option<String>>,
+    org_level_by_id: &HashMap<String, String>,
+) -> Result<Vec<RuntimeUserAgent>, ApplicationError> {
+    let primary = resolve_stage_executor(stage, active_task, agents, reports_to, org_level_by_id)?;
+    if stage != "WORK" {
+        return Ok(vec![primary]);
+    }
+
+    let assignee = resolve_runtime_agent(agents, active_task.assignee.as_str())?;
+    let assignee_id = assignee
+        .map(|agent| agent.id.clone())
+        .unwrap_or_else(|| primary.id.clone());
+    let group_root_id = resolve_group_root_id(&assignee_id, reports_to);
+
+    let mut selected = Vec::<RuntimeUserAgent>::new();
+
+    if let Some(lead) = find_first_agent(agents, |agent| {
+        agent.org_level == "lead" && resolve_group_root_id(&agent.id, reports_to) == group_root_id
+    }) {
+        selected.push(lead);
+    } else if let Some(lead) = find_first_agent(agents, |agent| agent.org_level == "lead") {
+        selected.push(lead);
+    }
+
+    // lead 유무와 관계없이 같은 chief 그룹에 속한 member를 모두 후보로 삼는다.
+    // (lead에게 직접 보고하는 member만 선택하면, chief 직속 member나
+    //  다른 계층의 member가 WORK에서 제외되는 문제 방지)
+    let mut member_candidates = sorted_agent_refs(agents)
+        .into_iter()
+        .filter(|agent| agent.org_level == "member")
+        .filter(|agent| resolve_group_root_id(&agent.id, reports_to) == group_root_id)
+        .cloned()
+        .collect::<Vec<_>>();
+
+    if member_candidates.is_empty() {
+        member_candidates = sorted_agent_refs(agents)
+            .into_iter()
+            .filter(|agent| agent.org_level == "member")
+            .cloned()
+            .collect::<Vec<_>>();
+    }
+    member_candidates.sort_by(|left, right| {
+        let left_score = score_member_for_work_task(left, active_task);
+        let right_score = score_member_for_work_task(right, active_task);
+        right_score
+            .cmp(&left_score)
+            .then(left.display_name.cmp(&right.display_name))
+            .then(left.id.cmp(&right.id))
+    });
+    let member_limit = if normalize_task_risk(active_task) == RISK_LEVEL_HIGH {
+        3
+    } else {
+        2
+    };
+    member_candidates.truncate(member_limit);
+    selected.extend(member_candidates);
+    if primary.org_level == "lead" || primary.org_level == "member" {
+        selected.push(primary);
+    }
+
+    let mut deduped = Vec::<RuntimeUserAgent>::new();
+    let mut seen = HashSet::<String>::new();
+    for agent in selected {
+        if seen.insert(agent.id.clone()) {
+            deduped.push(agent);
+        }
+    }
+
+    if deduped.is_empty() {
+        return Err(ApplicationError::Validation(
+            "WORK 단계 실행자를 결정하지 못했습니다. chief를 제외한 lead/member를 확인해 주세요."
+                .to_string(),
+        ));
+    }
+
+    Ok(deduped)
+}
+
+fn score_member_for_work_task(member: &RuntimeUserAgent, task: &WorkTask) -> i32 {
+    let task_context = format!(
+        "{} {} {}",
+        task.title.to_lowercase(),
+        task.dod.join(" ").to_lowercase(),
+        normalize_task_risk(task)
+    );
+    let member_profile = format!(
+        "{} {} {}",
+        member.role_name.to_lowercase(),
+        member.persona_summary.to_lowercase(),
+        member.primary_goal.to_lowercase()
+    );
+    let mut score = 0i32;
+
+    if member_profile.contains("implementation")
+        || member_profile.contains("backend")
+        || member_profile.contains("engineer")
+    {
+        score += 2;
+    }
+
+    if has_any_keyword(
+        &task_context,
+        &[
+            "refactor",
+            "리팩토링",
+            "architecture",
+            "아키텍처",
+            "api",
+            "server",
+            "bug",
+            "fix",
+            "test",
+            "코드",
+        ],
+    ) {
+        if has_any_keyword(
+            &member_profile,
+            &[
+                "implementation",
+                "backend",
+                "engineer",
+                "server",
+                "platform",
+            ],
+        ) {
+            score += 6;
+        } else {
+            score += 1;
+        }
+    }
+
+    if has_any_keyword(
+        &task_context,
+        &[
+            "rag",
+            "embedding",
+            "index",
+            "retrieval",
+            "search",
+            "bm25",
+            "chroma",
+            "context",
+        ],
+    ) {
+        if has_any_keyword(
+            &member_profile,
+            &[
+                "rag",
+                "data",
+                "retrieval",
+                "search",
+                "embedding",
+                "ml",
+                "analyst",
+            ],
+        ) {
+            score += 6;
+        } else {
+            score += 1;
+        }
+    }
+
+    if has_any_keyword(
+        &task_context,
+        &["ui", "ux", "frontend", "dashboard", "디자인", "화면"],
+    ) {
+        if has_any_keyword(&member_profile, &["frontend", "ui", "ux", "design", "web"]) {
+            score += 6;
+        } else {
+            score += 1;
+        }
+    }
+
+    if has_any_keyword(
+        &task_context,
+        &["review", "audit", "qa", "검토", "품질", "리스크"],
+    ) {
+        if has_any_keyword(
+            &member_profile,
+            &["qa", "review", "quality", "risk", "test"],
+        ) {
+            score += 4;
+        } else {
+            score += 1;
+        }
+    }
+
+    if normalize_task_risk(task) == RISK_LEVEL_HIGH {
+        score += 2;
+    }
+
+    score
+}
+
+fn has_any_keyword(value: &str, keywords: &[&str]) -> bool {
+    keywords.iter().any(|keyword| value.contains(keyword))
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct WorkExecutionPlan {
+    pub(super) lead: Option<RuntimeUserAgent>,
+    pub(super) members: Vec<RuntimeUserAgent>,
+}
+
+pub(super) fn build_work_execution_plan(
+    selected_agents: &[RuntimeUserAgent],
+    task: &WorkTask,
+) -> WorkExecutionPlan {
+    let lead = selected_agents
+        .iter()
+        .find(|agent| agent.org_level == "lead")
+        .cloned();
+
+    let mut members = selected_agents
+        .iter()
+        .filter(|agent| agent.org_level == "member")
+        .cloned()
+        .collect::<Vec<_>>();
+    members.sort_by(|left, right| {
+        let left_score = score_member_for_work_task(left, task);
+        let right_score = score_member_for_work_task(right, task);
+        right_score
+            .cmp(&left_score)
+            .then(left.display_name.cmp(&right.display_name))
+            .then(left.id.cmp(&right.id))
+    });
+
+    WorkExecutionPlan { lead, members }
+}
+
+pub(super) fn summarize_work_execution_plan(plan: &WorkExecutionPlan) -> String {
+    let lead_summary = plan
+        .lead
+        .as_ref()
+        .map(|agent| format!("{}({})", agent.display_name, agent.id))
+        .unwrap_or_else(|| "none".to_string());
+    let member_summary = if plan.members.is_empty() {
+        "none".to_string()
+    } else {
+        plan.members
+            .iter()
+            .map(|agent| format!("{}({})", agent.display_name, agent.id))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    format!("lead-plan={} -> members={}", lead_summary, member_summary)
+}

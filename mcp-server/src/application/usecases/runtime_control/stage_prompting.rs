@@ -3,7 +3,7 @@ use crate::{
     domain::runtime::{
         agent_instruction::{
             agent_instruction_budget, compact_list_items, compact_title, parse_bulleted_items,
-            render_bulleted_items, stage_token_efficiency_hint,
+            render_bulleted_items, render_response_budget_hint, stage_token_efficiency_hint,
         },
         services::{stage_collaboration_instruction, stage_required_outputs},
     },
@@ -43,6 +43,7 @@ pub(super) fn build_auto_stage_command(
         budget.max_dod_item_chars,
     );
     let token_hint = stage_token_efficiency_hint(stage);
+    let response_budget_hint = render_response_budget_hint(agent.org_level.as_str(), stage);
     let work_role_instruction = build_work_role_instruction(stage, agent);
     let work_role_instruction_block = if work_role_instruction.is_empty() {
         String::new()
@@ -66,7 +67,7 @@ DoD:\n\
 협업 규칙:\n\
 - chief -> lead -> member 보고 체계를 준수하세요.\n\
 - {collaboration_instruction}\n\
-- 토큰 최적화: {token_hint}\n\
+- 토큰 최적화: {token_hint} {response_budget_hint}\n\
 {work_role_instruction_block}\
 \n\
 권장 산출물(현재 stage 기준):\n\
@@ -93,6 +94,7 @@ DoD:\n\
         collaboration_instruction = collaboration_instruction,
         required_outputs = required_outputs,
         token_hint = token_hint,
+        response_budget_hint = response_budget_hint,
         work_role_instruction_block = work_role_instruction_block,
     )
 }
