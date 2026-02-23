@@ -3703,6 +3703,10 @@ fn resolve_stage_executor(
         if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "member") {
             return Ok(agent);
         }
+        return Err(ApplicationError::Validation(
+            "WORK 단계 실행 가능한 lead/member 에이전트가 없습니다. chief는 WORK 자동 실행 대상이 아닙니다."
+                .to_string(),
+        ));
     }
 
     if stage == "REVIEW" {
@@ -3769,14 +3773,6 @@ fn resolve_stage_executors(
 
     let mut selected = Vec::<RuntimeUserAgent>::new();
 
-    if let Some(chief) = find_first_agent(agents, |agent| {
-        agent.org_level == "chief" && agent.id == group_root_id
-    }) {
-        selected.push(chief);
-    } else if let Some(chief) = find_first_agent(agents, |agent| agent.org_level == "chief") {
-        selected.push(chief);
-    }
-
     if let Some(lead) = find_first_agent(agents, |agent| {
         agent.org_level == "lead" && resolve_group_root_id(&agent.id, reports_to) == group_root_id
     }) {
@@ -3811,7 +3807,9 @@ fn resolve_stage_executors(
         member_candidates.truncate(2);
     }
     selected.extend(member_candidates);
-    selected.push(primary);
+    if primary.org_level == "lead" || primary.org_level == "member" {
+        selected.push(primary);
+    }
 
     let mut deduped = Vec::<RuntimeUserAgent>::new();
     let mut seen = HashSet::<String>::new();
@@ -3823,7 +3821,8 @@ fn resolve_stage_executors(
 
     if deduped.is_empty() {
         return Err(ApplicationError::Validation(
-            "WORK 단계 실행자를 결정하지 못했습니다.".to_string(),
+            "WORK 단계 실행자를 결정하지 못했습니다. chief를 제외한 lead/member를 확인해 주세요."
+                .to_string(),
         ));
     }
 
