@@ -719,7 +719,7 @@ impl RuntimeControlService {
     ) -> Result<RuntimeAgentGuidelinesResponse, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
         let paths = self.repository.resolve_paths(normalized.clone());
-        let docs_root = paths.company_dir.join("docs");
+        let docs_root = paths.company_dir.join("knowledge-base");
         let roles_path = docs_root.join("agents").join("roles");
 
         let mut roles = load_guideline_roles(&roles_path).await?;
@@ -2330,7 +2330,7 @@ impl RuntimeControlService {
         let workdir_display = workdir.to_string_lossy().to_string();
         tokio::spawn(async move {
             let rag_data_dir = workdir.join(".agentCompany").join("rag-engine-data");
-            let rag_docs_root = workdir.join(".agentCompany").join("docs");
+            let rag_docs_root = workdir.join(".agentCompany").join("knowledge-base");
             if let Err(error) = fs::create_dir_all(&rag_data_dir).await {
                 warn!(
                     "rag reindex skipped (mkdir failed): workdir={}, error={}",
@@ -5019,7 +5019,7 @@ async fn sync_agent_knowledge_docs(
     paths: &RuntimePaths,
     agent: &RuntimeUserAgent,
 ) -> Result<bool, ApplicationError> {
-    let docs_root = paths.company_dir.join("docs");
+    let docs_root = paths.company_dir.join("knowledge-base");
     let persona_relative = persona_doc_relative_path(agent);
     let role_relative = role_doc_relative_path(agent);
     let persona_path = docs_root.join(&persona_relative);
@@ -6079,7 +6079,7 @@ async fn search_rag_context_excerpt(
     }
 
     let rag_data_dir = workdir.join(".agentCompany").join("rag-engine-data");
-    let rag_docs_root = company_dir.join("docs");
+    let rag_docs_root = company_dir.join("knowledge-base");
     let output = Command::new("uv")
         .arg("run")
         .arg("--project")

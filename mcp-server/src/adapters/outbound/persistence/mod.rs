@@ -19,6 +19,12 @@ use tokio::{
 #[folder = "../knowledge-base/"]
 struct EmbeddedKnowledgeBase;
 
+// 컴파일 타임에 rag-agent-core/ 전체를 바이너리에 내장한다.
+// AGENTS.md 7-5 섹션의 ./rag-agent-core/ 링크가 배포 환경에서도 작동하도록 한다.
+#[derive(RustEmbed)]
+#[folder = "../rag-agent-core/"]
+struct EmbeddedRagAgentCore;
+
 use crate::{
     application::{
         errors::ApplicationError,
@@ -65,25 +71,49 @@ impl LocalRuntimeRepository {
         Self { config }
     }
 
-    /// 바이너리에 내장된 knowledge-base 파일 전체를 target 디렉터리로 추출한다.
+    /// 바이너리에 내장된 knowledge-base/ → .agentCompany/knowledge-base/ 로 추출.
     /// B/C 사용자 init 시 소스 레포의 knowledge-base 대신 이 함수로 문서를 공급한다.
     async fn extract_embedded_knowledge_base(target: &Path) -> Result<(), ApplicationError> {
-        for file_path in EmbeddedKnowledgeBase::iter() {
-            let embedded = EmbeddedKnowledgeBase::get(file_path.as_ref())
-                .expect("RustEmbed iter/get 불일치 — 발생하면 안 됨");
-            let dest = target.join(file_path.as_ref());
+        // iter()의 Filenames 타입은 Send가 아니므로 동기 블록에서 먼저 수집한다.
+        let entries: Vec<(String, Vec<u8>)> = EmbeddedKnowledgeBase::iter()
+            .filter_map(|fp| {
+                EmbeddedKnowledgeBase::get(fp.as_ref())
+                    .map(|e| (fp.as_ref().to_string(), e.data.to_vec()))
+            })
+            .collect();
+        for (file_path, data) in entries {
+            let dest = target.join(&file_path);
             if let Some(parent) = dest.parent() {
                 fs::create_dir_all(parent).await.map_err(|e| {
-                    ApplicationError::Runtime(format!(
-                        "embedded KB 디렉터리 생성 실패: {e}"
-                    ))
+                    ApplicationError::Runtime(format!("embedded knowledge-base 디렉터리 생성 실패: {e}"))
                 })?;
             }
-            fs::write(&dest, embedded.data.as_ref()).await.map_err(|e| {
-                ApplicationError::Runtime(format!(
-                    "embedded KB 파일 쓰기 실패 ({}): {e}",
-                    file_path.as_ref()
-                ))
+            fs::write(&dest, &data).await.map_err(|e| {
+                ApplicationError::Runtime(format!("embedded knowledge-base 파일 쓰기 실패 ({file_path}): {e}"))
+            })?;
+        }
+        Ok(())
+    }
+
+    /// 바이너리에 내장된 rag-agent-core/ → .agentCompany/rag-agent-core/ 로 추출.
+    /// AGENTS.md 7-5 섹션의 ./rag-agent-core/ 링크가 배포 환경에서도 작동하도록 한다.
+    async fn extract_embedded_rag_agent_core(target: &Path) -> Result<(), ApplicationError> {
+        // iter()의 Filenames 타입은 Send가 아니므로 동기 블록에서 먼저 수집한다.
+        let entries: Vec<(String, Vec<u8>)> = EmbeddedRagAgentCore::iter()
+            .filter_map(|fp| {
+                EmbeddedRagAgentCore::get(fp.as_ref())
+                    .map(|e| (fp.as_ref().to_string(), e.data.to_vec()))
+            })
+            .collect();
+        for (file_path, data) in entries {
+            let dest = target.join(&file_path);
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent).await.map_err(|e| {
+                    ApplicationError::Runtime(format!("embedded rag-agent-core 디렉터리 생성 실패: {e}"))
+                })?;
+            }
+            fs::write(&dest, &data).await.map_err(|e| {
+                ApplicationError::Runtime(format!("embedded rag-agent-core 파일 쓰기 실패 ({file_path}): {e}"))
             })?;
         }
         Ok(())
@@ -495,21 +525,31 @@ impl RuntimeRepository for LocalRuntimeRepository {
         let guideline_source_label = "embedded";
 
 
-        let docs_target_path = paths.company_dir.join("docs");
-
-        if docs_target_path.exists() {
-            fs::remove_dir_all(&docs_target_path).await?;
+        // .agentCompany/knowledge-base/ — AGENTS.md 7-5 링크와 경로를 일치시킨다.
+        // B/C 배포 사용자도 소스 레포 없이 동일한 구조를 갖는다.
+        let kb_target_path = paths.company_dir.join("knowledge-base");
+        if kb_target_path.exists() {
+            fs::remove_dir_all(&kb_target_path).await?;
         }
-        fs::create_dir_all(&docs_target_path).await?;
-        // 항상 바이너리 내장 knowledge-base를 사용한다.
-        Self::extract_embedded_knowledge_base(&docs_target_path).await?;
+        fs::create_dir_all(&kb_target_path).await?;
+        Self::extract_embedded_knowledge_base(&kb_target_path).await?;
+
+        // .agentCompany/rag-agent-core/ — AGENTS.md 7-5 링크와 경로를 일치시킨다.
+        let rag_core_target_path = paths.company_dir.join("rag-agent-core");
+        if rag_core_target_path.exists() {
+            fs::remove_dir_all(&rag_core_target_path).await?;
+        }
+        fs::create_dir_all(&rag_core_target_path).await?;
+        Self::extract_embedded_rag_agent_core(&rag_core_target_path).await?;
+
         let docs_bootstrap_mode = "embedded-knowledge-base";
 
         fs::write(&paths.guideline_path, &guideline_content).await?;
 
         let config = json!({
             "sourceGuidelinePath": guideline_source_label,
-            "docsMirrorPath": docs_target_path,
+            "kbMirrorPath": kb_target_path,
+            "ragAgentCoreMirrorPath": rag_core_target_path,
             "docsBootstrapMode": docs_bootstrap_mode,
             "operatingMode": DEFAULT_OPERATING_MODE,
             "createdAt": Utc::now().to_rfc3339(),
