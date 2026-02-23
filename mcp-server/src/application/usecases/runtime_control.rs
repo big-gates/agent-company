@@ -230,6 +230,108 @@ const AGENT_DOCS_SUBDOMAIN_ROLES: &str = "roles";
 const AGENT_DOCS_MANIFEST_STATS_MARKER: &str =
     "\n# ──────────────────────────────────────────────────────\n# 통계 요약";
 
+fn resolve_user_home_dir() -> Option<PathBuf> {
+    if let Some(home) = env::var_os("HOME")
+        && !home.is_empty()
+    {
+        return Some(PathBuf::from(home));
+    }
+
+    if let Some(user_profile) = env::var_os("USERPROFILE")
+        && !user_profile.is_empty()
+    {
+        return Some(PathBuf::from(user_profile));
+    }
+
+    if let (Some(home_drive), Some(home_path)) = (env::var_os("HOMEDRIVE"), env::var_os("HOMEPATH"))
+        && !home_drive.is_empty()
+        && !home_path.is_empty()
+    {
+        let mut path = PathBuf::from(home_drive);
+        path.push(home_path);
+        return Some(path);
+    }
+
+    None
+}
+
+fn is_valid_rag_engine_root(path: &Path) -> bool {
+    path.join("cli.py").exists() && path.join("pyproject.toml").exists()
+}
+
+fn discover_latest_versioned_rag_engine_root(base: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(base).ok()?;
+    let mut latest: Option<(SystemTime, PathBuf)> = None;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() || !is_valid_rag_engine_root(&path) {
+            continue;
+        }
+
+        let modified = entry
+            .metadata()
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .unwrap_or(UNIX_EPOCH);
+
+        match latest.as_ref() {
+            None => latest = Some((modified, path)),
+            Some((current_modified, current_path))
+                if modified > *current_modified
+                    || (modified == *current_modified && path > *current_path) =>
+            {
+                latest = Some((modified, path));
+            }
+            _ => {}
+        }
+    }
+
+    latest.map(|(_, path)| path)
+}
+
+fn discover_rag_engine_root_runtime() -> Option<PathBuf> {
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    if let Ok(raw) = env::var("AGENT_COMPANY_RAG_ENGINE_ROOT") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let parsed = PathBuf::from(trimmed);
+            let resolved = if parsed.is_absolute() {
+                parsed
+            } else {
+                cwd.join(parsed)
+            };
+            if is_valid_rag_engine_root(&resolved) {
+                return Some(resolved);
+            }
+        }
+    }
+
+    let mut candidates = vec![cwd.join("rag-engine"), cwd.join("../rag-engine")];
+
+    if let Ok(current_exe) = env::current_exe()
+        && let Some(exe_dir) = current_exe.parent()
+    {
+        candidates.push(exe_dir.join("rag-engine"));
+        candidates.push(exe_dir.join("../rag-engine"));
+        candidates.push(exe_dir.join("../../rag-engine"));
+        candidates.push(exe_dir.join("../../../rag-engine"));
+    }
+
+    if let Some(home_dir) = resolve_user_home_dir() {
+        let home_rag_root = home_dir.join(".agentCompany").join("rag-engine");
+        candidates.push(home_rag_root.clone());
+        candidates.push(home_rag_root.join("current"));
+        if let Some(versioned) = discover_latest_versioned_rag_engine_root(&home_rag_root) {
+            candidates.push(versioned);
+        }
+    }
+
+    candidates
+        .into_iter()
+        .find(|path| is_valid_rag_engine_root(path))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DirectiveRecord {
@@ -2326,12 +2428,22 @@ impl RuntimeControlService {
     }
 
     fn trigger_rag_reindex_for_domain(&self, workdir: PathBuf, domain: Option<&str>) {
-        let Some(rag_engine_root) = self.config.rag_engine_root.clone() else {
+        let workdir_display = workdir.to_string_lossy().to_string();
+        let Some(rag_engine_root) = self
+            .config
+            .rag_engine_root
+            .clone()
+            .or_else(discover_rag_engine_root_runtime)
+        else {
+            warn!(
+                "rag reindex skipped (engine root unresolved): workdir={}, domain={}, hint=set AGENT_COMPANY_RAG_ENGINE_ROOT or provision ~/.agentCompany/rag-engine/<version>",
+                workdir_display,
+                domain.unwrap_or("all")
+            );
             return;
         };
         let domain = domain.map(str::to_string);
 
-        let workdir_display = workdir.to_string_lossy().to_string();
         tokio::spawn(async move {
             let rag_data_dir = workdir.join(".agentCompany").join("rag-engine-data");
             let rag_docs_root = workdir.join(".agentCompany").join("knowledge-base");
@@ -2530,16 +2642,28 @@ impl RuntimeControlService {
         };
         if let Some(requested_workdir) = requested {
             let requested_key = runtime_workdir_key(&requested_workdir);
-            let active = {
+            let (active, command_cancels) = {
                 let mut state = self.state.lock().await;
                 state
                     .active_runtimes
                     .retain(|_, runtime| !runtime.join_handle.is_finished());
                 let active = state.active_runtimes.remove(&requested_key);
+                let mut command_cancels = Vec::<(String, oneshot::Sender<String>)>::new();
                 if active.is_some() {
-                    state.active_commands.retain(|_, command| {
-                        runtime_workdir_key(&command.workdir) != requested_key
-                    });
+                    let mut remove_ids = Vec::<String>::new();
+                    for (request_id, command) in state.active_commands.iter_mut() {
+                        if runtime_workdir_key(&command.workdir) != requested_key {
+                            continue;
+                        }
+
+                        if let Some(cancel_tx) = command.cancel_tx.take() {
+                            command_cancels.push((request_id.clone(), cancel_tx));
+                        }
+                        remove_ids.push(request_id.clone());
+                    }
+                    for request_id in remove_ids {
+                        state.active_commands.remove(&request_id);
+                    }
                 }
                 if state.last_active_workdir.as_deref() == Some(requested_key.as_str()) {
                     state.last_active_workdir = state
@@ -2548,8 +2672,15 @@ impl RuntimeControlService {
                         .find(|(_, runtime)| !runtime.join_handle.is_finished())
                         .map(|(workdir, _)| workdir.clone());
                 }
-                active
+                (active, command_cancels)
             };
+
+            for (request_id, cancel_tx) in command_cancels {
+                let _ = cancel_tx.send(format!(
+                    "RUNTIME_STOP_REQUESTED(workdir={}, requestId={})",
+                    requested_key, request_id
+                ));
+            }
 
             if let Some(mut active_runtime) = active {
                 if let Some(stop_tx) = active_runtime.stop_tx.take() {
@@ -2569,7 +2700,7 @@ impl RuntimeControlService {
             return Ok(snapshot);
         }
 
-        let (targets, response_target, runtimes_to_stop) = {
+        let (targets, response_target, runtimes_to_stop, command_cancels) = {
             let mut state = self.state.lock().await;
             state
                 .active_runtimes
@@ -2599,18 +2730,34 @@ impl RuntimeControlService {
                     runtimes.push(runtime);
                 }
             }
-            state.active_commands.retain(|_, command| {
+            let mut command_cancels = Vec::<(String, oneshot::Sender<String>)>::new();
+            let mut remove_ids = Vec::<String>::new();
+            for (request_id, command) in state.active_commands.iter_mut() {
                 let command_workdir_key = runtime_workdir_key(&command.workdir);
-                !target_set.contains(&command_workdir_key)
-            });
+                if !target_set.contains(&command_workdir_key) {
+                    continue;
+                }
+
+                if let Some(cancel_tx) = command.cancel_tx.take() {
+                    command_cancels.push((request_id.clone(), cancel_tx));
+                }
+                remove_ids.push(request_id.clone());
+            }
+            for request_id in remove_ids {
+                state.active_commands.remove(&request_id);
+            }
             state.last_active_workdir = state
                 .active_runtimes
                 .iter()
                 .find(|(_, runtime)| !runtime.join_handle.is_finished())
                 .map(|(workdir, _)| workdir.clone());
 
-            (running_keys, response_target, runtimes)
+            (running_keys, response_target, runtimes, command_cancels)
         };
+
+        for (request_id, cancel_tx) in command_cancels {
+            let _ = cancel_tx.send(format!("RUNTIME_STOP_ALL(requestId={})", request_id));
+        }
 
         for mut active_runtime in runtimes_to_stop {
             if let Some(stop_tx) = active_runtime.stop_tx.take() {
@@ -2753,6 +2900,7 @@ impl RuntimeControlService {
                 push_tx,
                 workdir: workdir_for_task,
                 stream_agent: stream_agent_for_task,
+                command_label: "manual-command".to_string(),
                 provider_binary: provider_for_task,
                 request_id: request_id_for_task,
                 cli_args,
@@ -2820,8 +2968,16 @@ impl RuntimeControlService {
         };
 
         cancel_tx
-            .send("USER_CANCEL".to_string())
+            .send("API_CANCEL_REQUEST".to_string())
             .map_err(|_| ApplicationError::Validation("이미 종료된 명령입니다.".to_string()))?;
+        push_agent_stream_message(
+            &self.push_tx,
+            &runtime_workdir_key(&normalized_workdir),
+            &resolved_agent_id,
+            &normalized_request_id,
+            "system",
+            "취소 요청 수신: source=api endpoint=/api/runtime/command/cancel".to_string(),
+        );
 
         Ok(RuntimeCommandResponse {
             ok: true,
@@ -4292,25 +4448,85 @@ fn is_done_task_status(status: &str) -> bool {
     task_state_bucket(status) == "done"
 }
 
+fn is_runnable_task_status(status: &str) -> bool {
+    matches!(
+        status.trim().to_lowercase().as_str(),
+        "pending"
+            | "planning"
+            | "draft"
+            | "planned"
+            | "working"
+            | "work"
+            | "in-progress"
+            | "reviewing"
+            | "review"
+    )
+}
+
 fn find_next_runnable_task_index(tasks: &[WorkTask], start_index: usize) -> Option<usize> {
     if tasks.is_empty() {
         return None;
     }
 
     for index in start_index..tasks.len() {
-        if !is_done_task_status(&tasks[index].status) {
+        if is_runnable_task_status(&tasks[index].status) {
             return Some(index);
         }
     }
 
     let loop_end = start_index.min(tasks.len());
     for index in 0..loop_end {
-        if !is_done_task_status(&tasks[index].status) {
+        if is_runnable_task_status(&tasks[index].status) {
             return Some(index);
         }
     }
 
     None
+}
+
+fn has_open_readjustment_task(tasks: &[WorkTask], source_work_id: &str) -> bool {
+    let marker = format!("[READJUST:{}]", source_work_id);
+    tasks
+        .iter()
+        .any(|task| task.title.contains(&marker) && !is_done_task_status(&task.status))
+}
+
+fn next_readjustment_work_id(tasks: &[WorkTask], source_work_id: &str) -> String {
+    let base = format!("{}-readjust", source_work_id);
+    if !tasks.iter().any(|task| task.work_id == base) {
+        return base;
+    }
+
+    let mut index = 2usize;
+    loop {
+        let candidate = format!("{}-{}", base, index);
+        if !tasks.iter().any(|task| task.work_id == candidate) {
+            return candidate;
+        }
+        index += 1;
+    }
+}
+
+fn build_readjustment_task(source: &WorkTask, new_work_id: String, reason: &str) -> WorkTask {
+    let root_reason = truncate_with_ellipsis(reason, 180);
+    let marker = format!("[READJUST:{}]", source.work_id);
+    let title = truncate_with_ellipsis(&format!("{} {}", marker, source.title), 120);
+    let fallback_due_by = (Utc::now() + chrono::Duration::hours(24)).to_rfc3339();
+
+    WorkTask {
+        work_id: new_work_id,
+        title,
+        dod: vec![
+            "기존 blocked work를 직접 보정하지 않고 새 task로 재조정한다.".to_string(),
+            "프로젝트 소스 코드(.agentCompany/ 밖) 변경과 검증 결과를 남긴다.".to_string(),
+            format!("실패 원인 교정: {}", root_reason),
+        ],
+        assignee: source.assignee.clone(),
+        status: "pending".to_string(),
+        directive_id: source.directive_id.clone(),
+        risk_level: source.risk_level.clone(),
+        due_by: source.due_by.clone().or_else(|| Some(fallback_due_by)),
+    }
 }
 
 fn normalize_task_risk(task: &WorkTask) -> String {
@@ -5526,6 +5742,118 @@ fn stage_required_outputs(stage: &str) -> &'static str {
     }
 }
 
+fn normalize_git_status_path(line: &str) -> Option<String> {
+    let trimmed = line.trim_end();
+    if trimmed.len() < 4 {
+        return None;
+    }
+
+    let mut candidate = trimmed[3..].trim();
+    if candidate.is_empty() {
+        return None;
+    }
+
+    if let Some((_, renamed_to)) = candidate.rsplit_once(" -> ") {
+        candidate = renamed_to.trim();
+    }
+
+    let normalized = candidate.trim_matches('"').trim();
+    if normalized.is_empty() {
+        return None;
+    }
+
+    Some(normalized.to_string())
+}
+
+async fn read_git_changed_paths(workdir: &Path) -> Option<HashSet<String>> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(workdir)
+        .arg("status")
+        .arg("--porcelain")
+        .arg("--untracked-files=all")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .await
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let mut paths = HashSet::new();
+    for line in raw.lines() {
+        let Some(path) = normalize_git_status_path(line) else {
+            continue;
+        };
+        paths.insert(path);
+    }
+
+    Some(paths)
+}
+
+fn is_runtime_internal_mutation_path(path: &str) -> bool {
+    path.starts_with(".agentCompany/state/")
+        || path.starts_with(".agentCompany/logs/")
+        || path.starts_with(".agentCompany/tasks/")
+}
+
+fn is_work_output_artifact_path(path: &str, work_id: &str) -> bool {
+    path.starts_with(&format!(".agentCompany/work/{}/", work_id))
+}
+
+fn classify_new_work_changes(
+    before: &HashSet<String>,
+    after: &HashSet<String>,
+    work_id: &str,
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut source_paths = Vec::new();
+    let mut artifact_paths = Vec::new();
+    let mut runtime_internal_paths = Vec::new();
+
+    for path in after.difference(before) {
+        if is_runtime_internal_mutation_path(path) {
+            runtime_internal_paths.push(path.clone());
+            continue;
+        }
+
+        if is_work_output_artifact_path(path, work_id) {
+            artifact_paths.push(path.clone());
+            continue;
+        }
+
+        if path.starts_with(".agentCompany/") {
+            continue;
+        }
+
+        source_paths.push(path.clone());
+    }
+
+    source_paths.sort();
+    artifact_paths.sort();
+    runtime_internal_paths.sort();
+    (source_paths, artifact_paths, runtime_internal_paths)
+}
+
+fn summarize_paths(paths: &[String], max_items: usize) -> String {
+    if paths.is_empty() {
+        return "-".to_string();
+    }
+
+    let shown = paths
+        .iter()
+        .take(max_items)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if paths.len() <= max_items {
+        return shown;
+    }
+
+    format!("{shown} ... (+{} more)", paths.len() - max_items)
+}
+
 fn build_auto_stage_command(
     task: &WorkTask,
     stage: &str,
@@ -5568,7 +5896,11 @@ DoD:\n\
 1) 현재 workdir에서 실제 파일 수정/생성을 통해 제목과 DoD를 충족하세요.\n\
 2) 필요한 검증 명령을 실행하고 실패 시 원인을 수정하세요.\n\
 3) 산출물 문서(계획서·리뷰 보고서·통합 결과 등)는 outputDir에 저장하세요.\n\
-4) 마지막 응답은 반드시 아래 형식으로 작성하세요.\n\
+4) .agentCompany/state, .agentCompany/logs, .agentCompany/tasks 파일을 직접 보정하지 마세요.\n\
+5) WORK 완료 근거는 아래 중 하나를 반드시 충족하세요.\n\
+   - 프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경\n\
+   - 코드 변경이 불필요한 과업이면 outputDir 하위 산출물 파일 1개 이상 변경\n\
+6) 마지막 응답은 반드시 아래 형식으로 작성하세요.\n\
 - 변경 요약\n\
 - 변경 파일 목록\n\
 - 실행/검증 명령과 결과\n\
@@ -5587,6 +5919,7 @@ struct ExecuteAgentCommandArgs {
     push_tx: broadcast::Sender<WsPushEvent>,
     workdir: PathBuf,
     stream_agent: String,
+    command_label: String,
     provider_binary: String,
     request_id: String,
     cli_args: Vec<String>,
@@ -5597,11 +5930,38 @@ struct ExecuteAgentCommandArgs {
     stdout_capture_path: Option<PathBuf>,
 }
 
+#[cfg(unix)]
+fn signal_name(signal: i32) -> &'static str {
+    match signal {
+        2 => "SIGINT",
+        9 => "SIGKILL",
+        15 => "SIGTERM",
+        _ => "UNKNOWN",
+    }
+}
+
+fn format_exit_status_detail(status: &std::process::ExitStatus) -> String {
+    if let Some(code) = status.code() {
+        return format!("exitCode={code}");
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return format!("signal={}({})", signal, signal_name(signal));
+        }
+    }
+
+    "terminated-without-exit-code".to_string()
+}
+
 async fn execute_agent_command(args: ExecuteAgentCommandArgs) -> CommandExecutionOutcome {
     let ExecuteAgentCommandArgs {
         push_tx,
         workdir,
         stream_agent,
+        command_label,
         provider_binary,
         request_id,
         cli_args,
@@ -5612,6 +5972,8 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) -> CommandExecutio
     } = args;
     let workdir_string = workdir.to_string_lossy().to_string();
     let rendered_command = format!("{} {}", provider_binary, cli_args.join(" "));
+    let started_at = Utc::now();
+    let started_at_rfc3339 = started_at.to_rfc3339();
 
     push_agent_stream_message(
         &push_tx,
@@ -5644,6 +6006,22 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) -> CommandExecutio
             return CommandExecutionOutcome::failed(format!("실행 실패: {}", error));
         }
     };
+    let pid_display = child
+        .id()
+        .map(|pid| pid.to_string())
+        .unwrap_or_else(|| "-".to_string());
+    let started_monotonic = std::time::Instant::now();
+    push_agent_stream_message(
+        &push_tx,
+        &workdir_string,
+        &stream_agent,
+        &request_id,
+        "system",
+        format!(
+            "프로세스 시작: label={} requestId={} pid={} timeoutMs={} startedAt={}",
+            command_label, request_id, pid_display, timeout_ms, started_at_rfc3339
+        ),
+    );
 
     let mut stdout_task = None;
     if let Some(stdout) = child.stdout.take() {
@@ -5740,7 +6118,10 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) -> CommandExecutio
 
     let outcome = tokio::select! {
         cancel_reason = &mut cancel_rx => {
-            let reason = cancel_reason.unwrap_or_else(|_| "USER_CANCEL".to_string());
+            let (cancel_source, reason) = match cancel_reason {
+                Ok(value) => ("explicit-signal", value),
+                Err(_) => ("channel-closed", "CANCEL_CHANNEL_CLOSED".to_string()),
+            };
             if let Err(error) = child.kill().await {
                 push_agent_stream_message(
                     &push_tx,
@@ -5751,6 +6132,7 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) -> CommandExecutio
                     format!("실행 취소 kill 실패: {}", error),
                 );
             }
+            let duration_ms = started_monotonic.elapsed().as_millis();
 
             if let Err(error) = child.wait().await {
                 push_agent_stream_message(
@@ -5769,18 +6151,26 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) -> CommandExecutio
                 &stream_agent,
                 &request_id,
                 "system",
-                format!("실행 취소: {}", reason),
+                format!(
+                    "실행 취소: label={} requestId={} pid={} source={} reason={} durationMs={}",
+                    command_label, request_id, pid_display, cancel_source, reason, duration_ms
+                ),
             );
-            CommandExecutionOutcome::failed(format!("실행 취소: {}", reason))
+            CommandExecutionOutcome::failed(format!(
+                "실행 취소: {} (source={}, requestId={}, pid={}, durationMs={})",
+                reason, cancel_source, request_id, pid_display, duration_ms
+            ))
         }
         wait_result = tokio::time::timeout(Duration::from_millis(timeout_ms), child.wait()) => {
             match wait_result {
                 Ok(Ok(status)) => {
-                    let status_message = if let Some(code) = status.code() {
-                        format!("실행 종료: exitCode={}", code)
-                    } else {
-                        "실행 종료: signal 종료".to_string()
-                    };
+                    let duration_ms = started_monotonic.elapsed().as_millis();
+                    let ended_at_rfc3339 = Utc::now().to_rfc3339();
+                    let status_detail = format_exit_status_detail(&status);
+                    let status_message = format!(
+                        "실행 종료: label={} requestId={} pid={} {} durationMs={} startedAt={} endedAt={}",
+                        command_label, request_id, pid_display, status_detail, duration_ms, started_at_rfc3339, ended_at_rfc3339
+                    );
                     push_agent_stream_message(
                         &push_tx,
                         &workdir_string,
@@ -5792,13 +6182,18 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) -> CommandExecutio
                     if status.success() {
                         CommandExecutionOutcome::Succeeded
                     } else {
+                        warn!(
+                            "command non-zero exit: label={}, request_id={}, pid={}, status_detail={}",
+                            command_label, request_id, pid_display, status_detail
+                        );
                         CommandExecutionOutcome::failed(format!(
-                            "실행 종료: non-zero exit ({})",
-                            status
+                            "실행 종료: non-zero exit ({}, requestId={}, pid={}, durationMs={})",
+                            status_detail, request_id, pid_display, duration_ms
                         ))
                     }
                 }
                 Ok(Err(error)) => {
+                    let duration_ms = started_monotonic.elapsed().as_millis();
                     push_agent_stream_message(
                         &push_tx,
                         &workdir_string,
@@ -5807,19 +6202,40 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) -> CommandExecutio
                         "stderr",
                         format!("프로세스 종료 대기 실패: {}", error),
                     );
-                    CommandExecutionOutcome::failed(format!("프로세스 종료 대기 실패: {}", error))
+                    CommandExecutionOutcome::failed(format!(
+                        "프로세스 종료 대기 실패: {} (requestId={}, pid={}, durationMs={})",
+                        error, request_id, pid_display, duration_ms
+                    ))
                 }
                 Err(_) => {
-                    let _ = child.kill().await;
+                    let duration_ms = started_monotonic.elapsed().as_millis();
+                    let kill_result = child.kill().await;
+                    let wait_after_kill = child.wait().await;
+                    let post_kill = match wait_after_kill {
+                        Ok(status) => format_exit_status_detail(&status),
+                        Err(error) => format!("wait-error: {}", error),
+                    };
                     push_agent_stream_message(
                         &push_tx,
                         &workdir_string,
                         &stream_agent,
                         &request_id,
                         "stderr",
-                        format!("실행 시간 초과: {}ms", timeout_ms),
+                        format!(
+                            "실행 시간 초과: {}ms (label={}, requestId={}, pid={}, durationMs={}, killResult={}, postKill={})",
+                            timeout_ms,
+                            command_label,
+                            request_id,
+                            pid_display,
+                            duration_ms,
+                            if kill_result.is_ok() { "ok" } else { "err" },
+                            post_kill
+                        ),
                     );
-                    CommandExecutionOutcome::failed(format!("실행 시간 초과: {}ms", timeout_ms))
+                    CommandExecutionOutcome::failed(format!(
+                        "실행 시간 초과: {}ms (requestId={}, pid={}, durationMs={}, postKill={})",
+                        timeout_ms, request_id, pid_display, duration_ms, post_kill
+                    ))
                 }
             }
         }
@@ -5927,6 +6343,11 @@ async fn execute_auto_stage_command(
 
     let timeout_ms = resolve_cli_timeout_ms(execution_settings);
     let (cancel_tx, cancel_rx) = oneshot::channel::<String>();
+    let pre_worktree_changed_paths = if stage == "WORK" {
+        read_git_changed_paths(&workdir_path).await
+    } else {
+        None
+    };
 
     {
         let mut state = execution_state.lock().await;
@@ -5944,10 +6365,11 @@ async fn execute_auto_stage_command(
     // 서버 재시작 후에도 각 스테이지 산출물을 파일로 조회할 수 있다.
     let stdout_capture_path = Some(work_output_dir.join("output.md"));
 
-    execute_agent_command(ExecuteAgentCommandArgs {
+    let outcome = execute_agent_command(ExecuteAgentCommandArgs {
         push_tx: push_tx.clone(),
-        workdir: workdir_path,
+        workdir: workdir_path.clone(),
         stream_agent: selected_agent.id.clone(),
+        command_label: format!("auto-stage:{}:{}", stage, active_task.work_id),
         provider_binary,
         request_id,
         cli_args,
@@ -5956,7 +6378,85 @@ async fn execute_auto_stage_command(
         execution_state: execution_state.clone(),
         stdout_capture_path,
     })
-    .await
+    .await;
+
+    if stage != "WORK" || !outcome.is_success() {
+        return outcome;
+    }
+
+    let Some(before_paths) = pre_worktree_changed_paths else {
+        push_agent_stream_message(
+            push_tx,
+            &workdir_string,
+            &selected_agent.id,
+            "work-change-verifier",
+            "system",
+            "WORK 소스 변경 검증을 건너뜀: git 상태를 읽지 못했습니다.",
+        );
+        return outcome;
+    };
+
+    let Some(after_paths) = read_git_changed_paths(&workdir_path).await else {
+        push_agent_stream_message(
+            push_tx,
+            &workdir_string,
+            &selected_agent.id,
+            "work-change-verifier",
+            "system",
+            "WORK 소스 변경 검증을 건너뜀: 실행 후 git 상태를 읽지 못했습니다.",
+        );
+        return outcome;
+    };
+
+    let (new_source_paths, new_artifact_paths, new_runtime_internal_paths) =
+        classify_new_work_changes(&before_paths, &after_paths, &active_task.work_id);
+    if new_source_paths.is_empty() && new_artifact_paths.is_empty() {
+        let runtime_summary = summarize_paths(&new_runtime_internal_paths, 6);
+        push_agent_stream_message(
+            push_tx,
+            &workdir_string,
+            &selected_agent.id,
+            "work-change-verifier",
+            "stderr",
+            format!(
+                "WORK 결과 반려: 프로젝트 소스 변경(.agentCompany/ 밖) 또는 outputDir 산출물 변경이 감지되지 않았습니다. \
+신규 내부 상태 변경: {}",
+                runtime_summary
+            ),
+        );
+        return CommandExecutionOutcome::failed(
+            "유효한 WORK 결과 변경(소스 또는 산출물)이 감지되지 않았습니다.".to_string(),
+        );
+    }
+
+    if new_source_paths.is_empty() {
+        push_agent_stream_message(
+            push_tx,
+            &workdir_string,
+            &selected_agent.id,
+            "work-change-verifier",
+            "system",
+            format!(
+                "WORK 비코드 결과 확인: output artifact changes={}",
+                summarize_paths(&new_artifact_paths, 8)
+            ),
+        );
+        return outcome;
+    }
+
+    push_agent_stream_message(
+        push_tx,
+        &workdir_string,
+        &selected_agent.id,
+        "work-change-verifier",
+        "system",
+        format!(
+            "WORK 소스 변경 확인: {}",
+            summarize_paths(&new_source_paths, 8)
+        ),
+    );
+
+    outcome
 }
 
 async fn remove_active_command(
@@ -7294,6 +7794,11 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
 
                     if !auto_outcome.is_success() {
                         active_task.status = "blocked".to_string();
+                        let active_task_snapshot = active_task.clone();
+                        let active_work_id = active_task_snapshot.work_id.clone();
+                        let active_title = active_task_snapshot.title.clone();
+                        let active_risk_level = normalize_task_risk(&active_task_snapshot);
+                        let mut readjust_task: Option<WorkTask> = None;
 
                         if last_blocked_transition.as_deref() != Some(blocked_key.as_str()) {
                             let reason = auto_outcome
@@ -7305,11 +7810,11 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 stage: "BLOCKED".to_string(),
                                 agent: selected_agent_snapshot.id.clone(),
                                 workdir: workdir_string.clone(),
-                                work_id: active_task.work_id.clone(),
+                                work_id: active_work_id.clone(),
                                 operating_mode: operating_mode_snapshot.clone(),
-                                risk_level: normalize_task_risk(active_task),
+                                risk_level: active_risk_level.clone(),
                                 policy_hash: policy_hash_snapshot.clone(),
-                                title: Some(active_task.title.clone()),
+                                title: Some(active_title.clone()),
                                 message: format!("{} 자동 실행 실패: {}", stage_execution_key, reason),
                                 source: Some("auto-cli".to_string()),
                             };
@@ -7323,7 +7828,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             recent_events.truncate(20);
 
                             let blocked_live_state = LiveStateFile {
-                                active_task: Some(active_task.clone()),
+                                active_task: Some(active_task_snapshot.clone()),
                                 last_event: Some(blocked_event.clone()),
                                 recent_events: recent_events.clone(),
                             };
@@ -7362,6 +7867,91 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             );
                             push_stdout(&args.logs, blocked_line.clone()).await;
                             push_log_message(&args.push_tx, &workdir_string, "stdout", &blocked_line);
+
+                            if stage_execution_key == "WORK"
+                                && !has_open_readjustment_task(&tasks, &active_work_id)
+                            {
+                                let new_work_id =
+                                    next_readjustment_work_id(&tasks, &active_work_id);
+                                let readjust = build_readjustment_task(
+                                    &active_task_snapshot,
+                                    new_work_id.clone(),
+                                    reason,
+                                );
+                                tasks.push(readjust.clone());
+                                readjust_task = Some(readjust.clone());
+
+                                let readjust_event = RuntimeEvent {
+                                    timestamp: Utc::now().to_rfc3339(),
+                                    level: "info".to_string(),
+                                    stage: "PLAN".to_string(),
+                                    agent: "chief-integration".to_string(),
+                                    workdir: workdir_string.clone(),
+                                    work_id: readjust.work_id.clone(),
+                                    operating_mode: operating_mode_snapshot.clone(),
+                                    risk_level: normalize_task_risk(&readjust),
+                                    policy_hash: policy_hash_snapshot.clone(),
+                                    title: Some(readjust.title.clone()),
+                                    message: format!(
+                                        "기존 work {} 직접 보정 금지. 재조정을 위한 새 task {} 생성",
+                                        active_work_id, readjust.work_id
+                                    ),
+                                    source: Some("readjustment-task".to_string()),
+                                };
+
+                                if let Some(processed) = runtime_state.processed_events.as_mut() {
+                                    *processed += 1;
+                                }
+                                runtime_state.updated_at = readjust_event.timestamp.clone();
+
+                                recent_events.insert(0, readjust_event.clone());
+                                recent_events.truncate(20);
+
+                                let readjust_live_state = LiveStateFile {
+                                    active_task: Some(readjust.clone()),
+                                    last_event: Some(readjust_event.clone()),
+                                    recent_events: recent_events.clone(),
+                                };
+
+                                let _ = args.repository.append_event(&args.paths, &readjust_event).await;
+                                let _ = args
+                                    .repository
+                                    .write_runtime_state(&args.paths, &runtime_state)
+                                    .await;
+                                let _ = args
+                                    .repository
+                                    .write_live_state(&args.paths, &readjust_live_state)
+                                    .await;
+                                let _ = append_metrics_event(
+                                    &args.paths,
+                                    json!({
+                                        "eventType": "task.readjustment.created",
+                                        "timestamp": readjust_event.timestamp,
+                                        "workdir": readjust_event.workdir,
+                                        "fromWorkId": active_work_id,
+                                        "workId": readjust_event.work_id,
+                                        "directiveId": readjust.directive_id,
+                                        "operatingMode": readjust_event.operating_mode,
+                                        "riskLevel": readjust_event.risk_level,
+                                        "policyHash": readjust_event.policy_hash,
+                                        "reason": reason,
+                                    }),
+                                    args.config.metrics_max_entries,
+                                )
+                                .await;
+
+                                let readjust_line = format!(
+                                    "[{}] [{}] {}",
+                                    readjust_event.timestamp, readjust_event.agent, readjust_event.message
+                                );
+                                push_stdout(&args.logs, readjust_line.clone()).await;
+                                push_log_message(
+                                    &args.push_tx,
+                                    &workdir_string,
+                                    "stdout",
+                                    &readjust_line,
+                                );
+                            }
                             push_snapshot(
                                 &args.push_tx,
                                 &workdir_string,
@@ -7374,6 +7964,19 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         }
 
                         last_blocked_transition = Some(blocked_key);
+                        if let Some(new_task) = readjust_task {
+                            if let Some(index) = tasks
+                                .iter()
+                                .position(|task| task.work_id == new_task.work_id)
+                            {
+                                task_index = index;
+                                stage_index = 0;
+                            }
+                        } else {
+                            stage_index = 0;
+                            task_index = find_next_runnable_task_index(&tasks, task_index + 1)
+                                .unwrap_or(tasks.len());
+                        }
                         let _ = write_tasks_with_merge(&args.repository, &args.paths, &tasks).await;
                         continue;
                     }

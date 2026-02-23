@@ -12,6 +12,7 @@ use tokio::{
     fs::{self, OpenOptions},
     io::AsyncWriteExt,
 };
+use tracing::warn;
 
 // 컴파일 타임에 knowledge-base/ 전체를 바이너리에 내장한다.
 // B/C 사용자는 소스 레포 없이 바이너리만으로도 지식 베이스를 사용할 수 있다.
@@ -24,6 +25,18 @@ struct EmbeddedKnowledgeBase;
 #[derive(RustEmbed)]
 #[folder = "../rag-agent-core/"]
 struct EmbeddedRagAgentCore;
+
+// 컴파일 타임에 rag-engine의 실행 최소 파일만 바이너리에 내장한다.
+// .venv/data 같은 대용량 런타임 산출물은 제외한다.
+#[derive(RustEmbed)]
+#[folder = "../rag-engine/"]
+#[include = ".env.example"]
+#[include = "README.md"]
+#[include = "cli.py"]
+#[include = "pyproject.toml"]
+#[include = "uv.lock"]
+#[include = "src/**"]
+struct EmbeddedRagEngine;
 
 use crate::{
     application::{
@@ -125,6 +138,65 @@ impl LocalRuntimeRepository {
             })?;
         }
         Ok(())
+    }
+
+    /// 바이너리에 내장된 rag-engine 최소 실행 파일을 사용자 홈 캐시에 추출한다.
+    /// 경로: ~/.agentCompany/rag-engine/<runtimeVersion>/
+    async fn extract_embedded_rag_engine(target: &Path) -> Result<(), ApplicationError> {
+        let entries: Vec<(String, Vec<u8>)> = EmbeddedRagEngine::iter()
+            .filter_map(|fp| {
+                EmbeddedRagEngine::get(fp.as_ref())
+                    .map(|e| (fp.as_ref().to_string(), e.data.to_vec()))
+            })
+            .collect();
+        for (file_path, data) in entries {
+            let dest = target.join(&file_path);
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent).await.map_err(|e| {
+                    ApplicationError::Runtime(format!(
+                        "embedded rag-engine 디렉터리 생성 실패: {e}"
+                    ))
+                })?;
+            }
+            fs::write(&dest, &data).await.map_err(|e| {
+                ApplicationError::Runtime(format!(
+                    "embedded rag-engine 파일 쓰기 실패 ({file_path}): {e}"
+                ))
+            })?;
+        }
+        Ok(())
+    }
+
+    fn resolve_user_rag_engine_install_root() -> Result<PathBuf, ApplicationError> {
+        Ok(Self::resolve_user_home_dir()?
+            .join(".agentCompany")
+            .join("rag-engine"))
+    }
+
+    fn is_valid_rag_engine_install(path: &Path) -> bool {
+        path.join("cli.py").exists() && path.join("pyproject.toml").exists()
+    }
+
+    async fn ensure_embedded_rag_engine_installed() -> Result<PathBuf, ApplicationError> {
+        let install_root = Self::resolve_user_rag_engine_install_root()?;
+        fs::create_dir_all(&install_root).await?;
+
+        let target = install_root.join(RUNTIME_VERSION);
+        if target.exists() {
+            if Self::is_valid_rag_engine_install(&target) {
+                return Ok(target);
+            }
+
+            if target.is_dir() {
+                fs::remove_dir_all(&target).await?;
+            } else {
+                fs::remove_file(&target).await?;
+            }
+        }
+
+        fs::create_dir_all(&target).await?;
+        Self::extract_embedded_rag_engine(&target).await?;
+        Ok(target)
     }
 
     async fn read_json_optional(&self, path: &Path) -> Result<Option<Value>, ApplicationError> {
@@ -549,6 +621,17 @@ impl RuntimeRepository for LocalRuntimeRepository {
         fs::create_dir_all(&rag_core_target_path).await?;
         Self::extract_embedded_rag_agent_core(&rag_core_target_path).await?;
 
+        let mut rag_engine_home_install_path: Option<String> = None;
+        if let Err(error) = Self::ensure_embedded_rag_engine_installed()
+            .await
+            .map(|path| {
+                rag_engine_home_install_path = Some(path.to_string_lossy().to_string());
+            })
+        {
+            // 홈 디렉터리 권한/경로 문제로 추출이 실패해도 워크스페이스 init은 진행한다.
+            warn!("embedded rag-engine install skipped: {}", error);
+        }
+
         let docs_bootstrap_mode = "embedded-knowledge-base";
 
         fs::write(&paths.guideline_path, &guideline_content).await?;
@@ -558,6 +641,8 @@ impl RuntimeRepository for LocalRuntimeRepository {
             "kbMirrorPath": kb_target_path,
             "ragAgentCoreMirrorPath": rag_core_target_path,
             "docsBootstrapMode": docs_bootstrap_mode,
+            "ragEngineHomeInstallPath": rag_engine_home_install_path,
+            "ragEngineHomeInstallVersion": RUNTIME_VERSION,
             "operatingMode": DEFAULT_OPERATING_MODE,
             "createdAt": Utc::now().to_rfc3339(),
             "workdir": paths.workdir,

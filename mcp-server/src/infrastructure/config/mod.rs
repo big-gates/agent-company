@@ -1,4 +1,8 @@
-use std::{env, path::PathBuf};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
 
 const DEFAULT_EVENTS_MAX_ENTRIES: usize = 1_000;
 const DEFAULT_METRICS_MAX_ENTRIES: usize = 20_000;
@@ -123,16 +127,95 @@ fn discover_rag_engine_root() -> Option<PathBuf> {
         } else {
             cwd.join(parsed)
         };
-        if resolved.join("cli.py").exists() && resolved.join("pyproject.toml").exists() {
+        if is_valid_rag_engine_root(&resolved) {
             return Some(resolved);
         }
-        return None;
     }
 
-    for candidate in [cwd.join("rag-engine"), cwd.join("../rag-engine")] {
-        if candidate.join("cli.py").exists() && candidate.join("pyproject.toml").exists() {
+    let mut candidates = vec![cwd.join("rag-engine"), cwd.join("../rag-engine")];
+
+    if let Ok(current_exe) = env::current_exe()
+        && let Some(exe_dir) = current_exe.parent()
+    {
+        candidates.push(exe_dir.join("rag-engine"));
+        candidates.push(exe_dir.join("../rag-engine"));
+        candidates.push(exe_dir.join("../../rag-engine"));
+        candidates.push(exe_dir.join("../../../rag-engine"));
+    }
+
+    if let Some(home_dir) = resolve_user_home_dir() {
+        let home_rag_root = home_dir.join(".agentCompany").join("rag-engine");
+        candidates.push(home_rag_root.clone());
+        candidates.push(home_rag_root.join("current"));
+        if let Some(versioned) = discover_latest_versioned_rag_engine_root(&home_rag_root) {
+            candidates.push(versioned);
+        }
+    }
+
+    for candidate in candidates {
+        if is_valid_rag_engine_root(&candidate) {
             return Some(candidate);
         }
+    }
+
+    None
+}
+
+fn is_valid_rag_engine_root(path: &Path) -> bool {
+    path.join("cli.py").exists() && path.join("pyproject.toml").exists()
+}
+
+fn discover_latest_versioned_rag_engine_root(base: &Path) -> Option<PathBuf> {
+    let entries = fs::read_dir(base).ok()?;
+    let mut latest: Option<(std::time::SystemTime, PathBuf)> = None;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() || !is_valid_rag_engine_root(&path) {
+            continue;
+        }
+
+        let modified = entry
+            .metadata()
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .unwrap_or(UNIX_EPOCH);
+
+        match latest.as_ref() {
+            None => latest = Some((modified, path)),
+            Some((current_modified, current_path))
+                if modified > *current_modified
+                    || (modified == *current_modified && path > *current_path) =>
+            {
+                latest = Some((modified, path));
+            }
+            _ => {}
+        }
+    }
+
+    latest.map(|(_, path)| path)
+}
+
+fn resolve_user_home_dir() -> Option<PathBuf> {
+    if let Some(home) = env::var_os("HOME")
+        && !home.is_empty()
+    {
+        return Some(PathBuf::from(home));
+    }
+
+    if let Some(user_profile) = env::var_os("USERPROFILE")
+        && !user_profile.is_empty()
+    {
+        return Some(PathBuf::from(user_profile));
+    }
+
+    if let (Some(home_drive), Some(home_path)) = (env::var_os("HOMEDRIVE"), env::var_os("HOMEPATH"))
+        && !home_drive.is_empty()
+        && !home_path.is_empty()
+    {
+        let mut path = PathBuf::from(home_drive);
+        path.push(home_path);
+        return Some(path);
     }
 
     None
