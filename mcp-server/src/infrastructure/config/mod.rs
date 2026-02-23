@@ -18,9 +18,6 @@ pub struct AppConfig {
     pub web_dist_dir: Option<PathBuf>,
     pub rag_engine_root: Option<PathBuf>,
     pub rag_reindex_on_init: bool,
-    pub guideline_source_path: Option<PathBuf>,
-    pub default_guideline_source_path: PathBuf,
-    pub fallback_guideline_source_path: PathBuf,
 }
 
 impl AppConfig {
@@ -65,10 +62,6 @@ impl AppConfig {
             .and_then(|value| value.parse::<u64>().ok())
             .unwrap_or(90_000);
 
-        let guideline_source_path = env::var("AGENT_COMPANY_GUIDELINE_PATH")
-            .ok()
-            .map(PathBuf::from);
-
         Self {
             host,
             port,
@@ -81,9 +74,6 @@ impl AppConfig {
             web_dist_dir: discover_web_dist_dir(),
             rag_engine_root: discover_rag_engine_root(),
             rag_reindex_on_init: env_flag("AGENT_COMPANY_RAG_REINDEX_ON_INIT", true),
-            guideline_source_path,
-            default_guideline_source_path: discover_default_guideline_path(),
-            fallback_guideline_source_path: discover_fallback_guideline_path(),
         }
     }
 
@@ -91,57 +81,6 @@ impl AppConfig {
         format!("{}:{}", self.host, self.port)
     }
 
-    pub fn guideline_candidates(&self) -> Vec<PathBuf> {
-        let mut candidates = Vec::new();
-
-        if let Some(path) = self.guideline_source_path.as_ref() {
-            candidates.push(path.clone());
-        }
-
-        candidates.push(self.default_guideline_source_path.clone());
-        candidates.push(self.fallback_guideline_source_path.clone());
-
-        let mut deduped = Vec::new();
-        for candidate in candidates {
-            if deduped
-                .iter()
-                .any(|existing: &PathBuf| existing == &candidate)
-            {
-                continue;
-            }
-            deduped.push(candidate);
-        }
-
-        deduped
-    }
-}
-
-fn discover_fallback_guideline_path() -> PathBuf {
-    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-
-    let direct_root = cwd.join("AGENTS.md");
-    if direct_root.exists() {
-        return direct_root;
-    }
-
-    let parent_root = cwd.join("../AGENTS.md");
-    if parent_root.exists() {
-        return parent_root;
-    }
-
-    PathBuf::from("../AGENTS.md")
-}
-
-fn discover_default_guideline_path() -> PathBuf {
-    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-
-    for candidate in [cwd.join("AGENTS.md"), cwd.join("../AGENTS.md")] {
-        if candidate.exists() {
-            return candidate;
-        }
-    }
-
-    cwd.join("AGENTS.md")
 }
 
 fn discover_web_dist_dir() -> Option<PathBuf> {

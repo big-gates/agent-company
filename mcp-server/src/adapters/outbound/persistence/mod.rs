@@ -6,11 +6,18 @@ use std::{
 
 use async_trait::async_trait;
 use chrono::Utc;
+use rust_embed::RustEmbed;
 use serde_json::{Value, json};
 use tokio::{
     fs::{self, OpenOptions},
     io::AsyncWriteExt,
 };
+
+// 컴파일 타임에 knowledge-base/ 전체를 바이너리에 내장한다.
+// B/C 사용자는 소스 레포 없이 바이너리만으로도 지식 베이스를 사용할 수 있다.
+#[derive(RustEmbed)]
+#[folder = "../knowledge-base/"]
+struct EmbeddedKnowledgeBase;
 
 use crate::{
     application::{
@@ -30,16 +37,19 @@ const RUNTIME_VERSION: &str = "1.0.0";
 const DEFAULT_OPERATING_MODE: &str = "governed";
 const COMPANY_GITIGNORE_CONTENT: &str = "# Runtime artifacts\n*\n!.gitignore\n";
 
+// 바이너리 배포 시 외부 AGENTS.md 없이도 init이 동작하도록
+// 컴파일 타임에 기본 가이드라인을 바이너리에 내장한다.
+// B/C 사용자는 별도 파일 없이 바이너리만으로 워크스페이스를 초기화할 수 있다.
+const EMBEDDED_AGENTS_MD: &str = include_str!("../../../../../AGENTS.md");
+
 #[derive(Debug, Clone)]
 pub struct LocalRuntimeRepositoryConfig {
-    pub guideline_candidates: Vec<PathBuf>,
     pub events_max_entries: usize,
 }
 
 impl Default for LocalRuntimeRepositoryConfig {
     fn default() -> Self {
         Self {
-            guideline_candidates: vec![],
             events_max_entries: 1_000,
         }
     }
@@ -55,79 +65,27 @@ impl LocalRuntimeRepository {
         Self { config }
     }
 
-    async fn resolve_guideline_source_path(&self) -> Result<PathBuf, ApplicationError> {
-        for candidate in &self.config.guideline_candidates {
-            if candidate.exists() {
-                return Ok(candidate.clone());
+    /// 바이너리에 내장된 knowledge-base 파일 전체를 target 디렉터리로 추출한다.
+    /// B/C 사용자 init 시 소스 레포의 knowledge-base 대신 이 함수로 문서를 공급한다.
+    async fn extract_embedded_knowledge_base(target: &Path) -> Result<(), ApplicationError> {
+        for file_path in EmbeddedKnowledgeBase::iter() {
+            let embedded = EmbeddedKnowledgeBase::get(file_path.as_ref())
+                .expect("RustEmbed iter/get 불일치 — 발생하면 안 됨");
+            let dest = target.join(file_path.as_ref());
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent).await.map_err(|e| {
+                    ApplicationError::Runtime(format!(
+                        "embedded KB 디렉터리 생성 실패: {e}"
+                    ))
+                })?;
             }
+            fs::write(&dest, embedded.data.as_ref()).await.map_err(|e| {
+                ApplicationError::Runtime(format!(
+                    "embedded KB 파일 쓰기 실패 ({}): {e}",
+                    file_path.as_ref()
+                ))
+            })?;
         }
-
-        Err(ApplicationError::NotFound(
-            "AGENTS 가이드 원본 파일을 찾지 못했습니다. AGENT_COMPANY_GUIDELINE_PATH를 지정해 주세요."
-                .to_string(),
-        ))
-    }
-
-    fn resolve_docs_source_path(
-        guideline_source_path: &Path,
-    ) -> Result<Option<PathBuf>, ApplicationError> {
-        let Some(parent) = guideline_source_path.parent() else {
-            return Err(ApplicationError::NotFound(
-                "guideline source의 상위 경로를 찾지 못했습니다.".to_string(),
-            ));
-        };
-
-        if !parent.exists() {
-            return Err(ApplicationError::NotFound(format!(
-                "guideline source 상위 경로를 찾지 못했습니다: {}",
-                parent.to_string_lossy()
-            )));
-        }
-
-        if parent.file_name().and_then(|value| value.to_str()) == Some("knowledge-base") {
-            return Ok(Some(parent.to_path_buf()));
-        }
-
-        let sibling_knowledge_base = parent.join("knowledge-base");
-        if sibling_knowledge_base.exists() {
-            return Ok(Some(sibling_knowledge_base));
-        }
-
-        Err(ApplicationError::NotFound(format!(
-            "knowledge-base source 경로를 찾지 못했습니다: {}",
-            sibling_knowledge_base.to_string_lossy()
-        )))
-    }
-
-    async fn copy_directory_recursive(
-        source: &Path,
-        destination: &Path,
-    ) -> Result<(), ApplicationError> {
-        let mut stack = vec![(source.to_path_buf(), destination.to_path_buf())];
-
-        while let Some((from_dir, to_dir)) = stack.pop() {
-            fs::create_dir_all(&to_dir).await?;
-            let mut entries = fs::read_dir(&from_dir).await?;
-
-            while let Some(entry) = entries.next_entry().await? {
-                let from_path = entry.path();
-                let to_path = to_dir.join(entry.file_name());
-                let file_type = entry.file_type().await?;
-
-                if file_type.is_dir() {
-                    stack.push((from_path, to_path));
-                    continue;
-                }
-
-                if file_type.is_file() {
-                    if let Some(parent) = to_path.parent() {
-                        fs::create_dir_all(parent).await?;
-                    }
-                    fs::copy(&from_path, &to_path).await?;
-                }
-            }
-        }
-
         Ok(())
     }
 
@@ -523,40 +481,36 @@ impl RuntimeRepository for LocalRuntimeRepository {
         fs::create_dir_all(paths.company_dir.join("logs")).await?;
         fs::create_dir_all(paths.company_dir.join("state")).await?;
         fs::create_dir_all(paths.company_dir.join("tasks")).await?;
+        // 에이전트 산출물(PLAN 문서, WORK 결과, REVIEW 보고서 등)을 work_id별로 축적하는 디렉터리
+        fs::create_dir_all(paths.company_dir.join("work")).await?;
 
         let company_gitignore_path = paths.company_dir.join(".gitignore");
         if !company_gitignore_path.exists() {
             fs::write(&company_gitignore_path, COMPANY_GITIGNORE_CONTENT).await?;
         }
 
-        let guideline_source_path = self.resolve_guideline_source_path().await?;
-        let docs_source_path = Self::resolve_docs_source_path(&guideline_source_path)?;
+        // AGENTS.md는 항상 바이너리 내장 버전을 사용한다.
+        // 외부 파일이 있어도 무시 — 배포 바이너리의 가이드라인이 단일 SoT다.
+        let guideline_content = EMBEDDED_AGENTS_MD.to_string();
+        let guideline_source_label = "embedded";
+
+
         let docs_target_path = paths.company_dir.join("docs");
 
         if docs_target_path.exists() {
             fs::remove_dir_all(&docs_target_path).await?;
         }
         fs::create_dir_all(&docs_target_path).await?;
-        if let Some(source_path) = docs_source_path.as_ref() {
-            Self::copy_directory_recursive(source_path, &docs_target_path).await?;
-            let mirrored_guideline_path = docs_target_path.join("AGENTS.md");
-            if mirrored_guideline_path.exists() {
-                fs::remove_file(mirrored_guideline_path).await?;
-            }
-        }
+        // 항상 바이너리 내장 knowledge-base를 사용한다.
+        Self::extract_embedded_knowledge_base(&docs_target_path).await?;
+        let docs_bootstrap_mode = "embedded-knowledge-base";
 
-        let guideline_content = fs::read_to_string(&guideline_source_path).await?;
         fs::write(&paths.guideline_path, &guideline_content).await?;
 
         let config = json!({
-            "sourceGuidelinePath": guideline_source_path,
-            "sourceDocsPath": docs_source_path,
+            "sourceGuidelinePath": guideline_source_label,
             "docsMirrorPath": docs_target_path,
-            "docsBootstrapMode": if docs_source_path.is_some() {
-                "mirror-directory"
-            } else {
-                "agents-only"
-            },
+            "docsBootstrapMode": docs_bootstrap_mode,
             "operatingMode": DEFAULT_OPERATING_MODE,
             "createdAt": Utc::now().to_rfc3339(),
             "workdir": paths.workdir,

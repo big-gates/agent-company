@@ -2755,6 +2755,7 @@ impl RuntimeControlService {
                 timeout_ms,
                 cancel_rx,
                 execution_state: state_for_task,
+                stdout_capture_path: None, // 수동 명령 실행은 파일 캡처 없음
             })
             .await;
         });
@@ -5470,6 +5471,7 @@ fn build_auto_stage_command(
     agent: &RuntimeUserAgent,
     operating_mode: &str,
     policy_hash: &str,
+    output_dir: &str,
 ) -> String {
     let dod_lines = if task.dod.is_empty() {
         "- 없음".to_string()
@@ -5490,12 +5492,14 @@ agent={agent_name}\n\
 operatingMode={operating_mode}\n\
 policyHash={policy_hash}\n\
 title={title}\n\
+outputDir={output_dir}\n\
 DoD:\n\
 {dod_lines}\n\n\
 지시:\n\
 1) 현재 workdir에서 실제 파일 수정/생성을 통해 제목과 DoD를 충족하세요.\n\
 2) 필요한 검증 명령을 실행하고 실패 시 원인을 수정하세요.\n\
-3) 마지막 응답은 반드시 아래 형식으로 작성하세요.\n\
+3) 산출물 문서(계획서·리뷰 보고서·통합 결과 등)는 outputDir에 저장하세요.\n\
+4) 마지막 응답은 반드시 아래 형식으로 작성하세요.\n\
 - 변경 요약\n\
 - 변경 파일 목록\n\
 - 실행/검증 명령과 결과\n\
@@ -5504,6 +5508,7 @@ DoD:\n\
         role = agent.role_name,
         agent_name = agent.display_name,
         title = task.title,
+        output_dir = output_dir,
     )
 }
 
@@ -5517,6 +5522,8 @@ struct ExecuteAgentCommandArgs {
     timeout_ms: u64,
     cancel_rx: oneshot::Receiver<String>,
     execution_state: Arc<Mutex<RuntimeExecutionState>>,
+    /// CLI stdout을 저장할 파일 경로 (None이면 저장 안 함)
+    stdout_capture_path: Option<PathBuf>,
 }
 
 async fn execute_agent_command(args: ExecuteAgentCommandArgs) -> CommandExecutionOutcome {
@@ -5530,6 +5537,7 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) -> CommandExecutio
         timeout_ms,
         mut cancel_rx,
         execution_state,
+        stdout_capture_path,
     } = args;
     let workdir_string = workdir.to_string_lossy().to_string();
     let rendered_command = format!("{} {}", provider_binary, cli_args.join(" "));
@@ -5572,7 +5580,21 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) -> CommandExecutio
         let workdir_clone = workdir_string.clone();
         let stream_agent_clone = stream_agent.clone();
         let request_id_clone = request_id.clone();
+        // stdout_capture_path가 있으면 UI 스트림과 동시에 파일로도 저장한다.
+        // 파일은 .agentCompany/work/{work_id}/{stage}/output.md 경로이며
+        // 서버 재시작 후에도 스테이지 산출물을 파일로 조회할 수 있다.
         stdout_task = Some(tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt as _;
+            let mut capture_file = if let Some(ref path) = stdout_capture_path {
+                tokio::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .await
+                    .ok()
+            } else {
+                None
+            };
             let mut lines = BufReader::new(stdout).lines();
             loop {
                 match lines.next_line().await {
@@ -5583,8 +5605,13 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) -> CommandExecutio
                             &stream_agent_clone,
                             &request_id_clone,
                             "stdout",
-                            line,
+                            line.clone(),
                         );
+                        // 산출물 파일에도 한 줄씩 append
+                        if let Some(ref mut f) = capture_file {
+                            let _ = f.write_all(line.as_bytes()).await;
+                            let _ = f.write_all(b"\n").await;
+                        }
                     }
                     Ok(None) => break,
                     Err(error) => {
@@ -5789,12 +5816,23 @@ async fn execute_auto_stage_command(
         ));
     }
 
+    // 이번 스테이지 산출물을 저장할 디렉터리를 미리 생성한다.
+    // 에이전트는 outputDir 경로를 받아 문서·보고서·아티팩트를 이곳에 기록한다.
+    let work_output_dir = workdir
+        .join(".agentCompany")
+        .join("work")
+        .join(&active_task.work_id)
+        .join(stage.to_lowercase());
+    let _ = tokio::fs::create_dir_all(&work_output_dir).await;
+    let output_dir_str = work_output_dir.to_string_lossy().to_string();
+
     let raw_command = build_auto_stage_command(
         active_task,
         stage,
         selected_agent,
         operating_mode,
         policy_hash,
+        &output_dir_str,
     );
     let command_with_language = apply_language_instruction(&raw_command, Some("한국어"));
     let cli_args =
@@ -5831,6 +5869,10 @@ async fn execute_auto_stage_command(
         );
     }
 
+    // CLI stdout을 UI 스트림과 함께 work_output_dir/output.md 파일에도 저장한다.
+    // 서버 재시작 후에도 각 스테이지 산출물을 파일로 조회할 수 있다.
+    let stdout_capture_path = Some(work_output_dir.join("output.md"));
+
     execute_agent_command(ExecuteAgentCommandArgs {
         push_tx: push_tx.clone(),
         workdir: workdir_path,
@@ -5841,6 +5883,7 @@ async fn execute_auto_stage_command(
         timeout_ms,
         cancel_rx,
         execution_state: execution_state.clone(),
+        stdout_capture_path,
     })
     .await
 }
