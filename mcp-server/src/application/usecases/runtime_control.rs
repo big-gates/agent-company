@@ -15,13 +15,24 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Command,
     sync::{Mutex, Notify, RwLock, broadcast, oneshot},
-    task::{JoinHandle, JoinSet},
+    task::JoinHandle,
 };
 use tracing::{error, info, warn};
 
+mod auto_stage_executor;
+mod policy;
 mod rag_context;
 mod stage_prompting;
 
+use self::policy::{
+    ApprovalRuleDef, OPERATING_MODE_GOVERNED, OPERATING_MODE_SILICON_VALLEY, OPERATING_MODES,
+    ORG_LEVELS, RISK_LEVEL_HIGH, RISK_LEVEL_LOW, RISK_LEVEL_UNKNOWN,
+    TRANSITION_COMPOUND_TO_CYCLE_END, allowed_command_org_levels, build_transition_key,
+    fnv1a64_hex, has_approved_transition, has_user_approved_transition, load_approval_rules,
+    normalize_operating_mode, normalize_risk_level, normalize_stage_name, normalize_transition_key,
+    read_operating_mode_from_config, read_policy_hash_for_paths, read_runtime_guideline_content,
+    read_runtime_policy_context, runtime_guideline_path_for_paths,
+};
 use self::rag_context::{
     build_llm_guideline_excerpt_with_rag, build_template_stage_message_with_rag,
     reindex_rag_history_domain,
@@ -56,6 +67,10 @@ use crate::{
     },
     domain::runtime::{
         entities::{LiveStateFile, RuntimeEvent, RuntimeStateFile, WorkTask},
+        instruction_policy::{
+            InstructionPolicyContext, build_agent_instruction, truncate_stream_payload,
+            validate_optional_language,
+        },
         services::{
             ROLE_PROMPT_VERSION, STAGES, default_stage_message, role_prompt, stage_level,
             stage_prompt, transition_task_status,
@@ -63,14 +78,6 @@ use crate::{
         token_budget::truncate_with_ellipsis,
     },
 };
-
-#[derive(Debug, Clone)]
-struct ApprovalRuleDef {
-    from_stage: String,
-    to_stage: String,
-    required_org_levels: Vec<String>,
-    requires_user_approval: bool,
-}
 
 #[derive(Debug, Clone)]
 pub struct WsPushEvent {
@@ -193,36 +200,10 @@ pub struct RuntimeControlService {
     loop_wakeups: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
 }
 
-const ORG_LEVELS: [&str; 3] = ["chief", "lead", "member"];
-const OPERATING_MODE_GOVERNED: &str = "governed";
-const OPERATING_MODE_SILICON_VALLEY: &str = "silicon-valley";
-const OPERATING_MODES: [&str; 2] = [OPERATING_MODE_GOVERNED, OPERATING_MODE_SILICON_VALLEY];
-const RISK_LEVEL_LOW: &str = "low";
-const RISK_LEVEL_HIGH: &str = "high";
-const RISK_LEVEL_UNKNOWN: &str = "unknown";
 const CHANNEL_PLAN: &str = "plan";
 const CHANNEL_WORK: &str = "work";
 const CHANNEL_REVIEW: &str = "review";
 const CHANNEL_RISK: &str = "risk";
-const TRANSITION_COMPOUND_TO_CYCLE_END: &str = "COMPOUND->CYCLE_END";
-const TRANSITION_PLAN_TO_WORK: &str = "PLAN->WORK";
-const TRANSITION_WORK_TO_REVIEW: &str = "WORK->REVIEW";
-const TRANSITION_REVIEW_TO_ADDITIONAL_WORK: &str = "REVIEW->ADDITIONAL_WORK";
-const TRANSITION_ADDITIONAL_WORK_TO_REVIEW: &str = "ADDITIONAL_WORK->REVIEW";
-const TRANSITION_REVIEW_TO_COMPOUND: &str = "REVIEW->COMPOUND";
-const APPROVAL_MATRIX_KEYS: [&str; 6] = [
-    TRANSITION_PLAN_TO_WORK,
-    TRANSITION_WORK_TO_REVIEW,
-    TRANSITION_REVIEW_TO_ADDITIONAL_WORK,
-    TRANSITION_ADDITIONAL_WORK_TO_REVIEW,
-    TRANSITION_REVIEW_TO_COMPOUND,
-    TRANSITION_COMPOUND_TO_CYCLE_END,
-];
-const COMMAND_LEVELS_PLAN: [&str; 2] = ["chief", "lead"];
-const COMMAND_LEVELS_WORK: [&str; 2] = ["lead", "member"];
-const COMMAND_LEVELS_REVIEW_GOVERNED: [&str; 2] = ["chief", "lead"];
-const COMMAND_LEVELS_REVIEW_SILICON_VALLEY: [&str; 3] = ["chief", "lead", "member"];
-const COMMAND_LEVELS_COMPOUND: [&str; 2] = ["chief", "lead"];
 const DIRECTIVE_STATUS_SUBMITTED: &str = "submitted";
 const DIRECTIVE_STATUS_ROUTED: &str = "routed";
 const CAPACITY_CONTROLLER_EVALUATE: &str = "evaluate";
@@ -3280,9 +3261,16 @@ impl RuntimeControlService {
         }
         let execution_settings =
             normalize_runtime_user_settings(self.repository.read_user_settings().await?).execution;
-        let normalized_language = normalize_optional_language(language)?;
-        let command_with_language =
-            apply_language_instruction(&command, normalized_language.as_deref());
+        let normalized_language =
+            validate_optional_language(language).map_err(ApplicationError::Validation)?;
+        let command_with_language = build_agent_instruction(
+            &command,
+            InstructionPolicyContext {
+                org_level: resolved_agent.org_level.as_str(),
+                stage: current_stage.as_str(),
+                language: normalized_language.as_deref(),
+            },
+        );
         let cli_args = resolve_cli_args(
             &provider_binary,
             &command_with_language,
@@ -4120,12 +4108,23 @@ fn resolve_stage_executors(
         member_candidates = sorted_agent_refs(agents)
             .into_iter()
             .filter(|agent| agent.org_level == "member")
-            .take(2)
             .cloned()
             .collect::<Vec<_>>();
-    } else {
-        member_candidates.truncate(2);
     }
+    member_candidates.sort_by(|left, right| {
+        let left_score = score_member_for_work_task(left, active_task);
+        let right_score = score_member_for_work_task(right, active_task);
+        right_score
+            .cmp(&left_score)
+            .then(left.display_name.cmp(&right.display_name))
+            .then(left.id.cmp(&right.id))
+    });
+    let member_limit = if normalize_task_risk(active_task) == RISK_LEVEL_HIGH {
+        3
+    } else {
+        2
+    };
+    member_candidates.truncate(member_limit);
     selected.extend(member_candidates);
     if primary.org_level == "lead" || primary.org_level == "member" {
         selected.push(primary);
@@ -4147,6 +4146,176 @@ fn resolve_stage_executors(
     }
 
     Ok(deduped)
+}
+
+fn score_member_for_work_task(member: &RuntimeUserAgent, task: &WorkTask) -> i32 {
+    let task_context = format!(
+        "{} {} {}",
+        task.title.to_lowercase(),
+        task.dod.join(" ").to_lowercase(),
+        normalize_task_risk(task)
+    );
+    let member_profile = format!(
+        "{} {} {}",
+        member.role_name.to_lowercase(),
+        member.persona_summary.to_lowercase(),
+        member.primary_goal.to_lowercase()
+    );
+    let mut score = 0i32;
+
+    if member_profile.contains("implementation")
+        || member_profile.contains("backend")
+        || member_profile.contains("engineer")
+    {
+        score += 2;
+    }
+
+    if has_any_keyword(
+        &task_context,
+        &[
+            "refactor",
+            "리팩토링",
+            "architecture",
+            "아키텍처",
+            "api",
+            "server",
+            "bug",
+            "fix",
+            "test",
+            "코드",
+        ],
+    ) {
+        if has_any_keyword(
+            &member_profile,
+            &[
+                "implementation",
+                "backend",
+                "engineer",
+                "server",
+                "platform",
+            ],
+        ) {
+            score += 6;
+        } else {
+            score += 1;
+        }
+    }
+
+    if has_any_keyword(
+        &task_context,
+        &[
+            "rag",
+            "embedding",
+            "index",
+            "retrieval",
+            "search",
+            "bm25",
+            "chroma",
+            "context",
+        ],
+    ) {
+        if has_any_keyword(
+            &member_profile,
+            &[
+                "rag",
+                "data",
+                "retrieval",
+                "search",
+                "embedding",
+                "ml",
+                "analyst",
+            ],
+        ) {
+            score += 6;
+        } else {
+            score += 1;
+        }
+    }
+
+    if has_any_keyword(
+        &task_context,
+        &["ui", "ux", "frontend", "dashboard", "디자인", "화면"],
+    ) {
+        if has_any_keyword(&member_profile, &["frontend", "ui", "ux", "design", "web"]) {
+            score += 6;
+        } else {
+            score += 1;
+        }
+    }
+
+    if has_any_keyword(
+        &task_context,
+        &["review", "audit", "qa", "검토", "품질", "리스크"],
+    ) {
+        if has_any_keyword(
+            &member_profile,
+            &["qa", "review", "quality", "risk", "test"],
+        ) {
+            score += 4;
+        } else {
+            score += 1;
+        }
+    }
+
+    if normalize_task_risk(task) == RISK_LEVEL_HIGH {
+        score += 2;
+    }
+
+    score
+}
+
+fn has_any_keyword(value: &str, keywords: &[&str]) -> bool {
+    keywords.iter().any(|keyword| value.contains(keyword))
+}
+
+#[derive(Debug, Clone)]
+struct WorkExecutionPlan {
+    lead: Option<RuntimeUserAgent>,
+    members: Vec<RuntimeUserAgent>,
+}
+
+fn build_work_execution_plan(
+    selected_agents: &[RuntimeUserAgent],
+    task: &WorkTask,
+) -> WorkExecutionPlan {
+    let lead = selected_agents
+        .iter()
+        .find(|agent| agent.org_level == "lead")
+        .cloned();
+
+    let mut members = selected_agents
+        .iter()
+        .filter(|agent| agent.org_level == "member")
+        .cloned()
+        .collect::<Vec<_>>();
+    members.sort_by(|left, right| {
+        let left_score = score_member_for_work_task(left, task);
+        let right_score = score_member_for_work_task(right, task);
+        right_score
+            .cmp(&left_score)
+            .then(left.display_name.cmp(&right.display_name))
+            .then(left.id.cmp(&right.id))
+    });
+
+    WorkExecutionPlan { lead, members }
+}
+
+fn summarize_work_execution_plan(plan: &WorkExecutionPlan) -> String {
+    let lead_summary = plan
+        .lead
+        .as_ref()
+        .map(|agent| format!("{}({})", agent.display_name, agent.id))
+        .unwrap_or_else(|| "none".to_string());
+    let member_summary = if plan.members.is_empty() {
+        "none".to_string()
+    } else {
+        plan.members
+            .iter()
+            .map(|agent| format!("{}({})", agent.display_name, agent.id))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    format!("lead-plan={} -> members={}", lead_summary, member_summary)
 }
 
 fn infer_runtime_stage(live_state: Option<&Value>) -> Result<String, ApplicationError> {
@@ -4178,512 +4347,6 @@ fn normalize_runtime_stage_from_status(status: &str) -> Result<String, Applicati
             status
         ))),
     }
-}
-
-fn allowed_command_org_levels(
-    stage: &str,
-    operating_mode: &str,
-) -> Result<&'static [&'static str], ApplicationError> {
-    match stage {
-        "PLAN" => Ok(&COMMAND_LEVELS_PLAN),
-        "WORK" => Ok(&COMMAND_LEVELS_WORK),
-        "REVIEW" => {
-            if operating_mode == OPERATING_MODE_SILICON_VALLEY {
-                Ok(&COMMAND_LEVELS_REVIEW_SILICON_VALLEY)
-            } else {
-                Ok(&COMMAND_LEVELS_REVIEW_GOVERNED)
-            }
-        }
-        "COMPOUND" => Ok(&COMMAND_LEVELS_COMPOUND),
-        _ => Err(ApplicationError::Validation(format!(
-            "지원하지 않는 runtime stage입니다: {}",
-            stage
-        ))),
-    }
-}
-
-fn build_transition_key(from_stage: &str, to_stage: &str) -> String {
-    format!("{from_stage}->{to_stage}")
-}
-
-fn normalize_stage_name(value: &str) -> Result<String, ApplicationError> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Err(ApplicationError::Validation(
-            "stage는 비어있지 않은 문자열이어야 합니다.".to_string(),
-        ));
-    }
-
-    let normalized = trimmed
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() {
-                ch.to_ascii_uppercase()
-            } else {
-                '_'
-            }
-        })
-        .collect::<String>();
-
-    let compact = normalized
-        .split('_')
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("_");
-
-    if compact.is_empty() {
-        return Err(ApplicationError::Validation(
-            "stage는 비어있지 않은 문자열이어야 합니다.".to_string(),
-        ));
-    }
-
-    Ok(compact)
-}
-
-fn normalize_transition_key(value: &str) -> Result<String, ApplicationError> {
-    let normalized = normalize_agent_field(value, "transitionKey")?.to_uppercase();
-    let compact = normalized
-        .split("->")
-        .map(|part| part.trim())
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>();
-
-    if compact.len() != 2 {
-        return Err(ApplicationError::Validation(
-            "transitionKey는 FROM->TO 형식이어야 합니다.".to_string(),
-        ));
-    }
-
-    let from_stage = normalize_stage_name(compact[0])?;
-    let to_stage = normalize_stage_name(compact[1])?;
-    Ok(build_transition_key(&from_stage, &to_stage))
-}
-
-fn normalize_operating_mode(value: &str) -> Result<String, ApplicationError> {
-    let normalized = value.trim().to_lowercase();
-    if normalized.is_empty() {
-        return Err(ApplicationError::Validation(
-            "operatingMode는 비어있지 않은 문자열이어야 합니다.".to_string(),
-        ));
-    }
-
-    match normalized.as_str() {
-        OPERATING_MODE_GOVERNED | OPERATING_MODE_SILICON_VALLEY => Ok(normalized),
-        _ => Err(ApplicationError::Validation(format!(
-            "지원하지 않는 operatingMode입니다: {} (지원: {})",
-            normalized,
-            OPERATING_MODES.join("|")
-        ))),
-    }
-}
-
-fn normalize_risk_level(value: Option<String>) -> Result<String, ApplicationError> {
-    let Some(value) = value else {
-        return Ok(RISK_LEVEL_UNKNOWN.to_string());
-    };
-
-    let normalized = value.trim().to_lowercase();
-    if normalized.is_empty() {
-        return Ok(RISK_LEVEL_UNKNOWN.to_string());
-    }
-
-    match normalized.as_str() {
-        RISK_LEVEL_LOW | RISK_LEVEL_HIGH => Ok(normalized),
-        RISK_LEVEL_UNKNOWN => Ok(normalized),
-        _ => Err(ApplicationError::Validation(format!(
-            "지원하지 않는 riskLevel입니다: {} (지원: {}|{}|{})",
-            normalized, RISK_LEVEL_LOW, RISK_LEVEL_HIGH, RISK_LEVEL_UNKNOWN
-        ))),
-    }
-}
-
-async fn read_operating_mode_from_config(paths: &RuntimePaths) -> Result<String, ApplicationError> {
-    if !paths.config_path.exists() {
-        return Ok(OPERATING_MODE_GOVERNED.to_string());
-    }
-
-    let raw = fs::read_to_string(&paths.config_path).await?;
-    let parsed = serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| json!({}));
-    let from_config = parsed
-        .get("operatingMode")
-        .and_then(|value| value.as_str())
-        .unwrap_or(OPERATING_MODE_GOVERNED);
-
-    match normalize_operating_mode(from_config) {
-        Ok(value) => Ok(value),
-        Err(_) => Ok(OPERATING_MODE_GOVERNED.to_string()),
-    }
-}
-
-fn fnv1a64_hex(bytes: &[u8]) -> String {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for byte in bytes {
-        hash ^= *byte as u64;
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    format!("{hash:016x}")
-}
-
-async fn read_policy_hash_for_paths(paths: &RuntimePaths) -> Result<String, ApplicationError> {
-    let target = runtime_guideline_path_for_paths(paths);
-    if !target.exists() {
-        return Err(ApplicationError::Validation(format!(
-            "지침 SoT 파일이 없습니다: {}",
-            target.to_string_lossy()
-        )));
-    }
-
-    let bytes = fs::read(&target).await?;
-    if bytes.is_empty() {
-        return Err(ApplicationError::Validation(format!(
-            "지침 SoT 파일이 비어 있습니다: {}",
-            target.to_string_lossy()
-        )));
-    }
-
-    Ok(fnv1a64_hex(&bytes))
-}
-
-fn runtime_guideline_path_for_paths(paths: &RuntimePaths) -> PathBuf {
-    paths.guideline_path.clone()
-}
-
-async fn read_runtime_guideline_content(paths: &RuntimePaths) -> Result<String, ApplicationError> {
-    let guideline_path = runtime_guideline_path_for_paths(paths);
-    if !guideline_path.exists() {
-        return Err(ApplicationError::Validation(format!(
-            "지침 SoT 파일이 없습니다: {}",
-            guideline_path.to_string_lossy()
-        )));
-    }
-
-    let content = fs::read_to_string(&guideline_path).await?;
-    if content.trim().is_empty() {
-        return Err(ApplicationError::Validation(format!(
-            "지침 SoT 파일이 비어 있습니다: {}",
-            guideline_path.to_string_lossy()
-        )));
-    }
-
-    Ok(content)
-}
-
-fn approval_matrix_section_marker(operating_mode: &str) -> &'static str {
-    if operating_mode == OPERATING_MODE_SILICON_VALLEY {
-        "### 4-2)"
-    } else {
-        "### 4-1)"
-    }
-}
-
-fn normalize_markdown_table_cells(line: &str) -> Vec<String> {
-    line.split('|')
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(|value| value.trim_matches('`').trim().to_string())
-        .collect()
-}
-
-fn extract_required_org_levels(raw: &str) -> Vec<String> {
-    let normalized = raw.to_lowercase();
-    let mut levels = Vec::new();
-    for level in ORG_LEVELS {
-        if normalized.contains(level) {
-            levels.push(level.to_string());
-        }
-    }
-    levels
-}
-
-fn parse_matrix_transition(raw: &str) -> Result<(String, String), ApplicationError> {
-    let normalized_key = normalize_transition_key(&raw.replace('`', ""))?;
-    let mut parts = normalized_key.split("->");
-    let Some(from_stage) = parts.next() else {
-        return Err(ApplicationError::Validation(
-            "전결 매트릭스 전환 파싱에 실패했습니다.".to_string(),
-        ));
-    };
-    let Some(to_stage) = parts.next() else {
-        return Err(ApplicationError::Validation(
-            "전결 매트릭스 전환 파싱에 실패했습니다.".to_string(),
-        ));
-    };
-    Ok((from_stage.to_string(), to_stage.to_string()))
-}
-
-fn parse_approval_rules_from_guideline(
-    content: &str,
-    operating_mode: &str,
-) -> Result<Vec<ApprovalRuleDef>, ApplicationError> {
-    let marker = approval_matrix_section_marker(operating_mode);
-    let mut in_section = false;
-    let mut parsed = Vec::<ApprovalRuleDef>::new();
-
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("### ") {
-            if in_section {
-                break;
-            }
-
-            in_section = trimmed.contains(marker);
-            continue;
-        }
-
-        if !in_section || !trimmed.starts_with('|') {
-            continue;
-        }
-
-        let cells = normalize_markdown_table_cells(trimmed);
-        if cells.len() < 2 {
-            continue;
-        }
-
-        if cells[0].contains("전환")
-            || cells.iter().all(|cell| {
-                cell.chars()
-                    .all(|ch| ch == '-' || ch == ':' || ch.is_whitespace())
-            })
-        {
-            continue;
-        }
-
-        let (from_stage, to_stage) = parse_matrix_transition(&cells[0])?;
-        let required_org_levels = extract_required_org_levels(&cells[1]);
-        if required_org_levels.is_empty() {
-            return Err(ApplicationError::Validation(format!(
-                "전결 매트릭스 파싱 실패: 필요 orgLevel을 찾지 못했습니다. row={}",
-                trimmed
-            )));
-        }
-        let requires_user_approval = cells.iter().any(|cell| cell.contains("사용자"));
-
-        parsed.push(ApprovalRuleDef {
-            from_stage,
-            to_stage,
-            required_org_levels,
-            requires_user_approval,
-        });
-    }
-
-    if parsed.is_empty() {
-        return Err(ApplicationError::Validation(format!(
-            "전결 매트릭스 섹션을 찾지 못했습니다: mode={}, marker={}",
-            operating_mode, marker
-        )));
-    }
-
-    let mut by_transition = HashMap::<String, ApprovalRuleDef>::new();
-    for rule in parsed {
-        let key = build_transition_key(&rule.from_stage, &rule.to_stage);
-        if by_transition.contains_key(&key) {
-            return Err(ApplicationError::Validation(format!(
-                "전결 매트릭스에 중복 전환이 있습니다: {}",
-                key
-            )));
-        }
-        by_transition.insert(key, rule);
-    }
-
-    let mut ordered = Vec::<ApprovalRuleDef>::new();
-    for key in APPROVAL_MATRIX_KEYS {
-        let Some(rule) = by_transition.remove(key) else {
-            return Err(ApplicationError::Validation(format!(
-                "전결 매트릭스에 필수 전환이 누락되었습니다: {}",
-                key
-            )));
-        };
-        if key == TRANSITION_COMPOUND_TO_CYCLE_END && !rule.requires_user_approval {
-            return Err(ApplicationError::Validation(
-                "COMPOUND->CYCLE_END 전환에는 사용자 승인 요구가 포함되어야 합니다.".to_string(),
-            ));
-        }
-        ordered.push(rule);
-    }
-
-    Ok(ordered)
-}
-
-async fn load_approval_rules(
-    paths: &RuntimePaths,
-    operating_mode: &str,
-) -> Result<Vec<ApprovalRuleDef>, ApplicationError> {
-    let guideline = read_runtime_guideline_content(paths).await?;
-    parse_approval_rules_from_guideline(&guideline, operating_mode)
-}
-
-async fn read_runtime_policy_context(
-    paths: &RuntimePaths,
-) -> Result<(String, String), ApplicationError> {
-    let operating_mode = read_operating_mode_from_config(paths).await?;
-    let policy_hash = read_policy_hash_for_paths(paths).await?;
-    Ok((operating_mode, policy_hash))
-}
-
-async fn has_approved_transition(
-    paths: &RuntimePaths,
-    work_id: &str,
-    operating_mode: &str,
-    from_stage: &str,
-    to_stage: &str,
-    policy_hash: &str,
-) -> Result<bool, ApplicationError> {
-    let transition_key = build_transition_key(from_stage, to_stage);
-    let metrics_path = paths.company_dir.join("logs").join("metrics.ndjson");
-    if !metrics_path.exists() {
-        return Ok(false);
-    }
-
-    let raw = fs::read_to_string(&metrics_path).await?;
-    for line in raw.lines().rev() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-
-        let is_approval = value
-            .get("eventType")
-            .and_then(Value::as_str)
-            .map(|kind| kind == "approval.validated")
-            .unwrap_or(false);
-        if !is_approval {
-            continue;
-        }
-
-        let allowed = value
-            .get("allowed")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if !allowed {
-            continue;
-        }
-
-        let matched_work_id = value
-            .get("workId")
-            .and_then(Value::as_str)
-            .map(|value| value == work_id)
-            .unwrap_or(false);
-        if !matched_work_id {
-            continue;
-        }
-
-        let matched_mode = value
-            .get("operatingMode")
-            .and_then(Value::as_str)
-            .map(|value| value == operating_mode)
-            .unwrap_or(false);
-        if !matched_mode {
-            continue;
-        }
-
-        let matched_transition = value
-            .get("transitionKey")
-            .and_then(Value::as_str)
-            .map(|value| value == transition_key)
-            .unwrap_or(false);
-        if !matched_transition {
-            continue;
-        }
-
-        let matched_policy_hash = value
-            .get("policyHash")
-            .and_then(Value::as_str)
-            .map(|value| value == policy_hash)
-            .unwrap_or(false);
-        if !matched_policy_hash {
-            continue;
-        }
-
-        return Ok(true);
-    }
-
-    Ok(false)
-}
-
-async fn has_user_approved_transition(
-    paths: &RuntimePaths,
-    work_id: &str,
-    operating_mode: &str,
-    transition_key: &str,
-    policy_hash: &str,
-) -> Result<bool, ApplicationError> {
-    let metrics_path = paths.company_dir.join("logs").join("metrics.ndjson");
-    if !metrics_path.exists() {
-        return Ok(false);
-    }
-
-    let raw = fs::read_to_string(&metrics_path).await?;
-    for line in raw.lines().rev() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-
-        let is_user_approval = value
-            .get("eventType")
-            .and_then(Value::as_str)
-            .map(|kind| kind == "approval.user-confirmed")
-            .unwrap_or(false);
-        if !is_user_approval {
-            continue;
-        }
-
-        let approved = value
-            .get("approved")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if !approved {
-            continue;
-        }
-
-        let matched_work_id = value
-            .get("workId")
-            .and_then(Value::as_str)
-            .map(|value| value == work_id)
-            .unwrap_or(false);
-        if !matched_work_id {
-            continue;
-        }
-
-        let matched_mode = value
-            .get("operatingMode")
-            .and_then(Value::as_str)
-            .map(|value| value == operating_mode)
-            .unwrap_or(false);
-        if !matched_mode {
-            continue;
-        }
-
-        let matched_transition = value
-            .get("transitionKey")
-            .and_then(Value::as_str)
-            .map(|value| value == transition_key)
-            .unwrap_or(false);
-        if !matched_transition {
-            continue;
-        }
-
-        let matched_policy_hash = value
-            .get("policyHash")
-            .and_then(Value::as_str)
-            .map(|value| value == policy_hash)
-            .unwrap_or(false);
-        if !matched_policy_hash {
-            continue;
-        }
-
-        return Ok(true);
-    }
-
-    Ok(false)
 }
 
 async fn trim_ndjson_file(path: &Path, max_entries: usize) -> Result<(), ApplicationError> {
@@ -6102,43 +5765,6 @@ fn resolve_stream_drain_timeout_ms() -> u64 {
         .unwrap_or(5_000)
 }
 
-fn normalize_optional_language(
-    language: Option<String>,
-) -> Result<Option<String>, ApplicationError> {
-    let Some(language) = language else {
-        return Ok(None);
-    };
-
-    let trimmed = language.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-
-    if trimmed.len() > 64 {
-        return Err(ApplicationError::Validation(
-            "language는 64자 이하여야 합니다.".to_string(),
-        ));
-    }
-
-    Ok(Some(trimmed.to_string()))
-}
-
-fn apply_language_instruction(command: &str, language: Option<&str>) -> String {
-    let trimmed = command.trim();
-    let Some(language) = language else {
-        return trimmed.to_string();
-    };
-
-    if trimmed.starts_with("args:") {
-        return trimmed.to_string();
-    }
-
-    format!(
-        "{}\n\n[Response Language]\n모든 사용자 응답은 반드시 {}로 작성하고, 코드/명령어/경로는 원문을 유지하세요.",
-        trimmed, language
-    )
-}
-
 fn is_truthy_env_value(value: &str) -> bool {
     matches!(
         value.trim().to_lowercase().as_str(),
@@ -6185,65 +5811,8 @@ fn should_auto_execute_stage(stage: &str) -> bool {
     default_auto_execute_stage(&normalized_stage)
 }
 
-fn normalize_git_status_path(line: &str) -> Option<String> {
-    let trimmed = line.trim_end();
-    if trimmed.len() < 4 {
-        return None;
-    }
-
-    let mut candidate = trimmed[3..].trim();
-    if candidate.is_empty() {
-        return None;
-    }
-
-    if let Some((_, renamed_to)) = candidate.rsplit_once(" -> ") {
-        candidate = renamed_to.trim();
-    }
-
-    let normalized = candidate.trim_matches('"').trim();
-    if normalized.is_empty() {
-        return None;
-    }
-
-    Some(normalized.to_string())
-}
-
 async fn read_git_changed_paths(workdir: &Path) -> Option<HashSet<String>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(workdir)
-        .arg("status")
-        .arg("--porcelain")
-        .arg("--untracked-files=all")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .await
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-
-    let raw = String::from_utf8_lossy(&output.stdout);
-    let mut paths = HashSet::new();
-    for line in raw.lines() {
-        let Some(path) = normalize_git_status_path(line) else {
-            continue;
-        };
-        paths.insert(path);
-    }
-
-    Some(paths)
-}
-
-fn is_runtime_internal_mutation_path(path: &str) -> bool {
-    path.starts_with(".agentCompany/state/")
-        || path.starts_with(".agentCompany/logs/")
-        || path.starts_with(".agentCompany/tasks/")
-}
-
-fn is_work_output_artifact_path(path: &str, work_id: &str) -> bool {
-    path.starts_with(&format!(".agentCompany/work/{}/", work_id))
+    auto_stage_executor::read_git_changed_paths(workdir).await
 }
 
 fn classify_new_work_changes(
@@ -6251,50 +5820,11 @@ fn classify_new_work_changes(
     after: &HashSet<String>,
     work_id: &str,
 ) -> (Vec<String>, Vec<String>, Vec<String>) {
-    let mut source_paths = Vec::new();
-    let mut artifact_paths = Vec::new();
-    let mut runtime_internal_paths = Vec::new();
-
-    for path in after.difference(before) {
-        if is_runtime_internal_mutation_path(path) {
-            runtime_internal_paths.push(path.clone());
-            continue;
-        }
-
-        if is_work_output_artifact_path(path, work_id) {
-            artifact_paths.push(path.clone());
-            continue;
-        }
-
-        if path.starts_with(".agentCompany/") {
-            continue;
-        }
-
-        source_paths.push(path.clone());
-    }
-
-    source_paths.sort();
-    artifact_paths.sort();
-    runtime_internal_paths.sort();
-    (source_paths, artifact_paths, runtime_internal_paths)
+    auto_stage_executor::classify_new_work_changes(before, after, work_id)
 }
 
 fn summarize_paths(paths: &[String], max_items: usize) -> String {
-    if paths.is_empty() {
-        return "-".to_string();
-    }
-
-    let shown = paths
-        .iter()
-        .take(max_items)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(", ");
-    if paths.len() <= max_items {
-        return shown;
-    }
-
-    format!("{shown} ... (+{} more)", paths.len() - max_items)
+    auto_stage_executor::summarize_paths(paths, max_items)
 }
 
 fn stage_history_subdirectory(stage: &str) -> Option<&'static str> {
@@ -7211,260 +6741,6 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) -> CommandExecutio
                 "failed"
             },
             outcome_detail
-        ),
-    );
-
-    outcome
-}
-
-async fn execute_auto_stage_command(
-    push_tx: &broadcast::Sender<WsPushEvent>,
-    execution_state: &Arc<Mutex<RuntimeExecutionState>>,
-    workdir: &Path,
-    active_task: &WorkTask,
-    stage: &str,
-    selected_agent: &RuntimeUserAgent,
-    operating_mode: &str,
-    policy_hash: &str,
-    execution_settings: &RuntimeExecutionSettings,
-    enforce_work_change: bool,
-) -> CommandExecutionOutcome {
-    let workdir_path = workdir.to_path_buf();
-    let workdir_string = workdir_path.to_string_lossy().to_string();
-    let request_id = format!("auto-{}", uuid::Uuid::new_v4());
-    let stage_started_at = std::time::Instant::now();
-
-    let provider_binary = match resolve_provider_binary(&selected_agent.r#type) {
-        Ok(value) => value,
-        Err(error) => {
-            push_agent_stream_message(
-                push_tx,
-                &workdir_string,
-                &selected_agent.id,
-                &request_id,
-                "stderr",
-                format!("자동 실행 provider 결정 실패: {}", error),
-            );
-            return CommandExecutionOutcome::failed(format!(
-                "자동 실행 provider 결정 실패: {}",
-                error
-            ));
-        }
-    };
-
-    if !is_binary_installed(&provider_binary) {
-        push_agent_stream_message(
-            push_tx,
-            &workdir_string,
-            &selected_agent.id,
-            &request_id,
-            "stderr",
-            format!(
-                "자동 실행 건너뜀: `{}` CLI가 설치되어 있지 않습니다.",
-                provider_binary
-            ),
-        );
-        return CommandExecutionOutcome::failed(format!(
-            "자동 실행 불가: `{}` CLI가 설치되어 있지 않습니다.",
-            provider_binary
-        ));
-    }
-
-    // 이번 스테이지 산출물을 저장할 디렉터리를 미리 생성한다.
-    // 에이전트는 outputDir 경로를 받아 문서·보고서·아티팩트를 이곳에 기록한다.
-    let work_output_dir = workdir
-        .join(".agentCompany")
-        .join("work")
-        .join(&active_task.work_id)
-        .join(stage.to_lowercase())
-        .join(&selected_agent.id);
-    let _ = tokio::fs::create_dir_all(&work_output_dir).await;
-    let output_dir_str = work_output_dir.to_string_lossy().to_string();
-
-    let raw_command = build_auto_stage_command(
-        active_task,
-        stage,
-        selected_agent,
-        operating_mode,
-        policy_hash,
-        &output_dir_str,
-    );
-    let command_with_language = apply_language_instruction(&raw_command, Some("한국어"));
-    let cli_args =
-        match resolve_cli_args(&provider_binary, &command_with_language, execution_settings) {
-            Ok(value) => value,
-            Err(error) => {
-                push_agent_stream_message(
-                    push_tx,
-                    &workdir_string,
-                    &selected_agent.id,
-                    &request_id,
-                    "stderr",
-                    format!("자동 실행 명령 생성 실패: {}", error),
-                );
-                return CommandExecutionOutcome::failed(format!(
-                    "자동 실행 명령 생성 실패: {}",
-                    error
-                ));
-            }
-        };
-
-    let timeout_ms = resolve_cli_timeout_ms(execution_settings);
-    let (cancel_tx, cancel_rx) = oneshot::channel::<String>();
-    let pre_worktree_changed_paths = if stage == "WORK" && enforce_work_change {
-        read_git_changed_paths(&workdir_path).await
-    } else {
-        None
-    };
-
-    {
-        let mut state = execution_state.lock().await;
-        state.active_commands.insert(
-            request_id.clone(),
-            ActiveCommand {
-                workdir: workdir_path.clone(),
-                agent: selected_agent.id.clone(),
-                cancel_tx: Some(cancel_tx),
-            },
-        );
-    }
-
-    // CLI stdout을 UI 스트림과 함께 work_output_dir/output.md 파일에도 저장한다.
-    // 병렬 실행 충돌을 피하기 위해 stage/agent-id 단위 경로로 분리한다.
-    let stdout_capture_path = Some(work_output_dir.join("output.md"));
-
-    push_agent_stream_message(
-        push_tx,
-        &workdir_string,
-        &selected_agent.id,
-        &request_id,
-        "system",
-        format!(
-            "자동 실행 준비: stage={} workId={} agent={} provider={} timeoutMs={} enforceWorkChange={} outputDir={}",
-            stage,
-            active_task.work_id,
-            selected_agent.id,
-            provider_binary,
-            timeout_ms,
-            enforce_work_change,
-            output_dir_str
-        ),
-    );
-
-    let outcome = execute_agent_command(ExecuteAgentCommandArgs {
-        push_tx: push_tx.clone(),
-        workdir: workdir_path.clone(),
-        stream_agent: selected_agent.id.clone(),
-        command_label: format!("auto-stage:{}:{}", stage, active_task.work_id),
-        provider_binary,
-        request_id: request_id.clone(),
-        cli_args,
-        timeout_ms,
-        cancel_rx,
-        execution_state: execution_state.clone(),
-        stdout_capture_path,
-    })
-    .await;
-
-    let stage_duration_ms = stage_started_at.elapsed().as_millis();
-    let outcome_detail = outcome
-        .message()
-        .map(|value| truncate_with_ellipsis(value, 220))
-        .unwrap_or_else(|| "ok".to_string());
-    push_agent_stream_message(
-        push_tx,
-        &workdir_string,
-        &selected_agent.id,
-        &request_id,
-        "system",
-        format!(
-            "자동 실행 완료: stage={} workId={} agent={} status={} durationMs={} detail={}",
-            stage,
-            active_task.work_id,
-            selected_agent.id,
-            if outcome.is_success() {
-                "success"
-            } else {
-                "failed"
-            },
-            stage_duration_ms,
-            outcome_detail
-        ),
-    );
-
-    if stage != "WORK" || !outcome.is_success() || !enforce_work_change {
-        return outcome;
-    }
-
-    let Some(before_paths) = pre_worktree_changed_paths else {
-        push_agent_stream_message(
-            push_tx,
-            &workdir_string,
-            &selected_agent.id,
-            "work-change-verifier",
-            "system",
-            "WORK 소스 변경 검증을 건너뜀: git 상태를 읽지 못했습니다.",
-        );
-        return outcome;
-    };
-
-    let Some(after_paths) = read_git_changed_paths(&workdir_path).await else {
-        push_agent_stream_message(
-            push_tx,
-            &workdir_string,
-            &selected_agent.id,
-            "work-change-verifier",
-            "system",
-            "WORK 소스 변경 검증을 건너뜀: 실행 후 git 상태를 읽지 못했습니다.",
-        );
-        return outcome;
-    };
-
-    let (new_source_paths, new_artifact_paths, new_runtime_internal_paths) =
-        classify_new_work_changes(&before_paths, &after_paths, &active_task.work_id);
-    if new_source_paths.is_empty() && new_artifact_paths.is_empty() {
-        let runtime_summary = summarize_paths(&new_runtime_internal_paths, 6);
-        push_agent_stream_message(
-            push_tx,
-            &workdir_string,
-            &selected_agent.id,
-            "work-change-verifier",
-            "stderr",
-            format!(
-                "WORK 결과 반려: 프로젝트 소스 변경(.agentCompany/ 밖) 또는 outputDir 산출물 변경이 감지되지 않았습니다. \
-신규 내부 상태 변경: {}",
-                runtime_summary
-            ),
-        );
-        return CommandExecutionOutcome::failed(
-            "유효한 WORK 결과 변경(소스 또는 산출물)이 감지되지 않았습니다.".to_string(),
-        );
-    }
-
-    if new_source_paths.is_empty() {
-        push_agent_stream_message(
-            push_tx,
-            &workdir_string,
-            &selected_agent.id,
-            "work-change-verifier",
-            "system",
-            format!(
-                "WORK 비코드 결과 확인: output artifact changes={}",
-                summarize_paths(&new_artifact_paths, 8)
-            ),
-        );
-        return outcome;
-    }
-
-    push_agent_stream_message(
-        push_tx,
-        &workdir_string,
-        &selected_agent.id,
-        "work-change-verifier",
-        "system",
-        format!(
-            "WORK 소스 변경 확인: {}",
-            summarize_paths(&new_source_paths, 8)
         ),
     );
 
@@ -8739,57 +8015,128 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
 
                     if stage_execution_key == "WORK" && selected_agents_snapshot.len() > 1 {
                         let pre_worktree_changed_paths = read_git_changed_paths(&args.workdir).await;
-                        let mut join_set = JoinSet::new();
+                        let work_plan =
+                            build_work_execution_plan(&selected_agents_snapshot, &task_snapshot);
+                        let plan_summary = summarize_work_execution_plan(&work_plan);
+                        let orchestrator_line = format!(
+                            "[{}] [work-orchestrator] {} {}",
+                            Utc::now().to_rfc3339(),
+                            task_snapshot.work_id,
+                            plan_summary
+                        );
+                        push_stdout(&args.logs, orchestrator_line.clone()).await;
+                        push_log_message(
+                            &args.push_tx,
+                            &workdir_string,
+                            "stdout",
+                            &orchestrator_line,
+                        );
 
-                        for selected_agent_snapshot in selected_agents_snapshot.clone() {
-                            let push_tx = args.push_tx.clone();
-                            let execution_state = args.execution_state.clone();
-                            let workdir = args.workdir.clone();
-                            let task = task_snapshot.clone();
-                            let stage_value = stage_snapshot.clone();
-                            let operating_mode_value = operating_mode_snapshot.clone();
-                            let policy_hash_value = policy_hash_snapshot.clone();
-                            let execution_settings_value = execution_settings.clone();
+                        if let Some(lead_agent) = work_plan.lead.clone() {
+                            push_agent_stream_message(
+                                &args.push_tx,
+                                &workdir_string,
+                                &lead_agent.id,
+                                "work-orchestrator",
+                                "system",
+                                format!(
+                                    "WORK 선행 계획 단계 시작: lead={}({})",
+                                    lead_agent.display_name, lead_agent.role_name
+                                ),
+                            );
+                            let lead_outcome = auto_stage_executor::execute_auto_stage_command(
+                                &args.push_tx,
+                                &args.execution_state,
+                                &args.workdir,
+                                &task_snapshot,
+                                &stage_snapshot,
+                                &lead_agent,
+                                &operating_mode_snapshot,
+                                &policy_hash_snapshot,
+                                &execution_settings,
+                                false,
+                            )
+                            .await;
+                            if !lead_outcome.is_success() {
+                                failed_agent_id = Some(lead_agent.id.clone());
+                                failed_reason = Some(
+                                    lead_outcome
+                                        .message()
+                                        .unwrap_or("원인을 확인할 수 없습니다.")
+                                        .to_string(),
+                                );
+                            }
+                        }
 
-                            join_set.spawn(async move {
-                                let outcome = execute_auto_stage_command(
-                                    &push_tx,
-                                    &execution_state,
-                                    &workdir,
-                                    &task,
-                                    &stage_value,
-                                    &selected_agent_snapshot,
-                                    &operating_mode_value,
-                                    &policy_hash_value,
-                                    &execution_settings_value,
+                        if failed_reason.is_none() {
+                            let member_total = work_plan.members.len();
+                            for (member_index, member_agent) in work_plan.members.iter().enumerate() {
+                                push_agent_stream_message(
+                                    &args.push_tx,
+                                    &workdir_string,
+                                    &member_agent.id,
+                                    "work-orchestrator",
+                                    "system",
+                                    format!(
+                                        "WORK 배치 실행 {}/{}: member={}({})",
+                                        member_index + 1,
+                                        member_total,
+                                        member_agent.display_name,
+                                        member_agent.role_name
+                                    ),
+                                );
+                                let member_outcome = auto_stage_executor::execute_auto_stage_command(
+                                    &args.push_tx,
+                                    &args.execution_state,
+                                    &args.workdir,
+                                    &task_snapshot,
+                                    &stage_snapshot,
+                                    member_agent,
+                                    &operating_mode_snapshot,
+                                    &policy_hash_snapshot,
+                                    &execution_settings,
                                     false,
                                 )
                                 .await;
-                                (selected_agent_snapshot.id.clone(), outcome)
-                            });
+                                if !member_outcome.is_success() {
+                                    failed_agent_id = Some(member_agent.id.clone());
+                                    failed_reason = Some(
+                                        member_outcome
+                                            .message()
+                                            .unwrap_or("원인을 확인할 수 없습니다.")
+                                            .to_string(),
+                                    );
+                                    break;
+                                }
+                            }
                         }
 
-                        while let Some(joined) = join_set.join_next().await {
-                            match joined {
-                                Ok((agent_id, outcome)) => {
-                                    if !outcome.is_success() && failed_reason.is_none() {
-                                        failed_agent_id = Some(agent_id);
-                                        failed_reason = Some(
-                                            outcome
-                                                .message()
-                                                .unwrap_or("원인을 확인할 수 없습니다.")
-                                                .to_string(),
-                                        );
-                                    }
-                                }
-                                Err(err) => {
-                                    if failed_reason.is_none() {
-                                        failed_reason = Some(format!(
-                                            "병렬 자동 실행 태스크 조인 실패: {}",
-                                            err
-                                        ));
-                                    }
-                                }
+                        if failed_reason.is_none()
+                            && work_plan.lead.is_none()
+                            && work_plan.members.is_empty()
+                            && let Some(fallback_agent) = selected_agents_snapshot.first().cloned()
+                        {
+                            let fallback_outcome = auto_stage_executor::execute_auto_stage_command(
+                                &args.push_tx,
+                                &args.execution_state,
+                                &args.workdir,
+                                &task_snapshot,
+                                &stage_snapshot,
+                                &fallback_agent,
+                                &operating_mode_snapshot,
+                                &policy_hash_snapshot,
+                                &execution_settings,
+                                false,
+                            )
+                            .await;
+                            if !fallback_outcome.is_success() {
+                                failed_agent_id = Some(fallback_agent.id.clone());
+                                failed_reason = Some(
+                                    fallback_outcome
+                                        .message()
+                                        .unwrap_or("원인을 확인할 수 없습니다.")
+                                        .to_string(),
+                                );
                             }
                         }
 
@@ -8809,7 +8156,8 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 );
 
                                 if new_source_paths.is_empty() && new_artifact_paths.is_empty() {
-                                    let runtime_summary = summarize_paths(&new_runtime_internal_paths, 6);
+                                    let runtime_summary =
+                                        summarize_paths(&new_runtime_internal_paths, 6);
                                     failed_agent_id = selected_agents_snapshot
                                         .first()
                                         .map(|agent| agent.id.clone());
@@ -8818,8 +8166,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                         runtime_summary
                                     ));
                                 } else if new_source_paths.is_empty() {
-                                    let summary =
-                                        summarize_paths(&new_artifact_paths, 8);
+                                    let summary = summarize_paths(&new_artifact_paths, 8);
                                     for agent in &selected_agents_snapshot {
                                         push_agent_stream_message(
                                             &args.push_tx,
@@ -8828,7 +8175,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                             "work-change-verifier",
                                             "system",
                                             format!(
-                                                "WORK 비코드 결과 확인(병렬): output artifact changes={}",
+                                                "WORK 비코드 결과 확인(오케스트레이션): output artifact changes={}",
                                                 summary
                                             ),
                                         );
@@ -8842,7 +8189,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                             &agent.id,
                                             "work-change-verifier",
                                             "system",
-                                            format!("WORK 소스 변경 확인(병렬): {}", summary),
+                                            format!("WORK 소스 변경 확인(오케스트레이션): {}", summary),
                                         );
                                     }
                                 }
@@ -8854,7 +8201,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                         &agent.id,
                                         "work-change-verifier",
                                         "system",
-                                        "WORK 소스 변경 검증을 건너뜀(병렬): git 상태를 읽지 못했습니다.",
+                                        "WORK 소스 변경 검증을 건너뜀(오케스트레이션): git 상태를 읽지 못했습니다.",
                                     );
                                 }
                             }
@@ -8862,7 +8209,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     } else if let Some(selected_agent_snapshot) =
                         selected_agents_snapshot.first().cloned()
                     {
-                        let auto_outcome = execute_auto_stage_command(
+                        let auto_outcome = auto_stage_executor::execute_auto_stage_command(
                             &args.push_tx,
                             &args.execution_state,
                             &args.workdir,
@@ -9252,7 +8599,7 @@ fn push_agent_stream_message(
         workdir: workdir.to_string(),
         agent: agent.to_string(),
         stream: stream.to_string(),
-        content: truncate_stream_content(&content),
+        content: truncate_stream_payload(&content),
         request_id: request_id.to_string(),
         timestamp: Utc::now().to_rfc3339(),
     };
@@ -9264,15 +8611,6 @@ fn push_agent_stream_message(
             payload: value,
         });
     }
-}
-
-fn truncate_stream_content(raw: &str) -> String {
-    let max_len = 4_000usize;
-    let mut output: String = raw.chars().take(max_len).collect();
-    if raw.chars().count() > max_len {
-        output.push_str(" ...");
-    }
-    output
 }
 
 async fn push_stdout(logs: &Arc<RwLock<LogBuffers>>, line: String) {
@@ -9292,39 +8630,4 @@ fn new_request_id() -> String {
         .unwrap_or_default()
         .as_millis();
     format!("req-{}", millis)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{apply_language_instruction, normalize_optional_language};
-    use crate::application::errors::ApplicationError;
-
-    #[test]
-    fn normalize_optional_language_returns_none_when_empty() {
-        let value = normalize_optional_language(Some("   ".to_string()));
-        assert!(matches!(value, Ok(None)));
-    }
-
-    #[test]
-    fn normalize_optional_language_rejects_too_long_values() {
-        let input = "a".repeat(65);
-        let result = normalize_optional_language(Some(input));
-
-        assert!(matches!(result, Err(ApplicationError::Validation(_))));
-    }
-
-    #[test]
-    fn apply_language_instruction_appends_language_guide_to_prompt_mode() {
-        let rendered = apply_language_instruction("원인 분석해줘", Some("Korean"));
-
-        assert!(rendered.contains("원인 분석해줘"));
-        assert!(rendered.contains("Korean"));
-        assert!(rendered.contains("[Response Language]"));
-    }
-
-    #[test]
-    fn apply_language_instruction_keeps_args_mode_unchanged() {
-        let rendered = apply_language_instruction("args: --help", Some("Korean"));
-        assert_eq!(rendered, "args: --help");
-    }
 }
