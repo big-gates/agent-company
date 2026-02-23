@@ -2225,7 +2225,10 @@ impl RuntimeControlService {
                 0,
                 RuntimeUserAgent {
                     id: uuid::Uuid::new_v4().to_string(),
-                    r#type: "codex".to_string(),
+                    // 로컬에 이미 인증된 Claude Code를 기본값으로 사용해
+                    // 첫 실행에서 바로 WORK 스테이지가 동작하도록 한다.
+                    // 웹 UI에서 에이전트 타입을 언제든 변경할 수 있다.
+                    r#type: "claude".to_string(),
                     display_name: "Strategy Chief".to_string(),
                     persona_summary:
                         "고정 운영 chief. CEO 지시를 lead/team으로 위임하고 리스크를 통제한다."

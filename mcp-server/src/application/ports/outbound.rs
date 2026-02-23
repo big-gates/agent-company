@@ -39,10 +39,20 @@ impl Default for RuntimeExecutionSettings {
     fn default() -> Self {
         Self {
             cli_timeout_ms: default_cli_timeout_ms(),
-            directive_auto_approve: false,
-            codex_extra_args: String::new(),
-            claude_extra_args: String::new(),
-            gemini_extra_args: String::new(),
+            // PLAN→WORK→REVIEW→COMPOUND 전 스테이지 승인 이벤트를 자동 생성해
+            // 수동 개입 없이 한 사이클이 완주되도록 한다.
+            directive_auto_approve: true,
+            // -s danger-full-access : 샌드박스 확인 프롬프트 없이 파일 읽기/쓰기를
+            //   허용한다. stdin=/dev/null 환경에서 인터랙티브 승인이 불가하므로 필수.
+            codex_extra_args: "-s danger-full-access".to_string(),
+            // -p                       : TUI 없이 결과만 출력하는 비대화형 모드
+            // --dangerously-skip-permissions : stdin=/dev/null 환경에서 권한 요청
+            //   프롬프트를 건너뛴다 (자동 에이전트 실행 컨텍스트에서 필수)
+            claude_extra_args: "-p --dangerously-skip-permissions".to_string(),
+            // -y : YOLO 모드 — 모든 도구 액션을 자동 승인
+            // -p : 비대화형 헤드리스 모드. 반드시 마지막에 위치해야 하며
+            //      바로 다음 인자를 프롬프트 값으로 받는다 (gemini -y -p <prompt>)
+            gemini_extra_args: "-y -p".to_string(),
         }
     }
 }

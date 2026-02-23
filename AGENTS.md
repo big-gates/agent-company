@@ -124,3 +124,32 @@ knowledge-base/
 - [`rag-agent-core/context-model/query-patterns.md`](./rag-agent-core/context-model/query-patterns.md) — 36가지 표준 쿼리 패턴
 - [`rag-agent-core/retrieval-specs/hybrid-search-config.md`](./rag-agent-core/retrieval-specs/hybrid-search-config.md) — 검색 가중치 설정
 - [`rag-engine/README.md`](./rag-engine/README.md) — RAG 파이프라인 구현체 사용법
+
+---
+
+## 8) 전결 매트릭스
+
+> 에이전트 사이클의 단계 전환 시 어떤 orgLevel이 승인해야 하는지 정의한다.
+> 런타임이 이 섹션의 마크다운 테이블을 직접 파싱하므로 형식을 유지해야 한다.
+
+### 4-1) 전결 매트릭스 (governed)
+
+| 전환 | 필요 orgLevel | 비고 |
+|---|---|---|
+| `PLAN -> WORK` | `chief` | chief가 WORK 착수를 승인한다 |
+| `WORK -> REVIEW` | `lead` 또는 `chief` | lead가 검토를 승인; lead 부재 시 chief 대행 |
+| `REVIEW -> ADDITIONAL_WORK` | `chief` | 추가 작업 복귀는 chief 승인 필수 |
+| `ADDITIONAL_WORK -> REVIEW` | `lead` 또는 `chief` | lead가 검토를 승인; lead 부재 시 chief 대행 |
+| `REVIEW -> COMPOUND` | `chief` | 최종 통합 단계는 chief 승인 필수 |
+| `COMPOUND -> CYCLE_END` | `chief` (사용자 승인 필요) | 사이클 종료는 chief + 사용자 확인 필수 |
+
+### 4-2) 전결 매트릭스 (silicon-valley)
+
+| 전환 | 필요 orgLevel | 비고 |
+|---|---|---|
+| `PLAN -> WORK` | `lead` 또는 `chief` | 저위험은 lead 자율 승인, 고위험은 chief 승인 |
+| `WORK -> REVIEW` | `lead` 또는 `member` | lead 또는 위임된 member가 승인 |
+| `REVIEW -> ADDITIONAL_WORK` | `lead` | lead가 추가 작업 복귀를 결정 |
+| `ADDITIONAL_WORK -> REVIEW` | `lead` 또는 `member` | lead 또는 위임된 member |
+| `REVIEW -> COMPOUND` | `lead` 또는 `chief` | 고위험은 chief 필요, 저위험은 lead 자율 |
+| `COMPOUND -> CYCLE_END` | `chief` (사용자 승인 필요) | 사이클 종료는 chief + 사용자 확인 필수 |
