@@ -14,24 +14,19 @@ resolve_script_dir() {
 
 SCRIPT_DIR="$(resolve_script_dir "${BASH_SOURCE[0]}")"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+COMMON_ENV_SH="$SCRIPT_DIR/lib/common-env.sh"
 WORKDIR=""
 DOMAIN=""
+DRY_RUN="false"
 
-resolve_user_home_dir() {
-  if [[ -n "${HOME:-}" ]]; then
-    printf '%s\n' "$HOME"
-    return 0
-  fi
-  if [[ -n "${USERPROFILE:-}" ]]; then
-    printf '%s\n' "$USERPROFILE"
-    return 0
-  fi
-  if [[ -n "${HOMEDRIVE:-}" && -n "${HOMEPATH:-}" ]]; then
-    printf '%s%s\n' "$HOMEDRIVE" "$HOMEPATH"
-    return 0
-  fi
-  return 1
-}
+if [[ ! -f "$COMMON_ENV_SH" ]]; then
+  echo "[error] shared script not found: $COMMON_ENV_SH" >&2
+  exit 1
+fi
+# shellcheck source=scripts/lib/common-env.sh
+source "$COMMON_ENV_SH"
+prepare_uv_env >/dev/null || exit 1
+UV_BIN="$AGENT_COMPANY_UV_BIN"
 
 resolve_rag_engine_root() {
   local candidate
@@ -95,9 +90,13 @@ while [[ $# -gt 0 ]]; do
       DOMAIN="$2"
       shift 2
       ;;
+    --dry-run)
+      DRY_RUN="true"
+      shift
+      ;;
     *)
       echo "[error] unknown arg: $1" >&2
-      echo "usage: $0 --workdir /abs/path [--domain agents]" >&2
+      echo "usage: $0 --workdir /abs/path [--domain agents] [--dry-run]" >&2
       exit 1
       ;;
   esac
@@ -110,11 +109,6 @@ fi
 
 if [[ ! -d "$WORKDIR" ]]; then
   echo "[error] workdir does not exist: $WORKDIR" >&2
-  exit 1
-fi
-
-if ! command -v uv >/dev/null 2>&1; then
-  echo "[error] uv not found in PATH" >&2
   exit 1
 fi
 
@@ -142,16 +136,21 @@ if [[ ! -d "$RAG_KB_ROOT" ]]; then
   exit 1
 fi
 echo "[info] rag kb root: $RAG_KB_ROOT"
-uv sync --project "$RAG_ENGINE_ROOT" --frozen
-
-if [[ -n "$DOMAIN" ]]; then
-  RAG_ENGINE_DATA_DIR="$RAG_DATA_DIR" \
-    RAG_ENGINE_KB_ROOT="$RAG_KB_ROOT" \
-    uv run --project "$RAG_ENGINE_ROOT" "$RAG_ENGINE_ROOT/cli.py" ingest --domain "$DOMAIN"
-else
-  RAG_ENGINE_DATA_DIR="$RAG_DATA_DIR" \
-    RAG_ENGINE_KB_ROOT="$RAG_KB_ROOT" \
-    uv run --project "$RAG_ENGINE_ROOT" "$RAG_ENGINE_ROOT/cli.py" ingest
+if [[ "$DRY_RUN" == "true" ]]; then
+  echo "[info] dry-run mode enabled"
 fi
+"$UV_BIN" sync --project "$RAG_ENGINE_ROOT" --frozen
+
+INGEST_ARGS=(run --project "$RAG_ENGINE_ROOT" "$RAG_ENGINE_ROOT/cli.py" ingest)
+if [[ -n "$DOMAIN" ]]; then
+  INGEST_ARGS+=(--domain "$DOMAIN")
+fi
+if [[ "$DRY_RUN" == "true" ]]; then
+  INGEST_ARGS+=(--dry-run)
+fi
+
+RAG_ENGINE_DATA_DIR="$RAG_DATA_DIR" \
+  RAG_ENGINE_KB_ROOT="$RAG_KB_ROOT" \
+  "$UV_BIN" "${INGEST_ARGS[@]}"
 
 echo "[done] rag ingest completed"

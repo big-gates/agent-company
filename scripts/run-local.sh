@@ -24,6 +24,7 @@ resolve_script_dir() {
 
 SCRIPT_DIR="$(resolve_script_dir "${BASH_SOURCE[0]}")"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+COMMON_ENV_SH="$SCRIPT_DIR/lib/common-env.sh"
 OPEN_BROWSER="true"
 DEV_MODE="false"  # --dev: debug 빌드 + Vite dev server
 
@@ -38,6 +39,15 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+# ── 표준 PATH / uv 바이너리 초기화 ──────────────────────────────────────────
+if [[ ! -f "$COMMON_ENV_SH" ]]; then
+  echo "[error] shared script not found: $COMMON_ENV_SH" >&2
+  exit 1
+fi
+# shellcheck source=scripts/lib/common-env.sh
+source "$COMMON_ENV_SH"
+prepare_uv_env >/dev/null || exit 1
 
 # ── 환경 변수 기본값 ────────────────────────────────────────────────────────
 export AGENT_COMPANY_API_HOST="${AGENT_COMPANY_API_HOST:-127.0.0.1}"

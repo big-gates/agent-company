@@ -256,6 +256,90 @@ fn resolve_user_home_dir() -> Option<PathBuf> {
     None
 }
 
+fn is_executable_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        path.metadata()
+            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn find_binary_in_path(binary: &str) -> Option<PathBuf> {
+    let path_value = env::var_os("PATH")?;
+
+    for dir in env::split_paths(&path_value) {
+        if cfg!(windows) {
+            for suffix in windows_executable_suffixes() {
+                let candidate = if suffix.is_empty() {
+                    dir.join(binary)
+                } else {
+                    dir.join(format!("{}{}", binary, suffix))
+                };
+
+                if is_executable_file(&candidate) {
+                    return Some(candidate);
+                }
+            }
+            continue;
+        }
+
+        let candidate = dir.join(binary);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+
+    None
+}
+
+fn resolve_uv_binary_runtime() -> Option<PathBuf> {
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    if let Ok(raw) = env::var("AGENT_COMPANY_UV_BIN") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let parsed = PathBuf::from(trimmed);
+            let resolved = if parsed.is_absolute() {
+                parsed
+            } else {
+                cwd.join(parsed)
+            };
+
+            if is_executable_file(&resolved) {
+                return Some(resolved);
+            }
+        }
+    }
+
+    let mut candidates = vec![
+        PathBuf::from("/usr/local/bin/uv"),
+        PathBuf::from("/opt/homebrew/bin/uv"),
+    ];
+    if let Some(home_dir) = resolve_user_home_dir() {
+        candidates.push(home_dir.join(".local/bin/uv"));
+        candidates.push(home_dir.join(".cargo/bin/uv"));
+    }
+
+    for candidate in candidates {
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+
+    find_binary_in_path("uv")
+}
+
 fn is_valid_rag_engine_root(path: &Path) -> bool {
     path.join("cli.py").exists() && path.join("pyproject.toml").exists()
 }
@@ -2443,7 +2527,16 @@ impl RuntimeControlService {
             );
             return;
         };
+        let Some(uv_binary) = resolve_uv_binary_runtime() else {
+            warn!(
+                "rag reindex skipped (uv unresolved): workdir={}, domain={}, hint=set AGENT_COMPANY_UV_BIN or install uv in PATH",
+                workdir_display,
+                domain.unwrap_or("all")
+            );
+            return;
+        };
         let domain = domain.map(str::to_string);
+        let uv_binary_arg = uv_binary.to_string_lossy().to_string();
 
         tokio::spawn(async move {
             let rag_data_dir = workdir.join(".agentCompany").join("rag-engine-data");
@@ -2469,7 +2562,7 @@ impl RuntimeControlService {
             let cli_arg = cli_path.to_string_lossy().to_string();
             let rag_data_arg = rag_data_dir.to_string_lossy().to_string();
             let rag_docs_arg = rag_docs_root.to_string_lossy().to_string();
-            let mut command = Command::new("uv");
+            let mut command = Command::new(&uv_binary_arg);
             command
                 .arg("run")
                 .arg("--project")
@@ -5572,32 +5665,7 @@ fn build_provider_status_item(provider: &str, binary: &str) -> ProviderStatusIte
 }
 
 fn is_binary_installed(binary: &str) -> bool {
-    let Some(path_value) = env::var_os("PATH") else {
-        return false;
-    };
-
-    for dir in env::split_paths(&path_value) {
-        if cfg!(windows) {
-            for suffix in windows_executable_suffixes() {
-                let candidate = if suffix.is_empty() {
-                    dir.join(binary)
-                } else {
-                    dir.join(format!("{}{}", binary, suffix))
-                };
-
-                if candidate.is_file() {
-                    return true;
-                }
-            }
-            continue;
-        }
-
-        if dir.join(binary).is_file() {
-            return true;
-        }
-    }
-
-    false
+    find_binary_in_path(binary).is_some()
 }
 
 fn windows_executable_suffixes() -> Vec<String> {
@@ -6915,6 +6983,7 @@ async fn search_rag_context_excerpt(
     if !cli_path.exists() {
         return None;
     }
+    let uv_binary = resolve_uv_binary_runtime()?;
 
     let query = build_rag_query_for_stage(task, role, stage);
     if query.is_empty() {
@@ -6923,7 +6992,7 @@ async fn search_rag_context_excerpt(
 
     let rag_data_dir = workdir.join(".agentCompany").join("rag-engine-data");
     let rag_docs_root = company_dir.join("knowledge-base");
-    let output = Command::new("uv")
+    let output = Command::new(uv_binary)
         .arg("run")
         .arg("--project")
         .arg(rag_engine_root.to_string_lossy().to_string())
@@ -7000,7 +7069,10 @@ async fn reindex_rag_history_domain(
             rag_docs_root.to_string_lossy()
         ));
     }
-    let output = Command::new("uv")
+    let uv_binary = resolve_uv_binary_runtime().ok_or_else(|| {
+        "uv binary unresolved (set AGENT_COMPANY_UV_BIN or install uv in PATH)".to_string()
+    })?;
+    let output = Command::new(uv_binary)
         .arg("run")
         .arg("--project")
         .arg(resolved_root.to_string_lossy().to_string())

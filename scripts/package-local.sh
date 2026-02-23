@@ -1,13 +1,35 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+resolve_script_dir() {
+  local source="$1"
+  while [[ -L "$source" ]]; do
+    local dir
+    dir="$(cd -P "$(dirname "$source")" && pwd)"
+    source="$(readlink "$source")"
+    [[ "$source" != /* ]] && source="$dir/$source"
+  done
+  cd -P "$(dirname "$source")" && pwd
+}
+
+SCRIPT_DIR="$(resolve_script_dir "${BASH_SOURCE[0]}")"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+COMMON_ENV_SH="$SCRIPT_DIR/lib/common-env.sh"
 OUTPUT_ROOT="${OUTPUT_ROOT:-$ROOT_DIR/dist}"
 BUNDLE_NAME="${BUNDLE_NAME:-agent-company-local}"
 BUNDLE_DIR="$OUTPUT_ROOT/$BUNDLE_NAME"
 ARCHIVE_PATH="$OUTPUT_ROOT/${BUNDLE_NAME}.tar.gz"
 NPM_PACKAGE_NAME="${NPM_PACKAGE_NAME:-agent-company-local}"
 PACKAGE_VERSION="${PACKAGE_VERSION:-1.0.0-local}"
+
+if [[ ! -f "$COMMON_ENV_SH" ]]; then
+  echo "[error] shared script not found: $COMMON_ENV_SH" >&2
+  exit 1
+fi
+# shellcheck source=scripts/lib/common-env.sh
+source "$COMMON_ENV_SH"
+prepare_uv_env >/dev/null || exit 1
+UV_BIN="$AGENT_COMPANY_UV_BIN"
 
 require_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -18,13 +40,12 @@ require_cmd() {
 
 require_cmd npm
 require_cmd cargo
-require_cmd uv
 require_cmd rsync
 require_cmd tar
 
 mkdir -p "$OUTPUT_ROOT"
 rm -rf "$BUNDLE_DIR"
-mkdir -p "$BUNDLE_DIR" "$BUNDLE_DIR/bin" "$BUNDLE_DIR/scripts" "$BUNDLE_DIR/web/dist"
+mkdir -p "$BUNDLE_DIR" "$BUNDLE_DIR/bin" "$BUNDLE_DIR/scripts" "$BUNDLE_DIR/scripts/lib" "$BUNDLE_DIR/web/dist"
 
 echo "[1/6] build web"
 npm --prefix "$ROOT_DIR/web" ci
@@ -34,7 +55,7 @@ echo "[2/6] build mcp-server (release)"
 cargo build --manifest-path "$ROOT_DIR/mcp-server/Cargo.toml" --release
 
 echo "[3/6] sync rag-engine deps"
-uv sync --project "$ROOT_DIR/rag-engine" --frozen
+"$UV_BIN" sync --project "$ROOT_DIR/rag-engine" --frozen
 
 echo "[4/6] copy runtime files"
 cp "$ROOT_DIR/AGENTS.md" "$BUNDLE_DIR/AGENTS.md"
@@ -56,6 +77,7 @@ cp "$ROOT_DIR/mcp-server/target/release/mcp-server" "$BUNDLE_DIR/bin/mcp-server"
 cp "$ROOT_DIR/scripts/agent-company" "$BUNDLE_DIR/bin/agent-company"
 cp "$ROOT_DIR/scripts/run-local.sh" "$BUNDLE_DIR/scripts/run-local.sh"
 cp "$ROOT_DIR/scripts/reindex-rag.sh" "$BUNDLE_DIR/scripts/reindex-rag.sh"
+cp "$ROOT_DIR/scripts/lib/common-env.sh" "$BUNDLE_DIR/scripts/lib/common-env.sh"
 
 chmod +x \
   "$BUNDLE_DIR/bin/mcp-server" \
