@@ -1263,6 +1263,11 @@ body {
   border-color: rgba(245, 158, 11, 0.45);
 }
 
+.stage-inbox-paused {
+  border-color: rgba(148, 163, 184, 0.45);
+  opacity: 0.7;
+}
+
 .team-capacity-directive-form {
   display: grid;
   gap: 8px;
@@ -2188,6 +2193,85 @@ body {
 .runtime-mode-meta {
   color: var(--ac-ref-color-slate500, #64748b);
   word-break: break-all;
+}
+
+.runtime-rag-progress {
+  border: 1px solid var(--ac-component-dashboard-card-outline, rgba(255, 255, 255, 0.08));
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.4);
+  padding: 12px;
+  display: grid;
+  gap: 8px;
+}
+
+.runtime-rag-progress-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.runtime-rag-progress-header h4 {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ac-ref-color-slate500, #64748b);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.runtime-rag-progress-badge {
+  font-size: 11px;
+  text-transform: lowercase;
+}
+
+.runtime-rag-progress-badge.is-idle {
+  background: var(--ac-ref-color-slate100, #f1f5f9);
+  color: var(--ac-ref-color-slate700, #334155);
+}
+
+.runtime-rag-progress-badge.is-installing {
+  background: var(--ac-ref-color-amber100, #fef3c7);
+  color: var(--ac-ref-color-amber800, #92400e);
+}
+
+.runtime-rag-progress-badge.is-indexing {
+  background: var(--ac-ref-color-blue100, #dbeafe);
+  color: var(--ac-ref-color-blue700, #1d4ed8);
+}
+
+.runtime-rag-progress-badge.is-ready {
+  background: var(--ac-ref-color-green100, #dcfce7);
+  color: var(--ac-ref-color-green700, #15803d);
+}
+
+.runtime-rag-progress-badge.is-failed {
+  background: var(--ac-ref-color-red100, #fee2e2);
+  color: var(--ac-ref-color-red700, #b91c1c);
+}
+
+.runtime-rag-progress-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.runtime-rag-progress-list li {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--ac-ref-color-slate300, #cbd5e1);
+  word-break: break-word;
+  border-radius: 6px;
+  padding: 6px 8px;
+  background: rgba(2, 6, 23, 0.45);
+}
+
+.runtime-rag-progress-empty {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ac-ref-color-slate500, #64748b);
 }
 
 .runtime-mode-warning {

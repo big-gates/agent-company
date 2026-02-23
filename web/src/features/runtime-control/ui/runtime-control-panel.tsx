@@ -27,6 +27,9 @@ type RuntimeControlPanelProps = {
 };
 
 type SocketStatus = "connecting" | "connected" | "disconnected";
+type RagProgressStatus = "idle" | "installing" | "indexing" | "ready" | "failed";
+
+const RAG_PROGRESS_LINE_LIMIT = 8;
 
 function getErrorMessage(error: unknown) {
   if (error instanceof Error) {
@@ -52,10 +55,105 @@ function isRuntimeSocketMessage(value: unknown): value is RuntimeSocketMessage {
   return "type" in value && typeof value.type === "string";
 }
 
+function normalizeLogLine(value: string) {
+  return value.replace(/\s+/g, " ").trim();
+}
+
+function isRagProgressLine(value: string) {
+  const line = value.toLowerCase();
+  return (
+    line.includes("[rag-reindex]") ||
+    line.includes("rag 로컬 임베딩") ||
+    line.includes("sentence-transformers") ||
+    line.includes("bge-m3") ||
+    line.includes("huggingface") ||
+    line.includes("reindex") ||
+    line.includes("인덱") ||
+    line.includes("다운로드") ||
+    line.includes("download") ||
+    line.includes("install")
+  );
+}
+
+function nextRagProgressStatus(
+  line: string,
+  previous: RagProgressStatus,
+): RagProgressStatus {
+  const normalized = line.toLowerCase();
+
+  if (
+    normalized.includes("[rag-reindex] 실패") ||
+    normalized.includes("설치 실패") ||
+    normalized.includes("failed") ||
+    normalized.includes("error")
+  ) {
+    return "failed";
+  }
+
+  if (
+    normalized.includes("[rag-reindex] 완료") ||
+    normalized.includes("설치 완료") ||
+    normalized.includes("인덱싱 완료")
+  ) {
+    return "ready";
+  }
+
+  if (
+    normalized.includes("설치 중") ||
+    normalized.includes("download") ||
+    normalized.includes("install") ||
+    normalized.includes("resolve") ||
+    normalized.includes("build")
+  ) {
+    return "installing";
+  }
+
+  if (isRagProgressLine(normalized)) {
+    return "indexing";
+  }
+
+  return previous;
+}
+
+function mergeRagProgressLine(lines: string[], rawLine: string) {
+  const normalized = normalizeLogLine(rawLine);
+  if (!normalized || !isRagProgressLine(normalized)) {
+    return lines;
+  }
+
+  const next = [normalized, ...lines.filter((line) => line !== normalized)];
+  next.splice(RAG_PROGRESS_LINE_LIMIT);
+  return next;
+}
+
+function inferRagProgressFromSnapshot(snapshot?: RuntimeSnapshot) {
+  if (!snapshot) {
+    return {
+      status: "idle" as RagProgressStatus,
+      lines: [] as string[],
+    };
+  }
+
+  const merged = [...snapshot.stderr, ...snapshot.stdout];
+  let status: RagProgressStatus = "idle";
+  let lines: string[] = [];
+
+  for (const line of merged) {
+    lines = mergeRagProgressLine(lines, line);
+    status = nextRagProgressStatus(line, status);
+  }
+
+  return { status, lines };
+}
+
 function patchSnapshotWithLog(
   previous: RuntimeSnapshot,
-  payload: { stream: "stdout" | "stderr"; line: string },
+  payload: { stream: string; line: string },
 ): RuntimeSnapshot {
+  if (payload.stream !== "stdout" && payload.stream !== "stderr") {
+    return previous;
+  }
+
   const key = payload.stream;
   const lines = [...previous[key]];
   lines.unshift(payload.line);
@@ -87,6 +185,25 @@ function getOperatingModeDescription(mode: RuntimeOperatingMode) {
   return "거버넌스 모드: 품질/승인 통제 중심 전결 규칙을 적용합니다.";
 }
 
+function getRagProgressBadgeClass(status: RagProgressStatus) {
+  return cn("badge runtime-rag-progress-badge", `is-${status}`);
+}
+
+function getRagProgressLabel(status: RagProgressStatus) {
+  switch (status) {
+    case "installing":
+      return "installing";
+    case "indexing":
+      return "indexing";
+    case "ready":
+      return "ready";
+    case "failed":
+      return "failed";
+    default:
+      return "idle";
+  }
+}
+
 export function RuntimeControlPanel({
   className,
   workdir,
@@ -107,6 +224,8 @@ export function RuntimeControlPanel({
   const [socketStatus, setSocketStatus] = useState<SocketStatus>("disconnected");
   const [socketError, setSocketError] = useState("");
   const [directiveAutoApproveDraft, setDirectiveAutoApproveDraft] = useState(false);
+  const [ragProgressStatus, setRagProgressStatus] = useState<RagProgressStatus>("idle");
+  const [ragProgressLines, setRagProgressLines] = useState<string[]>([]);
 
   const runtimeStatusQuery = useQuery({
     queryKey: runtimeQueryKey,
@@ -127,6 +246,11 @@ export function RuntimeControlPanel({
     staleTime: 30_000,
     refetchOnWindowFocus: false,
   });
+
+  useEffect(() => {
+    setRagProgressStatus("idle");
+    setRagProgressLines([]);
+  }, [activeWorkdir]);
 
   useEffect(() => {
     if (!hasWorkdir) {
@@ -174,6 +298,11 @@ export function RuntimeControlPanel({
           }
 
           queryClient.setQueryData(queryKeys.runtime.status(snapshot.workdir), snapshot);
+          if (snapshot.workdir === activeWorkdir) {
+            const inferred = inferRagProgressFromSnapshot(snapshot);
+            setRagProgressStatus(inferred.status);
+            setRagProgressLines(inferred.lines);
+          }
           return;
         }
 
@@ -195,6 +324,16 @@ export function RuntimeControlPanel({
               });
             },
           );
+
+          const normalizedLine = normalizeLogLine(parsed.payload.line);
+          if (isRagProgressLine(normalizedLine)) {
+            setRagProgressLines((previous) =>
+              mergeRagProgressLine(previous, normalizedLine),
+            );
+            setRagProgressStatus((previous) =>
+              nextRagProgressStatus(normalizedLine, previous),
+            );
+          }
 
           return;
         }
@@ -229,6 +368,15 @@ export function RuntimeControlPanel({
       socket.close();
     };
   }, [activeWorkdir, hasWorkdir, queryClient]);
+
+  useEffect(() => {
+    const inferred = inferRagProgressFromSnapshot(runtimeStatusQuery.data);
+    if (!inferred.lines.length && inferred.status === "idle") {
+      return;
+    }
+    setRagProgressStatus(inferred.status);
+    setRagProgressLines(inferred.lines);
+  }, [runtimeStatusQuery.data]);
 
   const refreshStatus = async () => {
     if (!hasWorkdir) {
@@ -315,6 +463,7 @@ export function RuntimeControlPanel({
   const runtimeStateStatus = formatRuntimeStatus(
     runtimeStatusQuery.data?.runtimeState?.status,
   );
+  const ragProgressLabel = getRagProgressLabel(ragProgressStatus);
   const isInitialized = runtimeStatusQuery.data?.initialized ?? false;
   const operatingMode = operatingModeQuery.data?.operatingMode ?? "governed";
   const canChangeMode =
@@ -429,6 +578,26 @@ export function RuntimeControlPanel({
         <p className="runtime-mode-meta">
           런타임은 workdir 단위로 자동 시작되며 상시 병렬 운영됩니다.
         </p>
+
+        <div className="runtime-rag-progress">
+          <div className="runtime-rag-progress-header">
+            <h4>RAG Download / Reindex</h4>
+            <span className={getRagProgressBadgeClass(ragProgressStatus)}>
+              {ragProgressLabel}
+            </span>
+          </div>
+          {ragProgressLines.length ? (
+            <ul className="runtime-rag-progress-list">
+              {ragProgressLines.map((line, index) => (
+                <li key={`${index}-${line}`}>{line}</li>
+              ))}
+            </ul>
+          ) : (
+            <p className="runtime-rag-progress-empty">
+              초기화 시 로컬 임베딩 다운로드 및 인덱싱 진행 로그가 표시됩니다.
+            </p>
+          )}
+        </div>
 
         <div className="runtime-summary-grid">
           <article className="runtime-summary-item">
