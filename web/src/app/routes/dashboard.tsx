@@ -1308,6 +1308,10 @@ export function DashboardPage() {
           void queryClient.invalidateQueries({
             queryKey: ["runtime", "scaling-status", parsed.payload.workdir],
           });
+          // 에이전트 목록도 갱신한다 (스케일링으로 인한 lead/member 추가/제거 반영)
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.agents.list(parsed.payload.workdir),
+          });
           return;
         }
 
@@ -1355,6 +1359,13 @@ export function DashboardPage() {
               ),
             };
             return [next, ...previous].slice(0, SCALING_FEED_LIMIT);
+          });
+          // 에이전트가 추가/제거됐을 수 있으므로 목록과 org_chart를 갱신한다
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.agents.list(normalizedWorkdir),
+          });
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.runtime.orgChart(normalizedWorkdir),
           });
           return;
         }

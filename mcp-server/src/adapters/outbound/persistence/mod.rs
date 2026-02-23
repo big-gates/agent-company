@@ -85,11 +85,15 @@ impl LocalRuntimeRepository {
             let dest = target.join(&file_path);
             if let Some(parent) = dest.parent() {
                 fs::create_dir_all(parent).await.map_err(|e| {
-                    ApplicationError::Runtime(format!("embedded knowledge-base 디렉터리 생성 실패: {e}"))
+                    ApplicationError::Runtime(format!(
+                        "embedded knowledge-base 디렉터리 생성 실패: {e}"
+                    ))
                 })?;
             }
             fs::write(&dest, &data).await.map_err(|e| {
-                ApplicationError::Runtime(format!("embedded knowledge-base 파일 쓰기 실패 ({file_path}): {e}"))
+                ApplicationError::Runtime(format!(
+                    "embedded knowledge-base 파일 쓰기 실패 ({file_path}): {e}"
+                ))
             })?;
         }
         Ok(())
@@ -109,11 +113,15 @@ impl LocalRuntimeRepository {
             let dest = target.join(&file_path);
             if let Some(parent) = dest.parent() {
                 fs::create_dir_all(parent).await.map_err(|e| {
-                    ApplicationError::Runtime(format!("embedded rag-agent-core 디렉터리 생성 실패: {e}"))
+                    ApplicationError::Runtime(format!(
+                        "embedded rag-agent-core 디렉터리 생성 실패: {e}"
+                    ))
                 })?;
             }
             fs::write(&dest, &data).await.map_err(|e| {
-                ApplicationError::Runtime(format!("embedded rag-agent-core 파일 쓰기 실패 ({file_path}): {e}"))
+                ApplicationError::Runtime(format!(
+                    "embedded rag-agent-core 파일 쓰기 실패 ({file_path}): {e}"
+                ))
             })?;
         }
         Ok(())
@@ -523,7 +531,6 @@ impl RuntimeRepository for LocalRuntimeRepository {
         // 외부 파일이 있어도 무시 — 배포 바이너리의 가이드라인이 단일 SoT다.
         let guideline_content = EMBEDDED_AGENTS_MD.to_string();
         let guideline_source_label = "embedded";
-
 
         // .agentCompany/knowledge-base/ — AGENTS.md 7-5 링크와 경로를 일치시킨다.
         // B/C 배포 사용자도 소스 레포 없이 동일한 구조를 갖는다.

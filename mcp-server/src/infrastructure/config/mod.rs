@@ -80,7 +80,6 @@ impl AppConfig {
     pub fn bind_address(&self) -> String {
         format!("{}:{}", self.host, self.port)
     }
-
 }
 
 fn discover_web_dist_dir() -> Option<PathBuf> {

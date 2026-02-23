@@ -2163,6 +2163,10 @@ impl RuntimeControlService {
             Some(&key),
         );
 
+        // 에이전트 목록이 변경됐으므로 org_chart를 즉시 브로드캐스트한다.
+        // 프론트엔드가 runtime:org_chart를 수신하면 에이전트 목록을 갱신한다.
+        self.broadcast_org_chart_message(&key).await;
+
         Ok(RuntimeScalingReconcileResponse {
             ok: true,
             request_id,
@@ -4900,7 +4904,8 @@ fn render_persona_doc(agent: &RuntimeUserAgent) -> String {
         agent.limitations.join(", ")
     };
 
-    let default_kpis = "- Task throughput per cycle\n- DoD completion rate\n- Handoff latency reduction";
+    let default_kpis =
+        "- Task throughput per cycle\n- DoD completion rate\n- Handoff latency reduction";
     let kpis_block = if agent.primary_kpis.is_empty() {
         default_kpis.to_string()
     } else {
@@ -5461,8 +5466,64 @@ fn is_runtime_auto_execute_enabled() -> bool {
     }
 }
 
+fn default_auto_execute_stage(stage: &str) -> bool {
+    matches!(stage, "PLAN" | "WORK" | "REVIEW" | "COMPOUND")
+}
+
+fn is_stage_selected_by_env(stage: &str, raw_config: &str) -> bool {
+    raw_config
+        .split(',')
+        .map(|token| token.trim().to_uppercase())
+        .filter(|token| !token.is_empty())
+        .any(|token| token == stage)
+}
+
 fn should_auto_execute_stage(stage: &str) -> bool {
-    is_runtime_auto_execute_enabled() && stage == "WORK"
+    if !is_runtime_auto_execute_enabled() {
+        return false;
+    }
+
+    let normalized_stage = stage.trim().to_uppercase();
+    if normalized_stage.is_empty() {
+        return false;
+    }
+
+    if let Ok(raw_config) = env::var("AGENT_COMPANY_RUNTIME_AUTO_EXECUTE_STAGES") {
+        if raw_config.trim().is_empty() {
+            return default_auto_execute_stage(&normalized_stage);
+        }
+        return is_stage_selected_by_env(&normalized_stage, &raw_config);
+    }
+
+    default_auto_execute_stage(&normalized_stage)
+}
+
+fn stage_collaboration_instruction(stage: &str) -> &'static str {
+    match stage {
+        "PLAN" => {
+            "Chief가 목표/DoD를 확정하고 Lead에게 실행 계획을 위임한다. 위임 근거와 책임자를 명시한다."
+        }
+        "WORK" => {
+            "Lead가 Member 작업을 조율하고, Member 결과를 통합해 검증 가능한 실행 결과를 남긴다."
+        }
+        "REVIEW" => {
+            "Lead/Chief가 실행 증빙을 교차 검토하고 회귀/리스크를 판단해 승인 또는 추가 작업을 결정한다."
+        }
+        "COMPOUND" => {
+            "Chief가 리뷰 결과를 통합해 CEO 보고용 최종 결과를 확정하고 후속 액션을 정리한다."
+        }
+        _ => "조직 체계(chief -> lead -> member)를 유지하며 실행/검증/보고를 기록한다.",
+    }
+}
+
+fn stage_required_outputs(stage: &str) -> &'static str {
+    match stage {
+        "PLAN" => "- chief-brief.md\n- execution-plan.md",
+        "WORK" => "- lead-member-execution.md\n- verification-log.md",
+        "REVIEW" => "- review-report.md\n- risk-register.md",
+        "COMPOUND" => "- final-integration.md\n- output.md",
+        _ => "- output.md",
+    }
 }
 
 fn build_auto_stage_command(
@@ -5494,7 +5555,15 @@ policyHash={policy_hash}\n\
 title={title}\n\
 outputDir={output_dir}\n\
 DoD:\n\
-{dod_lines}\n\n\
+{dod_lines}\n\
+\n\
+협업 규칙:\n\
+- chief -> lead -> member 보고 체계를 준수하세요.\n\
+- {collaboration_instruction}\n\
+\n\
+권장 산출물(현재 stage 기준):\n\
+{required_outputs}\n\
+\n\
 지시:\n\
 1) 현재 workdir에서 실제 파일 수정/생성을 통해 제목과 DoD를 충족하세요.\n\
 2) 필요한 검증 명령을 실행하고 실패 시 원인을 수정하세요.\n\
@@ -5509,6 +5578,8 @@ DoD:\n\
         agent_name = agent.display_name,
         title = task.title,
         output_dir = output_dir,
+        collaboration_instruction = stage_collaboration_instruction(stage),
+        required_outputs = stage_required_outputs(stage),
     )
 }
 
@@ -6209,7 +6280,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
         &args.logs,
         format!(
             "[agent-company] mode: {}",
-            if should_auto_execute_stage("WORK") {
+            if STAGES.iter().any(|stage| should_auto_execute_stage(stage)) {
                 if args.llm.is_enabled() {
                     format!("llm:{}+auto-cli", args.llm.model_name())
                 } else {
@@ -7215,9 +7286,14 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     )
                     .await;
 
-                    if stage_snapshot == "WORK" && !auto_outcome.is_success() {
+                    let stage_execution_key = stage_snapshot.trim().to_uppercase();
+                    let blocked_key = format!(
+                        "{}::{}_EXECUTION",
+                        active_task.work_id, stage_execution_key
+                    );
+
+                    if !auto_outcome.is_success() {
                         active_task.status = "blocked".to_string();
-                        let blocked_key = format!("{}::WORK_EXECUTION", active_task.work_id);
 
                         if last_blocked_transition.as_deref() != Some(blocked_key.as_str()) {
                             let reason = auto_outcome
@@ -7234,7 +7310,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 risk_level: normalize_task_risk(active_task),
                                 policy_hash: policy_hash_snapshot.clone(),
                                 title: Some(active_task.title.clone()),
-                                message: format!("WORK 자동 실행 실패: {}", reason),
+                                message: format!("{} 자동 실행 실패: {}", stage_execution_key, reason),
                                 source: Some("auto-cli".to_string()),
                             };
 
@@ -7264,7 +7340,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             let _ = append_metrics_event(
                                 &args.paths,
                                 json!({
-                                    "eventType": "work.execution.blocked",
+                                    "eventType": "stage.execution.blocked",
                                     "timestamp": blocked_event.timestamp,
                                     "workdir": blocked_event.workdir,
                                     "workId": blocked_event.work_id,
@@ -7272,8 +7348,8 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                     "riskLevel": blocked_event.risk_level,
                                     "policyHash": blocked_event.policy_hash,
                                     "reason": blocked_event.message,
-                                    "blockedType": "work-cli-failure",
-                                    "stage": "WORK",
+                                    "blockedType": "stage-cli-failure",
+                                    "stage": stage_execution_key.clone(),
                                     "agent": blocked_event.agent,
                                 }),
                                 args.config.metrics_max_entries,
@@ -7302,10 +7378,10 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         continue;
                     }
 
-                    if stage_snapshot == "WORK"
-                        && last_blocked_transition
-                            .as_deref()
-                            .is_some_and(|value| value.ends_with("::WORK_EXECUTION"))
+                    let blocked_suffix = format!("::{}_EXECUTION", stage_execution_key);
+                    if last_blocked_transition
+                        .as_deref()
+                        .is_some_and(|value| value.ends_with(blocked_suffix.as_str()))
                     {
                         last_blocked_transition = None;
                     }
