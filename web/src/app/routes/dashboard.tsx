@@ -2645,11 +2645,12 @@ export function DashboardPage() {
             {/* 에이전트 캐릭터 목록 (자유 드래그 가능) */}
             <div style={{ pointerEvents: "auto", position: "relative", padding: "40px" }}>
               {agentsQuery.data?.map((agent) => (
-                <AgentCharacterCard 
-                  key={agent.id} 
-                  agent={agent} 
+                <AgentCharacterCard
+                  key={agent.id}
+                  agent={agent}
                   latestEvent={agentEventsMap[agent.id] ?? agentEventsMap[agent.roleName]}
                   activitySummary={agentExecutionSummaryMap[agent.id]}
+                  activityHistory={agentActivityHistoryMap[agent.id] ?? agentActivityHistoryMap[agent.roleName]}
                   branchColor={branchColorMap[agent.id]}
                   isReceivingReport={receivingState[agent.id]}
                 />

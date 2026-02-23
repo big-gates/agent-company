@@ -24,6 +24,7 @@ mod organization_routing;
 mod policy;
 mod rag_context;
 mod stage_prompting;
+mod workstream_agent;
 
 use self::organization_routing::{
     build_effective_reports_to_map, build_org_chart_groups, build_work_execution_plan,
@@ -77,11 +78,11 @@ use crate::{
             InstructionPolicyContext, build_agent_instruction, truncate_stream_payload,
             validate_optional_language,
         },
+        rag_context_policy::truncate_with_ellipsis,
         services::{
             ROLE_PROMPT_VERSION, STAGES, default_stage_message, role_prompt, stage_level,
             stage_prompt, transition_task_status,
         },
-        token_budget::truncate_with_ellipsis,
     },
 };
 
@@ -7271,7 +7272,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         continue;
                     }
                 };
-                let agents = settings
+                let mut agents = settings
                     .workdirs
                     .get(workdir_string.as_str())
                     .cloned()
@@ -7349,6 +7350,20 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     last_blocked_transition = Some(blocked_key.to_string());
                     continue;
                 }
+                // WORK 단계 시작 전, chief execution-plan.md 에 명시된 Workstream Owner role 중
+                // 미등록된 에이전트를 knowledge-base role doc (없으면 template) 기반으로 자동 생성한다.
+                if stage == "WORK" {
+                    workstream_agent::ensure_work_agents_from_plan(
+                        &args.paths,
+                        &active_task.work_id,
+                        &mut agents,
+                        &workdir_string,
+                        &args.push_tx,
+                        &*args.repository,
+                    )
+                    .await;
+                }
+
                 let reports_to_map = build_effective_reports_to_map(&agents);
                 let org_level_by_id: HashMap<String, String> = agents
                     .iter()

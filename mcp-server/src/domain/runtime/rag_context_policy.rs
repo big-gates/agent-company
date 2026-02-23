@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use super::entities::WorkTask;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RagTokenProfile {
+pub struct RagContextProfile {
     pub rag_top_k: &'static str,
     pub rag_query_max_chars: usize,
     pub rag_context_max_chars: usize,
@@ -14,76 +14,39 @@ pub struct RagTokenProfile {
     pub stage_message_max_chars: usize,
 }
 
-pub fn rag_token_profile(role: &str, stage: &str) -> RagTokenProfile {
-    let mut profile = match role {
-        "chief" => RagTokenProfile {
+pub fn rag_context_profile(role: &str) -> RagContextProfile {
+    match role {
+        "chief" => RagContextProfile {
+            rag_top_k: "4",
+            rag_query_max_chars: 360,
+            rag_context_max_chars: 3_000,
+            rag_context_max_lines: 10,
+            rag_context_line_max_chars: 240,
+            llm_guideline_max_chars: 12_400,
+            rag_hint_max_chars: 140,
+            stage_message_max_chars: 300,
+        },
+        "member" => RagContextProfile {
+            rag_top_k: "3",
+            rag_query_max_chars: 280,
+            rag_context_max_chars: 2_200,
+            rag_context_max_lines: 7,
+            rag_context_line_max_chars: 200,
+            llm_guideline_max_chars: 9_800,
+            rag_hint_max_chars: 120,
+            stage_message_max_chars: 260,
+        },
+        _ => RagContextProfile {
             rag_top_k: "4",
             rag_query_max_chars: 320,
             rag_context_max_chars: 2_600,
             rag_context_max_lines: 8,
             rag_context_line_max_chars: 220,
-            llm_guideline_max_chars: 11_000,
-            rag_hint_max_chars: 120,
-            stage_message_max_chars: 250,
+            llm_guideline_max_chars: 11_200,
+            rag_hint_max_chars: 130,
+            stage_message_max_chars: 280,
         },
-        "member" => RagTokenProfile {
-            rag_top_k: "2",
-            rag_query_max_chars: 220,
-            rag_context_max_chars: 1_450,
-            rag_context_max_lines: 5,
-            rag_context_line_max_chars: 150,
-            llm_guideline_max_chars: 7_800,
-            rag_hint_max_chars: 90,
-            stage_message_max_chars: 190,
-        },
-        _ => RagTokenProfile {
-            rag_top_k: "3",
-            rag_query_max_chars: 270,
-            rag_context_max_chars: 2_000,
-            rag_context_max_lines: 6,
-            rag_context_line_max_chars: 180,
-            llm_guideline_max_chars: 9_300,
-            rag_hint_max_chars: 105,
-            stage_message_max_chars: 220,
-        },
-    };
-
-    let guideline_delta = match stage {
-        "PLAN" => 700,
-        "WORK" => -1_100,
-        "REVIEW" => 220,
-        "COMPOUND" => -1_250,
-        _ => 0,
-    };
-    let context_delta = guideline_delta / 4;
-    profile.llm_guideline_max_chars = apply_budget_delta(
-        profile.llm_guideline_max_chars,
-        guideline_delta,
-        6_300,
-        12_800,
-    );
-    profile.rag_context_max_chars =
-        apply_budget_delta(profile.rag_context_max_chars, context_delta, 1_200, 3_200);
-
-    let line_delta = match stage {
-        "PLAN" => 1,
-        "REVIEW" => 1,
-        "COMPOUND" => -1,
-        _ => 0,
-    };
-    profile.rag_context_max_lines =
-        apply_i32_budget_delta(profile.rag_context_max_lines as i32, line_delta, 3, 12) as usize;
-
-    let message_delta = match stage {
-        "PLAN" => 20,
-        "WORK" => -20,
-        "COMPOUND" => -35,
-        _ => 0,
-    };
-    profile.stage_message_max_chars =
-        apply_budget_delta(profile.stage_message_max_chars, message_delta, 150, 300);
-
-    profile
+    }
 }
 
 pub fn normalize_stage_for_rag(stage: &str) -> Option<&'static str> {
@@ -97,7 +60,7 @@ pub fn normalize_stage_for_rag(stage: &str) -> Option<&'static str> {
 }
 
 pub fn build_rag_query_for_stage(task: &WorkTask, role: &str, stage: &str) -> String {
-    let profile = rag_token_profile(role, stage);
+    let profile = rag_context_profile(role);
     let dod = task
         .dod
         .iter()
@@ -198,24 +161,11 @@ fn is_rag_metadata_line(line: &str) -> bool {
         || line.starts_with("[")
 }
 
-fn apply_budget_delta(base: usize, delta: i32, min: usize, max: usize) -> usize {
-    let adjusted = if delta >= 0 {
-        base.saturating_add(delta as usize)
-    } else {
-        base.saturating_sub((-delta) as usize)
-    };
-    adjusted.clamp(min, max)
-}
-
-fn apply_i32_budget_delta(base: i32, delta: i32, min: i32, max: i32) -> i32 {
-    (base + delta).clamp(min, max)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
         build_rag_query_for_stage, compact_multiline_context, extract_rag_hint_line,
-        rag_token_profile, truncate_with_ellipsis,
+        rag_context_profile, truncate_with_ellipsis,
     };
     use crate::domain::runtime::entities::WorkTask;
 
@@ -233,16 +183,16 @@ mod tests {
     }
 
     #[test]
-    fn token_profile_scales_by_role_and_stage() {
-        let chief_plan = rag_token_profile("chief", "PLAN");
-        let member_work = rag_token_profile("member", "WORK");
+    fn context_profile_scales_by_role() {
+        let chief = rag_context_profile("chief");
+        let member = rag_context_profile("member");
 
-        assert!(chief_plan.rag_context_max_chars > member_work.rag_context_max_chars);
-        assert!(chief_plan.llm_guideline_max_chars > member_work.llm_guideline_max_chars);
+        assert!(chief.rag_context_max_chars > member.rag_context_max_chars);
+        assert!(chief.llm_guideline_max_chars > member.llm_guideline_max_chars);
     }
 
     #[test]
-    fn build_rag_query_compacts_dod_and_applies_budget() {
+    fn build_rag_query_compacts_dod_and_applies_profile_limit() {
         let task = sample_task(
             "refactor runtime orchestrator",
             vec!["", "  split modules  ", "add tests"],

@@ -1,11 +1,11 @@
-use super::token_budget::{rag_token_profile, truncate_with_ellipsis};
+use super::rag_context_policy::{rag_context_profile, truncate_with_ellipsis};
 
 const LANGUAGE_MAX_CHARS: usize = 64;
 const STREAM_CONTENT_MAX_CHARS: usize = 4_000;
 const DOD_ITEM_MAX_CHARS: usize = 180;
 const COLLAB_ITEM_MAX_CHARS: usize = 160;
 const ARTIFACT_ITEM_MAX_CHARS: usize = 120;
-const COMPACTION_MARKER: &str = "\n...\n[중간 지시 생략: 토큰 최적화]\n...\n";
+const COMPACTION_MARKER: &str = "\n...\n[중간 지시 생략: 컨텍스트 압축]\n...\n";
 
 #[derive(Debug, Clone, Copy)]
 pub struct InstructionPolicyContext<'a> {
@@ -205,26 +205,9 @@ fn artifact_item_limit(stage: &str) -> usize {
     }
 }
 
-fn command_max_chars(org_level: &str, stage: &str) -> usize {
-    let profile = rag_token_profile(org_level, stage);
-    let base = (profile.llm_guideline_max_chars / 4).clamp(1_900, 3_600);
-    let delta = match stage {
-        "PLAN" => 120,
-        "WORK" => -80,
-        "REVIEW" => 70,
-        "COMPOUND" => -260,
-        _ => 0,
-    };
-    apply_budget_delta(base, delta, 1_600, 3_900)
-}
-
-fn apply_budget_delta(base: usize, delta: i32, min: usize, max: usize) -> usize {
-    let adjusted = if delta >= 0 {
-        base.saturating_add(delta as usize)
-    } else {
-        base.saturating_sub((-delta) as usize)
-    };
-    adjusted.clamp(min, max)
+fn command_max_chars(org_level: &str, _stage: &str) -> usize {
+    let profile = rag_context_profile(org_level);
+    (profile.llm_guideline_max_chars / 3).clamp(2_200, 4_200)
 }
 
 fn truncate_preserving_edges(value: &str, max_chars: usize) -> String {

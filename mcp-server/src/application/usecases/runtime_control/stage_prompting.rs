@@ -2,8 +2,8 @@ use crate::{
     application::ports::outbound::RuntimeUserAgent,
     domain::runtime::{
         agent_instruction::{
-            agent_instruction_budget, compact_list_items, compact_title, parse_bulleted_items,
-            render_bulleted_items, render_response_budget_hint, stage_token_efficiency_hint,
+            agent_instruction_profile, compact_list_items, compact_title, parse_bulleted_items,
+            render_bulleted_items, stage_report_focus_hint,
         },
         services::{stage_collaboration_instruction, stage_required_outputs},
     },
@@ -19,10 +19,10 @@ pub(super) fn build_auto_stage_command(
     policy_hash: &str,
     output_dir: &str,
 ) -> String {
-    let budget = agent_instruction_budget(agent.org_level.as_str(), stage);
-    let compacted_title = compact_title(task.title.as_str(), budget.max_title_chars);
+    let profile = agent_instruction_profile(agent.org_level.as_str(), stage);
+    let compacted_title = compact_title(task.title.as_str(), profile.max_title_chars);
     let compacted_dod_items =
-        compact_list_items(&task.dod, budget.max_dod_items, budget.max_dod_item_chars);
+        compact_list_items(&task.dod, profile.max_dod_items, profile.max_dod_item_chars);
     let mut dod_lines = render_bulleted_items(&compacted_dod_items);
     if task.dod.len() > compacted_dod_items.len() {
         dod_lines.push_str("\n- 나머지 DoD는 outputDir 산출물에 압축 보고");
@@ -34,17 +34,16 @@ pub(super) fn build_auto_stage_command(
         .collect::<Vec<_>>();
     let compacted_required_outputs = compact_list_items(
         &required_output_items,
-        budget.max_required_output_items,
-        budget.max_dod_item_chars,
+        profile.max_required_output_items,
+        profile.max_dod_item_chars,
     );
     let required_outputs = render_bulleted_items(&compacted_required_outputs);
     let collaboration_instruction = compact_title(
         stage_collaboration_instruction(stage),
-        budget.max_dod_item_chars,
+        profile.max_dod_item_chars,
     );
-    let token_hint = stage_token_efficiency_hint(stage);
-    let response_budget_hint = render_response_budget_hint(agent.org_level.as_str(), stage);
-    let work_role_instruction = build_work_role_instruction(stage, agent);
+    let reporting_hint = stage_report_focus_hint(stage);
+    let work_role_instruction = build_work_role_instruction(stage, agent, task);
     let work_role_instruction_block = if work_role_instruction.is_empty() {
         String::new()
     } else {
@@ -67,7 +66,7 @@ DoD:\n\
 협업 규칙:\n\
 - chief -> lead -> member 보고 체계를 준수하세요.\n\
 - {collaboration_instruction}\n\
-- 토큰 최적화: {token_hint} {response_budget_hint}\n\
+- 실행 보고 원칙: {reporting_hint}\n\
 {work_role_instruction_block}\
 \n\
 권장 산출물(현재 stage 기준):\n\
@@ -93,27 +92,51 @@ DoD:\n\
         output_dir = output_dir,
         collaboration_instruction = collaboration_instruction,
         required_outputs = required_outputs,
-        token_hint = token_hint,
-        response_budget_hint = response_budget_hint,
+        reporting_hint = reporting_hint,
         work_role_instruction_block = work_role_instruction_block,
     )
 }
 
-fn build_work_role_instruction(stage: &str, agent: &RuntimeUserAgent) -> String {
+fn build_work_role_instruction(stage: &str, agent: &RuntimeUserAgent, task: &WorkTask) -> String {
     if stage != "WORK" {
         return String::new();
     }
 
     match agent.org_level.as_str() {
-        "lead" => "- 먼저 실행 충돌 방지 계획(work-breakdown.md)을 outputDir에 작성하세요.\n\
-- 멤버별 담당 범위(파일/모듈), 목표, 검증 기준을 분리해 정의하세요.\n\
-- 파일 잠금 전략(동일 파일 동시 수정 금지)을 명시하고 순서를 선언하세요."
-            .to_string(),
+        "lead" => {
+            let plan_dir = format!(
+                ".agentCompany/work/{}/plan",
+                task.work_id
+            );
+            format!(
+                "- Chief가 PLAN 단계에서 작성한 실행 계획이 `{plan_dir}/` 하위에 있습니다.\n\
+- 반드시 먼저 해당 디렉토리의 `execution-plan.md`와 `chief-brief.md`를 읽으세요.\n\
+- Workstream 위임 표의 Owner(role 이름)를 그대로 사용해 work-breakdown.md를 작성하세요.\n\
+- 파일 잠금 전략(동일 파일 동시 수정 금지)을 명시하고 순서를 선언하세요.",
+                plan_dir = plan_dir,
+            )
+        }
         "member" => {
-            "- lead의 계획된 담당 범위만 우선 수행하고, 다른 멤버 범위를 임의 수정하지 마세요.\n\
+            let lead_breakdown_hint = if let Some(lead_id) = agent.reports_to.as_deref() {
+                format!(
+                    "- Lead의 작업 분할 계획을 반드시 먼저 읽으세요:\n\
+  경로: `.agentCompany/work/{work_id}/work/{lead_id}/work-breakdown.md`\n\
+- 해당 파일에서 본인 role({role})에 할당된 담당 범위를 확인하고 그 범위만 수행하세요.\n",
+                    work_id = task.work_id,
+                    lead_id = lead_id,
+                    role = agent.role_name,
+                )
+            } else {
+                "- `.agentCompany/work/` 하위 lead의 work-breakdown.md를 찾아 본인 role의 담당 범위를 확인하세요.\n"
+                    .to_string()
+            };
+            format!(
+                "{}\
+- lead의 계획된 담당 범위만 수행하고, 다른 멤버 범위를 임의 수정하지 마세요.\n\
 - 충돌 가능 파일을 발견하면 즉시 lead에게 재배정을 요청하고 근거를 남기세요.\n\
-- 본인 담당 범위의 검증 로그를 outputDir에 분리 기록하세요."
-                .to_string()
+- 본인 담당 범위의 검증 로그를 outputDir에 분리 기록하세요.",
+                lead_breakdown_hint
+            )
         }
         _ => String::new(),
     }

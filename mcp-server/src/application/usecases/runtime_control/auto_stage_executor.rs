@@ -1,4 +1,9 @@
-use std::{collections::HashSet, path::{Path, PathBuf}, process::Stdio, sync::Arc};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+};
 
 use tokio::{
     process::Command,
@@ -10,7 +15,7 @@ use crate::{
     domain::runtime::{
         entities::WorkTask,
         instruction_policy::{InstructionPolicyContext, build_agent_instruction},
-        token_budget::truncate_with_ellipsis,
+        rag_context_policy::truncate_with_ellipsis,
     },
 };
 

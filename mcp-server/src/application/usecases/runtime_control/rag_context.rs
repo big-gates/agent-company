@@ -8,9 +8,9 @@ use tokio::process::Command;
 
 use crate::domain::runtime::{
     entities::WorkTask,
-    token_budget::{
+    rag_context_policy::{
         build_rag_query_for_stage, compact_multiline_context, extract_rag_hint_line,
-        normalize_stage_for_rag, rag_token_profile, truncate_with_ellipsis,
+        normalize_stage_for_rag, rag_context_profile, truncate_with_ellipsis,
     },
 };
 
@@ -29,7 +29,7 @@ pub(super) async fn search_rag_context_excerpt(
         return None;
     }
     let uv_binary = super::resolve_uv_binary_runtime()?;
-    let profile = rag_token_profile(role, stage);
+    let profile = rag_context_profile(role);
 
     let query = build_rag_query_for_stage(task, role, stage);
     if query.is_empty() {
@@ -183,7 +183,7 @@ pub(super) async fn build_llm_guideline_excerpt_with_rag(
         return cached.clone();
     }
 
-    let profile = rag_token_profile(role, stage);
+    let profile = rag_context_profile(role);
     let base = base_guideline.to_string();
     let Some(rag_excerpt) =
         search_rag_context_excerpt(rag_engine_root, workdir, company_dir, stage, role, task).await
@@ -213,7 +213,7 @@ pub(super) async fn build_template_stage_message_with_rag(
         return (cached.clone(), cached != base_message);
     }
 
-    let profile = rag_token_profile(role, stage);
+    let profile = rag_context_profile(role);
     let Some(rag_excerpt) =
         search_rag_context_excerpt(rag_engine_root, workdir, company_dir, stage, role, task).await
     else {

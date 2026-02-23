@@ -9,7 +9,6 @@ import {
 } from "@/features/agent-management/api/agents-api";
 import type { Agent, AgentType } from "@/features/agent-management/model/types";
 import { useTerminalStore } from "@/features/agent-management/store/terminal-store";
-import { AgentWindow } from "@/features/agent-management/ui/agent-window";
 import type { RuntimeEvent } from "@/features/runtime-control/model/runtime-types";
 import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
 import { queryKeys } from "@/shared/api/query-keys";
@@ -25,6 +24,7 @@ type AgentCharacterCardProps = {
     detail: string;
     updatedAgo: string;
   };
+  activityHistory?: RuntimeEvent[];
   branchColor?: string;
   isReceivingReport?: boolean;
 };
@@ -57,12 +57,13 @@ export function AgentCharacterCard({
   agent,
   latestEvent,
   activitySummary,
+  activityHistory,
   branchColor,
   isReceivingReport,
 }: AgentCharacterCardProps) {
   const queryClient = useQueryClient();
   const { workdir } = useRuntimeControlStore();
-  const { toggleWindow, agentPositions, updateAgentPosition, agentSizes, updateAgentSize, zoom, openWindows } = useTerminalStore();
+  const { toggleWindow, agentPositions, updateAgentPosition, agentSizes, updateAgentSize, zoom } = useTerminalStore();
 
   // 조직 개편용 Drag & Drop 설정
   const { setNodeRef: setDroppableRef, isOver } = useDroppable({
@@ -85,7 +86,6 @@ export function AgentCharacterCard({
   const isActive = !!latestEvent;
   const position = agentPositions[agent.id] || { x: 0, y: 0 };
   const size = agentSizes[agent.id] || DEFAULT_CARD_SIZE;
-  const logs = openWindows[agent.id]?.logs ?? [];
 
   const allAgentsQuery = useQuery({
     queryKey: queryKeys.agents.list(workdir.trim() || "none"),
@@ -591,8 +591,151 @@ export function AgentCharacterCard({
         </div>
       </div>
 
-      <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
-        <AgentWindow agent={agent} logs={logs} embedded />
+      {/* CEO Work Report */}
+      <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", gap: "10px", overflowY: "auto" }}>
+        {latestEvent ? (
+          <>
+            {/* Mission Brief */}
+            <div style={{
+              padding: "10px 12px",
+              borderRadius: "10px",
+              background: "rgba(99,102,241,0.08)",
+              border: "1px solid rgba(99,102,241,0.2)",
+            }}>
+              <div style={{ fontSize: "9px", fontWeight: "700", color: "#6366f1", letterSpacing: "0.12em", textTransform: "uppercase", marginBottom: "6px" }}>
+                ◈ Mission Brief
+              </div>
+              <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginBottom: "4px" }}>
+                <span style={{
+                  fontSize: "10px",
+                  fontFamily: "monospace",
+                  padding: "2px 7px",
+                  borderRadius: "5px",
+                  background: "rgba(99,102,241,0.15)",
+                  color: "#a5b4fc",
+                  fontWeight: "600",
+                }}>
+                  {latestEvent.workId ? latestEvent.workId.slice(0, 8) + "…" : "—"}
+                </span>
+                <span style={{
+                  fontSize: "10px",
+                  padding: "2px 7px",
+                  borderRadius: "5px",
+                  background: "rgba(248,196,40,0.12)",
+                  color: "#fbbf24",
+                  fontWeight: "700",
+                  textTransform: "uppercase",
+                  letterSpacing: "0.06em",
+                }}>
+                  {latestEvent.stage || "—"}
+                </span>
+              </div>
+              {latestEvent.title && (
+                <div style={{ fontSize: "12px", fontWeight: "600", color: "#e2e8f0", lineHeight: 1.4 }}>
+                  {latestEvent.title}
+                </div>
+              )}
+            </div>
+
+            {/* Current Directive */}
+            <div style={{
+              padding: "10px 12px",
+              borderRadius: "10px",
+              background: "rgba(15,23,42,0.5)",
+              border: "1px solid rgba(255,255,255,0.07)",
+              flex: 1,
+              minHeight: 0,
+              overflow: "hidden",
+              display: "flex",
+              flexDirection: "column",
+            }}>
+              <div style={{ fontSize: "9px", fontWeight: "700", color: "#64748b", letterSpacing: "0.12em", textTransform: "uppercase", marginBottom: "6px" }}>
+                ◈ Current Directive
+              </div>
+              <div style={{
+                fontSize: "11px",
+                color: "#cbd5e1",
+                lineHeight: 1.6,
+                overflowY: "auto",
+                flex: 1,
+                whiteSpace: "pre-wrap",
+                wordBreak: "break-word",
+              }}>
+                {latestEvent.message || "—"}
+              </div>
+            </div>
+          </>
+        ) : (
+          <div style={{
+            flex: 1,
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: "8px",
+            color: "#475569",
+            fontSize: "12px",
+          }}>
+            <span style={{ fontSize: "28px", opacity: 0.3 }}>📋</span>
+            <span>대기 중 — 지시를 기다리고 있습니다</span>
+          </div>
+        )}
+
+        {/* Activity Timeline */}
+        {activityHistory && activityHistory.length > 0 && (
+          <div style={{
+            padding: "8px 12px",
+            borderRadius: "10px",
+            background: "rgba(15,23,42,0.4)",
+            border: "1px solid rgba(255,255,255,0.05)",
+          }}>
+            <div style={{ fontSize: "9px", fontWeight: "700", color: "#64748b", letterSpacing: "0.12em", textTransform: "uppercase", marginBottom: "6px" }}>
+              ◈ Activity Timeline
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+              {activityHistory.slice(-5).map((ev, i) => {
+                const isLatest = i === activityHistory.slice(-5).length - 1;
+                const stageColor = ev.stage === "WORK" ? "#34d399"
+                  : ev.stage === "PLAN" ? "#60a5fa"
+                  : ev.stage === "REVIEW" ? "#f59e0b"
+                  : ev.stage === "COMPOUND" ? "#a78bfa"
+                  : "#94a3b8";
+                return (
+                  <div key={i} style={{ display: "flex", gap: "8px", alignItems: "flex-start" }}>
+                    <div style={{
+                      width: "6px",
+                      height: "6px",
+                      borderRadius: "50%",
+                      background: isLatest ? stageColor : "#334155",
+                      marginTop: "5px",
+                      flexShrink: 0,
+                      boxShadow: isLatest ? `0 0 6px ${stageColor}` : "none",
+                    }} />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ display: "flex", gap: "5px", alignItems: "center", marginBottom: "1px" }}>
+                        <span style={{ fontSize: "9px", fontWeight: "700", color: stageColor, textTransform: "uppercase" }}>
+                          {ev.stage}
+                        </span>
+                        <span style={{ fontSize: "9px", color: "#475569" }}>
+                          {ev.timestamp ? new Date(ev.timestamp).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : ""}
+                        </span>
+                      </div>
+                      <div style={{
+                        fontSize: "10px",
+                        color: isLatest ? "#cbd5e1" : "#64748b",
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                      }}>
+                        {ev.message?.split("\n")[0]?.slice(0, 80) || "—"}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       <div
