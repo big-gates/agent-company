@@ -603,7 +603,11 @@ impl LocalRuntimeRepository {
 
 #[async_trait]
 impl RuntimeRepository for LocalRuntimeRepository {
-    async fn init_workspace(&self, workdir: PathBuf, reset: ResetMode) -> Result<(), ApplicationError> {
+    async fn init_workspace(
+        &self,
+        workdir: PathBuf,
+        reset: ResetMode,
+    ) -> Result<(), ApplicationError> {
         let paths = self.resolve_paths(workdir.clone());
 
         match reset {

@@ -22,8 +22,8 @@ use crate::{
             RuntimeScalingPolicyResponse, RuntimeScalingPolicySaveResponse,
             RuntimeScalingReconcileRequest, RuntimeScalingReconcileResponse,
             RuntimeScalingStatusResponse, RuntimeSettingsRequest, RuntimeSettingsResponse,
-            RuntimeSnapshot, RuntimeUpdateAgentRequest, RuntimeUserApprovalRequest,
-            RuntimeUserApprovalResponse, WorkdirRequest,
+            RuntimeSnapshot, RuntimeTaskActionRequest, RuntimeUpdateAgentRequest,
+            RuntimeUserApprovalRequest, RuntimeUserApprovalResponse, WorkdirRequest,
         },
         errors::ApplicationError,
         ports::outbound::{ResetMode, RuntimeUserAgent, RuntimeUserLayout},
@@ -74,6 +74,8 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/runtime/command/cancel", post(cancel_command))
         .route("/api/runtime/command", post(command))
+        .route("/api/runtime/tasks/pause", post(pause_task))
+        .route("/api/runtime/tasks/resume", post(resume_task))
 }
 
 #[derive(Debug, Deserialize)]
@@ -175,10 +177,7 @@ async fn init(
             _ => ResetMode::None,
         },
     };
-    let snapshot = state
-        .runtime_service
-        .init(workdir, reset_mode)
-        .await?;
+    let snapshot = state.runtime_service.init(workdir, reset_mode).await?;
     Ok(Json(snapshot))
 }
 
@@ -612,6 +611,26 @@ async fn cancel_command(
         .cancel_command(workdir, agent, request_id)
         .await?;
     Ok(Json(response))
+}
+
+async fn pause_task(
+    State(state): State<AppState>,
+    Json(request): Json<RuntimeTaskActionRequest>,
+) -> Result<Json<RuntimeSnapshot>, ApiError> {
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let work_id = extract_required_string(request.work_id, "workId를 지정해 주세요.")?;
+    let snapshot = state.runtime_service.pause_task(workdir, work_id).await?;
+    Ok(Json(snapshot))
+}
+
+async fn resume_task(
+    State(state): State<AppState>,
+    Json(request): Json<RuntimeTaskActionRequest>,
+) -> Result<Json<RuntimeSnapshot>, ApiError> {
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let work_id = extract_required_string(request.work_id, "workId를 지정해 주세요.")?;
+    let snapshot = state.runtime_service.resume_task(workdir, work_id).await?;
+    Ok(Json(snapshot))
 }
 
 fn extract_required_workdir(request: WorkdirRequest) -> Result<String, ApiError> {

@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::{
     application::ports::outbound::{RuntimeUserLayoutPoint, RuntimeUserLayoutSize},
-    domain::runtime::entities::RuntimeEvent,
+    domain::runtime::entities::{RuntimeEvent, WorkTask},
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -19,6 +19,8 @@ pub struct RuntimeSnapshot {
     pub events: Vec<RuntimeEvent>,
     pub stdout: Vec<String>,
     pub stderr: Vec<String>,
+    /// 현재 workdir의 전체 task 목록 (paused 포함)
+    pub tasks: Vec<WorkTask>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -29,6 +31,13 @@ pub struct WorkdirRequest {
     pub reset: Option<bool>,
     /// "none" | "soft" | "hard" — reset 보다 우선한다
     pub reset_mode: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeTaskActionRequest {
+    pub workdir: Option<String>,
+    pub work_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

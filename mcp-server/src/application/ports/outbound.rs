@@ -170,7 +170,11 @@ pub enum ResetMode {
 
 #[async_trait]
 pub trait RuntimeRepository: Send + Sync {
-    async fn init_workspace(&self, workdir: PathBuf, reset: ResetMode) -> Result<(), ApplicationError>;
+    async fn init_workspace(
+        &self,
+        workdir: PathBuf,
+        reset: ResetMode,
+    ) -> Result<(), ApplicationError>;
     async fn workspace_exists(&self, workdir: &Path) -> bool;
     async fn read_tasks(&self, paths: &RuntimePaths) -> Result<Vec<WorkTask>, ApplicationError>;
     async fn write_tasks(

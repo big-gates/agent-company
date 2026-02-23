@@ -351,6 +351,26 @@ export async function cancelRuntimeCommand(
   );
 }
 
+export async function pauseTask(workdir: string, workId: string) {
+  return await requestRuntime<import("@/features/runtime-control/model/runtime-types").RuntimeSnapshot>(
+    "/api/runtime/tasks/pause",
+    {
+      method: "POST",
+      body: JSON.stringify({ workdir, workId }),
+    },
+  );
+}
+
+export async function resumeTask(workdir: string, workId: string) {
+  return await requestRuntime<import("@/features/runtime-control/model/runtime-types").RuntimeSnapshot>(
+    "/api/runtime/tasks/resume",
+    {
+      method: "POST",
+      body: JSON.stringify({ workdir, workId }),
+    },
+  );
+}
+
 export function getRuntimeWebSocketUrl() {
   if (RUNTIME_WS_URL_FROM_ENV.trim()) {
     return RUNTIME_WS_URL_FROM_ENV;

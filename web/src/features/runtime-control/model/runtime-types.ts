@@ -13,6 +13,17 @@ export type RuntimeEvent = {
   source?: string;
 };
 
+export type WorkTask = {
+  workId: string;
+  title: string;
+  dod: string[];
+  assignee: string;
+  status: string;
+  directiveId?: string;
+  riskLevel?: string;
+  dueBy?: string;
+};
+
 export type RuntimeSnapshot = {
   workdir: string | null;
   initialized: boolean;
@@ -22,6 +33,7 @@ export type RuntimeSnapshot = {
   events: RuntimeEvent[];
   stdout: string[];
   stderr: string[];
+  tasks: WorkTask[];
 };
 
 export type RuntimeProviderItem = {

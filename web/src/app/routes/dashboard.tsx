@@ -49,6 +49,8 @@ import {
   submitRuntimeDirective,
   validateRuntimeApproval,
   getRuntimeWebSocketUrl,
+  pauseTask,
+  resumeTask,
 } from "@/features/runtime-control/api/runtime-api";
 import type {
   RuntimeEvent,
@@ -59,6 +61,7 @@ import type {
   RuntimeScalingStatus,
   RuntimeSnapshot,
   RuntimeSocketMessage,
+  WorkTask,
 } from "@/features/runtime-control/model/runtime-types";
 import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
 import { queryKeys } from "@/shared/api/query-keys";
@@ -1007,6 +1010,27 @@ export function DashboardPage() {
     },
   });
 
+  const pauseTaskMutation = useMutation({
+    mutationFn: (workId: string) => pauseTask(normalizedWorkdir, workId),
+    onSuccess: (snapshot) => {
+      queryClient.setQueryData(
+        queryKeys.runtime.status(normalizedWorkdir || "none"),
+        snapshot,
+      );
+    },
+  });
+
+  const resumeTaskMutation = useMutation({
+    mutationFn: (workId: string) => resumeTask(normalizedWorkdir, workId),
+    onSuccess: (snapshot) => {
+      queryClient.setQueryData(
+        queryKeys.runtime.status(normalizedWorkdir || "none"),
+        snapshot,
+      );
+    },
+  });
+
+
   useEffect(() => {
     if (!normalizedWorkdir) {
       setSelectedChiefGroupId("");
@@ -1795,6 +1819,8 @@ export function DashboardPage() {
     };
   }, [runtimeSnapshot]);
 
+  const workTasks: WorkTask[] = runtimeSnapshot?.tasks ?? [];
+
   useEffect(() => {
     if (runtimeStageContext.currentStage) {
       setFocusedStage(runtimeStageContext.currentStage);
@@ -2133,6 +2159,57 @@ export function DashboardPage() {
                           ? "승인 이벤트 생성 중..."
                           : "승인 이벤트 생성"}
                       </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        <section className="stage-inbox-panel">
+          <header>
+            <strong>Task List</strong>
+            <span>{workTasks.length} tasks</span>
+          </header>
+          {workTasks.length === 0 ? (
+            <p>현재 워크 태스크가 없습니다.</p>
+          ) : (
+            <div className="stage-inbox-list">
+              {workTasks.map((task) => {
+                const isPaused = task.status === "paused";
+                const isDone = ["done", "cycle_end"].includes(task.status);
+                return (
+                  <article
+                    key={task.workId}
+                    className={`stage-inbox-item${isPaused ? " stage-inbox-paused" : ""}`}
+                  >
+                    <header>
+                      <strong>{task.status.toUpperCase()}</strong>
+                      <span>{task.assignee}</span>
+                    </header>
+                    <p>{task.title}</p>
+                    <div className="stage-inbox-actions">
+                      {!isDone && !isPaused ? (
+                        <button
+                          type="button"
+                          className="button secondary"
+                          disabled={pauseTaskMutation.isPending}
+                          onClick={() => pauseTaskMutation.mutate(task.workId)}
+                        >
+                          일시정지
+                        </button>
+                      ) : null}
+                      {isPaused ? (
+                        <button
+                          type="button"
+                          className="button"
+                          disabled={resumeTaskMutation.isPending}
+                          onClick={() => resumeTaskMutation.mutate(task.workId)}
+                        >
+                          재개
+                        </button>
+                      ) : null}
                     </div>
                   </article>
                 );
