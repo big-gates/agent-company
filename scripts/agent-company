@@ -1,18 +1,55 @@
 #!/usr/bin/env bash
-set -euo pipefail
+# Agent Company 통합 CLI
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+set -uo pipefail
+
+# Resolve symlinked entrypoints (e.g. npm global bin) to the real script path.
+resolve_script_dir() {
+  local source="$1"
+  while [[ -L "$source" ]]; do
+    local dir
+    dir="$(cd -P "$(dirname "$source")" && pwd)"
+    source="$(readlink "$source")"
+    [[ "$source" != /* ]] && source="$dir/$source"
+  done
+  cd -P "$(dirname "$source")" && pwd
+}
+
+SCRIPT_DIR="$(resolve_script_dir "${BASH_SOURCE[0]}")"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 COMMAND="${1:-}"
 
+API_PORT="${AGENT_COMPANY_API_PORT:-4070}"
+PID_FILE="/tmp/agent-company-${API_PORT}.pid"
+
 print_usage() {
-  cat <<'EOF'
-usage:
-  agent-company [--no-open]
-  agent-company start [--no-open]
-  agent-company reindex --workdir /abs/path [--domain agents]
+  cat <<EOF
+사용법:
+  agent-company [start] [--no-open] [--dev]   서버 시작
+  agent-company stop                           실행 중인 서버 종료
+  agent-company status                         실행 상태 확인
+  agent-company reindex --workdir /경로 [--domain agents]  RAG 재인덱싱
+  agent-company help                           도움말 출력
+
+옵션:
+  --no-open   브라우저 자동 실행 안 함
+  --dev       debug 빌드 + Vite dev server 함께 실행 (http://127.0.0.1:5173)
 EOF
 }
 
+# ── 실행 상태 확인 헬퍼 ──────────────────────────────────────────────────────
+server_pid() {
+  local pid
+  pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+  if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+    echo "$pid"
+    return 0
+  fi
+  return 1
+}
+
+# ── 커맨드 디스패치 ─────────────────────────────────────────────────────────
+# 인자 없거나 첫 인자가 옵션이면 start로 처리
 if [[ -z "$COMMAND" || "$COMMAND" == --* ]]; then
   exec "$ROOT_DIR/scripts/run-local.sh" "$@"
 fi
@@ -22,15 +59,63 @@ case "$COMMAND" in
     shift
     exec "$ROOT_DIR/scripts/run-local.sh" "$@"
     ;;
+
+  stop)
+    pid="$(server_pid)" || true
+    if [[ -z "${pid:-}" ]]; then
+      echo "[agent-company] 실행 중인 서버가 없습니다 (port=$API_PORT)"
+      rm -f "$PID_FILE"
+      exit 0
+    fi
+    echo "[agent-company] 서버 종료 중... (PID=$pid)"
+    # 자식 프로세스 먼저 SIGTERM
+    pkill -TERM -P "$pid" 2>/dev/null || true
+    kill -TERM "$pid" 2>/dev/null || true
+
+    # 최대 8초 대기
+    local_waited=0
+    while kill -0 "$pid" 2>/dev/null && [[ $local_waited -lt 80 ]]; do
+      sleep 0.1
+      (( local_waited++ )) || true
+    done
+
+    # 아직 살아있으면 강제 종료
+    if kill -0 "$pid" 2>/dev/null; then
+      echo "[agent-company] 응답 없음 — 강제 종료..."
+      pkill -9 -P "$pid" 2>/dev/null || true
+      kill -9 "$pid" 2>/dev/null || true
+    fi
+
+    rm -f "$PID_FILE"
+    echo "[agent-company] 종료 완료"
+    ;;
+
+  status)
+    pid="$(server_pid)" || true
+    if [[ -n "${pid:-}" ]]; then
+      echo "[agent-company] 실행 중 (PID=$pid, port=$API_PORT)"
+      if command -v curl >/dev/null 2>&1; then
+        health="$(curl -s "http://127.0.0.1:${API_PORT}/api/runtime/health" 2>/dev/null || echo '{}')"
+        echo "[agent-company] 헬스: $health"
+      fi
+      exit 0
+    else
+      echo "[agent-company] 중지됨 (port=$API_PORT)"
+      exit 1
+    fi
+    ;;
+
   reindex)
     shift
     exec "$ROOT_DIR/scripts/reindex-rag.sh" "$@"
     ;;
+
   help|--help|-h)
     print_usage
     ;;
+
   *)
-    echo "[error] unknown command: $COMMAND" >&2
+    echo "[error] 알 수 없는 커맨드: $COMMAND" >&2
     print_usage >&2
     exit 1
     ;;

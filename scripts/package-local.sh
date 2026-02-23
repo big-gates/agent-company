@@ -6,6 +6,8 @@ OUTPUT_ROOT="${OUTPUT_ROOT:-$ROOT_DIR/dist}"
 BUNDLE_NAME="${BUNDLE_NAME:-agent-company-local}"
 BUNDLE_DIR="$OUTPUT_ROOT/$BUNDLE_NAME"
 ARCHIVE_PATH="$OUTPUT_ROOT/${BUNDLE_NAME}.tar.gz"
+NPM_PACKAGE_NAME="${NPM_PACKAGE_NAME:-agent-company-local}"
+PACKAGE_VERSION="${PACKAGE_VERSION:-1.0.0-local}"
 
 require_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -61,7 +63,20 @@ chmod +x \
   "$BUNDLE_DIR/scripts/run-local.sh" \
   "$BUNDLE_DIR/scripts/reindex-rag.sh"
 
-echo "[5/6] write bundle env template"
+echo "[5/7] write bundle package metadata"
+cat > "$BUNDLE_DIR/package.json" <<EOF
+{
+  "name": "$NPM_PACKAGE_NAME",
+  "version": "$PACKAGE_VERSION",
+  "private": false,
+  "description": "Portable local bundle for Virtual AI Agent Company",
+  "bin": {
+    "agent-company": "bin/agent-company"
+  }
+}
+EOF
+
+echo "[6/7] write bundle env template"
 cat > "$BUNDLE_DIR/.env.example" <<'ENVEOF'
 # Core runtime
 AGENT_COMPANY_API_HOST=127.0.0.1
@@ -71,7 +86,7 @@ AGENT_COMPANY_GUIDELINE_PATH=./AGENTS.md
 # AGENT_COMPANY_WEB_DIST_DIR=./web/dist
 ENVEOF
 
-echo "[6/6] create tar.gz"
+echo "[7/7] create tar.gz"
 rm -f "$ARCHIVE_PATH"
 tar -C "$OUTPUT_ROOT" -czf "$ARCHIVE_PATH" "$BUNDLE_NAME"
 

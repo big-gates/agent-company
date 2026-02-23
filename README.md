@@ -93,6 +93,19 @@ cargo run -- --with-web
 ./dist/agent-company-local/bin/agent-company
 ```
 
+다른 컴퓨터에서 npm 방식으로 설치해 `agent-company` 명령만 사용하려면:
+
+```bash
+# A 컴퓨터: 번들 생성 후 dist/agent-company-local.tar.gz 전달
+./scripts/package-local.sh
+
+# C 컴퓨터: tar.gz 압축 해제 후 패키지 설치
+npm install -g /path/to/agent-company-local
+
+# C 컴퓨터: 어디서든 실행
+agent-company start
+```
+
 `workdir`는 웹에서 생성/초기화하고, `/api/runtime/init` 시점에 해당 workdir의
 RAG 인덱스가 백그라운드로 자동 생성된다.
 
