@@ -1717,6 +1717,27 @@ export function DashboardPage() {
         continue;
       }
 
+      if (normalizedStage === "WORK") {
+        const transition = inferDefaultTransition("WORK");
+        inbox.push({
+          id: `work-${workId}-${event.timestamp}`,
+          stage: "WORK",
+          level: "info",
+          workId,
+          title: event.title?.trim() || workId,
+          reason: truncateMessage(
+            "WORK 실행 중입니다. 자동 승인과 별개로 작업이 끝나면 REVIEW 단계로 이동합니다.",
+            110,
+          ),
+          updatedAt: event.timestamp,
+          fromStage: transition?.fromStage,
+          toStage: transition?.toStage,
+          transitionKey: transition?.transitionKey,
+          requiresUserApproval: false,
+        });
+        continue;
+      }
+
       if (normalizedStage === "REVIEW") {
         const transition = inferDefaultTransition("REVIEW");
         inbox.push({
@@ -2036,6 +2057,11 @@ export function DashboardPage() {
             <strong>Approval Inbox</strong>
             <span>{runtimeStageContext.inbox.length} items</span>
           </header>
+          {runtimeStageContext.currentStage === "WORK" ? (
+            <p className="team-capacity-meta">
+              WORK 단계는 승인 게이트를 통과해도 실행이 끝나야 REVIEW로 전환됩니다.
+            </p>
+          ) : null}
           {runtimeStageContext.inbox.length === 0 ? (
             <p>현재 승인/리뷰 대기 항목이 없습니다.</p>
           ) : (
