@@ -3825,13 +3825,13 @@ fn resolve_stage_executors(
         .find(|agent| agent.org_level == "lead")
         .map(|agent| agent.id.clone());
 
+    // lead 유무와 관계없이 같은 chief 그룹에 속한 member를 모두 후보로 삼는다.
+    // (lead에게 직접 보고하는 member만 선택하면, chief 직속 member나
+    //  다른 계층의 member가 WORK에서 제외되는 문제 방지)
     let mut member_candidates = sorted_agent_refs(agents)
         .into_iter()
         .filter(|agent| agent.org_level == "member")
-        .filter(|agent| match selected_lead_id.as_deref() {
-            Some(lead_id) => agent.reports_to.as_deref() == Some(lead_id),
-            None => resolve_group_root_id(&agent.id, reports_to) == group_root_id,
-        })
+        .filter(|agent| resolve_group_root_id(&agent.id, reports_to) == group_root_id)
         .cloned()
         .collect::<Vec<_>>();
 
@@ -4968,9 +4968,12 @@ fn choose_parent_for_new_member(
     agents: &[RuntimeUserAgent],
 ) -> Option<String> {
     let reports_to = build_effective_reports_to_map(agents);
+    // lead가 있으면 lead에게, 없으면 chief에게 직접 보고하도록 한다.
+    // (lead 없는 소규모 팀에서 스케일 아웃이 막히는 문제 방지)
     find_first_agent(agents, |agent| {
         agent.org_level == "lead" && resolve_group_root_id(&agent.id, &reports_to) == chief_group_id
     })
+    .or_else(|| find_first_agent(agents, |agent| agent.id == chief_group_id))
     .map(|agent| agent.id.clone())
 }
 
@@ -5226,7 +5229,8 @@ fn can_report_to(org_level: &str, parent_org_level: &str) -> bool {
     match org_level {
         "chief" => false,
         "lead" => parent_org_level == "chief",
-        "member" => parent_org_level == "lead",
+        // lead가 없는 소규모 팀에서는 member가 chief에게 직접 보고할 수 있다
+        "member" => parent_org_level == "lead" || parent_org_level == "chief",
         _ => false,
     }
 }
