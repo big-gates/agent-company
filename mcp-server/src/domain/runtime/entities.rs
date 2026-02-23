@@ -67,10 +67,10 @@ pub struct RuntimeStateFile {
     pub processed_events: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub llm_enabled: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub llm_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", alias = "llmEnabled")]
+    pub stage_message_generation_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none", alias = "llmModel")]
+    pub stage_message_model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role_prompt_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

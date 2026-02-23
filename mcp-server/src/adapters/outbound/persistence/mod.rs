@@ -312,6 +312,29 @@ impl LocalRuntimeRepository {
         settings
     }
 
+    fn normalize_runtime_state_value(value: Value) -> Value {
+        let mut state = value;
+        let Some(object) = state.as_object_mut() else {
+            return state;
+        };
+
+        if !object.contains_key("stageMessageGenerationEnabled")
+            && let Some(legacy) = object.get("llmEnabled").cloned()
+        {
+            object.insert("stageMessageGenerationEnabled".to_string(), legacy);
+        }
+
+        if !object.contains_key("stageMessageModel")
+            && let Some(legacy) = object.get("llmModel").cloned()
+        {
+            object.insert("stageMessageModel".to_string(), legacy);
+        }
+
+        object.remove("llmEnabled");
+        object.remove("llmModel");
+        state
+    }
+
     fn infer_org_level_from_role_name(role_name: &str) -> String {
         let normalized = role_name.trim().to_lowercase();
         if normalized.contains("chief") {
@@ -671,8 +694,8 @@ impl RuntimeRepository for LocalRuntimeRepository {
                 guideline_path: None,
                 processed_events: None,
                 pid: None,
-                llm_enabled: None,
-                llm_model: None,
+                stage_message_generation_enabled: None,
+                stage_message_model: None,
                 role_prompt_version: None,
                 stopped_at: None,
                 reason: None,
@@ -760,7 +783,8 @@ impl RuntimeRepository for LocalRuntimeRepository {
         &self,
         paths: &RuntimePaths,
     ) -> Result<Option<Value>, ApplicationError> {
-        self.read_json_optional(&paths.runtime_state_path).await
+        let value = self.read_json_optional(&paths.runtime_state_path).await?;
+        Ok(value.map(Self::normalize_runtime_state_value))
     }
 
     async fn read_live_state_value(

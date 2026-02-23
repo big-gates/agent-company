@@ -2668,8 +2668,8 @@ impl RuntimeControlService {
             guideline_path: Some(guideline_path.to_string_lossy().to_string()),
             processed_events: Some(0),
             pid: Some(std::process::id()),
-            llm_enabled: Some(self.llm.is_enabled()),
-            llm_model: Some(self.llm.model_name()),
+            stage_message_generation_enabled: Some(self.llm.is_enabled()),
+            stage_message_model: Some(self.llm.model_name()),
             role_prompt_version: Some(ROLE_PROMPT_VERSION.to_string()),
             stopped_at: None,
             reason: None,
@@ -7149,6 +7149,70 @@ async fn build_llm_guideline_excerpt_with_rag(
     final_excerpt
 }
 
+fn extract_rag_hint_line(rag_excerpt: &str) -> Option<String> {
+    let preferred = rag_excerpt
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .find(|line| {
+            !line.starts_with("RRF:")
+                && !line.starts_with('[')
+                && !line
+                    .chars()
+                    .next()
+                    .is_some_and(|first| first.is_ascii_digit())
+        })
+        .or_else(|| {
+            rag_excerpt
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+        })?;
+
+    let normalized = preferred
+        .trim_start_matches(|ch: char| ch.is_ascii_digit() || ch == '.' || ch == ' ')
+        .trim();
+    if normalized.is_empty() {
+        return None;
+    }
+
+    Some(truncate_with_ellipsis(normalized, 120))
+}
+
+async fn build_template_stage_message_with_rag(
+    base_message: &str,
+    rag_engine_root: Option<&PathBuf>,
+    workdir: &Path,
+    company_dir: &Path,
+    stage: &str,
+    role: &str,
+    task: &WorkTask,
+    cache: &mut HashMap<String, String>,
+) -> (String, bool) {
+    let cache_key = format!("template-rag::{}::{stage}::{role}", task.work_id);
+    if let Some(cached) = cache.get(&cache_key) {
+        return (cached.clone(), cached != base_message);
+    }
+
+    let Some(rag_excerpt) =
+        search_rag_context_excerpt(rag_engine_root, workdir, company_dir, stage, role, task).await
+    else {
+        let base = base_message.to_string();
+        cache.insert(cache_key, base.clone());
+        return (base, false);
+    };
+
+    let Some(hint) = extract_rag_hint_line(&rag_excerpt) else {
+        let base = base_message.to_string();
+        cache.insert(cache_key, base.clone());
+        return (base, false);
+    };
+
+    let merged = truncate_with_ellipsis(&format!("{base_message} | RAG 힌트: {hint}"), 240);
+    cache.insert(cache_key, merged.clone());
+    (merged, true)
+}
+
 async fn run_runtime_loop(args: RuntimeLoopArgs) {
     let mut tasks = args.tasks;
 
@@ -7164,8 +7228,8 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
         ),
         processed_events: Some(0),
         pid: Some(std::process::id()),
-        llm_enabled: Some(args.llm.is_enabled()),
-        llm_model: Some(args.llm.model_name()),
+        stage_message_generation_enabled: Some(args.llm.is_enabled()),
+        stage_message_model: Some(args.llm.model_name()),
         role_prompt_version: Some(ROLE_PROMPT_VERSION.to_string()),
         stopped_at: None,
         reason: None,
@@ -8101,11 +8165,11 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
 
                 for selected_agent in &selected_agents {
                     let agent = selected_agent.id.clone();
+                    let role = selected_agent.org_level.clone();
                     let mut message = default_stage_message(active_task, stage);
                     let mut source = Some("template".to_string());
 
                     if args.llm.is_enabled() {
-                        let role = selected_agent.org_level.clone();
                         let dod_summary = active_task.dod.join(", ");
                         let guideline_excerpt = build_llm_guideline_excerpt_with_rag(
                             &args.guideline_content,
@@ -8151,6 +8215,22 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                     &error_line,
                                 );
                             }
+                        }
+                    } else {
+                        let (template_with_rag, used_rag) = build_template_stage_message_with_rag(
+                            &message,
+                            args.config.rag_engine_root.as_ref(),
+                            &args.workdir,
+                            &args.paths.company_dir,
+                            stage,
+                            &role,
+                            active_task,
+                            &mut rag_context_cache,
+                        )
+                        .await;
+                        message = template_with_rag;
+                        if used_rag {
+                            source = Some("template+rag".to_string());
                         }
                     }
 
