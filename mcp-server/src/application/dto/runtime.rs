@@ -475,6 +475,17 @@ pub struct RuntimeOperatingModeResponse {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RuntimeCycleReportResponse {
+    pub work_id: String,
+    pub title: String,
+    pub content: String,
+    pub saved_at: String,
+    pub has_report: bool,
+    pub file_name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RuntimeLogPayload {
     pub workdir: String,
     pub stream: String,

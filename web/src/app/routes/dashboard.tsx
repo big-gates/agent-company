@@ -36,6 +36,7 @@ import {
 import { listCommunicationLogs } from "@/features/communication-log/api/logs-api";
 import { listGoalCards } from "@/features/goal-board/api/goals-api";
 import {
+  getCycleReport,
   getRuntimeAgentGuidelines,
   getRuntimeOrgChart,
   getRuntimeSettings,
@@ -54,6 +55,7 @@ import {
   deleteTask,
 } from "@/features/runtime-control/api/runtime-api";
 import type {
+  CycleReport,
   RuntimeEvent,
   RuntimeExecutionSettings,
   RuntimeOperatingMode,
@@ -531,6 +533,261 @@ export async function dashboardLoader() {
   };
 }
 
+// 마크다운을 간단히 렌더링하는 헬퍼 (외부 라이브러리 불필요)
+function renderMarkdownLine(line: string, idx: number) {
+  if (line.startsWith("## ")) {
+    return <h3 key={idx} style={{ fontSize: "13px", fontWeight: "800", color: "#e2e8f0", margin: "16px 0 6px", letterSpacing: "-0.3px" }}>{line.slice(3)}</h3>;
+  }
+  if (line.startsWith("# ")) {
+    return <h2 key={idx} style={{ fontSize: "15px", fontWeight: "800", color: "#f1f5f9", margin: "0 0 12px", letterSpacing: "-0.5px" }}>{line.slice(2)}</h2>;
+  }
+  if (line.startsWith("---")) {
+    return <hr key={idx} style={{ border: "none", borderTop: "1px solid rgba(255,255,255,0.08)", margin: "12px 0" }} />;
+  }
+  if (line.startsWith("- ") || line.startsWith("* ")) {
+    const content = line.slice(2);
+    return (
+      <div key={idx} style={{ display: "flex", gap: "8px", marginBottom: "4px" }}>
+        <span style={{ color: "#60a5fa", flexShrink: 0, marginTop: "1px" }}>•</span>
+        <span style={{ fontSize: "12px", color: "#cbd5e1", lineHeight: 1.6 }}>{formatInlineMarkdown(content)}</span>
+      </div>
+    );
+  }
+  if (line.trim() === "") {
+    return <div key={idx} style={{ height: "6px" }} />;
+  }
+  return <p key={idx} style={{ fontSize: "12px", color: "#cbd5e1", lineHeight: 1.7, margin: "0 0 4px" }}>{formatInlineMarkdown(line)}</p>;
+}
+
+function formatInlineMarkdown(text: string) {
+  // 굵게(**...**) 처리
+  const parts = text.split(/\*\*(.+?)\*\*/g);
+  return parts.map((part, i) =>
+    i % 2 === 1
+      ? <strong key={i} style={{ color: "#f1f5f9", fontWeight: "700" }}>{part}</strong>
+      : part
+  );
+}
+
+function WorkReportModal({
+  workId,
+  workdir,
+  taskTitle,
+  refetchKey,
+  onClose,
+}: {
+  workId: string;
+  workdir: string;
+  taskTitle: string;
+  refetchKey: number;
+  onClose: () => void;
+}) {
+  const [report, setReport] = useState<CycleReport | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const fetchReport = useRef((cancelled: { value: boolean }) => {
+    getCycleReport(workdir, workId).then((r) => {
+      if (cancelled.value) return;
+      setReport(r);
+      setLoading(false);
+      // 보고서가 아직 없으면 2초 뒤 자동 재시도 (모달이 열려 있는 동안 계속)
+      if (!r.hasReport) {
+        pollTimerRef.current = setTimeout(() => {
+          if (!cancelled.value) fetchReport.current(cancelled);
+        }, 2000);
+      }
+    }).catch((err) => {
+      if (cancelled.value) return;
+      setError(String(err));
+      setLoading(false);
+    });
+  });
+
+  // workId / workdir 변경 시 초기 로드
+  useEffect(() => {
+    const cancelled = { value: false };
+    if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
+    setLoading(true);
+    setError(null);
+    fetchReport.current(cancelled);
+    return () => {
+      cancelled.value = true;
+      if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
+    };
+  }, [workId, workdir]);
+
+  // [cycle-summary] 저장 완료 WebSocket 신호 → 즉시 재조회
+  useEffect(() => {
+    if (refetchKey === 0) return;
+    const cancelled = { value: false };
+    if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
+    setLoading(true);
+    fetchReport.current(cancelled);
+    return () => { cancelled.value = true; };
+  }, [refetchKey]);
+
+  // YAML 프론트매터 제거
+  const bodyContent = (() => {
+    if (!report?.content) return "";
+    if (report.content.startsWith("---")) {
+      const parts = report.content.split("---");
+      return parts.slice(2).join("---").trim();
+    }
+    return report.content;
+  })();
+
+  const lines = bodyContent.split("\n");
+
+  return (
+    <div
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 9000,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        background: "rgba(2,6,23,0.85)",
+        backdropFilter: "blur(8px)",
+        padding: "24px",
+      }}
+      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+    >
+      <div style={{
+        width: "100%",
+        maxWidth: "680px",
+        maxHeight: "85vh",
+        background: "rgba(15,23,42,0.98)",
+        border: "1px solid rgba(255,255,255,0.1)",
+        borderRadius: "20px",
+        display: "flex",
+        flexDirection: "column",
+        boxShadow: "0 25px 80px rgba(0,0,0,0.7), 0 0 0 1px rgba(99,102,241,0.2)",
+        overflow: "hidden",
+      }}>
+        {/* 헤더 */}
+        <div style={{
+          padding: "20px 24px",
+          borderBottom: "1px solid rgba(255,255,255,0.07)",
+          background: "linear-gradient(135deg, rgba(99,102,241,0.15), rgba(139,92,246,0.08))",
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "flex-start",
+          flexShrink: 0,
+        }}>
+          <div>
+            <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "6px" }}>
+              <span style={{ fontSize: "20px" }}>📋</span>
+              <span style={{ fontSize: "11px", fontWeight: "700", color: "#818cf8", textTransform: "uppercase", letterSpacing: "0.1em" }}>
+                업무 완료 보고서
+              </span>
+              <span style={{
+                fontSize: "10px",
+                padding: "2px 8px",
+                borderRadius: "20px",
+                background: "rgba(74,222,128,0.15)",
+                color: "#4ade80",
+                fontWeight: "700",
+                border: "1px solid rgba(74,222,128,0.3)",
+              }}>
+                완료
+              </span>
+            </div>
+            <div style={{ fontSize: "16px", fontWeight: "800", color: "#f1f5f9", letterSpacing: "-0.4px", lineHeight: 1.3 }}>
+              {report?.title || taskTitle}
+            </div>
+            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "4px", fontFamily: "monospace" }}>
+              #{workId.slice(0, 16)}
+            </div>
+          </div>
+          <button
+            onClick={onClose}
+            style={{
+              background: "rgba(255,255,255,0.06)",
+              border: "1px solid rgba(255,255,255,0.1)",
+              borderRadius: "8px",
+              color: "#94a3b8",
+              cursor: "pointer",
+              fontSize: "16px",
+              width: "32px",
+              height: "32px",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              flexShrink: 0,
+            }}
+          >
+            ×
+          </button>
+        </div>
+
+        {/* 본문 */}
+        <div style={{ flex: 1, overflowY: "auto", padding: "24px" }}>
+          {loading && (
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "12px", padding: "40px 0" }}>
+              <div style={{ fontSize: "28px", animation: "spin 1.5s linear infinite" }}>⏳</div>
+              <div style={{ fontSize: "13px", color: "#64748b" }}>보고서 생성 중...</div>
+            </div>
+          )}
+          {error && (
+            <div style={{ padding: "16px", borderRadius: "10px", background: "rgba(239,68,68,0.1)", border: "1px solid rgba(239,68,68,0.2)", color: "#fca5a5", fontSize: "12px" }}>
+              보고서를 불러오지 못했습니다: {error}
+            </div>
+          )}
+          {!loading && !error && !report?.hasReport && (
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "16px", padding: "40px 0" }}>
+              <div style={{ fontSize: "32px" }}>⏱️</div>
+              <div style={{ fontSize: "14px", fontWeight: "600", color: "#94a3b8" }}>보고서 작성 중</div>
+              <div style={{ fontSize: "12px", color: "#475569", textAlign: "center" }}>
+                에이전트들이 업무 결과를 정리하고 있습니다.<br />잠시 후 자동으로 갱신됩니다.
+              </div>
+            </div>
+          )}
+          {!loading && !error && report?.hasReport && (
+            <div>
+              {lines.map((line, idx) => renderMarkdownLine(line, idx))}
+            </div>
+          )}
+        </div>
+
+        {/* 푸터 */}
+        {report?.hasReport && (
+          <div style={{
+            padding: "14px 24px",
+            borderTop: "1px solid rgba(255,255,255,0.06)",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexShrink: 0,
+            background: "rgba(15,23,42,0.6)",
+          }}>
+            <span style={{ fontSize: "10px", color: "#475569", fontFamily: "monospace" }}>
+              {report.fileName}
+            </span>
+            <button
+              onClick={onClose}
+              style={{
+                padding: "8px 20px",
+                borderRadius: "8px",
+                background: "rgba(99,102,241,0.2)",
+                border: "1px solid rgba(99,102,241,0.4)",
+                color: "#a5b4fc",
+                fontSize: "12px",
+                fontWeight: "700",
+                cursor: "pointer",
+              }}
+            >
+              확인
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function DashboardPage() {
   const queryClient = useQueryClient();
   usePageTitle("Spatial Agent Canvas");
@@ -631,6 +888,9 @@ export function DashboardPage() {
 
   const [agentActivityMap, setAgentActivityMap] = useState<Record<string, RuntimeEvent>>({});
   const [agentActivityHistoryMap, setAgentActivityHistoryMap] = useState<Record<string, RuntimeEvent[]>>({});
+  const [reportModalTask, setReportModalTask] = useState<{ workId: string; title: string } | null>(null);
+  const [reportRefetchKey, setReportRefetchKey] = useState(0);
+  const shownReportTaskIdsRef = useRef<Set<string>>(new Set());
   const [reportingPulses, setReportingPulses] = useState<Array<{ from: string; to: string; id: string }>>([]);
   const [commandPulses, setCommandPulses] = useState<Array<{ from: string; to: string; id: string }>>([]);
   const [receivingState, setReceivingState] = useState<Record<string, boolean>>({});
@@ -1295,6 +1555,7 @@ export function DashboardPage() {
     setAgentActivityMap({});
     setAgentActivityHistoryMap({});
     setScalingFeed([]);
+    shownReportTaskIdsRef.current.clear();
 
     if (!normalizedWorkdir) {
       return;
@@ -1324,6 +1585,17 @@ export function DashboardPage() {
             queryKeys.runtime.status(parsed.payload.workdir),
             parsed.payload,
           );
+          // 새로 완료된 task 감지 → 보고서 모달 자동 오픈
+          const newlyDone = (parsed.payload.tasks ?? []).filter(
+            (t) =>
+              ["done", "cycle_end"].includes(t.status) &&
+              !shownReportTaskIdsRef.current.has(t.workId),
+          );
+          if (newlyDone.length > 0) {
+            const task = newlyDone[0]!;
+            shownReportTaskIdsRef.current.add(task.workId);
+            setReportModalTask({ workId: task.workId, title: task.title });
+          }
           const summary = summarizeActiveTask(parsed.payload);
           if (!summary) {
             setActiveExecutionMessage("");
@@ -1424,6 +1696,15 @@ export function DashboardPage() {
           setDirectiveMessage(
             `[${parsed.payload.status}] ${parsed.payload.message}`,
           );
+        }
+
+        // cycle-summary 파일 저장 완료 신호 → 모달 내용 즉시 갱신
+        if (
+          parsed.type === "runtime:log" &&
+          parsed.payload.workdir === normalizedWorkdir &&
+          parsed.payload.line.includes("[cycle-summary] 저장 완료")
+        ) {
+          setReportRefetchKey((k) => k + 1);
         }
       } catch {
         // no-op
@@ -1887,6 +2168,16 @@ export function DashboardPage() {
 
   return (
     <div style={{ position: "relative", width: "100%", height: "100vh", overflow: "hidden" }}>
+      {/* 작업 완료 보고서 모달 */}
+      {reportModalTask && normalizedWorkdir && (
+        <WorkReportModal
+          workId={reportModalTask.workId}
+          workdir={normalizedWorkdir}
+          taskTitle={reportModalTask.title}
+          refetchKey={reportRefetchKey}
+          onClose={() => setReportModalTask(null)}
+        />
+      )}
       {/* 터미널 로그 모달 */}
       {isLogTerminalOpen && normalizedWorkdir && (
         <RuntimeLogTerminal
@@ -2199,11 +2490,14 @@ export function DashboardPage() {
 
         <section className="stage-inbox-panel">
           <header>
-            <strong>Task List</strong>
-            <span>{workTasks.length} tasks</span>
+            <strong>업무 현황</strong>
+            <span>{workTasks.length}건</span>
           </header>
           {workTasks.length === 0 ? (
-            <p>현재 워크 태스크가 없습니다.</p>
+            <div style={{ padding: "24px 16px", textAlign: "center", color: "#475569", fontSize: "12px" }}>
+              <div style={{ fontSize: "24px", marginBottom: "8px", opacity: 0.4 }}>🏢</div>
+              진행 중인 업무가 없습니다
+            </div>
           ) : (
             <div className="stage-inbox-list">
               {workTasks.map((task) => {
@@ -2211,23 +2505,79 @@ export function DashboardPage() {
                 const isDone = ["done", "cycle_end"].includes(task.status);
                 const normalizedTaskStatus = task.status.trim().toLowerCase();
                 const isInProgress = [
-                  "working",
-                  "work",
-                  "in-progress",
-                  "reviewing",
-                  "review",
+                  "working", "work", "in-progress", "reviewing", "review",
                 ].includes(normalizedTaskStatus);
+
+                const statusMeta = isDone
+                  ? { label: "완료", color: "#4ade80", bg: "rgba(74,222,128,0.1)", icon: "✅" }
+                  : isPaused
+                    ? { label: "일시정지", color: "#94a3b8", bg: "rgba(148,163,184,0.1)", icon: "⏸️" }
+                    : normalizedTaskStatus === "plan" || normalizedTaskStatus === "planning"
+                      ? { label: "기획 중", color: "#60a5fa", bg: "rgba(96,165,250,0.1)", icon: "🗺️" }
+                      : normalizedTaskStatus === "work" || normalizedTaskStatus === "working"
+                        ? { label: "실행 중", color: "#34d399", bg: "rgba(52,211,153,0.1)", icon: "⚡" }
+                        : normalizedTaskStatus === "review" || normalizedTaskStatus === "reviewing"
+                          ? { label: "검토 중", color: "#f59e0b", bg: "rgba(245,158,11,0.1)", icon: "🔍" }
+                          : normalizedTaskStatus === "compound"
+                            ? { label: "통합 중", color: "#a78bfa", bg: "rgba(167,139,250,0.1)", icon: "🔗" }
+                            : { label: task.status.toUpperCase(), color: "#94a3b8", bg: "rgba(148,163,184,0.08)", icon: "📋" };
+
                 return (
                   <article
                     key={task.workId}
-                    className={`stage-inbox-item${isPaused ? " stage-inbox-paused" : ""}`}
+                    style={{
+                      padding: "14px",
+                      borderRadius: "12px",
+                      background: isDone ? "rgba(74,222,128,0.05)" : "rgba(15,23,42,0.5)",
+                      border: `1px solid ${isDone ? "rgba(74,222,128,0.2)" : "rgba(255,255,255,0.06)"}`,
+                      marginBottom: "8px",
+                      transition: "border-color 0.2s ease",
+                    }}
                   >
-                    <header>
-                      <strong>{task.status.toUpperCase()}</strong>
-                      <span>{task.assignee}</span>
-                    </header>
-                    <p>{task.title}</p>
-                    <div className="stage-inbox-actions">
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "8px" }}>
+                      <span style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "5px",
+                        fontSize: "10px",
+                        fontWeight: "700",
+                        padding: "3px 8px",
+                        borderRadius: "6px",
+                        background: statusMeta.bg,
+                        color: statusMeta.color,
+                        border: `1px solid ${statusMeta.color}33`,
+                      }}>
+                        {statusMeta.icon} {statusMeta.label}
+                      </span>
+                      <span style={{ fontSize: "10px", color: "#475569", fontFamily: "monospace" }}>
+                        {task.assignee}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: "12px", fontWeight: "600", color: "#e2e8f0", lineHeight: 1.4, marginBottom: "10px" }}>
+                      {task.title}
+                    </div>
+                    <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                      {isDone && (
+                        <button
+                          type="button"
+                          style={{
+                            padding: "6px 12px",
+                            borderRadius: "7px",
+                            background: "rgba(99,102,241,0.15)",
+                            border: "1px solid rgba(99,102,241,0.35)",
+                            color: "#a5b4fc",
+                            fontSize: "11px",
+                            fontWeight: "700",
+                            cursor: "pointer",
+                            display: "flex",
+                            alignItems: "center",
+                            gap: "4px",
+                          }}
+                          onClick={() => setReportModalTask({ workId: task.workId, title: task.title })}
+                        >
+                          📋 보고서 보기
+                        </button>
+                      )}
                       {!isDone && !isPaused ? (
                         <button
                           type="button"
@@ -2650,7 +3000,6 @@ export function DashboardPage() {
                   agent={agent}
                   latestEvent={agentEventsMap[agent.id] ?? agentEventsMap[agent.roleName]}
                   activitySummary={agentExecutionSummaryMap[agent.id]}
-                  activityHistory={agentActivityHistoryMap[agent.id] ?? agentActivityHistoryMap[agent.roleName]}
                   branchColor={branchColorMap[agent.id]}
                   isReceivingReport={receivingState[agent.id]}
                 />

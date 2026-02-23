@@ -18,7 +18,7 @@ use crate::{
             RuntimeCommandResponse, RuntimeCreateAgentRequest, RuntimeDirectiveRequest,
             RuntimeDirectiveResponse, RuntimeMetricsResponse, RuntimeOperatingModeRequest,
             RuntimeOperatingModeResponse, RuntimeOrgChartResponse, RuntimeProvidersResponse,
-            RuntimeSaveAgentLayoutRequest, RuntimeScalingPolicyRequest,
+            RuntimeCycleReportResponse, RuntimeSaveAgentLayoutRequest, RuntimeScalingPolicyRequest,
             RuntimeScalingPolicyResponse, RuntimeScalingPolicySaveResponse,
             RuntimeScalingReconcileRequest, RuntimeScalingReconcileResponse,
             RuntimeScalingStatusResponse, RuntimeSettingsRequest, RuntimeSettingsResponse,
@@ -78,6 +78,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/runtime/tasks/resume", post(resume_task))
         .route("/api/runtime/tasks/delete", post(delete_task))
         .route("/api/runtime/logs", get(latest_logs))
+        .route("/api/runtime/cycle-report", get(cycle_report))
 }
 
 #[derive(Debug, Deserialize)]
@@ -104,6 +105,13 @@ struct RuntimeMetricsQuery {
 struct ScalingStatusQuery {
     workdir: Option<String>,
     chief_group_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CycleReportQuery {
+    workdir: Option<String>,
+    work_id: Option<String>,
 }
 
 #[derive(Debug)]
@@ -652,6 +660,19 @@ async fn latest_logs(
     let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
     let content = state.runtime_service.get_latest_logs(workdir).await?;
     Ok(content)
+}
+
+async fn cycle_report(
+    State(state): State<AppState>,
+    Query(query): Query<CycleReportQuery>,
+) -> Result<Json<RuntimeCycleReportResponse>, ApiError> {
+    let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
+    let work_id = extract_required_string(query.work_id, "workId를 지정해 주세요.")?;
+    let report = state
+        .runtime_service
+        .get_cycle_report(workdir, work_id)
+        .await?;
+    Ok(Json(report))
 }
 
 fn extract_required_workdir(request: WorkdirRequest) -> Result<String, ApiError> {

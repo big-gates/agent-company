@@ -2966,6 +2966,68 @@ impl RuntimeControlService {
         Ok(content)
     }
 
+    /// 완료된 사이클의 요약 보고서를 반환한다.
+    /// {workdir}/.agentCompany/knowledge-base/history/summaries/ 에서 work_id 매칭 파일을 찾는다.
+    pub async fn get_cycle_report(
+        &self,
+        workdir: String,
+        work_id: String,
+    ) -> Result<crate::application::dto::runtime::RuntimeCycleReportResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let summaries_dir = std::path::Path::new(&normalized)
+            .join(".agentCompany")
+            .join("knowledge-base")
+            .join("history")
+            .join("summaries");
+
+        let suffix = format!("-{}-summary.md", work_id);
+        let mut matches: Vec<String> = Vec::new();
+
+        if let Ok(mut entries) = fs::read_dir(&summaries_dir).await {
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.ends_with(&suffix) {
+                    matches.push(name);
+                }
+            }
+        }
+
+        matches.sort(); // timestamp prefix → newest last
+
+        if let Some(file_name) = matches.last().cloned() {
+            let file_path = summaries_dir.join(&file_name);
+            let content = fs::read_to_string(&file_path).await.unwrap_or_default();
+
+            // 제목 추출: YAML 프론트매터의 title 필드 또는 첫 번째 H1
+            let title = extract_summary_title(&content, &work_id);
+
+            // saved_at: 파일명 앞 두 토큰 (YYYYMMDD-HHMMSSmmm)
+            let saved_at = file_name
+                .splitn(3, '-')
+                .take(2)
+                .collect::<Vec<_>>()
+                .join("-");
+
+            Ok(crate::application::dto::runtime::RuntimeCycleReportResponse {
+                work_id,
+                title,
+                content,
+                saved_at,
+                has_report: true,
+                file_name,
+            })
+        } else {
+            Ok(crate::application::dto::runtime::RuntimeCycleReportResponse {
+                work_id,
+                title: "보고서 생성 중...".to_string(),
+                content: String::new(),
+                saved_at: String::new(),
+                has_report: false,
+                file_name: String::new(),
+            })
+        }
+    }
+
     pub async fn start(&self, workdir: String) -> Result<RuntimeSnapshot, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
         let paths = self.repository.resolve_paths(normalized.clone());
@@ -5536,6 +5598,34 @@ async fn collect_history_files_for_work(workdir: &Path, work_id: &str) -> Vec<(S
 
     result.sort_by(|a, b| a.0.cmp(&b.0));
     result
+}
+
+/// 마크다운 요약 파일에서 제목을 추출한다.
+/// YAML 프론트매터 title 필드 → 첫 번째 H1 → work_id 순으로 폴백한다.
+fn extract_summary_title(content: &str, work_id: &str) -> String {
+    // YAML 프론트매터에서 title: 추출
+    if content.starts_with("---") {
+        if let Some(front) = content.splitn(3, "---").nth(1) {
+            for line in front.lines() {
+                if let Some(rest) = line.strip_prefix("title:") {
+                    let t = rest.trim().trim_matches('"').trim_matches('\'').trim();
+                    if !t.is_empty() {
+                        return t.to_string();
+                    }
+                }
+            }
+        }
+    }
+    // 첫 번째 H1 추출
+    for line in content.lines() {
+        if let Some(rest) = line.strip_prefix("# ") {
+            let t = rest.trim();
+            if !t.is_empty() {
+                return t.to_string();
+            }
+        }
+    }
+    work_id.to_string()
 }
 
 /// ANTHROPIC_API_KEY 가 없을 때 사용하는 템플릿 기반 요약본을 생성한다.

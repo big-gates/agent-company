@@ -24,7 +24,6 @@ type AgentCharacterCardProps = {
     detail: string;
     updatedAgo: string;
   };
-  activityHistory?: RuntimeEvent[];
   branchColor?: string;
   isReceivingReport?: boolean;
 };
@@ -47,6 +46,179 @@ const AGENT_THEMES: Record<AgentType, { color: string; icon: string; bg: string 
   },
 };
 
+const STAGE_STEPS = ["PLAN", "WORK", "REVIEW", "COMPOUND"] as const;
+
+const STAGE_META: Record<string, { label: string; color: string; icon: string; desc: string }> = {
+  PLAN:     { label: "기획",    color: "#60a5fa", icon: "🗺️",  desc: "전략 수립 중" },
+  WORK:     { label: "실행",    color: "#34d399", icon: "⚡",  desc: "작업 실행 중" },
+  REVIEW:   { label: "검토",    color: "#f59e0b", icon: "🔍",  desc: "결과물 검토 중" },
+  COMPOUND: { label: "통합",    color: "#a78bfa", icon: "🔗",  desc: "최종 통합 중" },
+  CYCLE_END:{ label: "완료",    color: "#4ade80", icon: "✅",  desc: "업무 완료" },
+  BLOCKED:  { label: "대기",    color: "#94a3b8", icon: "⏸️", desc: "승인 대기 중" },
+};
+
+function AgentStatusPanel({
+  latestEvent,
+  activitySummary,
+  themeColor,
+}: {
+  latestEvent?: RuntimeEvent;
+  activitySummary?: {
+    statusLabel: string;
+    statusColor: string;
+    headline: string;
+    detail: string;
+    updatedAgo: string;
+  };
+  themeColor: string;
+}) {
+  if (!latestEvent) {
+    return (
+      <div style={{
+        flex: 1,
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: "12px",
+        color: "#475569",
+      }}>
+        <div style={{ fontSize: "36px", opacity: 0.2 }}>🏢</div>
+        <div style={{ fontSize: "12px", fontWeight: "500", color: "#64748b", textAlign: "center" }}>
+          지시 대기 중
+        </div>
+        <div style={{ fontSize: "11px", color: "#475569", textAlign: "center" }}>
+          CEO의 업무 지시를 기다리고 있습니다
+        </div>
+      </div>
+    );
+  }
+
+  const stage = latestEvent.stage?.toUpperCase() || "PLAN";
+  const meta = STAGE_META[stage] || STAGE_META["PLAN"];
+  const currentStepIdx = STAGE_STEPS.indexOf(stage as typeof STAGE_STEPS[number]);
+
+  return (
+    <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", gap: "12px" }}>
+      {/* 업무 ID + 제목 */}
+      <div style={{
+        padding: "12px 14px",
+        borderRadius: "12px",
+        background: `${themeColor}0d`,
+        border: `1px solid ${themeColor}22`,
+      }}>
+        <div style={{ fontSize: "9px", fontWeight: "700", color: themeColor, letterSpacing: "0.12em", textTransform: "uppercase", marginBottom: "8px", opacity: 0.8 }}>
+          현재 업무
+        </div>
+        <div style={{
+          fontSize: "13px",
+          fontWeight: "700",
+          color: "#f1f5f9",
+          lineHeight: 1.4,
+          marginBottom: "6px",
+        }}>
+          {latestEvent.title || "업무 진행 중"}
+        </div>
+        <div style={{ fontSize: "10px", color: "#64748b", fontFamily: "monospace" }}>
+          {latestEvent.workId ? `#${latestEvent.workId.slice(0, 12)}` : "—"}
+        </div>
+      </div>
+
+      {/* 단계 진행 표시 */}
+      <div style={{
+        padding: "12px 14px",
+        borderRadius: "12px",
+        background: "rgba(15,23,42,0.5)",
+        border: "1px solid rgba(255,255,255,0.06)",
+      }}>
+        <div style={{ fontSize: "9px", fontWeight: "700", color: "#64748b", letterSpacing: "0.12em", textTransform: "uppercase", marginBottom: "10px" }}>
+          진행 단계
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: "0px" }}>
+          {STAGE_STEPS.map((s, idx) => {
+            const isDone = currentStepIdx > idx;
+            const isCurrent = currentStepIdx === idx;
+            const sm = STAGE_META[s];
+            return (
+              <div key={s} style={{ display: "flex", alignItems: "center", flex: 1 }}>
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "4px", flex: 1 }}>
+                  <div style={{
+                    width: "28px",
+                    height: "28px",
+                    borderRadius: "50%",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    fontSize: "13px",
+                    background: isDone
+                      ? `${sm.color}33`
+                      : isCurrent
+                        ? `${sm.color}22`
+                        : "rgba(255,255,255,0.04)",
+                    border: isCurrent
+                      ? `2px solid ${sm.color}`
+                      : isDone
+                        ? `1px solid ${sm.color}55`
+                        : "1px solid rgba(255,255,255,0.08)",
+                    boxShadow: isCurrent ? `0 0 10px ${sm.color}55` : "none",
+                    transition: "all 0.3s ease",
+                  }}>
+                    {isDone ? "✓" : sm.icon}
+                  </div>
+                  <span style={{
+                    fontSize: "8px",
+                    fontWeight: isCurrent ? "800" : "500",
+                    color: isCurrent ? sm.color : isDone ? sm.color + "99" : "#475569",
+                    textTransform: "uppercase",
+                    letterSpacing: "0.06em",
+                  }}>
+                    {sm.label}
+                  </span>
+                </div>
+                {idx < STAGE_STEPS.length - 1 && (
+                  <div style={{
+                    height: "1px",
+                    width: "100%",
+                    background: isDone
+                      ? `linear-gradient(90deg, ${STAGE_META[STAGE_STEPS[idx]].color}66, ${STAGE_META[STAGE_STEPS[idx + 1]].color}33)`
+                      : "rgba(255,255,255,0.07)",
+                    flexShrink: 1,
+                    marginBottom: "14px",
+                  }} />
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 현재 상태 메시지 */}
+      <div style={{
+        padding: "10px 14px",
+        borderRadius: "10px",
+        background: `${meta.color}0f`,
+        border: `1px solid ${meta.color}25`,
+        display: "flex",
+        alignItems: "center",
+        gap: "10px",
+        flex: 1,
+      }}>
+        <span style={{ fontSize: "20px", flexShrink: 0 }}>{meta.icon}</span>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontSize: "12px", fontWeight: "700", color: meta.color, marginBottom: "2px" }}>
+            {meta.desc}
+          </div>
+          {activitySummary && (
+            <div style={{ fontSize: "11px", color: "#94a3b8", lineHeight: 1.4 }}>
+              {activitySummary.updatedAgo} 업데이트
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 type ResizeCorner = "nw" | "ne" | "sw" | "se";
 
 const MIN_CARD_WIDTH = 250;
@@ -57,7 +229,6 @@ export function AgentCharacterCard({
   agent,
   latestEvent,
   activitySummary,
-  activityHistory,
   branchColor,
   isReceivingReport,
 }: AgentCharacterCardProps) {
@@ -591,152 +762,8 @@ export function AgentCharacterCard({
         </div>
       </div>
 
-      {/* CEO Work Report */}
-      <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", gap: "10px", overflowY: "auto" }}>
-        {latestEvent ? (
-          <>
-            {/* Mission Brief */}
-            <div style={{
-              padding: "10px 12px",
-              borderRadius: "10px",
-              background: "rgba(99,102,241,0.08)",
-              border: "1px solid rgba(99,102,241,0.2)",
-            }}>
-              <div style={{ fontSize: "9px", fontWeight: "700", color: "#6366f1", letterSpacing: "0.12em", textTransform: "uppercase", marginBottom: "6px" }}>
-                ◈ Mission Brief
-              </div>
-              <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginBottom: "4px" }}>
-                <span style={{
-                  fontSize: "10px",
-                  fontFamily: "monospace",
-                  padding: "2px 7px",
-                  borderRadius: "5px",
-                  background: "rgba(99,102,241,0.15)",
-                  color: "#a5b4fc",
-                  fontWeight: "600",
-                }}>
-                  {latestEvent.workId ? latestEvent.workId.slice(0, 8) + "…" : "—"}
-                </span>
-                <span style={{
-                  fontSize: "10px",
-                  padding: "2px 7px",
-                  borderRadius: "5px",
-                  background: "rgba(248,196,40,0.12)",
-                  color: "#fbbf24",
-                  fontWeight: "700",
-                  textTransform: "uppercase",
-                  letterSpacing: "0.06em",
-                }}>
-                  {latestEvent.stage || "—"}
-                </span>
-              </div>
-              {latestEvent.title && (
-                <div style={{ fontSize: "12px", fontWeight: "600", color: "#e2e8f0", lineHeight: 1.4 }}>
-                  {latestEvent.title}
-                </div>
-              )}
-            </div>
-
-            {/* Current Directive */}
-            <div style={{
-              padding: "10px 12px",
-              borderRadius: "10px",
-              background: "rgba(15,23,42,0.5)",
-              border: "1px solid rgba(255,255,255,0.07)",
-              flex: 1,
-              minHeight: 0,
-              overflow: "hidden",
-              display: "flex",
-              flexDirection: "column",
-            }}>
-              <div style={{ fontSize: "9px", fontWeight: "700", color: "#64748b", letterSpacing: "0.12em", textTransform: "uppercase", marginBottom: "6px" }}>
-                ◈ Current Directive
-              </div>
-              <div style={{
-                fontSize: "11px",
-                color: "#cbd5e1",
-                lineHeight: 1.6,
-                overflowY: "auto",
-                flex: 1,
-                whiteSpace: "pre-wrap",
-                wordBreak: "break-word",
-              }}>
-                {latestEvent.message || "—"}
-              </div>
-            </div>
-          </>
-        ) : (
-          <div style={{
-            flex: 1,
-            display: "flex",
-            flexDirection: "column",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: "8px",
-            color: "#475569",
-            fontSize: "12px",
-          }}>
-            <span style={{ fontSize: "28px", opacity: 0.3 }}>📋</span>
-            <span>대기 중 — 지시를 기다리고 있습니다</span>
-          </div>
-        )}
-
-        {/* Activity Timeline */}
-        {activityHistory && activityHistory.length > 0 && (
-          <div style={{
-            padding: "8px 12px",
-            borderRadius: "10px",
-            background: "rgba(15,23,42,0.4)",
-            border: "1px solid rgba(255,255,255,0.05)",
-          }}>
-            <div style={{ fontSize: "9px", fontWeight: "700", color: "#64748b", letterSpacing: "0.12em", textTransform: "uppercase", marginBottom: "6px" }}>
-              ◈ Activity Timeline
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-              {activityHistory.slice(-5).map((ev, i) => {
-                const isLatest = i === activityHistory.slice(-5).length - 1;
-                const stageColor = ev.stage === "WORK" ? "#34d399"
-                  : ev.stage === "PLAN" ? "#60a5fa"
-                  : ev.stage === "REVIEW" ? "#f59e0b"
-                  : ev.stage === "COMPOUND" ? "#a78bfa"
-                  : "#94a3b8";
-                return (
-                  <div key={i} style={{ display: "flex", gap: "8px", alignItems: "flex-start" }}>
-                    <div style={{
-                      width: "6px",
-                      height: "6px",
-                      borderRadius: "50%",
-                      background: isLatest ? stageColor : "#334155",
-                      marginTop: "5px",
-                      flexShrink: 0,
-                      boxShadow: isLatest ? `0 0 6px ${stageColor}` : "none",
-                    }} />
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ display: "flex", gap: "5px", alignItems: "center", marginBottom: "1px" }}>
-                        <span style={{ fontSize: "9px", fontWeight: "700", color: stageColor, textTransform: "uppercase" }}>
-                          {ev.stage}
-                        </span>
-                        <span style={{ fontSize: "9px", color: "#475569" }}>
-                          {ev.timestamp ? new Date(ev.timestamp).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : ""}
-                        </span>
-                      </div>
-                      <div style={{
-                        fontSize: "10px",
-                        color: isLatest ? "#cbd5e1" : "#64748b",
-                        whiteSpace: "nowrap",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                      }}>
-                        {ev.message?.split("\n")[0]?.slice(0, 80) || "—"}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-      </div>
+      {/* 업무 현황 */}
+      <AgentStatusPanel latestEvent={latestEvent} activitySummary={activitySummary} themeColor={theme.color} />
 
       <div
         className="resize-handle resize-handle-nw"

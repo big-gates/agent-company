@@ -24,6 +24,15 @@ export type WorkTask = {
   dueBy?: string;
 };
 
+export type CycleReport = {
+  workId: string;
+  title: string;
+  content: string;
+  savedAt: string;
+  hasReport: boolean;
+  fileName: string;
+};
+
 export type RuntimeSnapshot = {
   workdir: string | null;
   initialized: boolean;

@@ -1,4 +1,5 @@
 import type {
+  CycleReport,
   RuntimeApprovalValidateRequest,
   RuntimeApprovalValidateResult,
   RuntimeAgentMessageRequest,
@@ -384,6 +385,14 @@ export async function deleteTask(workdir: string, workId: string) {
 export async function getLatestLogs(workdir: string): Promise<string> {
   const encoded = encodeURIComponent(workdir);
   return await requestRuntime<string>(`/api/runtime/logs?workdir=${encoded}`);
+}
+
+export async function getCycleReport(workdir: string, workId: string): Promise<CycleReport> {
+  const encoded = encodeURIComponent(workdir);
+  const encodedWorkId = encodeURIComponent(workId);
+  return await requestRuntime<CycleReport>(
+    `/api/runtime/cycle-report?workdir=${encoded}&workId=${encodedWorkId}`,
+  );
 }
 
 export function getRuntimeWebSocketUrl() {
