@@ -1753,10 +1753,12 @@ impl RuntimeControlService {
         let mut tasks = self.repository.read_tasks(&paths).await?;
         let reports_to_map = build_effective_reports_to_map(&agents);
         for (index, chief) in routed_chiefs.iter().enumerate() {
+            let timestamp_suffix = work_id_timestamp_suffix();
             let work_id = format!(
-                "work-{}-{}",
+                "work-{}-{}-{}",
                 directive_id.chars().skip(10).take(8).collect::<String>(),
-                index + 1
+                index + 1,
+                timestamp_suffix
             );
             tasks.push(WorkTask {
                 work_id: work_id.clone(),
@@ -4957,8 +4959,12 @@ fn has_open_readjustment_task(tasks: &[WorkTask], source_work_id: &str) -> bool 
         .any(|task| task.title.contains(&marker) && !is_done_task_status(&task.status))
 }
 
+fn work_id_timestamp_suffix() -> String {
+    Utc::now().format("%Y%m%d-%H%M%S%3f").to_string()
+}
+
 fn next_readjustment_work_id(tasks: &[WorkTask], source_work_id: &str) -> String {
-    let base = format!("{}-readjust", source_work_id);
+    let base = format!("{}-readjust-{}", source_work_id, work_id_timestamp_suffix());
     if !tasks.iter().any(|task| task.work_id == base) {
         return base;
     }
@@ -6488,10 +6494,7 @@ async fn archive_stage_record_to_history(
 }
 
 /// work_id에 해당하는 모든 history 파일(plans/solutions/reviews)을 수집한다.
-async fn collect_history_files_for_work(
-    workdir: &Path,
-    work_id: &str,
-) -> Vec<(String, String)> {
+async fn collect_history_files_for_work(workdir: &Path, work_id: &str) -> Vec<(String, String)> {
     let history_root = workdir
         .join(".agentCompany")
         .join("knowledge-base")
@@ -6549,7 +6552,10 @@ fn build_template_summary(
     md.push_str(&format!("title: {}\n", yaml_quoted(task_title)));
     md.push_str("tags:\n  - cycle-summary\n  - template\n---\n\n");
     md.push_str(&format!("# Cycle Summary: {}\n\n", task_title));
-    md.push_str(&format!("**work_id**: `{}`  \n**date**: {}  \n\n", work_id, date));
+    md.push_str(&format!(
+        "**work_id**: `{}`  \n**date**: {}  \n\n",
+        work_id, date
+    ));
 
     for (name, content) in history_files {
         md.push_str(&format!("## {}\n\n", name));
