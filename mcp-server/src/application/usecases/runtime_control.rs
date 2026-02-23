@@ -14,10 +14,19 @@ use tokio::{
     fs::{self, OpenOptions},
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Command,
-    sync::{Mutex, RwLock, broadcast, oneshot},
+    sync::{Mutex, Notify, RwLock, broadcast, oneshot},
     task::{JoinHandle, JoinSet},
 };
 use tracing::{error, info, warn};
+
+mod rag_context;
+mod stage_prompting;
+
+use self::rag_context::{
+    build_llm_guideline_excerpt_with_rag, build_template_stage_message_with_rag,
+    reindex_rag_history_domain,
+};
+use self::stage_prompting::build_auto_stage_command;
 
 use crate::{
     application::{
@@ -51,6 +60,7 @@ use crate::{
             ROLE_PROMPT_VERSION, STAGES, default_stage_message, role_prompt, stage_level,
             stage_prompt, transition_task_status,
         },
+        token_budget::truncate_with_ellipsis,
     },
 };
 
@@ -179,6 +189,8 @@ pub struct RuntimeControlService {
     config: RuntimeConfig,
     state: Arc<Mutex<RuntimeExecutionState>>,
     push_tx: broadcast::Sender<WsPushEvent>,
+    /// workdir → 루프 즉시 깨우기 Notify (Directive 제출·승인 시 호출)
+    loop_wakeups: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
 }
 
 const ORG_LEVELS: [&str; 3] = ["chief", "lead", "member"];
@@ -222,8 +234,6 @@ const ACTION_UP: &str = "up";
 const ACTION_DOWN: &str = "down";
 const ACTION_ACTIVATE: &str = "activate";
 const ACTION_DEACTIVATE: &str = "deactivate";
-const RAG_CONTEXT_MAX_CHARS: usize = 2_400;
-const LLM_GUIDELINE_MAX_CHARS: usize = 12_000;
 const HISTORY_OUTPUT_EXCERPT_MAX_CHARS: usize = 12_000;
 const AGENT_DOCS_DOMAIN: &str = "agents";
 const AGENT_DOCS_SUBDOMAIN_PERSONAS: &str = "personas";
@@ -566,6 +576,7 @@ impl RuntimeControlService {
             config,
             state: Arc::new(Mutex::new(RuntimeExecutionState::default())),
             push_tx,
+            loop_wakeups: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -1264,6 +1275,11 @@ impl RuntimeControlService {
         )
         .await?;
 
+        // 승인 이벤트가 기록됐으므로 루프를 즉시 깨운다.
+        if let Some(wakeup) = self.loop_wakeups.lock().await.get(&key) {
+            wakeup.notify_one();
+        }
+
         Ok(RuntimeUserApprovalResponse {
             ok: true,
             request_id,
@@ -1828,6 +1844,10 @@ impl RuntimeControlService {
             }
         }
         write_tasks_with_merge(&self.repository, &paths, &tasks).await?;
+        // 새 task가 등록됐으므로 루프를 즉시 깨운다.
+        if let Some(wakeup) = self.loop_wakeups.lock().await.get(&workdir_key) {
+            wakeup.notify_one();
+        }
 
         if let Some(item) = directives
             .iter_mut()
@@ -2981,6 +3001,15 @@ impl RuntimeControlService {
         let loop_config = self.config.clone();
         let loop_logs = logs.clone();
 
+        // 이 루프 전용 Notify 생성 및 등록
+        let loop_wakeup = Arc::new(Notify::new());
+        {
+            let mut wakeups = self.loop_wakeups.lock().await;
+            wakeups.insert(runtime_key.clone(), loop_wakeup.clone());
+        }
+        let loop_wakeups_ref = self.loop_wakeups.clone();
+        let wakeup_cleanup_key = runtime_key.clone();
+
         let join_handle = tokio::spawn(async move {
             run_runtime_loop(RuntimeLoopArgs {
                 repository: loop_repo,
@@ -2994,8 +3023,11 @@ impl RuntimeControlService {
                 guideline_content,
                 tasks,
                 stop_rx,
+                loop_wakeup,
             })
             .await;
+            // 루프 종료 시 wakeup 항목 정리
+            loop_wakeups_ref.lock().await.remove(&wakeup_cleanup_key);
         });
 
         {
@@ -4887,16 +4919,6 @@ fn normalize_priority(value: &str) -> Result<String, ApplicationError> {
     }
 }
 
-fn truncate_with_ellipsis(value: &str, max_len: usize) -> String {
-    if value.chars().count() <= max_len {
-        return value.to_string();
-    }
-    let keep = max_len.saturating_sub(3);
-    let mut truncated = value.chars().take(keep).collect::<String>();
-    truncated.push_str("...");
-    truncated
-}
-
 fn task_state_bucket(status: &str) -> &'static str {
     match status.trim().to_lowercase().as_str() {
         "pending" | "planning" | "draft" | "planned" => "queue",
@@ -5456,16 +5478,6 @@ fn normalize_optional_string(value: Option<String>) -> Option<String> {
     value
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-}
-
-// AGENTS.md 7-2: Chief/Lead/Member별로 검색 도메인과 Top-K가 다르다
-fn rag_top_k_for_role(role: &str) -> &'static str {
-    match role {
-        "chief" => "5",
-        "lead" => "3",
-        "member" => "2",
-        _ => "3",
-    }
 }
 
 fn normalize_optional_agent_reference(
@@ -6082,6 +6094,14 @@ fn resolve_cli_timeout_ms(settings: &RuntimeExecutionSettings) -> u64 {
     settings.cli_timeout_ms.max(1_000)
 }
 
+fn resolve_stream_drain_timeout_ms() -> u64 {
+    env::var("AGENT_COMPANY_STREAM_DRAIN_TIMEOUT_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| *value >= 100)
+        .unwrap_or(5_000)
+}
+
 fn normalize_optional_language(
     language: Option<String>,
 ) -> Result<Option<String>, ApplicationError> {
@@ -6163,34 +6183,6 @@ fn should_auto_execute_stage(stage: &str) -> bool {
     }
 
     default_auto_execute_stage(&normalized_stage)
-}
-
-fn stage_collaboration_instruction(stage: &str) -> &'static str {
-    match stage {
-        "PLAN" => {
-            "Chief가 목표/DoD를 확정하고 Lead에게 실행 계획을 위임한다. 위임 근거와 책임자를 명시한다."
-        }
-        "WORK" => {
-            "Lead가 Member 작업을 조율하고, Member 결과를 통합해 검증 가능한 실행 결과를 남긴다."
-        }
-        "REVIEW" => {
-            "Lead/Chief가 실행 증빙을 교차 검토하고 회귀/리스크를 판단해 승인 또는 추가 작업을 결정한다."
-        }
-        "COMPOUND" => {
-            "Chief가 리뷰 결과를 통합해 CEO 보고용 최종 결과를 확정하고 후속 액션을 정리한다."
-        }
-        _ => "조직 체계(chief -> lead -> member)를 유지하며 실행/검증/보고를 기록한다.",
-    }
-}
-
-fn stage_required_outputs(stage: &str) -> &'static str {
-    match stage {
-        "PLAN" => "- chief-brief.md\n- execution-plan.md",
-        "WORK" => "- lead-member-execution.md\n- verification-log.md",
-        "REVIEW" => "- review-report.md\n- risk-register.md",
-        "COMPOUND" => "- final-integration.md\n- output.md",
-        _ => "- output.md",
-    }
 }
 
 fn normalize_git_status_path(line: &str) -> Option<String> {
@@ -6769,67 +6761,6 @@ async fn generate_cycle_summary(
     }
 }
 
-fn build_auto_stage_command(
-    task: &WorkTask,
-    stage: &str,
-    agent: &RuntimeUserAgent,
-    operating_mode: &str,
-    policy_hash: &str,
-    output_dir: &str,
-) -> String {
-    let dod_lines = if task.dod.is_empty() {
-        "- 없음".to_string()
-    } else {
-        task.dod
-            .iter()
-            .map(|item| format!("- {}", item))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-
-    format!(
-        "Virtual AI Agent Company 자동 실행 지시.\n\
-stage={stage}\n\
-workId={work_id}\n\
-role={role}\n\
-agent={agent_name}\n\
-operatingMode={operating_mode}\n\
-policyHash={policy_hash}\n\
-title={title}\n\
-outputDir={output_dir}\n\
-DoD:\n\
-{dod_lines}\n\
-\n\
-협업 규칙:\n\
-- chief -> lead -> member 보고 체계를 준수하세요.\n\
-- {collaboration_instruction}\n\
-\n\
-권장 산출물(현재 stage 기준):\n\
-{required_outputs}\n\
-\n\
-지시:\n\
-1) 현재 workdir에서 실제 파일 수정/생성을 통해 제목과 DoD를 충족하세요.\n\
-2) 필요한 검증 명령을 실행하고 실패 시 원인을 수정하세요.\n\
-3) 산출물 문서(계획서·리뷰 보고서·통합 결과 등)는 outputDir에 저장하세요.\n\
-4) .agentCompany/state, .agentCompany/logs, .agentCompany/tasks 파일을 직접 보정하지 마세요.\n\
-5) WORK 완료 근거는 아래 중 하나를 반드시 충족하세요.\n\
-   - 프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경\n\
-   - 코드 변경이 불필요한 과업이면 outputDir 하위 산출물 파일 1개 이상 변경\n\
-6) 마지막 응답은 반드시 아래 형식으로 작성하세요.\n\
-- 변경 요약\n\
-- 변경 파일 목록\n\
-- 실행/검증 명령과 결과\n\
-- 남은 리스크",
-        work_id = task.work_id,
-        role = agent.role_name,
-        agent_name = agent.display_name,
-        title = task.title,
-        output_dir = output_dir,
-        collaboration_instruction = stage_collaboration_instruction(stage),
-        required_outputs = stage_required_outputs(stage),
-    )
-}
-
 struct ExecuteAgentCommandArgs {
     push_tx: broadcast::Sender<WsPushEvent>,
     workdir: PathBuf,
@@ -6869,6 +6800,51 @@ fn format_exit_status_detail(status: &std::process::ExitStatus) -> String {
     }
 
     "terminated-without-exit-code".to_string()
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn wait_for_stream_reader_shutdown(
+    mut task: JoinHandle<()>,
+    stream_name: &str,
+    drain_timeout_ms: u64,
+    push_tx: &broadcast::Sender<WsPushEvent>,
+    workdir: &str,
+    stream_agent: &str,
+    request_id: &str,
+    command_label: &str,
+) {
+    tokio::select! {
+        join_result = &mut task => {
+            if let Err(error) = join_result {
+                push_agent_stream_message(
+                    push_tx,
+                    workdir,
+                    stream_agent,
+                    request_id,
+                    "stderr",
+                    format!(
+                        "스트림 리더 종료 오류: label={} requestId={} stream={} error={}",
+                        command_label, request_id, stream_name, error
+                    ),
+                );
+            }
+        }
+        _ = tokio::time::sleep(Duration::from_millis(drain_timeout_ms)) => {
+            task.abort();
+            let _ = task.await;
+            push_agent_stream_message(
+                push_tx,
+                workdir,
+                stream_agent,
+                request_id,
+                "stderr",
+                format!(
+                    "스트림 리더 종료 타임아웃: label={} requestId={} stream={} drainTimeoutMs={} (reader abort)",
+                    command_label, request_id, stream_name, drain_timeout_ms
+                ),
+            );
+        }
+    }
 }
 
 async fn execute_agent_command(args: ExecuteAgentCommandArgs) -> CommandExecutionOutcome {
@@ -7156,14 +7132,88 @@ async fn execute_agent_command(args: ExecuteAgentCommandArgs) -> CommandExecutio
         }
     };
 
+    let drain_timeout_ms = resolve_stream_drain_timeout_ms();
+    let has_stream_reader = stdout_task.is_some() || stderr_task.is_some();
+    if has_stream_reader {
+        push_agent_stream_message(
+            &push_tx,
+            &workdir_string,
+            &stream_agent,
+            &request_id,
+            "system",
+            format!(
+                "후처리 시작: stream-reader 종료 대기 (label={} requestId={} drainTimeoutMs={})",
+                command_label, request_id, drain_timeout_ms
+            ),
+        );
+    }
+
     if let Some(task) = stdout_task {
-        let _ = task.await;
+        wait_for_stream_reader_shutdown(
+            task,
+            "stdout",
+            drain_timeout_ms,
+            &push_tx,
+            &workdir_string,
+            &stream_agent,
+            &request_id,
+            &command_label,
+        )
+        .await;
     }
     if let Some(task) = stderr_task {
-        let _ = task.await;
+        wait_for_stream_reader_shutdown(
+            task,
+            "stderr",
+            drain_timeout_ms,
+            &push_tx,
+            &workdir_string,
+            &stream_agent,
+            &request_id,
+            &command_label,
+        )
+        .await;
+    }
+
+    if has_stream_reader {
+        push_agent_stream_message(
+            &push_tx,
+            &workdir_string,
+            &stream_agent,
+            &request_id,
+            "system",
+            format!(
+                "후처리 완료: stream-reader 종료 (label={} requestId={})",
+                command_label, request_id
+            ),
+        );
     }
 
     remove_active_command(&execution_state, &request_id).await;
+
+    let outcome_detail = outcome
+        .message()
+        .map(|value| truncate_with_ellipsis(value, 220))
+        .unwrap_or_else(|| "ok".to_string());
+    push_agent_stream_message(
+        &push_tx,
+        &workdir_string,
+        &stream_agent,
+        &request_id,
+        "system",
+        format!(
+            "실행 결과 요약: label={} requestId={} outcome={} detail={}",
+            command_label,
+            request_id,
+            if outcome.is_success() {
+                "success"
+            } else {
+                "failed"
+            },
+            outcome_detail
+        ),
+    );
+
     outcome
 }
 
@@ -7182,6 +7232,7 @@ async fn execute_auto_stage_command(
     let workdir_path = workdir.to_path_buf();
     let workdir_string = workdir_path.to_string_lossy().to_string();
     let request_id = format!("auto-{}", uuid::Uuid::new_v4());
+    let stage_started_at = std::time::Instant::now();
 
     let provider_binary = match resolve_provider_binary(&selected_agent.r#type) {
         Ok(value) => value,
@@ -7282,13 +7333,31 @@ async fn execute_auto_stage_command(
     // 병렬 실행 충돌을 피하기 위해 stage/agent-id 단위 경로로 분리한다.
     let stdout_capture_path = Some(work_output_dir.join("output.md"));
 
+    push_agent_stream_message(
+        push_tx,
+        &workdir_string,
+        &selected_agent.id,
+        &request_id,
+        "system",
+        format!(
+            "자동 실행 준비: stage={} workId={} agent={} provider={} timeoutMs={} enforceWorkChange={} outputDir={}",
+            stage,
+            active_task.work_id,
+            selected_agent.id,
+            provider_binary,
+            timeout_ms,
+            enforce_work_change,
+            output_dir_str
+        ),
+    );
+
     let outcome = execute_agent_command(ExecuteAgentCommandArgs {
         push_tx: push_tx.clone(),
         workdir: workdir_path.clone(),
         stream_agent: selected_agent.id.clone(),
         command_label: format!("auto-stage:{}:{}", stage, active_task.work_id),
         provider_binary,
-        request_id,
+        request_id: request_id.clone(),
         cli_args,
         timeout_ms,
         cancel_rx,
@@ -7296,6 +7365,32 @@ async fn execute_auto_stage_command(
         stdout_capture_path,
     })
     .await;
+
+    let stage_duration_ms = stage_started_at.elapsed().as_millis();
+    let outcome_detail = outcome
+        .message()
+        .map(|value| truncate_with_ellipsis(value, 220))
+        .unwrap_or_else(|| "ok".to_string());
+    push_agent_stream_message(
+        push_tx,
+        &workdir_string,
+        &selected_agent.id,
+        &request_id,
+        "system",
+        format!(
+            "자동 실행 완료: stage={} workId={} agent={} status={} durationMs={} detail={}",
+            stage,
+            active_task.work_id,
+            selected_agent.id,
+            if outcome.is_success() {
+                "success"
+            } else {
+                "failed"
+            },
+            stage_duration_ms,
+            outcome_detail
+        ),
+    );
 
     if stage != "WORK" || !outcome.is_success() || !enforce_work_change {
         return outcome;
@@ -7523,276 +7618,7 @@ struct RuntimeLoopArgs {
     guideline_content: String,
     tasks: Vec<WorkTask>,
     stop_rx: oneshot::Receiver<String>,
-}
-
-fn normalize_stage_for_rag(stage: &str) -> Option<&'static str> {
-    match stage {
-        "PLAN" => Some("plan"),
-        "WORK" => Some("work"),
-        "REVIEW" => Some("review"),
-        "COMPOUND" => Some("compound"),
-        _ => None,
-    }
-}
-
-fn build_rag_query_for_stage(task: &WorkTask, role: &str, stage: &str) -> String {
-    let dod = task
-        .dod
-        .iter()
-        .map(|line| line.trim())
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let base = format!("{role} {stage} {} {dod}", task.title);
-    truncate_with_ellipsis(base.trim(), 300)
-}
-
-async fn search_rag_context_excerpt(
-    rag_engine_root: Option<&PathBuf>,
-    workdir: &Path,
-    company_dir: &Path,
-    stage: &str,
-    role: &str,
-    task: &WorkTask,
-) -> Option<String> {
-    let rag_stage = normalize_stage_for_rag(stage)?;
-    let rag_engine_root = rag_engine_root?;
-    let cli_path = rag_engine_root.join("cli.py");
-    if !cli_path.exists() {
-        return None;
-    }
-    let uv_binary = resolve_uv_binary_runtime()?;
-
-    let query = build_rag_query_for_stage(task, role, stage);
-    if query.is_empty() {
-        return None;
-    }
-
-    let rag_data_dir = workdir.join(".agentCompany").join("rag-engine-data");
-    let rag_docs_root = company_dir.join("knowledge-base");
-    let output = Command::new(uv_binary)
-        .arg("run")
-        .arg("--project")
-        .arg(rag_engine_root.to_string_lossy().to_string())
-        .arg("--extra")
-        .arg("local")
-        .arg(cli_path.to_string_lossy().to_string())
-        .arg("search")
-        .arg(query)
-        .arg("--role")
-        .arg(role)
-        .arg("--stage")
-        .arg(rag_stage)
-        .arg("--top-k")
-        .arg(rag_top_k_for_role(role))
-        .env(
-            "RAG_ENGINE_DATA_DIR",
-            rag_data_dir.to_string_lossy().to_string(),
-        )
-        .env(
-            "RAG_ENGINE_KB_ROOT",
-            rag_docs_root.to_string_lossy().to_string(),
-        )
-        .env("NO_COLOR", "1")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .await
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-
-    let raw = String::from_utf8_lossy(&output.stdout);
-    let normalized = raw
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .filter(|line| !line.starts_with("검색:"))
-        .filter(|line| !line.starts_with("역할:"))
-        .filter(|line| !line.starts_with("단계:"))
-        .filter(|line| !line.starts_with("도메인:"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    if normalized.is_empty() || normalized.contains("결과 없음") {
-        return None;
-    }
-
-    Some(truncate_with_ellipsis(&normalized, RAG_CONTEXT_MAX_CHARS))
-}
-
-async fn reindex_rag_history_domain(
-    rag_engine_root: Option<&PathBuf>,
-    workdir: &Path,
-    company_dir: &Path,
-) -> Result<String, String> {
-    let resolved_root = rag_engine_root
-        .cloned()
-        .or_else(discover_rag_engine_root_runtime)
-        .ok_or_else(|| {
-            "rag-engine root unresolved (set AGENT_COMPANY_RAG_ENGINE_ROOT or install ~/.agentCompany/rag-engine/<version>)"
-                .to_string()
-        })?;
-    let cli_path = resolved_root.join("cli.py");
-    if !cli_path.exists() {
-        return Err(format!(
-            "rag-engine cli.py not found: {}",
-            cli_path.to_string_lossy()
-        ));
-    }
-
-    let rag_data_dir = workdir.join(".agentCompany").join("rag-engine-data");
-    let rag_docs_root = company_dir.join("knowledge-base");
-    if !rag_docs_root.exists() {
-        return Err(format!(
-            "kb root not found for reindex: {}",
-            rag_docs_root.to_string_lossy()
-        ));
-    }
-    let uv_binary = resolve_uv_binary_runtime().ok_or_else(|| {
-        "uv binary unresolved (set AGENT_COMPANY_UV_BIN or install uv in PATH)".to_string()
-    })?;
-    let output = Command::new(uv_binary)
-        .arg("run")
-        .arg("--project")
-        .arg(resolved_root.to_string_lossy().to_string())
-        .arg("--extra")
-        .arg("local")
-        .arg(cli_path.to_string_lossy().to_string())
-        .arg("ingest")
-        .arg("--domain")
-        .arg("history")
-        .env(
-            "RAG_ENGINE_DATA_DIR",
-            rag_data_dir.to_string_lossy().to_string(),
-        )
-        .env(
-            "RAG_ENGINE_KB_ROOT",
-            rag_docs_root.to_string_lossy().to_string(),
-        )
-        .env("NO_COLOR", "1")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .await
-        .map_err(|err| format!("uv run ingest failed: {}", err))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let status = format_exit_status_detail(&output.status);
-        let detail = if stderr.is_empty() {
-            status
-        } else {
-            format!(
-                "{status}, stderr={}",
-                truncate_with_ellipsis(stderr.as_str(), 400)
-            )
-        };
-        return Err(detail);
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let summary = stdout
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .rev()
-        .find(|line| line.contains("인덱싱 완료") || line.contains("Dry-run 완료"))
-        .unwrap_or("history domain reindex completed")
-        .to_string();
-    Ok(summary)
-}
-
-async fn build_llm_guideline_excerpt_with_rag(
-    base_guideline: &str,
-    rag_engine_root: Option<&PathBuf>,
-    workdir: &Path,
-    company_dir: &Path,
-    stage: &str,
-    role: &str,
-    task: &WorkTask,
-    cache: &mut HashMap<String, String>,
-) -> String {
-    let cache_key = format!("{}::{stage}::{role}", task.work_id);
-    if let Some(cached) = cache.get(&cache_key) {
-        return cached.clone();
-    }
-
-    let base = base_guideline.to_string();
-    let Some(rag_excerpt) =
-        search_rag_context_excerpt(rag_engine_root, workdir, company_dir, stage, role, task).await
-    else {
-        cache.insert(cache_key, base.clone());
-        return base;
-    };
-
-    let merged = format!("{base_guideline}\n\n## Runtime RAG Context\n{rag_excerpt}");
-    let final_excerpt = truncate_with_ellipsis(&merged, LLM_GUIDELINE_MAX_CHARS);
-    cache.insert(cache_key, final_excerpt.clone());
-    final_excerpt
-}
-
-fn extract_rag_hint_line(rag_excerpt: &str) -> Option<String> {
-    let preferred = rag_excerpt
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .find(|line| {
-            !line.starts_with("RRF:")
-                && !line.starts_with('[')
-                && !line
-                    .chars()
-                    .next()
-                    .is_some_and(|first| first.is_ascii_digit())
-        })
-        .or_else(|| {
-            rag_excerpt
-                .lines()
-                .map(str::trim)
-                .find(|line| !line.is_empty())
-        })?;
-
-    let normalized = preferred
-        .trim_start_matches(|ch: char| ch.is_ascii_digit() || ch == '.' || ch == ' ')
-        .trim();
-    if normalized.is_empty() {
-        return None;
-    }
-
-    Some(truncate_with_ellipsis(normalized, 120))
-}
-
-async fn build_template_stage_message_with_rag(
-    base_message: &str,
-    rag_engine_root: Option<&PathBuf>,
-    workdir: &Path,
-    company_dir: &Path,
-    stage: &str,
-    role: &str,
-    task: &WorkTask,
-    cache: &mut HashMap<String, String>,
-) -> (String, bool) {
-    let cache_key = format!("template-rag::{}::{stage}::{role}", task.work_id);
-    if let Some(cached) = cache.get(&cache_key) {
-        return (cached.clone(), cached != base_message);
-    }
-
-    let Some(rag_excerpt) =
-        search_rag_context_excerpt(rag_engine_root, workdir, company_dir, stage, role, task).await
-    else {
-        let base = base_message.to_string();
-        cache.insert(cache_key, base.clone());
-        return (base, false);
-    };
-
-    let Some(hint) = extract_rag_hint_line(&rag_excerpt) else {
-        let base = base_message.to_string();
-        cache.insert(cache_key, base.clone());
-        return (base, false);
-    };
-
-    let merged = truncate_with_ellipsis(&format!("{base_message} | RAG 힌트: {hint}"), 240);
-    cache.insert(cache_key, merged.clone());
-    (merged, true)
+    loop_wakeup: Arc<Notify>,
 }
 
 async fn run_runtime_loop(args: RuntimeLoopArgs) {
@@ -7885,7 +7711,14 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                 push_snapshot(&args.push_tx, &workdir_string, &args.repository, &args.paths, &args.logs, false).await;
                 break;
             }
-            _ = tokio::time::sleep(Duration::from_millis(args.config.loop_interval_ms)) => {
+            _ = async {
+                // sleep 이 만료되거나 외부에서 notify_one() 이 호출되면 즉시 깨어난다.
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(args.config.loop_interval_ms),
+                    args.loop_wakeup.notified(),
+                )
+                .await;
+            } => {
                 let now = Utc::now().to_rfc3339();
                 let (operating_mode, policy_hash) = match read_runtime_policy_context(&args.paths).await
                 {
@@ -9321,6 +9154,8 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
 
                 if stage_index < STAGES.len() - 1 {
                     stage_index += 1;
+                    // PLAN / REVIEW / COMPOUND 완료 → 다음 스테이지를 즉시 처리하도록 루프를 깨운다.
+                    args.loop_wakeup.notify_one();
                 }
                 let _ = write_tasks_with_merge(&args.repository, &args.paths, &tasks).await;
             }
