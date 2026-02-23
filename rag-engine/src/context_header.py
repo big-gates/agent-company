@@ -1,6 +1,6 @@
-"""컨텍스트 헤더 생성 — OpenAI > Anthropic > Gemini 캐스케이드.
+"""컨텍스트 헤더 생성기.
 
-각 제공사마다 API 키 → 로컬 CLI 순으로 자동 시도.
+provider 선택은 detect_llm_provider() 정책을 따른다.
 """
 
 from __future__ import annotations
@@ -11,8 +11,11 @@ from abc import ABC, abstractmethod
 from .auth import (
     LLMProvider,
     detect_llm_provider,
+    get_claude_cli_path,
     get_anthropic_key,
+    get_codex_cli_path,
     get_gemini_key,
+    get_gemini_cli_path,
     get_openai_key,
 )
 from .chunker import Chunk
@@ -107,11 +110,22 @@ class GeminiAPIGenerator(BaseHeaderGenerator):
 # ── CLI 기반 ─────────────────────────────────────────────────────────────────
 
 class _CLIGenerator(BaseHeaderGenerator):
-    _cmd_template: list[str] = []
+    _args_template: list[str] = []
     _timeout: int = 30
+    _binary_path: str | None = None
+
+    def _resolve_binary_path(self) -> str | None:
+        return None
 
     def _call(self, prompt: str) -> str:
-        cmd = [p.replace("{prompt}", prompt) for p in self._cmd_template]
+        if not self._binary_path:
+            self._binary_path = self._resolve_binary_path()
+        if not self._binary_path:
+            raise RuntimeError(f"{self.provider_name} CLI 경로를 찾을 수 없습니다.")
+
+        cmd = [self._binary_path] + [
+            p.replace("{prompt}", prompt) for p in self._args_template
+        ]
         result = subprocess.run(
             cmd,
             capture_output=True,
@@ -128,19 +142,28 @@ class _CLIGenerator(BaseHeaderGenerator):
 class CodexCLIGenerator(_CLIGenerator):
     """codex CLI (OpenAI) — 구독 로그인 상태에서 API 키 없이 사용."""
     provider_name = "openai-cli"
-    _cmd_template = ["codex", "--quiet", "{prompt}"]
+    _args_template = ["--quiet", "{prompt}"]
+
+    def _resolve_binary_path(self) -> str | None:
+        return get_codex_cli_path()
 
 
 class ClaudeCLIGenerator(_CLIGenerator):
     """claude CLI (Anthropic) — 구독 로그인 상태에서 API 키 없이 사용."""
     provider_name = "anthropic-cli"
-    _cmd_template = ["claude", "-p", "{prompt}"]
+    _args_template = ["-p", "{prompt}"]
+
+    def _resolve_binary_path(self) -> str | None:
+        return get_claude_cli_path()
 
 
 class GeminiCLIGenerator(_CLIGenerator):
     """gemini CLI (Google) — 구독 로그인 상태에서 API 키 없이 사용."""
     provider_name = "gemini-cli"
-    _cmd_template = ["gemini", "-p", "{prompt}"]
+    _args_template = ["-p", "{prompt}"]
+
+    def _resolve_binary_path(self) -> str | None:
+        return get_gemini_cli_path()
 
 
 # ── 팩토리 ───────────────────────────────────────────────────────────────────
@@ -156,10 +179,7 @@ _PROVIDER_MAP: dict[LLMProvider, type[BaseHeaderGenerator]] = {
 
 
 def build_context_header_generator() -> BaseHeaderGenerator | None:
-    """우선순위에 따라 사용 가능한 헤더 생성기 반환.
-
-    우선순위: OpenAI(API→CLI) > Anthropic(API→CLI) > Gemini(API→CLI) > None
-    """
+    """현재 provider 정책에 맞는 헤더 생성기 반환."""
     provider = detect_llm_provider()
     cls = _PROVIDER_MAP.get(provider)
     if cls is None:

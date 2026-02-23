@@ -7,7 +7,8 @@
 ```bash
 # 1. 환경 설정
 cp rag-engine/.env.example rag-engine/.env
-# .env에서 ANTHROPIC_API_KEY, GEMINI_API_KEY, OPENAI_API_KEY 중 하나 이상 설정
+# 기본값은 결정성 모드(컨텍스트 헤더 CLI fallback 비활성)입니다.
+# 필요 시 API 키 또는 provider override를 설정
 
 # 2. 의존성 설치
 cd rag-engine && uv sync
@@ -65,14 +66,52 @@ uv run --project rag-engine rag-engine/cli.py status
 
 ## 임베딩 프로바이더 우선순위
 
-1. **Gemini** `text-embedding-004` — `GEMINI_API_KEY` 또는 `GOOGLE_API_KEY`
-2. **OpenAI** `text-embedding-3-small` — `OPENAI_API_KEY`
-3. **로컬** `paraphrase-multilingual-mpnet-base-v2` — 폴백 (`uv sync --extra local`)
+1. **OpenAI** `text-embedding-3-small` — `OPENAI_API_KEY`
+2. **Gemini** `text-embedding-004` — `GEMINI_API_KEY` 또는 `GOOGLE_API_KEY`
+3. **로컬** `BAAI/bge-m3` — 폴백 (`uv sync --extra local`)
 
 ## 컨텍스트 헤더
 
-`ANTHROPIC_API_KEY` 설정 시 각 청크에 Anthropic Contextual Retrieval 방식의
-컨텍스트 헤더를 자동 생성한다. 없으면 헤더 없이 인덱싱.
+기본값은 **API 키 기반 감지만 사용**하며, 우선순위는 다음과 같다.
+
+1. `OPENAI_API_KEY` → `openai-api`
+2. `ANTHROPIC_API_KEY` → `anthropic-api`
+3. `GEMINI_API_KEY`/`GOOGLE_API_KEY` → `gemini-api`
+4. 키가 없으면 `none` (헤더 비활성)
+
+CLI fallback(`openai-cli/anthropic-cli/gemini-cli`)은 기본 비활성이고,
+`RAG_ENGINE_ENABLE_LLM_CLI_FALLBACK=1`일 때만 감지한다.
+
+provider를 강제로 고정하려면:
+
+```bash
+RAG_ENGINE_CONTEXT_HEADER_PROVIDER=openai-api
+# 허용값: auto|none|openai-api|anthropic-api|gemini-api|openai-cli|anthropic-cli|gemini-cli
+```
+
+CLI 경로를 고정하려면(선택):
+
+```bash
+RAG_ENGINE_CODEX_BIN=/abs/path/to/codex
+RAG_ENGINE_CLAUDE_BIN=/abs/path/to/claude
+RAG_ENGINE_GEMINI_BIN=/abs/path/to/gemini
+```
+
+## HF_TOKEN 권장
+
+임베딩이 `local`로 떨어질 때 `HF_TOKEN`(또는 `HUGGINGFACE_HUB_TOKEN`)이 없으면
+Hugging Face Hub 비인증 요청으로 초기 다운로드/인덱싱 속도가 느려질 수 있다.
+
+```bash
+export HF_TOKEN=<token>
+```
+
+토큰 누락을 CI 실패로 강제하려면:
+
+```bash
+RAG_ENGINE_REQUIRE_HF_TOKEN=1 \
+uv run --project rag-engine rag-engine/cli.py ingest --domain technical
+```
 
 ## 스토리지
 
@@ -88,6 +127,7 @@ uv run --project rag-engine rag-engine/cli.py status
 - `RAG_ENGINE_DATA_DIR`: 인덱스 저장 경로 오버라이드
 - `RAG_ENGINE_KB_ROOT`: 인덱싱 대상 `knowledge-base/` 루트 오버라이드
 - `RAG_ENGINE_CONFIG_DIR`: `_rag-config/` 경로 오버라이드 (기본: `$RAG_ENGINE_KB_ROOT/_rag-config`)
+- `RAG_ENGINE_REQUIRE_HF_TOKEN`: 로컬 임베딩 시 HF 토큰 필수화 (기본 `0`)
 
 예시(사용자 workdir별 분리):
 

@@ -294,6 +294,11 @@ index_entries:
     path: "knowledge-base/technical/roadmap.md"
     tags: ["roadmap", "milestones", "planning", "roadmap"]
 
+  - id: "tech-productization-readiness"
+    domain: "technical"
+    path: "knowledge-base/technical/productization-readiness.md"
+    tags: ["productization", "paid-pilot", "readiness", "go-to-market", "quality-gate"]
+
   - id: "tech-silicon-valley"
     domain: "technical"
     path: "knowledge-base/technical/silicon-valley-workstyle.md"
@@ -356,12 +361,12 @@ index_entries:
 # 통계 요약
 # ──────────────────────────────────────────────────────
 stats:
-  total_documents: 44
+  total_documents: 45
   by_domain:
     agents: 13
     governance: 12
     operations: 3
-    technical: 16
+    technical: 17
     rag_pipeline: 3
     history: 3
   last_built: null    # 인덱스 빌드 시 자동 업데이트

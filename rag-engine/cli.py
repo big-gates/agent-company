@@ -10,7 +10,6 @@ from typing import Optional
 import typer
 from rich.console import Console
 from rich.table import Table
-from rich import print as rprint
 
 # src/ 패키지를 경로에 추가
 sys.path.insert(0, str(Path(__file__).parent))
@@ -35,18 +34,42 @@ def ingest(
     """knowledge-base/ 전체 또는 특정 도메인을 인덱싱합니다."""
     from src.config import get_config
     from src.ingest import run_ingest
-    from src.auth import detect_embed_provider, detect_llm_provider
+    from src.auth import (
+        detect_embed_provider,
+        detect_llm_provider,
+        llm_cli_fallback_enabled,
+        local_embedder_hf_error,
+        local_embedder_hf_warning,
+    )
 
     config = get_config()
     domains = [domain] if domain else list(config.domains.keys())
 
-    embed_provider = detect_embed_provider()
-    llm_provider = detect_llm_provider()
+    try:
+        embed_provider = detect_embed_provider()
+        llm_provider = detect_llm_provider()
+    except ValueError as e:
+        console.print(f"\n[red]환경설정 오류: {e}[/red]")
+        raise typer.Exit(2)
 
     console.print(f"\n[bold]RAG Engine — 인덱싱 시작[/bold]")
     console.print(f"  임베딩 프로바이더: [cyan]{embed_provider.value}[/cyan]")
     console.print(f"  컨텍스트 헤더: [cyan]{llm_provider.value}[/cyan]")
     console.print(f"  대상 도메인: [cyan]{', '.join(domains)}[/cyan]")
+    if llm_provider.value == "none" and not llm_cli_fallback_enabled():
+        console.print(
+            "  [dim]컨텍스트 헤더 CLI fallback 비활성(기본값) — PATH 비의존 결정성 모드[/dim]"
+        )
+    if llm_provider.value.endswith("-cli"):
+        console.print(
+            "  [yellow]CLI fallback 활성화 상태입니다. 재현성 확보를 위해 "
+            "RAG_ENGINE_CONTEXT_HEADER_PROVIDER 또는 API 키 기반 고정을 권장합니다.[/yellow]"
+        )
+    if hf_error := local_embedder_hf_error(embed_provider):
+        console.print(f"  [red]{hf_error}[/red]")
+        raise typer.Exit(2)
+    if warning := local_embedder_hf_warning(embed_provider):
+        console.print(f"  [yellow]{warning}[/yellow]")
     if dry_run:
         console.print("  [yellow]DRY RUN 모드 — 실제 인덱싱 없음[/yellow]")
     console.print()
@@ -166,12 +189,22 @@ def search(
 @app.command()
 def status() -> None:
     """인덱스 상태 및 프로바이더 정보를 출력합니다."""
-    from src.auth import detect_embed_provider, detect_llm_provider
-    from src.embedder import build_embedder
+    from src.auth import (
+        detect_embed_provider,
+        detect_llm_provider,
+        llm_cli_fallback_enabled,
+        local_embedder_hf_error,
+        local_embedder_hf_warning,
+    )
+    from src.embedder import check_embedder_requirements, embedder_dimension
     from src.store import BM25Store, VectorStore
 
-    embed_provider = detect_embed_provider()
-    llm_provider = detect_llm_provider()
+    try:
+        embed_provider = detect_embed_provider()
+        llm_provider = detect_llm_provider()
+    except ValueError as e:
+        console.print(f"\n[red]환경설정 오류: {e}[/red]")
+        raise typer.Exit(2)
 
     console.print("\n[bold]RAG Engine 상태[/bold]\n")
 
@@ -181,14 +214,16 @@ def status() -> None:
     prov_table.add_column("프로바이더")
     prov_table.add_column("상태")
 
-    try:
-        embedder = build_embedder()
-        embed_status = f"[green]OK[/green] (dim={embedder.dimension})"
-    except Exception as e:
-        embed_status = f"[red]ERROR: {e}[/red]"
+    embed_dim = embedder_dimension(embed_provider)
+    hf_error = local_embedder_hf_error(embed_provider)
+    embed_error = hf_error or check_embedder_requirements(embed_provider)
+    embed_status = (
+        f"[red]ERROR: {embed_error}[/red]"
+        if embed_error
+        else f"[green]OK[/green] (dim={embed_dim})"
+    )
 
-    _cli_tag = " [dim](CLI)[/dim]" if "cli" in embed_provider.value else ""
-    prov_table.add_row("임베딩", embed_provider.value + _cli_tag, embed_status)
+    prov_table.add_row("임베딩", embed_provider.value, embed_status)
 
     _llm_cli_tag = " [dim](CLI)[/dim]" if "cli" in llm_provider.value else ""
     _llm_active = llm_provider.value != "none"
@@ -198,12 +233,17 @@ def status() -> None:
         "[green]OK[/green]" if _llm_active else "[yellow]비활성[/yellow]",
     )
     console.print(prov_table)
+    if llm_provider.value == "none" and not llm_cli_fallback_enabled():
+        console.print(
+            "[dim]컨텍스트 헤더 CLI fallback 비활성(기본값) — PATH 비의존 결정성 모드[/dim]"
+        )
+    if not hf_error and (warning := local_embedder_hf_warning(embed_provider)):
+        console.print(f"[yellow]{warning}[/yellow]")
     console.print()
 
     # 인덱스 통계
     try:
-        embedder = build_embedder()
-        vs = VectorStore(embedder.dimension)
+        vs = VectorStore(embed_dim)
         bm25 = BM25Store()
         vec_count = vs.count()
         bm25_count = bm25.count()

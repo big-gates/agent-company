@@ -23,6 +23,7 @@
 - `security.md`
 - `deploy-ops.md`
 - `roadmap.md`
+- `productization-readiness.md`
 - `approval-delegation.md`
 - `operating-modes.md`
 - `silicon-valley-workstyle.md`
