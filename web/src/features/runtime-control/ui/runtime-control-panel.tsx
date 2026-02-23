@@ -9,6 +9,7 @@ import {
   initRuntime,
   saveRuntimeSettings,
   saveRuntimeOperatingMode,
+  type ResetMode,
 } from "@/features/runtime-control/api/runtime-api";
 import type {
   RuntimeOperatingMode,
@@ -237,10 +238,15 @@ export function RuntimeControlPanel({
     await queryClient.invalidateQueries({ queryKey: runtimeQueryKey });
   };
 
+  const [resetDialogOpen, setResetDialogOpen] = useState(false);
+
   const initMutation = useMutation({
-    mutationFn: (input: { workdir: string; reset?: boolean }) =>
-      initRuntime(input.workdir, { reset: input.reset }),
-    onSuccess: refreshStatus,
+    mutationFn: (input: { workdir: string; resetMode?: ResetMode }) =>
+      initRuntime(input.workdir, { resetMode: input.resetMode }),
+    onSuccess: () => {
+      setResetDialogOpen(false);
+      refreshStatus();
+    },
   });
   const modeMutation = useMutation({
     mutationFn: saveRuntimeOperatingMode,
@@ -327,18 +333,16 @@ export function RuntimeControlPanel({
     }
 
     if (!isInitialized) {
-      initMutation.mutate({ workdir: activeWorkdir, reset: false });
+      initMutation.mutate({ workdir: activeWorkdir, resetMode: "none" });
       return;
     }
 
-    const confirmed = window.confirm(
-      "이미 초기화된 프로젝트입니다.\n기존 .agentCompany 데이터를 모두 삭제하고 다시 초기화할까요?",
-    );
-    if (!confirmed) {
-      return;
-    }
+    setResetDialogOpen(true);
+  };
 
-    initMutation.mutate({ workdir: activeWorkdir, reset: true });
+  const handleResetConfirm = (mode: "soft" | "hard") => {
+    if (!hasWorkdir) return;
+    initMutation.mutate({ workdir: activeWorkdir, resetMode: mode });
   };
 
   return (
@@ -384,6 +388,43 @@ export function RuntimeControlPanel({
             초기화
           </button>
         </div>
+
+        {resetDialogOpen && (
+          <div className="reset-mode-dialog">
+            <p className="reset-mode-dialog-title">재초기화 방식을 선택하세요</p>
+            <div className="reset-mode-dialog-options">
+              <div className="reset-mode-option">
+                <strong>소프트 리셋</strong>
+                <span>에이전트 기록(history)과 RAG 인덱스를 유지하고 템플릿만 갱신합니다.</span>
+                <button
+                  className="button secondary"
+                  disabled={isMutating}
+                  onClick={() => handleResetConfirm("soft")}
+                >
+                  소프트 리셋
+                </button>
+              </div>
+              <div className="reset-mode-option">
+                <strong>하드 리셋</strong>
+                <span>.agentCompany 전체를 삭제하고 완전히 새로 시작합니다.</span>
+                <button
+                  className="button danger"
+                  disabled={isMutating}
+                  onClick={() => handleResetConfirm("hard")}
+                >
+                  하드 리셋
+                </button>
+              </div>
+            </div>
+            <button
+              className="button secondary reset-mode-cancel"
+              disabled={isMutating}
+              onClick={() => setResetDialogOpen(false)}
+            >
+              취소
+            </button>
+          </div>
+        )}
 
         <p className="runtime-mode-meta">
           런타임은 workdir 단위로 자동 시작되며 상시 병렬 운영됩니다.

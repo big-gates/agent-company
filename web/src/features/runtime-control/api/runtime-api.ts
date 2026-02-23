@@ -144,15 +144,17 @@ export async function getRuntimeStatus(workdir: string) {
   return await requestRuntime<RuntimeSnapshot>(`/api/runtime/status?workdir=${encoded}`);
 }
 
+export type ResetMode = "none" | "soft" | "hard";
+
 export async function initRuntime(
   workdir: string,
-  options?: { reset?: boolean },
+  options?: { resetMode?: ResetMode },
 ) {
   return await requestRuntime<RuntimeSnapshot>("/api/runtime/init", {
     method: "POST",
     body: JSON.stringify({
       workdir,
-      reset: options?.reset ?? false,
+      resetMode: options?.resetMode ?? "none",
     }),
   });
 }

@@ -26,7 +26,7 @@ use crate::{
             RuntimeUserApprovalResponse, WorkdirRequest,
         },
         errors::ApplicationError,
-        ports::outbound::{RuntimeUserAgent, RuntimeUserLayout},
+        ports::outbound::{ResetMode, RuntimeUserAgent, RuntimeUserLayout},
         usecases::runtime_control::{CreateAgentInput, UpdateAgentInput},
     },
     infrastructure::bootstrap::AppState,
@@ -165,9 +165,19 @@ async fn init(
     Json(request): Json<WorkdirRequest>,
 ) -> Result<Json<RuntimeSnapshot>, ApiError> {
     let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let reset_mode = match request.reset_mode.as_deref() {
+        Some("hard") => ResetMode::Hard,
+        Some("soft") => ResetMode::Soft,
+        Some("none") => ResetMode::None,
+        // 하위 호환: reset=true → Hard
+        _ => match request.reset {
+            Some(true) => ResetMode::Hard,
+            _ => ResetMode::None,
+        },
+    };
     let snapshot = state
         .runtime_service
-        .init(workdir, request.reset.unwrap_or(false))
+        .init(workdir, reset_mode)
         .await?;
     Ok(Json(snapshot))
 }

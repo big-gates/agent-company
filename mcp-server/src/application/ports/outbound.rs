@@ -156,9 +156,21 @@ pub struct LlmGenerationInput {
     pub role_prompt_version: String,
 }
 
+/// 워크스페이스 초기화 모드
+#[derive(Debug, Clone, PartialEq)]
+pub enum ResetMode {
+    /// 최초 init 또는 단순 재시작 — 아무것도 삭제하지 않는다
+    None,
+    /// 소프트 리셋 — knowledge-base/history/ 와 rag-engine-data/ 를 보존하고
+    /// 바이너리 템플릿(knowledge-base 기본 파일, rag-agent-core, AGENTS.md 등)만 갱신한다
+    Soft,
+    /// 하드 리셋 — .agentCompany/ 전체를 삭제하고 완전히 재생성한다
+    Hard,
+}
+
 #[async_trait]
 pub trait RuntimeRepository: Send + Sync {
-    async fn init_workspace(&self, workdir: PathBuf, reset: bool) -> Result<(), ApplicationError>;
+    async fn init_workspace(&self, workdir: PathBuf, reset: ResetMode) -> Result<(), ApplicationError>;
     async fn workspace_exists(&self, workdir: &Path) -> bool;
     async fn read_tasks(&self, paths: &RuntimePaths) -> Result<Vec<WorkTask>, ApplicationError>;
     async fn write_tasks(

@@ -41,8 +41,8 @@ use crate::{
         },
         errors::ApplicationError,
         ports::outbound::{
-            LlmGenerationInput, LlmPort, RuntimeExecutionSettings, RuntimePaths, RuntimeRepository,
-            RuntimeUserAgent, RuntimeUserLayout, RuntimeUserSettings,
+            LlmGenerationInput, LlmPort, ResetMode, RuntimeExecutionSettings, RuntimePaths,
+            RuntimeRepository, RuntimeUserAgent, RuntimeUserLayout, RuntimeUserSettings,
         },
     },
     domain::runtime::{
@@ -2387,11 +2387,11 @@ impl RuntimeControlService {
     pub async fn init(
         &self,
         workdir: String,
-        reset: bool,
+        reset: ResetMode,
     ) -> Result<RuntimeSnapshot, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
         let normalized_key = runtime_workdir_key(&normalized);
-        if reset {
+        if reset != ResetMode::None {
             let _ = self.stop(Some(normalized_key.clone())).await?;
         }
 
@@ -2537,6 +2537,7 @@ impl RuntimeControlService {
         };
         let domain = domain.map(str::to_string);
         let uv_binary_arg = uv_binary.to_string_lossy().to_string();
+        let reindex_push_tx = self.push_tx.clone();
 
         tokio::spawn(async move {
             let rag_data_dir = workdir.join(".agentCompany").join("rag-engine-data");
@@ -2562,11 +2563,25 @@ impl RuntimeControlService {
             let cli_arg = cli_path.to_string_lossy().to_string();
             let rag_data_arg = rag_data_dir.to_string_lossy().to_string();
             let rag_docs_arg = rag_docs_root.to_string_lossy().to_string();
+
+            // .venv가 없으면 sentence-transformers 최초 설치 구간이므로 사용자에게 알린다.
+            let needs_install = !rag_engine_root.join(".venv").exists();
+            if needs_install {
+                push_log_message(
+                    &reindex_push_tx,
+                    &workdir_display,
+                    "system",
+                    "RAG 로컬 임베딩(sentence-transformers) 설치 중... 처음 실행 시 수분이 걸릴 수 있습니다.",
+                );
+            }
+
             let mut command = Command::new(&uv_binary_arg);
             command
                 .arg("run")
                 .arg("--project")
                 .arg(&project_arg)
+                .arg("--extra")
+                .arg("local")
                 .arg(&cli_arg)
                 .arg("ingest");
             if let Some(domain_name) = domain.as_ref() {
@@ -2589,6 +2604,14 @@ impl RuntimeControlService {
                         rag_docs_arg,
                         domain.as_deref().unwrap_or("all")
                     );
+                    if needs_install {
+                        push_log_message(
+                            &reindex_push_tx,
+                            &workdir_display,
+                            "system",
+                            "RAG 로컬 임베딩 설치 완료. RAG 검색이 활성화되었습니다.",
+                        );
+                    }
                 }
                 Ok(output) => {
                     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -2599,6 +2622,14 @@ impl RuntimeControlService {
                         output.status,
                         stderr
                     );
+                    if needs_install {
+                        push_log_message(
+                            &reindex_push_tx,
+                            &workdir_display,
+                            "system",
+                            "RAG 로컬 임베딩 설치 실패. GEMINI_API_KEY 또는 OPENAI_API_KEY를 설정하면 클라우드 임베딩을 사용할 수 있습니다.",
+                        );
+                    }
                 }
                 Err(error) => {
                     warn!(
@@ -2607,6 +2638,14 @@ impl RuntimeControlService {
                         domain.as_deref().unwrap_or("all"),
                         error
                     );
+                    if needs_install {
+                        push_log_message(
+                            &reindex_push_tx,
+                            &workdir_display,
+                            "system",
+                            "RAG 로컬 임베딩 설치 실패. GEMINI_API_KEY 또는 OPENAI_API_KEY를 설정하면 클라우드 임베딩을 사용할 수 있습니다.",
+                        );
+                    }
                 }
             }
         });
@@ -6995,6 +7034,8 @@ async fn search_rag_context_excerpt(
         .arg("run")
         .arg("--project")
         .arg(rag_engine_root.to_string_lossy().to_string())
+        .arg("--extra")
+        .arg("local")
         .arg(cli_path.to_string_lossy().to_string())
         .arg("search")
         .arg(query)
@@ -7075,6 +7116,8 @@ async fn reindex_rag_history_domain(
         .arg("run")
         .arg("--project")
         .arg(resolved_root.to_string_lossy().to_string())
+        .arg("--extra")
+        .arg("local")
         .arg(cli_path.to_string_lossy().to_string())
         .arg("ingest")
         .arg("--domain")

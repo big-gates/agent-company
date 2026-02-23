@@ -2030,6 +2030,58 @@ body {
   flex-wrap: wrap;
 }
 
+.reset-mode-dialog {
+  margin-top: 12px;
+  padding: 14px;
+  border: 1px solid var(--ac-ref-color-slate700, #334155);
+  border-radius: 10px;
+  background: var(--ac-ref-color-slate800, #1e293b);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.reset-mode-dialog-title {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--md-sys-color-primary, #818cf8);
+  margin: 0;
+}
+
+.reset-mode-dialog-options {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.reset-mode-option {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px;
+  border: 1px solid var(--ac-ref-color-slate600, #475569);
+  border-radius: 8px;
+  background: var(--ac-ref-color-slate900, #0f172a);
+}
+
+.reset-mode-option strong {
+  font-size: 0.8rem;
+  color: var(--ac-ref-color-slate100, #f1f5f9);
+}
+
+.reset-mode-option span {
+  font-size: 0.72rem;
+  color: var(--ac-ref-color-slate400, #94a3b8);
+  line-height: 1.4;
+  margin-bottom: 6px;
+}
+
+.reset-mode-cancel {
+  align-self: flex-start;
+  padding: 6px 14px;
+  font-size: 0.75rem;
+}
+
 .runtime-action-button {
   transition: background 0.2s ease, color 0.2s ease;
 }

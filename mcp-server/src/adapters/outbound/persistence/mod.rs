@@ -42,7 +42,7 @@ use crate::{
     application::{
         errors::ApplicationError,
         ports::outbound::{
-            RuntimePaths, RuntimeRepository, RuntimeUserAgent, RuntimeUserAgents,
+            ResetMode, RuntimePaths, RuntimeRepository, RuntimeUserAgent, RuntimeUserAgents,
             RuntimeUserLayout, RuntimeUserLayoutPoint, RuntimeUserLayoutSize, RuntimeUserSettings,
         },
     },
@@ -603,11 +603,50 @@ impl LocalRuntimeRepository {
 
 #[async_trait]
 impl RuntimeRepository for LocalRuntimeRepository {
-    async fn init_workspace(&self, workdir: PathBuf, reset: bool) -> Result<(), ApplicationError> {
+    async fn init_workspace(&self, workdir: PathBuf, reset: ResetMode) -> Result<(), ApplicationError> {
         let paths = self.resolve_paths(workdir.clone());
 
-        if reset && paths.company_dir.exists() {
-            fs::remove_dir_all(&paths.company_dir).await?;
+        match reset {
+            ResetMode::Hard => {
+                // .agentCompany/ 전체 삭제 — 완전 초기화
+                if paths.company_dir.exists() {
+                    fs::remove_dir_all(&paths.company_dir).await?;
+                }
+            }
+            ResetMode::Soft => {
+                // 바이너리 템플릿만 갱신하고 history/ 와 rag-engine-data/ 는 보존한다.
+                // 1) 런타임 상태 디렉터리 초기화 (logs, state, tasks, work)
+                for sub in &["logs", "state", "tasks", "work"] {
+                    let p = paths.company_dir.join(sub);
+                    if p.exists() {
+                        fs::remove_dir_all(&p).await?;
+                    }
+                }
+                // 2) rag-agent-core 는 항상 바이너리에서 재추출
+                let rag_core = paths.company_dir.join("rag-agent-core");
+                if rag_core.exists() {
+                    fs::remove_dir_all(&rag_core).await?;
+                }
+                // 3) knowledge-base 에서 history/ 만 남기고 나머지 삭제
+                let kb = paths.company_dir.join("knowledge-base");
+                if kb.exists() {
+                    let mut rd = fs::read_dir(&kb).await?;
+                    while let Some(entry) = rd.next_entry().await? {
+                        if entry.file_name() != "history" {
+                            let p = entry.path();
+                            if p.is_dir() {
+                                fs::remove_dir_all(&p).await?;
+                            } else {
+                                fs::remove_file(&p).await?;
+                            }
+                        }
+                    }
+                }
+                // rag-engine-data/ (ChromaDB + BM25) 는 건드리지 않는다
+            }
+            ResetMode::None => {
+                // 아무것도 삭제하지 않음 — 존재하지 않는 항목만 생성한다
+            }
         }
 
         fs::create_dir_all(&paths.company_dir).await?;
@@ -629,10 +668,9 @@ impl RuntimeRepository for LocalRuntimeRepository {
 
         // .agentCompany/knowledge-base/ — AGENTS.md 7-5 링크와 경로를 일치시킨다.
         // B/C 배포 사용자도 소스 레포 없이 동일한 구조를 갖는다.
+        // history/ 는 런타임이 생성하는 파일이므로 삭제하지 않고 바이너리 템플릿만 덮어쓴다.
+        // (Hard 리셋 시에는 위에서 company_dir 전체를 이미 삭제했으므로 여기서 삭제 불필요)
         let kb_target_path = paths.company_dir.join("knowledge-base");
-        if kb_target_path.exists() {
-            fs::remove_dir_all(&kb_target_path).await?;
-        }
         fs::create_dir_all(&kb_target_path).await?;
         Self::extract_embedded_knowledge_base(&kb_target_path).await?;
 

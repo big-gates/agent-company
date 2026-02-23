@@ -25,7 +25,10 @@ pub struct RuntimeSnapshot {
 #[serde(rename_all = "camelCase")]
 pub struct WorkdirRequest {
     pub workdir: Option<String>,
+    /// 하위 호환: reset=true 는 Hard 로 매핑된다
     pub reset: Option<bool>,
+    /// "none" | "soft" | "hard" — reset 보다 우선한다
+    pub reset_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
