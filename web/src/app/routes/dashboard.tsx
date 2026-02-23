@@ -51,6 +51,7 @@ import {
   getRuntimeWebSocketUrl,
   pauseTask,
   resumeTask,
+  deleteTask,
 } from "@/features/runtime-control/api/runtime-api";
 import type {
   RuntimeEvent,
@@ -1029,6 +1030,22 @@ export function DashboardPage() {
       queryClient.setQueryData(
         queryKeys.runtime.status(normalizedWorkdir || "none"),
         snapshot,
+      );
+    },
+  });
+
+  const deleteTaskMutation = useMutation({
+    mutationFn: (workId: string) => deleteTask(normalizedWorkdir, workId),
+    onSuccess: (snapshot, workId) => {
+      queryClient.setQueryData(
+        queryKeys.runtime.status(normalizedWorkdir || "none"),
+        snapshot,
+      );
+      setDirectiveMessage(`task 삭제 완료: ${workId}`);
+    },
+    onError: (error) => {
+      setDirectiveMessage(
+        `task 삭제 실패: ${toUiErrorMessage(error, "task 삭제 중 오류가 발생했습니다.")}`,
       );
     },
   });
@@ -2192,6 +2209,14 @@ export function DashboardPage() {
               {workTasks.map((task) => {
                 const isPaused = task.status === "paused";
                 const isDone = ["done", "cycle_end"].includes(task.status);
+                const normalizedTaskStatus = task.status.trim().toLowerCase();
+                const isInProgress = [
+                  "working",
+                  "work",
+                  "in-progress",
+                  "reviewing",
+                  "review",
+                ].includes(normalizedTaskStatus);
                 return (
                   <article
                     key={task.workId}
@@ -2223,6 +2248,20 @@ export function DashboardPage() {
                           재개
                         </button>
                       ) : null}
+                      <button
+                        type="button"
+                        className="button danger"
+                        disabled={deleteTaskMutation.isPending || isInProgress}
+                        onClick={() => {
+                          if (!confirm(`정말 task를 삭제하시겠습니까?\n\n${task.workId}`)) {
+                            return;
+                          }
+                          deleteTaskMutation.mutate(task.workId);
+                        }}
+                        title={isInProgress ? "실행 중 task는 일시정지 후 삭제할 수 있습니다." : undefined}
+                      >
+                        삭제
+                      </button>
                     </div>
                   </article>
                 );

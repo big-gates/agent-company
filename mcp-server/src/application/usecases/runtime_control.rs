@@ -2909,6 +2909,38 @@ impl RuntimeControlService {
             .await
     }
 
+    pub async fn delete_task(
+        &self,
+        workdir: String,
+        work_id: String,
+    ) -> Result<RuntimeSnapshot, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let paths = self.repository.resolve_paths(normalized.clone());
+        let mut tasks = self.repository.read_tasks(&paths).await?;
+
+        let delete_index = tasks
+            .iter()
+            .position(|task| task.work_id == work_id)
+            .ok_or_else(|| {
+                ApplicationError::NotFound(format!("task를 찾을 수 없습니다: {}", work_id))
+            })?;
+
+        let current_status = tasks[delete_index].status.clone();
+        if task_state_bucket(&current_status) == "in-progress" {
+            return Err(ApplicationError::Validation(format!(
+                "실행 중 task는 삭제할 수 없습니다. 먼저 일시정지 후 삭제해 주세요: {} (현재 상태: {})",
+                work_id, current_status
+            )));
+        }
+
+        tasks.remove(delete_index);
+        self.repository.write_tasks(&paths, &tasks).await?;
+
+        let (is_running, log_ref) = self.runtime_status_and_logs(&normalized).await;
+        self.snapshot_for_workdir(normalized, &paths, log_ref, None, is_running)
+            .await
+    }
+
     pub async fn status(&self, workdir: String) -> Result<RuntimeSnapshot, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
         let paths = self.repository.resolve_paths(normalized.clone());
