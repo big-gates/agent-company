@@ -44,6 +44,7 @@ pub(super) fn build_auto_stage_command(
     );
     let reporting_hint = stage_report_focus_hint(stage);
     let work_role_instruction = build_work_role_instruction(stage, agent, task);
+    let cycle_end_commit_instruction = build_cycle_end_commit_instruction(stage);
     let work_role_instruction_block = if work_role_instruction.is_empty() {
         String::new()
     } else {
@@ -76,6 +77,7 @@ DoD:\n\
 1) 현재 workdir에서 실제 파일 수정/생성을 통해 제목과 DoD를 충족하세요.\n\
 2) 필요한 검증 명령을 실행하고 실패 시 원인을 수정하세요.\n\
 3) 산출물 문서(계획서·리뷰 보고서·통합 결과 등)는 outputDir에 저장하세요.\n\
+{cycle_end_commit_instruction}\
 4) .agentCompany/state, .agentCompany/logs, .agentCompany/tasks 파일을 직접 보정하지 마세요.\n\
 5) WORK 완료 근거는 아래 중 하나를 반드시 충족하세요.\n\
    - 프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경\n\
@@ -93,6 +95,7 @@ DoD:\n\
         collaboration_instruction = collaboration_instruction,
         required_outputs = required_outputs,
         reporting_hint = reporting_hint,
+        cycle_end_commit_instruction = cycle_end_commit_instruction,
         work_role_instruction_block = work_role_instruction_block,
     )
 }
@@ -136,5 +139,13 @@ fn build_work_role_instruction(stage: &str, agent: &RuntimeUserAgent, task: &Wor
             )
         }
         _ => String::new(),
+    }
+}
+
+fn build_cycle_end_commit_instruction(stage: &str) -> &'static str {
+    if stage == "COMPOUND" {
+        "3-1) 사이클 종료(CYCLE_END) 전에는 반드시 본인이 수정한 파일만 스테이징하여 커밋하고, 커밋 해시를 최종 보고에 포함하세요.\n"
+    } else {
+        ""
     }
 }

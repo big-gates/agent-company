@@ -15,6 +15,7 @@ use super::{WsPushEvent, push_log_message};
 /// agents 목록과 대조한다. 미등록 role은 다음 순서로 에이전트를 자동 생성한다:
 ///   1. `.agentCompany/knowledge-base/agents/roles/{role}.md` 존재 → 해당 내용 사용
 ///   2. 없으면 `role-template.md` 기반으로 role doc 생성 후 사용
+///
 /// 생성된 에이전트는 agents 메모리 목록에 추가되고 agents.json에 영구 저장된다.
 pub(super) async fn ensure_work_agents_from_plan(
     paths: &RuntimePaths,

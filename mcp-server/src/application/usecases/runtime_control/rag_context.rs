@@ -169,25 +169,39 @@ pub(super) async fn reindex_rag_history_domain(
     Ok(summary)
 }
 
+pub(super) struct RagStageContext<'a> {
+    pub(super) rag_engine_root: Option<&'a PathBuf>,
+    pub(super) workdir: &'a Path,
+    pub(super) company_dir: &'a Path,
+    pub(super) stage: &'a str,
+    pub(super) role: &'a str,
+    pub(super) task: &'a WorkTask,
+}
+
 pub(super) async fn build_llm_guideline_excerpt_with_rag(
     base_guideline: &str,
-    rag_engine_root: Option<&PathBuf>,
-    workdir: &Path,
-    company_dir: &Path,
-    stage: &str,
-    role: &str,
-    task: &WorkTask,
+    context: &RagStageContext<'_>,
     cache: &mut HashMap<String, String>,
 ) -> String {
-    let cache_key = format!("{}::{stage}::{role}", task.work_id);
+    let cache_key = format!(
+        "{}::{}::{}",
+        context.task.work_id, context.stage, context.role
+    );
     if let Some(cached) = cache.get(&cache_key) {
         return cached.clone();
     }
 
-    let budget = runtime_context_budget(role, stage);
+    let budget = runtime_context_budget(context.role, context.stage);
     let base = base_guideline.to_string();
-    let Some(rag_excerpt) =
-        search_rag_context_excerpt(rag_engine_root, workdir, company_dir, stage, role, task).await
+    let Some(rag_excerpt) = search_rag_context_excerpt(
+        context.rag_engine_root,
+        context.workdir,
+        context.company_dir,
+        context.stage,
+        context.role,
+        context.task,
+    )
+    .await
     else {
         cache.insert(cache_key, base.clone());
         return base;
@@ -201,22 +215,27 @@ pub(super) async fn build_llm_guideline_excerpt_with_rag(
 
 pub(super) async fn build_template_stage_message_with_rag(
     base_message: &str,
-    rag_engine_root: Option<&PathBuf>,
-    workdir: &Path,
-    company_dir: &Path,
-    stage: &str,
-    role: &str,
-    task: &WorkTask,
+    context: &RagStageContext<'_>,
     cache: &mut HashMap<String, String>,
 ) -> (String, bool) {
-    let cache_key = format!("template-rag::{}::{stage}::{role}", task.work_id);
+    let cache_key = format!(
+        "template-rag::{}::{}::{}",
+        context.task.work_id, context.stage, context.role
+    );
     if let Some(cached) = cache.get(&cache_key) {
         return (cached.clone(), cached != base_message);
     }
 
-    let budget = runtime_context_budget(role, stage);
-    let Some(rag_excerpt) =
-        search_rag_context_excerpt(rag_engine_root, workdir, company_dir, stage, role, task).await
+    let budget = runtime_context_budget(context.role, context.stage);
+    let Some(rag_excerpt) = search_rag_context_excerpt(
+        context.rag_engine_root,
+        context.workdir,
+        context.company_dir,
+        context.stage,
+        context.role,
+        context.task,
+    )
+    .await
     else {
         let base = base_message.to_string();
         cache.insert(cache_key, base.clone());

@@ -19,11 +19,14 @@ use tokio::{
 };
 use tracing::{error, info, warn};
 
+mod approval;
+mod archive;
 mod auto_stage_executor;
 mod follow_up;
 mod organization_routing;
 mod policy;
 mod rag_context;
+mod reporting;
 mod runtime_environment;
 mod stage_prompting;
 mod workstream_agent;
@@ -49,9 +52,10 @@ use self::policy::{
     read_runtime_policy_context, runtime_guideline_path_for_paths,
 };
 use self::rag_context::{
-    build_llm_guideline_excerpt_with_rag, build_template_stage_message_with_rag,
+    RagStageContext, build_llm_guideline_excerpt_with_rag, build_template_stage_message_with_rag,
     reindex_rag_history_domain,
 };
+use self::reporting::summarize_stage_input_tokens;
 use self::runtime_environment::{
     discover_rag_engine_root_runtime, format_exit_status_detail, is_binary_installed,
     resolve_uv_binary_runtime, should_emit_rag_progress_line,
@@ -84,7 +88,6 @@ use crate::{
         },
     },
     domain::runtime::{
-        context_budget_policy::runtime_context_budget,
         entities::{LiveStateFile, RuntimeEvent, RuntimeStateFile, WorkTask},
         instruction_policy::{
             InstructionPolicyContext, build_agent_instruction, truncate_stream_payload,
@@ -547,6 +550,7 @@ impl RuntimeControlService {
                 workdir: normalized.to_string_lossy().to_string(),
                 count: 0,
                 source_path: source_path.to_string_lossy().to_string(),
+                stage_input_tokens: vec![],
                 events: vec![],
             });
         }
@@ -567,11 +571,13 @@ impl RuntimeControlService {
         let safe_limit = if limit == 0 { 200 } else { limit.min(2_000) };
         let start = events.len().saturating_sub(safe_limit);
         let selected = events[start..].to_vec();
+        let stage_input_tokens = summarize_stage_input_tokens(&selected);
 
         Ok(RuntimeMetricsResponse {
             workdir: normalized.to_string_lossy().to_string(),
             count: selected.len(),
             source_path: source_path.to_string_lossy().to_string(),
+            stage_input_tokens,
             events: selected,
         })
     }
@@ -2119,16 +2125,16 @@ impl RuntimeControlService {
                             })
                         })
                         .map(|lead| lead.id.clone());
-                    if let Some(lead_id) = removable {
-                        if let Some(index) = bucket.iter().position(|agent| agent.id == lead_id) {
-                            bucket.remove(index);
-                            applied.push(RuntimeScalingDecisionItem {
-                                role_type: ROLE_TYPE_LEAD.to_string(),
-                                action: ACTION_DEACTIVATE.to_string(),
-                                delta: 1,
-                                reason: decision.reason,
-                            });
-                        }
+                    if let Some(lead_id) = removable
+                        && let Some(index) = bucket.iter().position(|agent| agent.id == lead_id)
+                    {
+                        bucket.remove(index);
+                        applied.push(RuntimeScalingDecisionItem {
+                            role_type: ROLE_TYPE_LEAD.to_string(),
+                            action: ACTION_DEACTIVATE.to_string(),
+                            delta: 1,
+                            reason: decision.reason,
+                        });
                     }
                 }
                 _ => {}
@@ -3452,7 +3458,7 @@ impl RuntimeControlService {
             (vec![], vec![])
         };
 
-        let tasks = self.repository.read_tasks(&paths).await.unwrap_or_default();
+        let tasks = self.repository.read_tasks(paths).await.unwrap_or_default();
 
         Ok(RuntimeSnapshot {
             workdir: Some(force_workdir.unwrap_or_else(|| workdir.to_string_lossy().to_string())),
@@ -3734,21 +3740,7 @@ fn normalize_runtime_stage_from_status(status: &str) -> Result<String, Applicati
 }
 
 async fn trim_ndjson_file(path: &Path, max_entries: usize) -> Result<(), ApplicationError> {
-    if max_entries == 0 || !path.exists() {
-        return Ok(());
-    }
-
-    let raw = fs::read_to_string(path).await?;
-    let lines: Vec<&str> = raw.lines().filter(|line| !line.trim().is_empty()).collect();
-    if lines.len() <= max_entries {
-        return Ok(());
-    }
-
-    let start = lines.len().saturating_sub(max_entries);
-    let mut trimmed = lines[start..].join("\n");
-    trimmed.push('\n');
-    fs::write(path, trimmed).await?;
-    Ok(())
+    reporting::trim_ndjson_file(path, max_entries).await
 }
 
 async fn append_metrics_event(
@@ -3756,22 +3748,7 @@ async fn append_metrics_event(
     event: Value,
     max_entries: usize,
 ) -> Result<(), ApplicationError> {
-    let metrics_path = paths.company_dir.join("logs").join("metrics.ndjson");
-    if let Some(parent) = metrics_path.parent() {
-        fs::create_dir_all(parent).await?;
-    }
-
-    let encoded = serde_json::to_string(&event)?;
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&metrics_path)
-        .await?;
-    file.write_all(encoded.as_bytes()).await?;
-    file.write_all(b"\n").await?;
-    file.flush().await?;
-    trim_ndjson_file(&metrics_path, max_entries).await?;
-    Ok(())
+    reporting::append_metrics_event(paths, event, max_entries).await
 }
 
 fn directives_path(paths: &RuntimePaths) -> PathBuf {
@@ -4005,20 +3982,22 @@ fn find_next_runnable_task_index(tasks: &[WorkTask], start_index: usize) -> Opti
         return None;
     }
 
-    for index in start_index..tasks.len() {
-        if is_runnable_task_status(&tasks[index].status) {
-            return Some(index);
-        }
+    if let Some((index, _)) = tasks
+        .iter()
+        .enumerate()
+        .skip(start_index)
+        .find(|(_, task)| is_runnable_task_status(&task.status))
+    {
+        return Some(index);
     }
 
     let loop_end = start_index.min(tasks.len());
-    for index in 0..loop_end {
-        if is_runnable_task_status(&tasks[index].status) {
-            return Some(index);
-        }
-    }
-
-    None
+    tasks
+        .iter()
+        .enumerate()
+        .take(loop_end)
+        .find(|(_, task)| is_runnable_task_status(&task.status))
+        .map(|(index, _)| index)
 }
 
 fn has_open_readjustment_task(tasks: &[WorkTask], source_work_id: &str) -> bool {
@@ -4074,7 +4053,7 @@ fn build_readjustment_task(source: &WorkTask, new_work_id: String, reason: &str)
         status: "pending".to_string(),
         directive_id: source.directive_id.clone(),
         risk_level: source.risk_level.clone(),
-        due_by: source.due_by.clone().or_else(|| Some(fallback_due_by)),
+        due_by: source.due_by.clone().or(Some(fallback_due_by)),
     }
 }
 
@@ -4354,67 +4333,19 @@ async fn append_auto_approval_events(
     ceo_actor: &str,
     max_entries: usize,
 ) -> Result<(), ApplicationError> {
-    let now = Utc::now().to_rfc3339();
-    let transitions = [
-        ("PLAN", "WORK"),
-        ("WORK", "REVIEW"),
-        ("REVIEW", "COMPOUND"),
-        ("COMPOUND", "CYCLE_END"),
-    ];
-
-    for (from_stage, to_stage) in transitions {
-        let transition_key = build_transition_key(from_stage, to_stage);
-        append_metrics_event(
-            paths,
-            json!({
-                "eventType": "approval.validated",
-                "timestamp": now,
-                "workdir": workdir,
-                "directiveId": directive_id,
-                "workId": work_id,
-                "operatingMode": operating_mode,
-                "riskLevel": risk_level,
-                "policyHash": policy_hash,
-                "transitionKey": transition_key,
-                "fromStage": from_stage,
-                "toStage": to_stage,
-                "requiredOrgLevels": ["chief"],
-                "requiresUserApproval": from_stage == "COMPOUND" && to_stage == "CYCLE_END",
-                "allowed": true,
-                "approver": {
-                    "agentId": chief_agent_id,
-                    "displayName": "auto-chief",
-                    "orgLevel": "chief",
-                    "roleName": "strategy-chief",
-                },
-                "reason": "directive auto-route approval",
-            }),
-            max_entries,
-        )
-        .await?;
-    }
-
-    append_metrics_event(
+    approval::append_auto_approval_events(
         paths,
-        json!({
-            "eventType": "approval.user-confirmed",
-            "timestamp": Utc::now().to_rfc3339(),
-            "workdir": workdir,
-            "directiveId": directive_id,
-            "workId": work_id,
-            "operatingMode": operating_mode,
-            "riskLevel": risk_level,
-            "policyHash": policy_hash,
-            "transitionKey": TRANSITION_COMPOUND_TO_CYCLE_END,
-            "approved": true,
-            "actor": ceo_actor,
-            "note": "directive auto cycle",
-        }),
+        workdir,
+        directive_id,
+        work_id,
+        operating_mode,
+        risk_level,
+        policy_hash,
+        chief_agent_id,
+        ceo_actor,
         max_entries,
     )
-    .await?;
-
-    Ok(())
+    .await
 }
 
 fn find_approval_rule<'a>(
@@ -4422,26 +4353,11 @@ fn find_approval_rule<'a>(
     from_stage: &str,
     to_stage: &str,
 ) -> Option<&'a ApprovalRuleDef> {
-    rules
-        .iter()
-        .find(|rule| rule.from_stage == from_stage && rule.to_stage == to_stage)
+    approval::find_approval_rule(rules, from_stage, to_stage)
 }
 
 fn build_approval_rules(rules: &[ApprovalRuleDef]) -> Vec<RuntimeApprovalRuleItem> {
-    rules
-        .iter()
-        .map(|rule| RuntimeApprovalRuleItem {
-            from_stage: rule.from_stage.clone(),
-            to_stage: rule.to_stage.clone(),
-            transition_key: build_transition_key(&rule.from_stage, &rule.to_stage),
-            required_org_levels: rule
-                .required_org_levels
-                .iter()
-                .map(|level| level.to_string())
-                .collect(),
-            requires_user_approval: rule.requires_user_approval,
-        })
-        .collect()
+    approval::build_approval_rules(rules)
 }
 
 async fn ensure_mode_change_cycle_boundary(
@@ -5229,15 +5145,6 @@ fn summarize_paths(paths: &[String], max_items: usize) -> String {
     auto_stage_executor::summarize_paths(paths, max_items)
 }
 
-fn stage_history_subdirectory(stage: &str) -> Option<&'static str> {
-    match stage {
-        "PLAN" => Some("plans"),
-        "WORK" | "COMPOUND" => Some("solutions"),
-        "REVIEW" => Some("reviews"),
-        _ => None,
-    }
-}
-
 fn is_active_directive_status_for_follow_up(status: &str) -> bool {
     let normalized = status.trim().to_lowercase();
     normalized == DIRECTIVE_STATUS_SUBMITTED || normalized == DIRECTIVE_STATUS_ROUTED
@@ -5260,51 +5167,6 @@ fn has_follow_up_directive_record(directives: &[DirectiveRecord], work_id: &str)
     })
 }
 
-fn yaml_quoted(value: &str) -> String {
-    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
-}
-
-async fn list_output_artifact_files(output_dir: &Path) -> Vec<String> {
-    let mut files = Vec::new();
-    let mut pending_dirs = vec![output_dir.to_path_buf()];
-
-    while let Some(current_dir) = pending_dirs.pop() {
-        let mut entries = match fs::read_dir(&current_dir).await {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
-
-        loop {
-            let next = match entries.next_entry().await {
-                Ok(value) => value,
-                Err(_) => break,
-            };
-            let Some(entry) = next else {
-                break;
-            };
-            let path = entry.path();
-            let file_type = match entry.file_type().await {
-                Ok(value) => value,
-                Err(_) => continue,
-            };
-            if file_type.is_dir() {
-                pending_dirs.push(path);
-                continue;
-            }
-            if !file_type.is_file() {
-                continue;
-            }
-
-            if let Ok(relative) = path.strip_prefix(output_dir) {
-                files.push(relative.to_string_lossy().replace('\\', "/"));
-            }
-        }
-    }
-
-    files.sort();
-    files
-}
-
 async fn archive_stage_record_to_history(
     workdir: &Path,
     task: &WorkTask,
@@ -5313,206 +5175,26 @@ async fn archive_stage_record_to_history(
     operating_mode: &str,
     policy_hash: &str,
 ) -> Result<Option<PathBuf>, ApplicationError> {
-    let Some(history_subdir) = stage_history_subdirectory(stage) else {
-        return Ok(None);
-    };
-
-    let stage_lower = stage.to_lowercase();
-    let now = Utc::now();
-    let date = now.format("%Y-%m-%d").to_string();
-    let timestamp_slug = now.format("%Y%m%d-%H%M%S%3f").to_string();
-    let history_root = workdir
-        .join(".agentCompany")
-        .join("knowledge-base")
-        .join("history")
-        .join(history_subdir);
-    fs::create_dir_all(&history_root).await?;
-
-    let file_name = format!("{}-{}-{}.md", timestamp_slug, task.work_id, stage_lower);
-    let history_path = history_root.join(file_name);
-
-    let author = if selected_agents.len() == 1 {
-        selected_agents[0].id.clone()
-    } else if selected_agents.is_empty() {
-        "system".to_string()
-    } else {
-        "multi-agent".to_string()
-    };
-    let operating_mode_tag = operating_mode.trim().to_lowercase();
-
-    let mut markdown = String::new();
-    markdown.push_str("---\n");
-    markdown.push_str(&format!("date: {}\n", yaml_quoted(&date)));
-    markdown.push_str(&format!("author: {}\n", yaml_quoted(&author)));
-    markdown.push_str(&format!("cycle: {}\n", yaml_quoted(stage)));
-    markdown.push_str(&format!("goal_id: {}\n", yaml_quoted(&task.work_id)));
-    markdown.push_str("status: \"completed\"\n");
-    markdown.push_str("tags:\n");
-    markdown.push_str("  - \"runtime-auto-archive\"\n");
-    markdown.push_str(&format!("  - {}\n", yaml_quoted(&stage_lower)));
-    markdown.push_str(&format!("  - {}\n", yaml_quoted(&operating_mode_tag)));
-    markdown.push_str("---\n\n");
-
-    markdown.push_str(&format!(
-        "# {} {} 기록\n\n",
-        task.work_id,
-        stage.trim().to_uppercase()
-    ));
-    markdown.push_str(&format!(
-        "- taskTitle: {}\n",
-        task.title.replace('\n', " ").trim()
-    ));
-    markdown.push_str(&format!("- riskLevel: {}\n", normalize_task_risk(task)));
-    markdown.push_str(&format!("- operatingMode: {}\n", operating_mode));
-    markdown.push_str(&format!("- policyHash: {}\n", policy_hash));
-    markdown.push_str(&format!("- archivedAt: {}\n\n", now.to_rfc3339()));
-
-    if selected_agents.is_empty() {
-        markdown.push_str("## Agents\n\n- system\n\n");
-    } else {
-        markdown.push_str("## Agents\n\n");
-        for agent in selected_agents {
-            markdown.push_str(&format!("- `{}` ({})\n", agent.id, agent.org_level));
-        }
-        markdown.push('\n');
-    }
-
-    let history_excerpt_limit = selected_agents
-        .iter()
-        .map(|agent| {
-            runtime_context_budget(agent.org_level.as_str(), stage).history_output_excerpt_max_chars
-        })
-        .max()
-        .unwrap_or_else(|| runtime_context_budget("lead", stage).history_output_excerpt_max_chars);
-
-    let mut wrote_agent_artifacts = false;
-    for agent in selected_agents {
-        let output_dir = workdir
-            .join(".agentCompany")
-            .join("work")
-            .join(&task.work_id)
-            .join(stage_lower.as_str())
-            .join(&agent.id);
-        if !output_dir.exists() {
-            continue;
-        }
-        wrote_agent_artifacts = true;
-
-        markdown.push_str(&format!("## Artifact `{}`\n\n", agent.id));
-
-        let artifact_files = list_output_artifact_files(&output_dir).await;
-        if artifact_files.is_empty() {
-            markdown.push_str("- files: (none)\n\n");
-        } else {
-            markdown.push_str("### Files\n\n");
-            for file in artifact_files {
-                markdown.push_str(&format!("- `{}`\n", file));
-            }
-            markdown.push('\n');
-        }
-
-        let output_path = output_dir.join("output.md");
-        let output_excerpt = match fs::read_to_string(&output_path).await {
-            Ok(value) => {
-                let trimmed = value.trim();
-                if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(truncate_with_ellipsis(trimmed, history_excerpt_limit))
-                }
-            }
-            Err(_) => None,
-        };
-        if let Some(text) = output_excerpt {
-            markdown.push_str("### output.md (excerpt)\n\n");
-            markdown.push_str("```text\n");
-            markdown.push_str(&text);
-            if !text.ends_with('\n') {
-                markdown.push('\n');
-            }
-            markdown.push_str("```\n\n");
-        } else {
-            markdown.push_str("### output.md\n\n- not found or empty\n\n");
-        }
-    }
-
-    if !wrote_agent_artifacts {
-        markdown.push_str("## Artifacts\n\n- outputDir artifact not found for this stage.\n");
-    }
-
-    fs::write(&history_path, markdown).await?;
-    Ok(Some(history_path))
+    archive::archive_stage_record_to_history(
+        workdir,
+        task,
+        stage,
+        selected_agents,
+        operating_mode,
+        policy_hash,
+    )
+    .await
 }
 
 /// work_id에 해당하는 모든 history 파일(plans/solutions/reviews)을 수집한다.
 async fn collect_history_files_for_work(workdir: &Path, work_id: &str) -> Vec<(String, String)> {
-    let history_root = workdir
-        .join(".agentCompany")
-        .join("knowledge-base")
-        .join("history");
-
-    let subdirs = ["plans", "solutions", "reviews"];
-    let mut result = Vec::new();
-
-    for subdir in &subdirs {
-        let dir = history_root.join(subdir);
-        if !dir.exists() {
-            continue;
-        }
-
-        let mut entries = match fs::read_dir(&dir).await {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-
-        loop {
-            let entry = match entries.next_entry().await {
-                Ok(Some(e)) => e,
-                _ => break,
-            };
-            let file_name = entry.file_name().to_string_lossy().to_string();
-            if !file_name.ends_with(".md") || file_name == "README.md" {
-                continue;
-            }
-            if !file_name.contains(work_id) {
-                continue;
-            }
-            if let Ok(content) = fs::read_to_string(entry.path()).await {
-                result.push((file_name, content));
-            }
-        }
-    }
-
-    result.sort_by(|a, b| a.0.cmp(&b.0));
-    result
+    archive::collect_history_files_for_work(workdir, work_id).await
 }
 
 /// 마크다운 요약 파일에서 제목을 추출한다.
 /// YAML 프론트매터 title 필드 → 첫 번째 H1 → work_id 순으로 폴백한다.
 fn extract_summary_title(content: &str, work_id: &str) -> String {
-    // YAML 프론트매터에서 title: 추출
-    if content.starts_with("---") {
-        if let Some(front) = content.splitn(3, "---").nth(1) {
-            for line in front.lines() {
-                if let Some(rest) = line.strip_prefix("title:") {
-                    let t = rest.trim().trim_matches('"').trim_matches('\'').trim();
-                    if !t.is_empty() {
-                        return t.to_string();
-                    }
-                }
-            }
-        }
-    }
-    // 첫 번째 H1 추출
-    for line in content.lines() {
-        if let Some(rest) = line.strip_prefix("# ") {
-            let t = rest.trim();
-            if !t.is_empty() {
-                return t.to_string();
-            }
-        }
-    }
-    work_id.to_string()
+    archive::extract_summary_title(content, work_id)
 }
 
 /// ANTHROPIC_API_KEY 가 없을 때 사용하는 템플릿 기반 요약본을 생성한다.
@@ -5521,52 +5203,7 @@ fn build_template_summary(
     task_title: &str,
     history_files: &[(String, String)],
 ) -> String {
-    let now = Utc::now();
-    let date = now.format("%Y-%m-%d").to_string();
-
-    // 히스토리 파일에서 본문 텍스트 추출 (YAML 헤더 제거)
-    let mut combined = String::new();
-    for (name, content) in history_files {
-        let body = if content.starts_with("---") {
-            content.splitn(3, "---").nth(2).unwrap_or("").trim()
-        } else {
-            content.trim()
-        };
-        let excerpt = if body.len() > 400 { &body[..400] } else { body };
-        if !excerpt.is_empty() {
-            combined.push_str(&format!("[{}] {}\n\n", name, excerpt));
-        }
-    }
-    if combined.is_empty() {
-        combined.push_str("(기록 없음)");
-    }
-
-    let mut md = String::new();
-    md.push_str("---\n");
-    md.push_str(&format!("date: \"{}\"\n", date));
-    md.push_str(&format!("work_id: \"{}\"\n", work_id));
-    md.push_str(&format!("title: {}\n", yaml_quoted(task_title)));
-    md.push_str("tags:\n  - cycle-summary\n  - template\n---\n\n");
-    md.push_str(&format!("# CEO 작업 보고서: {}\n\n", task_title));
-    md.push_str(&format!(
-        "**작업 ID**: `{}`  \n**작성일**: {}  \n\n",
-        work_id, date
-    ));
-
-    md.push_str(&format!(
-        "## 한 줄 요약\n\n{} 작업이 완료되었습니다.\n\n",
-        task_title
-    ));
-    md.push_str(
-        "## 달성한 성과\n\n에이전트 팀이 할당된 작업을 수행하고 결과물을 생성했습니다.\n\n",
-    );
-    md.push_str("## 비즈니스 의미\n\n이 작업을 통해 프로젝트 목표에 한 단계 가까워졌습니다.\n\n");
-    md.push_str("## 주요 결정 사항\n\n에이전트들이 계획(PLAN) → 작업(WORK) → 검토(REVIEW) 사이클을 완주했습니다.\n\n");
-    md.push_str("## 어려웠던 점\n\n상세 내용은 작업 기록을 참고하세요.\n\n");
-    md.push_str("## 다음 권장 행동\n\n작업 결과물을 검토한 후 다음 지시사항을 내려주세요.\n\n");
-    md.push_str("---\n\n> ℹ️ *API 키 미설정으로 AI 요약 대신 기본 템플릿이 사용되었습니다.*\n");
-
-    md
+    archive::build_template_summary(work_id, task_title, history_files)
 }
 
 /// Claude API (claude-haiku-4-5)를 이용해 사이클 요약을 생성한다.
@@ -5630,35 +5267,49 @@ async fn summarize_with_claude_api(
 
     let now = Utc::now();
     let date = now.format("%Y-%m-%d").to_string();
+    let quoted_title = serde_json::to_string(task_title).unwrap_or_else(|_| "\"\"".to_string());
     let markdown = format!(
         "---\ndate: \"{date}\"\nwork_id: \"{work_id}\"\ntitle: {title}\ntags:\n  - cycle-summary\n---\n\n\
          # Cycle Summary: {task_title}\n\n{text}\n",
-        title = yaml_quoted(task_title),
+        title = quoted_title,
     );
 
     Ok(markdown)
 }
 
+struct CycleSummaryArgs {
+    workdir: PathBuf,
+    work_id: String,
+    task_title: String,
+    rag_engine_root: Option<PathBuf>,
+    push_tx: broadcast::Sender<WsPushEvent>,
+    workdir_string: String,
+    logs: Arc<RwLock<LogBuffers>>,
+    company_dir: PathBuf,
+}
+
 /// CYCLE_END 이후 백그라운드에서 호출되어 사이클 요약본을 생성·저장·RAG 재인덱스한다.
-async fn generate_cycle_summary(
-    workdir: &Path,
-    work_id: &str,
-    task_title: &str,
-    rag_engine_root: Option<&PathBuf>,
-    push_tx: &broadcast::Sender<WsPushEvent>,
-    workdir_string: &str,
-    logs: &Arc<RwLock<LogBuffers>>,
-    company_dir: &Path,
-) {
+async fn generate_cycle_summary(args: CycleSummaryArgs) {
+    let CycleSummaryArgs {
+        workdir,
+        work_id,
+        task_title,
+        rag_engine_root,
+        push_tx,
+        workdir_string,
+        logs,
+        company_dir,
+    } = args;
+
     let msg = format!("[cycle-summary] {} 요약 생성 중...", work_id);
-    push_log_message(push_tx, workdir_string, "stdout", &msg);
+    push_log_message(&push_tx, &workdir_string, "stdout", &msg);
 
     // 1. 해당 work_id의 history 파일 수집
-    let history_files = collect_history_files_for_work(workdir, work_id).await;
+    let history_files = collect_history_files_for_work(&workdir, &work_id).await;
     if history_files.is_empty() {
         push_log_message(
-            push_tx,
-            workdir_string,
+            &push_tx,
+            &workdir_string,
             "stderr",
             &format!("[cycle-summary] {} history 파일 없음, 요약 건너뜀", work_id),
         );
@@ -5684,13 +5335,13 @@ async fn generate_cycle_summary(
     // 3. 요약 생성 (Claude API 또는 템플릿 폴백)
     let summary_content = if let Ok(api_key) = std::env::var("ANTHROPIC_API_KEY") {
         if api_key.trim().is_empty() {
-            build_template_summary(work_id, task_title, &history_files)
+            build_template_summary(&work_id, &task_title, &history_files)
         } else {
-            match summarize_with_claude_api(&api_key, &combined, task_title, work_id).await {
+            match summarize_with_claude_api(&api_key, &combined, &task_title, &work_id).await {
                 Ok(content) => {
                     push_log_message(
-                        push_tx,
-                        workdir_string,
+                        &push_tx,
+                        &workdir_string,
                         "stdout",
                         &format!("[cycle-summary] Claude API 요약 완료: {}", work_id),
                     );
@@ -5698,17 +5349,17 @@ async fn generate_cycle_summary(
                 }
                 Err(err) => {
                     push_log_message(
-                        push_tx,
-                        workdir_string,
+                        &push_tx,
+                        &workdir_string,
                         "stderr",
                         &format!("[cycle-summary] Claude API 실패, 템플릿 사용: {}", err),
                     );
-                    build_template_summary(work_id, task_title, &history_files)
+                    build_template_summary(&work_id, &task_title, &history_files)
                 }
             }
         }
     } else {
-        build_template_summary(work_id, task_title, &history_files)
+        build_template_summary(&work_id, &task_title, &history_files)
     };
 
     // 4. summaries/ 에 저장
@@ -5720,8 +5371,8 @@ async fn generate_cycle_summary(
 
     if let Err(err) = fs::create_dir_all(&summaries_dir).await {
         push_log_message(
-            push_tx,
-            workdir_string,
+            &push_tx,
+            &workdir_string,
             "stderr",
             &format!("[cycle-summary] 디렉터리 생성 실패: {}", err),
         );
@@ -5734,8 +5385,8 @@ async fn generate_cycle_summary(
 
     if let Err(err) = fs::write(&summary_path, &summary_content).await {
         push_log_message(
-            push_tx,
-            workdir_string,
+            &push_tx,
+            &workdir_string,
             "stderr",
             &format!("[cycle-summary] 저장 실패: {}", err),
         );
@@ -5746,20 +5397,20 @@ async fn generate_cycle_summary(
         "[cycle-summary] 저장 완료: .agentCompany/knowledge-base/history/summaries/{}",
         file_name
     );
-    push_stdout(logs, saved_msg.clone()).await;
-    push_log_message(push_tx, workdir_string, "stdout", &saved_msg);
+    push_stdout(&logs, saved_msg.clone()).await;
+    push_log_message(&push_tx, &workdir_string, "stdout", &saved_msg);
 
     // 5. RAG 재인덱싱
-    match reindex_rag_history_domain(rag_engine_root, workdir, company_dir).await {
+    match reindex_rag_history_domain(rag_engine_root.as_ref(), &workdir, &company_dir).await {
         Ok(summary) => {
             let msg = format!("[cycle-summary] RAG 재인덱싱 완료: {}", summary);
-            push_stdout(logs, msg.clone()).await;
-            push_log_message(push_tx, workdir_string, "stdout", &msg);
+            push_stdout(&logs, msg.clone()).await;
+            push_log_message(&push_tx, &workdir_string, "stdout", &msg);
         }
         Err(err) => {
             push_log_message(
-                push_tx,
-                workdir_string,
+                &push_tx,
+                &workdir_string,
                 "stderr",
                 &format!("[cycle-summary] RAG 재인덱싱 실패(비차단): {}", err),
             );
@@ -6456,6 +6107,54 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
     .await;
 
     let workdir_string = args.workdir.to_string_lossy().to_string();
+
+    // 루프 시작 전 복구: 완료(done) 태스크 중 사이클 요약본이 없는 것을 즉시 생성한다.
+    // 서버 재시작으로 CYCLE_END 처리가 누락된 경우를 대비한 1회성 복구다.
+    {
+        let summaries_dir = args
+            .workdir
+            .join(".agentCompany")
+            .join("knowledge-base")
+            .join("history")
+            .join("summaries");
+        // 복구 대상 태스크를 먼저 수집한다 (borrow 충돌 방지).
+        let recovery_targets: Vec<(String, String)> = tasks
+            .iter()
+            .filter(|t| is_done_task_status(&t.status))
+            .filter(|t| {
+                let suffix = format!("-{}-summary.md", t.work_id);
+                // summaries_dir 의 파일 목록을 동기 방식으로 확인한다.
+                // async 컨텍스트이지만 blocking 없이 std::fs 를 사용해 간소화한다.
+                match std::fs::read_dir(&summaries_dir) {
+                    Ok(entries) => !entries
+                        .filter_map(|e| e.ok())
+                        .any(|e| e.file_name().to_string_lossy().ends_with(&suffix)),
+                    Err(_) => true, // summaries_dir 없으면 요약 없음
+                }
+            })
+            .map(|t| (t.work_id.clone(), t.title.clone()))
+            .collect();
+
+        for (recovery_work_id, recovery_title) in &recovery_targets {
+            let msg = format!(
+                "[cycle-summary-recovery] {} 요약본 누락 감지, 복구 시작",
+                recovery_work_id
+            );
+            push_log_message(&args.push_tx, &workdir_string, "stdout", &msg);
+            push_stdout(&args.logs, msg).await;
+            generate_cycle_summary(CycleSummaryArgs {
+                workdir: args.workdir.clone(),
+                work_id: recovery_work_id.clone(),
+                task_title: recovery_title.clone(),
+                rag_engine_root: args.config.rag_engine_root.clone(),
+                push_tx: args.push_tx.clone(),
+                workdir_string: workdir_string.clone(),
+                logs: args.logs.clone(),
+                company_dir: args.paths.company_dir.clone(),
+            })
+            .await;
+        }
+    }
 
     loop {
         tokio::select! {
@@ -7279,17 +6978,17 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         let summary_workdir_string = workdir_string.clone();
                         let summary_logs = args.logs.clone();
                         tokio::spawn(async move {
-                            generate_cycle_summary(
-                                &summary_workdir,
-                                &summary_work_id,
-                                &summary_title,
-                                summary_rag_root.as_ref(),
-                                &summary_push_tx,
-                                &summary_workdir_string,
-                                &summary_logs,
-                                &summary_company_dir,
-                            )
-                            .await;
+                            generate_cycle_summary(CycleSummaryArgs {
+                                workdir: summary_workdir,
+                                work_id: summary_work_id,
+                                task_title: summary_title,
+                                rag_engine_root: summary_rag_root,
+                                push_tx: summary_push_tx,
+                                workdir_string: summary_workdir_string,
+                                logs: summary_logs,
+                                company_dir: summary_company_dir,
+                            })
+                            .await
                         });
                     }
 
@@ -7621,17 +7320,20 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     let role = selected_agent.org_level.clone();
                     let mut message = default_stage_message(active_task, stage);
                     let mut source = Some("template".to_string());
+                    let rag_stage_context = RagStageContext {
+                        rag_engine_root: args.config.rag_engine_root.as_ref(),
+                        workdir: &args.workdir,
+                        company_dir: &args.paths.company_dir,
+                        stage,
+                        role: &role,
+                        task: active_task,
+                    };
 
                     if args.llm.is_enabled() {
                         let dod_summary = active_task.dod.join(", ");
                         let guideline_excerpt = build_llm_guideline_excerpt_with_rag(
                             &args.guideline_content,
-                            args.config.rag_engine_root.as_ref(),
-                            &args.workdir,
-                            &args.paths.company_dir,
-                            stage,
-                            &role,
-                            active_task,
+                            &rag_stage_context,
                             &mut rag_context_cache,
                         )
                         .await;
@@ -7672,12 +7374,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     } else {
                         let (template_with_rag, used_rag) = build_template_stage_message_with_rag(
                             &message,
-                            args.config.rag_engine_root.as_ref(),
-                            &args.workdir,
-                            &args.paths.company_dir,
-                            stage,
-                            &role,
-                            active_task,
+                            &rag_stage_context,
                             &mut rag_context_cache,
                         )
                         .await;
@@ -7814,6 +7511,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             let lead_outcome = auto_stage_executor::execute_auto_stage_command(
                                 &args.push_tx,
                                 &args.execution_state,
+                                &args.paths,
                                 &args.workdir,
                                 &task_snapshot,
                                 &stage_snapshot,
@@ -7821,6 +7519,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 &operating_mode_snapshot,
                                 &policy_hash_snapshot,
                                 &execution_settings,
+                                args.config.metrics_max_entries,
                                 false,
                                 log_tail.clone(),
                             )
@@ -7856,6 +7555,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 let member_outcome = auto_stage_executor::execute_auto_stage_command(
                                     &args.push_tx,
                                     &args.execution_state,
+                                    &args.paths,
                                     &args.workdir,
                                     &task_snapshot,
                                     &stage_snapshot,
@@ -7863,6 +7563,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                     &operating_mode_snapshot,
                                     &policy_hash_snapshot,
                                     &execution_settings,
+                                    args.config.metrics_max_entries,
                                     false,
                                     log_tail.clone(),
                                 )
@@ -7888,6 +7589,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             let fallback_outcome = auto_stage_executor::execute_auto_stage_command(
                                 &args.push_tx,
                                 &args.execution_state,
+                                &args.paths,
                                 &args.workdir,
                                 &task_snapshot,
                                 &stage_snapshot,
@@ -7895,6 +7597,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 &operating_mode_snapshot,
                                 &policy_hash_snapshot,
                                 &execution_settings,
+                                args.config.metrics_max_entries,
                                 false,
                                 log_tail.clone(),
                             )
@@ -8016,6 +7719,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         let auto_outcome = auto_stage_executor::execute_auto_stage_command(
                             &args.push_tx,
                             &args.execution_state,
+                            &args.paths,
                             &args.workdir,
                             &task_snapshot,
                             &stage_snapshot,
@@ -8023,6 +7727,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             &operating_mode_snapshot,
                             &policy_hash_snapshot,
                             &execution_settings,
+                            args.config.metrics_max_entries,
                             true,
                             log_tail.clone(),
                         )

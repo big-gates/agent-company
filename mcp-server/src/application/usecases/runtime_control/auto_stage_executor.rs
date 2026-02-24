@@ -14,7 +14,7 @@ use tokio::{
 };
 
 use crate::{
-    application::ports::outbound::{RuntimeExecutionSettings, RuntimeUserAgent},
+    application::ports::outbound::{RuntimeExecutionSettings, RuntimePaths, RuntimeUserAgent},
     domain::runtime::{
         entities::WorkTask,
         instruction_policy::{InstructionPolicyContext, build_agent_instruction},
@@ -26,6 +26,7 @@ use crate::{
 pub(super) async fn execute_auto_stage_command(
     push_tx: &broadcast::Sender<super::WsPushEvent>,
     execution_state: &Arc<Mutex<super::RuntimeExecutionState>>,
+    paths: &RuntimePaths,
     workdir: &Path,
     active_task: &WorkTask,
     stage: &str,
@@ -33,6 +34,7 @@ pub(super) async fn execute_auto_stage_command(
     operating_mode: &str,
     policy_hash: &str,
     execution_settings: &RuntimeExecutionSettings,
+    metrics_max_entries: usize,
     enforce_work_change: bool,
     log_tail_path: Option<PathBuf>,
 ) -> super::CommandExecutionOutcome {
@@ -104,6 +106,36 @@ pub(super) async fn execute_auto_stage_command(
             language: Some("한국어"),
         },
     );
+    let estimated_input_tokens = super::reporting::estimate_input_tokens(&command_with_language);
+    let prompt_chars = command_with_language.chars().count();
+
+    if let Err(error) = super::reporting::append_stage_input_token_metric(
+        paths,
+        &workdir_string,
+        &active_task.work_id,
+        stage,
+        &selected_agent.id,
+        &selected_agent.org_level,
+        &provider_binary,
+        operating_mode,
+        &super::normalize_task_risk(active_task),
+        policy_hash,
+        estimated_input_tokens,
+        prompt_chars,
+        metrics_max_entries,
+    )
+    .await
+    {
+        super::push_agent_stream_message(
+            push_tx,
+            &workdir_string,
+            &selected_agent.id,
+            &request_id,
+            "stderr",
+            format!("stage input telemetry 기록 실패: {}", error),
+        );
+    }
+
     let cli_args =
         match super::resolve_cli_args(&provider_binary, &command_with_language, execution_settings)
         {

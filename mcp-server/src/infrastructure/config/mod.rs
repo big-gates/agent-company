@@ -105,13 +105,9 @@ fn discover_web_dist_dir() -> Option<PathBuf> {
         return None;
     }
 
-    for candidate in [cwd.join("web/dist"), cwd.join("../web/dist")] {
-        if candidate.join("index.html").exists() {
-            return Some(candidate);
-        }
-    }
-
-    None
+    [cwd.join("web/dist"), cwd.join("../web/dist")]
+        .into_iter()
+        .find(|candidate| candidate.join("index.html").exists())
 }
 
 fn discover_rag_engine_root() -> Option<PathBuf> {
@@ -152,13 +148,9 @@ fn discover_rag_engine_root() -> Option<PathBuf> {
         }
     }
 
-    for candidate in candidates {
-        if is_valid_rag_engine_root(&candidate) {
-            return Some(candidate);
-        }
-    }
-
-    None
+    candidates
+        .into_iter()
+        .find(|candidate| is_valid_rag_engine_root(candidate))
 }
 
 fn is_valid_rag_engine_root(path: &Path) -> bool {

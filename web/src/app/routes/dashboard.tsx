@@ -14,7 +14,7 @@ import {
   useDroppable,
   type CollisionDetection,
 } from "@dnd-kit/core";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { useLoaderData } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -26,7 +26,6 @@ import {
 } from "@/features/agent-management/api/agents-api";
 import { AgentCharacterCard } from "@/features/agent-management/ui/agent-character-card";
 import { AgentConnectionMap } from "@/features/agent-management/ui/agent-connection-map";
-import { AgentCreateForm } from "@/features/agent-management/ui/agent-create-form";
 import { AgentWindow } from "@/features/agent-management/ui/agent-window";
 import {
   type ElementSize,
@@ -41,6 +40,7 @@ import {
   getRuntimeOrgChart,
   getRuntimeSettings,
   getRuntimeStatus,
+  getRuntimeMetrics,
   getRuntimeScalingPolicy,
   getRuntimeScalingStatus,
   recordRuntimeUserApproval,
@@ -84,8 +84,6 @@ import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime
 import { queryKeys } from "@/shared/api/query-keys";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
 
-import { OrganizationPage } from "@/features/organization/routes/organization-page";
-
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 3;
 const DEFAULT_AGENT_SIZE: ElementSize = { width: 453, height: 553 };
@@ -93,6 +91,7 @@ const CENTER_STACK_OFFSET = 24;
 const ACTIVITY_RECENT_MS = 45_000;
 const ACTIVITY_HISTORY_LIMIT = 5;
 const SCALING_FEED_LIMIT = 18;
+const TASK_LIST_INITIAL_VISIBLE_COUNT = 5;
 
 const DEFAULT_SCALING_POLICY: RuntimeScalingPolicy = {
   minMembers: 1,
@@ -112,6 +111,16 @@ const DEFAULT_EXECUTION_SETTINGS: RuntimeExecutionSettings = {
 
 const APPROVAL_USER_ID_KEY = "agent-company.approval.user-id";
 const APPROVAL_USER_TOKEN_KEY = "agent-company.approval.user-token";
+
+const AgentCreateFormLazy = lazy(async () => {
+  const module = await import("@/features/agent-management/ui/agent-create-form");
+  return { default: module.AgentCreateForm };
+});
+
+const OrganizationPageLazy = lazy(async () => {
+  const module = await import("@/features/organization/routes/organization-page");
+  return { default: module.OrganizationPage };
+});
 
 function clampZoom(value: number) {
   return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, value));
@@ -401,6 +410,68 @@ function summarizeActiveTask(snapshot: RuntimeSnapshot) {
   };
 }
 
+function parseWorkIdTimestampMs(workId: string): number {
+  const pattern = /(\d{8})-(\d{9})/g;
+  const matches = [...workId.matchAll(pattern)];
+  const latest = matches.at(-1);
+  if (!latest) {
+    return Number.NEGATIVE_INFINITY;
+  }
+
+  const datePart = latest[1];
+  const timePart = latest[2];
+  const iso = `${datePart.slice(0, 4)}-${datePart.slice(4, 6)}-${datePart.slice(6, 8)}T${timePart.slice(0, 2)}:${timePart.slice(2, 4)}:${timePart.slice(4, 6)}.${timePart.slice(6, 9)}Z`;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+}
+
+function sortWorkTasksByLatest(tasks: WorkTask[], events: RuntimeEvent[]): WorkTask[] {
+  if (tasks.length <= 1) {
+    return tasks;
+  }
+
+  const latestEventTimestampByWorkId = new Map<string, number>();
+  for (const event of events) {
+    const workId = event.workId?.trim();
+    if (!workId || workId === "-") {
+      continue;
+    }
+
+    const parsedTimestamp = Date.parse(event.timestamp || "");
+    if (!Number.isFinite(parsedTimestamp)) {
+      continue;
+    }
+
+    const previous = latestEventTimestampByWorkId.get(workId);
+    if (previous === undefined || parsedTimestamp > previous) {
+      latestEventTimestampByWorkId.set(workId, parsedTimestamp);
+    }
+  }
+
+  const originalIndex = new Map<string, number>();
+  tasks.forEach((task, index) => {
+    originalIndex.set(task.workId, index);
+  });
+
+  const resolveTaskTimestamp = (task: WorkTask) => {
+    const normalizedWorkId = task.workId?.trim() ?? "";
+    const fromEvent = latestEventTimestampByWorkId.get(normalizedWorkId);
+    if (typeof fromEvent === "number") {
+      return fromEvent;
+    }
+    return parseWorkIdTimestampMs(normalizedWorkId);
+  };
+
+  return [...tasks].sort((a, b) => {
+    const timestampDiff = resolveTaskTimestamp(b) - resolveTaskTimestamp(a);
+    if (timestampDiff !== 0) {
+      return timestampDiff;
+    }
+
+    return (originalIndex.get(b.workId) ?? 0) - (originalIndex.get(a.workId) ?? 0);
+  });
+}
+
 export async function dashboardLoader() {
   const [agents, logs, goals] = await Promise.all([
     listAgents(),
@@ -665,6 +736,7 @@ export function DashboardPage() {
     useState<RuntimeOperatingMode>("governed");
   const [directiveMessage, setDirectiveMessage] = useState("");
   const [activeExecutionMessage, setActiveExecutionMessage] = useState("");
+  const [isTaskListExpanded, setIsTaskListExpanded] = useState(false);
   const [focusedStage, setFocusedStage] = useState<ExecutionStage>("PLAN");
   const [scalingFeed, setScalingFeed] = useState<ScalingFeedItem[]>([]);
   const [scalingPolicyDraft, setScalingPolicyDraft] =
@@ -893,6 +965,15 @@ export function DashboardPage() {
     staleTime: 10_000,
     refetchOnWindowFocus: false,
   });
+
+  const runtimeMetricsQuery = useQuery({
+    queryKey: queryKeys.runtime.metrics(normalizedWorkdir || "none", 1200),
+    queryFn: () => getRuntimeMetrics(normalizedWorkdir, { limit: 1200 }),
+    enabled: !!normalizedWorkdir,
+    staleTime: 5_000,
+    refetchInterval: 30_000,
+  });
+  const stageInputTokenSummaries = runtimeMetricsQuery.data?.stageInputTokens ?? [];
 
   const saveScalingPolicyMutation = useMutation({
     mutationFn: (policy: RuntimeScalingPolicy) =>
@@ -2102,7 +2183,19 @@ export function DashboardPage() {
     };
   }, [compoundFollowUpQuery.data]);
 
-  const workTasks: WorkTask[] = runtimeSnapshot?.tasks ?? [];
+  const workTasks: WorkTask[] = useMemo(
+    () => sortWorkTasksByLatest(runtimeSnapshot?.tasks ?? [], runtimeSnapshot?.events ?? []),
+    [runtimeSnapshot?.events, runtimeSnapshot?.tasks],
+  );
+  const hasMoreWorkTasks = workTasks.length > TASK_LIST_INITIAL_VISIBLE_COUNT;
+  const hiddenWorkTaskCount = Math.max(0, workTasks.length - TASK_LIST_INITIAL_VISIBLE_COUNT);
+  const visibleWorkTasks = useMemo(
+    () =>
+      isTaskListExpanded
+        ? workTasks
+        : workTasks.slice(0, TASK_LIST_INITIAL_VISIBLE_COUNT),
+    [isTaskListExpanded, workTasks],
+  );
   const completedTaskCount = workTasks.filter((task) =>
     isCompletedTaskStatus(task.status),
   ).length;
@@ -2113,6 +2206,12 @@ export function DashboardPage() {
       setFocusedStage(runtimeStageContext.currentStage);
     }
   }, [runtimeStageContext.currentStage]);
+
+  useEffect(() => {
+    if (!hasMoreWorkTasks && isTaskListExpanded) {
+      setIsTaskListExpanded(false);
+    }
+  }, [hasMoreWorkTasks, isTaskListExpanded]);
 
   useEffect(() => {
     if (!runtimeSnapshot) {
@@ -2386,6 +2485,63 @@ export function DashboardPage() {
           </div>
         </div>
 
+        <section
+          style={{
+            marginTop: "10px",
+            padding: "10px 12px",
+            borderRadius: "12px",
+            border: "1px solid rgba(148, 163, 184, 0.28)",
+            background: "rgba(15, 23, 42, 0.35)",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              marginBottom: "8px",
+            }}
+          >
+            <strong style={{ fontSize: "12px", color: "#e2e8f0" }}>
+              Stage Input Tokens (p50/p95)
+            </strong>
+            <span style={{ fontSize: "11px", color: "#94a3b8" }}>
+              {stageInputTokenSummaries.length > 0
+                ? `samples=${stageInputTokenSummaries.reduce((sum, item) => sum + item.samples, 0)}`
+                : "수집 대기"}
+            </span>
+          </div>
+          {stageInputTokenSummaries.length === 0 ? (
+            <p className="ceo-feedback-meta" style={{ margin: 0 }}>
+              자동 실행 후 metrics에서 stage별 입력 토큰이 집계됩니다.
+            </p>
+          ) : (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+              {stageInputTokenSummaries.map((item) => (
+                <article
+                  key={item.stage}
+                  style={{
+                    minWidth: "140px",
+                    flex: "1 1 140px",
+                    borderRadius: "10px",
+                    border: "1px solid rgba(148, 163, 184, 0.18)",
+                    background: "rgba(15, 23, 42, 0.5)",
+                    padding: "8px 10px",
+                  }}
+                >
+                  <div style={{ fontSize: "11px", color: "#94a3b8" }}>{item.stage}</div>
+                  <div style={{ fontSize: "14px", color: "#38bdf8", fontWeight: 700 }}>
+                    {item.p50InputTokens}/{item.p95InputTokens}
+                  </div>
+                  <div style={{ fontSize: "10px", color: "#a5b4fc" }}>
+                    n={item.samples}, latest={item.latestInputTokens}
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+
         {/* ── 3. 사이클 단계 ── */}
         <div className="ceo-cycle-bar">
           {EXECUTION_STAGES.map((stage, index) => {
@@ -2519,7 +2675,7 @@ export function DashboardPage() {
             </div>
           ) : (
             <div className="ceo-task-list">
-              {workTasks.map((task) => {
+              {visibleWorkTasks.map((task) => {
                 const isPaused = task.status === "paused";
                 const isDone = isCompletedTaskStatus(task.status);
                 const normalizedTaskStatus = task.status.trim().toLowerCase();
@@ -2606,6 +2762,17 @@ export function DashboardPage() {
                   </article>
                 );
               })}
+              {hasMoreWorkTasks && (
+                <button
+                  type="button"
+                  className="ceo-btn-ghost"
+                  onClick={() => setIsTaskListExpanded((previous) => !previous)}
+                >
+                  {isTaskListExpanded
+                    ? "접기"
+                    : `더보기 (${hiddenWorkTaskCount}개)`}
+                </button>
+              )}
             </div>
           )}
         </section>
@@ -2957,7 +3124,15 @@ export function DashboardPage() {
                   ×
                 </button>
               </div>
-              <AgentCreateForm onSuccess={() => setAddPanelOpen(false)} />
+              <Suspense
+                fallback={
+                  <p className="ceo-feedback-meta" style={{ margin: "8px 0 0" }}>
+                    생성 폼 로딩 중...
+                  </p>
+                }
+              >
+                <AgentCreateFormLazy onSuccess={() => setAddPanelOpen(false)} />
+              </Suspense>
             </section>
           )}
 
@@ -3000,7 +3175,15 @@ export function DashboardPage() {
                 </button>
               </div>
               <div style={{ marginTop: "-40px" }}>
-                <OrganizationPage />
+                <Suspense
+                  fallback={
+                    <div style={{ padding: "24px", color: "#cbd5f5" }}>
+                      조직도를 불러오는 중...
+                    </div>
+                  }
+                >
+                  <OrganizationPageLazy />
+                </Suspense>
               </div>
             </section>
           )}

@@ -456,10 +456,22 @@ pub struct RuntimeUserApprovalResponse {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RuntimeStageInputTokenSummaryItem {
+    pub stage: String,
+    pub samples: usize,
+    pub p50_input_tokens: usize,
+    pub p95_input_tokens: usize,
+    pub latest_input_tokens: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RuntimeMetricsResponse {
     pub workdir: String,
     pub count: usize,
     pub source_path: String,
+    #[serde(default)]
+    pub stage_input_tokens: Vec<RuntimeStageInputTokenSummaryItem>,
     pub events: Vec<Value>,
 }
 

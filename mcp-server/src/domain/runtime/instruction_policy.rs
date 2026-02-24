@@ -120,7 +120,7 @@ fn compact_named_bullet_section(
 
     for line in raw.lines() {
         let trimmed = line.trim();
-        if section_headers.iter().any(|header| trimmed == *header) {
+        if section_headers.contains(&trimmed) {
             in_section = true;
             item_count = 0;
             seen_items.clear();

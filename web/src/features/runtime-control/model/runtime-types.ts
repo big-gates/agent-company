@@ -187,6 +187,13 @@ export type RuntimeMetricsResponse = {
   workdir: string;
   count: number;
   sourcePath: string;
+  stageInputTokens: Array<{
+    stage: string;
+    samples: number;
+    p50InputTokens: number;
+    p95InputTokens: number;
+    latestInputTokens: number;
+  }>;
   events: Array<Record<string, unknown>>;
 };
 

@@ -1,11 +1,6 @@
 import { createBrowserRouter, RouterProvider } from "react-router-dom";
 
-import { AgentsPage } from "@/app/routes/agents";
-import { DashboardPage, dashboardLoader } from "@/app/routes/dashboard";
-import { GoalsPage } from "@/app/routes/goals";
-import { OrganizationRoutePage } from "@/app/routes/organization";
 import { RootLayout } from "@/app/routes/root";
-import { CommunicationLogPage } from "@/features/communication-log/routes/communication-log-page";
 
 const router = createBrowserRouter([
   {
@@ -14,24 +9,43 @@ const router = createBrowserRouter([
     children: [
       {
         index: true,
-        loader: dashboardLoader,
-        element: <DashboardPage />,
+        lazy: async () => {
+          const module = await import("@/app/routes/dashboard");
+          return {
+            loader: module.dashboardLoader,
+            Component: module.DashboardPage,
+          };
+        },
       },
       {
         path: "agents",
-        element: <AgentsPage />,
+        lazy: async () => {
+          const module = await import("@/app/routes/agents");
+          return { Component: module.AgentsPage };
+        },
       },
       {
         path: "organization",
-        element: <OrganizationRoutePage />,
+        lazy: async () => {
+          const module = await import("@/app/routes/organization");
+          return { Component: module.OrganizationRoutePage };
+        },
       },
       {
         path: "goals",
-        element: <GoalsPage />,
+        lazy: async () => {
+          const module = await import("@/app/routes/goals");
+          return { Component: module.GoalsPage };
+        },
       },
       {
         path: "logs",
-        element: <CommunicationLogPage />,
+        lazy: async () => {
+          const module = await import(
+            "@/features/communication-log/routes/communication-log-page"
+          );
+          return { Component: module.CommunicationLogPage };
+        },
       },
     ],
   },
