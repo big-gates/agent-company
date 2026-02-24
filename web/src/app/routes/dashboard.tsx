@@ -887,6 +887,7 @@ export function DashboardPage() {
   const autoFollowUpSubmittedKeysRef = useRef<Set<string>>(new Set());
   const autoFollowUpSubmittingRef = useRef(false);
   const autoFollowUpRetryAfterMsRef = useRef(0);
+  const autoFollowUpStopAfterCurrentRef = useRef(false);
   const [reportingPulses, setReportingPulses] = useState<Array<{ from: string; to: string; id: string }>>([]);
   const [commandPulses, setCommandPulses] = useState<Array<{ from: string; to: string; id: string }>>([]);
   const [receivingState, setReceivingState] = useState<Record<string, boolean>>({});
@@ -2280,6 +2281,9 @@ export function DashboardPage() {
     hasChiefTarget &&
     !submitDirectiveMutation.isPending;
   const compoundFollowUpStatusText = (() => {
+    if (autoFollowUpEnabled && autoFollowUpStopAfterCurrentRef.current) {
+      return "자동 연쇄 실행 OFF 예약: 현재 진행 중인 실행이 끝나면 중지합니다.";
+    }
     if (autoFollowUpEnabled && !hasChiefTarget) {
       return "자동 연쇄 실행을 위해 chief 에이전트를 먼저 생성해 주세요.";
     }
@@ -2311,12 +2315,14 @@ export function DashboardPage() {
     autoFollowUpSubmittedKeysRef.current.clear();
     autoFollowUpSubmittingRef.current = false;
     autoFollowUpRetryAfterMsRef.current = 0;
+    autoFollowUpStopAfterCurrentRef.current = false;
   }, [normalizedWorkdir]);
 
   useEffect(() => {
     autoFollowUpSubmittedKeysRef.current.clear();
     autoFollowUpSubmittingRef.current = false;
     autoFollowUpRetryAfterMsRef.current = 0;
+    autoFollowUpStopAfterCurrentRef.current = false;
   }, [followUpTargetWorkId]);
 
   useEffect(() => {
@@ -2325,6 +2331,15 @@ export function DashboardPage() {
     }
     if (!normalizedWorkdir) {
       setAutoFollowUpEnabled(false);
+      return;
+    }
+    if (autoFollowUpStopAfterCurrentRef.current) {
+      if (!submitDirectiveMutation.isPending && !autoFollowUpSubmittingRef.current) {
+        autoFollowUpStopAfterCurrentRef.current = false;
+        autoFollowUpRetryAfterMsRef.current = 0;
+        setAutoFollowUpEnabled(false);
+        setDirectiveMessage("현재 진행 중인 후속 실행 완료 후 자동 연쇄 실행을 중지했습니다.");
+      }
       return;
     }
     if (!hasChiefTarget) {
@@ -2847,9 +2862,14 @@ export function DashboardPage() {
               aria-pressed={autoFollowUpEnabled}
               onClick={() => {
                 if (autoFollowUpEnabled) {
-                  setAutoFollowUpEnabled(false);
-                  autoFollowUpSubmittingRef.current = false;
+                  if (submitDirectiveMutation.isPending || autoFollowUpSubmittingRef.current) {
+                    autoFollowUpStopAfterCurrentRef.current = true;
+                    setDirectiveMessage("현재 진행 중인 후속 실행이 끝나면 자동 연쇄 실행을 중지합니다.");
+                    return;
+                  }
+                  autoFollowUpStopAfterCurrentRef.current = false;
                   autoFollowUpRetryAfterMsRef.current = 0;
+                  setAutoFollowUpEnabled(false);
                   setDirectiveMessage("후속 자동 연쇄 실행을 중지했습니다.");
                   return;
                 }
@@ -2858,18 +2878,25 @@ export function DashboardPage() {
                   return;
                 }
                 autoFollowUpSubmittedKeysRef.current.clear();
+                autoFollowUpStopAfterCurrentRef.current = false;
                 autoFollowUpRetryAfterMsRef.current = 0;
                 setAutoFollowUpEnabled(true);
                 setDirectiveMessage("자동 연쇄 실행을 ON으로 전환했습니다. 후속 제안이 나오면 계속 자동 실행합니다.");
               }}
             >
-              {autoFollowUpEnabled ? "↻ 자동 연쇄 실행 ON" : "↻ 자동 연쇄 실행 OFF"}
+              {autoFollowUpEnabled
+                ? autoFollowUpStopAfterCurrentRef.current
+                  ? "↻ 자동 연쇄 실행 ON (중지 예약)"
+                  : "↻ 자동 연쇄 실행 ON"
+                : "↻ 자동 연쇄 실행 OFF"}
             </button>
           </div>
         </div>
         {autoFollowUpEnabled && (
           <p className="ceo-feedback-meta">
-            자동 연쇄 실행 ON: 중간에 OFF로 바꾸기 전까지, 후속 제안이 감지되면 자동으로 실행합니다.
+            {autoFollowUpStopAfterCurrentRef.current
+              ? "자동 연쇄 실행 OFF 예약: 현재 실행 중인 1건 완료 후 중지합니다."
+              : "자동 연쇄 실행 ON: 중간에 OFF로 바꾸기 전까지, 후속 제안이 감지되면 자동으로 실행합니다."}
           </p>
         )}
 
