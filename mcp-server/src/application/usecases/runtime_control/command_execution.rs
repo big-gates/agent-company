@@ -198,8 +198,8 @@ pub(super) async fn execute_agent_command(
         let log_tail_path_clone = log_tail_path.clone();
         let usage_observation_clone = usage_observation.clone();
         // stdout_capture_path가 있으면 UI 스트림과 동시에 파일로도 저장한다.
-        // 파일은 .agentCompany/work/{work_id}/{stage}/{agent_id}/output.md 경로이며
-        // 서버 재시작 후에도 스테이지 산출물을 파일로 조회할 수 있다.
+        // 파일은 .agentCompany/work/{work_id}/{stage}/{agent_id}/ 하위 내부 캡처 로그 경로다.
+        // 서버 재시작 후에도 실행 중 스트림을 파일로 확인할 수 있다.
         stdout_task = Some(tokio::spawn(async move {
             use tokio::io::AsyncWriteExt as _;
             let mut capture_file = if let Some(ref path) = stdout_capture_path {

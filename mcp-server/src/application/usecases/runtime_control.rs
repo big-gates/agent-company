@@ -3831,7 +3831,9 @@ fn normalize_runtime_stage_from_status(status: &str) -> Result<String, Applicati
         "planning" | "draft" | "planned" | "pending" => Ok("PLAN".to_string()),
         "working" | "in-progress" | "work" => Ok("WORK".to_string()),
         "reviewing" | "review" => Ok("REVIEW".to_string()),
-        "done" | "completed" | "compound" | "archived" => Ok("COMPOUND".to_string()),
+        "compounding" | "done" | "completed" | "compound" | "archived" => {
+            Ok("COMPOUND".to_string())
+        }
         _ => Err(ApplicationError::Validation(format!(
             "지원하지 않는 runtime task status입니다: {}",
             status
@@ -4046,7 +4048,9 @@ fn normalize_priority(value: &str) -> Result<String, ApplicationError> {
 fn task_state_bucket(status: &str) -> &'static str {
     match status.trim().to_lowercase().as_str() {
         "pending" | "planning" | "draft" | "planned" => "queue",
-        "working" | "work" | "in-progress" | "reviewing" | "review" => "in-progress",
+        "working" | "work" | "in-progress" | "reviewing" | "review" | "compounding" => {
+            "in-progress"
+        }
         "done" | "completed" | "compound" | "archived" => "done",
         "paused" => "paused",
         _ => "queue",
@@ -4073,6 +4077,7 @@ fn is_runnable_task_status(status: &str) -> bool {
             | "in-progress"
             | "reviewing"
             | "review"
+            | "compounding"
     )
     // "paused" 는 명시적으로 제외 — 런타임 루프가 건너뜀
 }
@@ -6128,6 +6133,15 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     continue;
                 };
 
+                if stage_index == 0
+                    && active_task
+                        .status
+                        .trim()
+                        .eq_ignore_ascii_case("compounding")
+                {
+                    stage_index = STAGES.len() - 1;
+                }
+
                 if let Some(reapproval_work_id) = policy_reapproval_work_id.clone() {
                     let transition_key = build_transition_key("PLAN", "WORK");
                     let reapproval_key =
@@ -7816,9 +7830,13 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     }
                 }
 
+                if stage == "COMPOUND" {
+                    active_task.status = "done".to_string();
+                }
+
                 if stage_index < STAGES.len() - 1 {
                     stage_index += 1;
-                    // PLAN / REVIEW / COMPOUND 완료 → 다음 스테이지를 즉시 처리하도록 루프를 깨운다.
+                    // PLAN / WORK / REVIEW 완료 → 다음 스테이지를 즉시 처리하도록 루프를 깨운다.
                     args.loop_wakeup.notify_one();
                 }
                 let _ = write_tasks_with_merge(&args.repository, &args.paths, &tasks).await;

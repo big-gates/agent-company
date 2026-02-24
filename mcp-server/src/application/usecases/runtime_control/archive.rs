@@ -11,6 +11,8 @@ use crate::{
     },
 };
 
+const RUNTIME_STDOUT_CAPTURE_FILE: &str = "_runtime-stream.log";
+
 pub(super) fn stage_history_subdirectory(stage: &str) -> Option<&'static str> {
     match stage {
         "PLAN" => Some("plans"),
@@ -52,6 +54,13 @@ async fn list_output_artifact_files(output_dir: &Path) -> Vec<String> {
                 continue;
             }
             if !file_type.is_file() {
+                continue;
+            }
+
+            if path
+                .file_name()
+                .is_some_and(|name| name == RUNTIME_STDOUT_CAPTURE_FILE)
+            {
                 continue;
             }
 

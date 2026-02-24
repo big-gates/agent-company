@@ -12,7 +12,8 @@ pub fn transition_task_status(task: &mut WorkTask, stage: &str) {
         "PLAN" => "planning",
         "WORK" => "working",
         "REVIEW" => "reviewing",
-        "COMPOUND" => "done",
+        // COMPOUND는 통합 실행이 끝난 뒤 done으로 전환한다.
+        "COMPOUND" => "compounding",
         _ => "pending",
     }
     .to_string();

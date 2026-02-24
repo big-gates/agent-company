@@ -114,6 +114,9 @@ export function resolveStageFromTaskStatus(value: unknown): ExecutionStage | nul
   if (["review", "reviewing"].includes(normalized)) {
     return "REVIEW";
   }
+  if (["compound", "compounding"].includes(normalized)) {
+    return "COMPOUND";
+  }
   if (COMPLETED_TASK_STATUSES.has(normalized)) {
     return "COMPOUND";
   }

@@ -186,7 +186,7 @@ function toAgentActivityEvent(message: Extract<RuntimeSocketMessage, { type: "ru
   };
 }
 
-type AgentExecutionStatus = "busy" | "active" | "warning" | "idle";
+type AgentExecutionStatus = "busy" | "active" | "idle";
 
 type AgentExecutionSnapshot = {
   agentId: string;
@@ -333,6 +333,57 @@ function buildStageDirectiveTemplate(
 - workId: ${workRef}
 - 이번 사이클의 핵심 결과를 재사용 가능한 가이드로 정리해줘.
 - 반복 방지 액션 1개와 다음 사이클 입력 1개를 제안해줘.`;
+}
+
+function toFriendlyActivityStageLabel(stage?: string | null) {
+  if (!stage || !stage.trim()) {
+    return "현재 업무";
+  }
+
+  const normalized = normalizeExecutionStage(stage);
+  if (normalized) {
+    return STAGE_GUIDES[normalized].label;
+  }
+
+  const upper = stage.toUpperCase();
+  if (upper === "STDERR") {
+    return "확인 필요한 업데이트";
+  }
+
+  if (upper === "STDOUT" || upper === "SYSTEM") {
+    return "진행 공유";
+  }
+
+  return "현재 업무";
+}
+
+function toFriendlyActivityHistoryLabel(event: RuntimeEvent) {
+  const normalized = normalizeExecutionStage(event.stage);
+  if (normalized) {
+    return STAGE_GUIDES[normalized].label;
+  }
+
+  if (event.level === "warning" || event.riskLevel === "high") {
+    return "확인 필요";
+  }
+
+  return "진행 메모";
+}
+
+function toFriendlyOrgLevelLabel(level: string) {
+  if (level === "chief") {
+    return "총괄";
+  }
+
+  if (level === "lead") {
+    return "리더";
+  }
+
+  if (level === "member") {
+    return "실행";
+  }
+
+  return level;
 }
 
 function truncateMessage(value: string, max = 78) {
@@ -835,6 +886,7 @@ export function DashboardPage() {
   const shownReportTaskIdsRef = useRef<Set<string>>(new Set());
   const autoFollowUpSubmittedKeysRef = useRef<Set<string>>(new Set());
   const autoFollowUpSubmittingRef = useRef(false);
+  const autoFollowUpRetryAfterMsRef = useRef(0);
   const [reportingPulses, setReportingPulses] = useState<Array<{ from: string; to: string; id: string }>>([]);
   const [commandPulses, setCommandPulses] = useState<Array<{ from: string; to: string; id: string }>>([]);
   const [receivingState, setReceivingState] = useState<Record<string, boolean>>({});
@@ -1707,9 +1759,8 @@ export function DashboardPage() {
 
     const statusPriority: Record<AgentExecutionStatus, number> = {
       busy: 0,
-      warning: 1,
-      active: 2,
-      idle: 3,
+      active: 1,
+      idle: 2,
     };
 
     return agents
@@ -1747,35 +1798,43 @@ export function DashboardPage() {
         let status: AgentExecutionStatus = "idle";
         if (busyRequestId) {
           status = "busy";
-        } else if (latestEvent && (latestEvent.level === "warning" || latestEvent.riskLevel === "high")) {
-          status = "warning";
         } else if (isRecentEvent) {
           status = "active";
         }
 
         const statusLabelMap: Record<AgentExecutionStatus, string> = {
-          busy: "실행 중",
-          warning: "주의",
-          active: "작업 중",
-          idle: "대기",
+          busy: "진행 중",
+          active: "업데이트 중",
+          idle: "대기 중",
         };
 
         const statusColorMap: Record<AgentExecutionStatus, string> = {
           busy: "#38bdf8",
-          warning: "#fb7185",
           active: "#4ade80",
           idle: "#94a3b8",
         };
 
+        const stageLabel = toFriendlyActivityStageLabel(latestEvent?.stage);
+        const shortMessage = latestEvent?.message?.trim()
+          ? truncateMessage(latestEvent.message.trim(), 58)
+          : "";
         const headline = busyRequestId
-          ? "명령 실행 중"
+          ? "지시를 받아 업무를 진행하고 있어요."
           : latestEvent
-            ? `${latestEvent.stage || "EVENT"} · ${truncateMessage(latestEvent.message || "작업 진행 업데이트")}`
-            : "할당된 신규 작업 대기";
-        const workRef = latestEvent?.workId || busyRequestId || "미지정";
-        const detail = latestEvent
-          ? `work: ${workRef} · source: ${latestEvent.source ?? "runtime"}`
-          : "work: 없음";
+            ? `${stageLabel} 단계를 진행하고 있어요.`
+            : "새로운 지시를 기다리고 있어요.";
+        const workRef = latestEvent?.workId || busyRequestId || "";
+        const detailParts: string[] = [];
+        if (workRef) {
+          detailParts.push(`업무 번호: ${workRef}`);
+        }
+        if (shortMessage) {
+          detailParts.push(`진행 메모: ${shortMessage}`);
+        }
+        const detail =
+          detailParts.length > 0
+            ? detailParts.join(" · ")
+            : "지금은 다음 지시를 기다리고 있어요.";
         const updatedAgo = latestEvent
           ? formatRelativeTime(latestEvent.timestamp, activityNowMs)
           : "업데이트 없음";
@@ -1824,7 +1883,7 @@ export function DashboardPage() {
           acc[snapshot.status] += 1;
           return acc;
         },
-        { total: 0, busy: 0, active: 0, warning: 0, idle: 0 },
+        { total: 0, busy: 0, active: 0, idle: 0 },
       ),
     [agentExecutionSnapshots],
   );
@@ -2159,24 +2218,37 @@ export function DashboardPage() {
     };
   }, [runtimeSnapshot]);
 
+  const latestCompletedWorkForFollowUp = useMemo(() => {
+    const tasks = sortWorkTasksByLatest(
+      runtimeSnapshot?.tasks ?? [],
+      runtimeSnapshot?.events ?? [],
+    );
+    return tasks.find((task) => isCompletedTaskStatus(task.status)) ?? null;
+  }, [runtimeSnapshot?.events, runtimeSnapshot?.tasks]);
+
+  const followUpTargetWorkId =
+    runtimeStageContext.activeWorkId ||
+    (autoFollowUpEnabled ? latestCompletedWorkForFollowUp?.workId ?? "" : "");
+
   const compoundFollowUpQuery = useQuery({
     queryKey: [
       "runtime",
       "cycle-report-follow-up",
       normalizedWorkdir || "none",
-      runtimeStageContext.activeWorkId || "none",
+      followUpTargetWorkId || "none",
     ],
-    queryFn: () =>
-      getCycleReport(normalizedWorkdir, runtimeStageContext.activeWorkId),
+    queryFn: () => getCycleReport(normalizedWorkdir, followUpTargetWorkId),
     enabled:
       !!normalizedWorkdir &&
-      runtimeStageContext.currentStage === "COMPOUND" &&
-      !runtimeStageContext.isCycleCompleted &&
-      !!runtimeStageContext.activeWorkId,
+      !!followUpTargetWorkId &&
+      (autoFollowUpEnabled ||
+        (runtimeStageContext.currentStage === "COMPOUND" &&
+          !runtimeStageContext.isCycleCompleted)),
     staleTime: 5_000,
     refetchInterval:
-      runtimeStageContext.currentStage === "COMPOUND" &&
-      !runtimeStageContext.isCycleCompleted
+      autoFollowUpEnabled ||
+      (runtimeStageContext.currentStage === "COMPOUND" &&
+        !runtimeStageContext.isCycleCompleted)
         ? 10_000
         : false,
   });
@@ -2199,9 +2271,6 @@ export function DashboardPage() {
       directiveDraft,
     };
   }, [compoundFollowUpQuery.data]);
-  const isCompoundActive =
-    runtimeStageContext.currentStage === "COMPOUND" &&
-    !runtimeStageContext.isCycleCompleted;
   const canSubmitDirective =
     !!normalizedWorkdir && hasChiefTarget && !submitDirectiveMutation.isPending;
   const canApplyFollowUpDraft =
@@ -2209,22 +2278,29 @@ export function DashboardPage() {
   const canEnableAutoFollowUp =
     !!normalizedWorkdir &&
     hasChiefTarget &&
-    isCompoundActive &&
     !submitDirectiveMutation.isPending;
   const compoundFollowUpStatusText = (() => {
-    if (!runtimeStageContext.activeWorkId) {
-      return "활성 작업이 없어 후속 제안을 대기 중입니다.";
+    if (autoFollowUpEnabled && !hasChiefTarget) {
+      return "자동 연쇄 실행을 위해 chief 에이전트를 먼저 생성해 주세요.";
     }
-    if (runtimeStageContext.currentStage !== "COMPOUND") {
-      return `현재 ${runtimeStageContext.currentStage} 단계입니다. COMPOUND 단계에서 후속 제안이 생성됩니다.`;
-    }
-    if (runtimeStageContext.isCycleCompleted) {
-      return "사이클이 종료되어 후속 제안이 없습니다.";
+    if (!followUpTargetWorkId) {
+      return autoFollowUpEnabled
+        ? "자동 연쇄 실행 ON: 후속 제안을 확인할 작업을 기다리는 중입니다."
+        : "활성 작업이 없어 후속 제안을 대기 중입니다.";
     }
     if (compoundFollowUpQuery.isFetching) {
       return "후속 제안을 분석하고 있습니다...";
     }
     if (!compoundFollowUpSuggestion) {
+      if (autoFollowUpEnabled) {
+        return `자동 연쇄 실행 ON: ${followUpTargetWorkId} 후속 제안을 기다리는 중입니다.`;
+      }
+      if (runtimeStageContext.currentStage && runtimeStageContext.currentStage !== "COMPOUND") {
+        return `현재 ${runtimeStageContext.currentStage} 단계입니다. COMPOUND 단계에서 후속 제안이 생성됩니다.`;
+      }
+      if (runtimeStageContext.isCycleCompleted) {
+        return "사이클이 종료되어 후속 제안이 없습니다.";
+      }
       return "현재 자동 생성된 후속 제안이 없습니다.";
     }
     return compoundFollowUpSuggestion.summary;
@@ -2234,7 +2310,14 @@ export function DashboardPage() {
     setAutoFollowUpEnabled(false);
     autoFollowUpSubmittedKeysRef.current.clear();
     autoFollowUpSubmittingRef.current = false;
+    autoFollowUpRetryAfterMsRef.current = 0;
   }, [normalizedWorkdir]);
+
+  useEffect(() => {
+    autoFollowUpSubmittedKeysRef.current.clear();
+    autoFollowUpSubmittingRef.current = false;
+    autoFollowUpRetryAfterMsRef.current = 0;
+  }, [followUpTargetWorkId]);
 
   useEffect(() => {
     if (!autoFollowUpEnabled) {
@@ -2245,29 +2328,23 @@ export function DashboardPage() {
       return;
     }
     if (!hasChiefTarget) {
-      setAutoFollowUpEnabled(false);
-      setDirectiveMessage("자동 후속 실행을 중지했습니다. chief 에이전트를 먼저 생성해 주세요.");
       return;
     }
-    if (runtimeStageContext.currentStage !== "COMPOUND" || runtimeStageContext.isCycleCompleted) {
-      return;
-    }
-    if (compoundFollowUpQuery.isFetching || !runtimeStageContext.activeWorkId) {
+    if (compoundFollowUpQuery.isFetching || !followUpTargetWorkId) {
       return;
     }
     if (!compoundFollowUpSuggestion) {
-      if (compoundFollowUpQuery.isSuccess) {
-        setAutoFollowUpEnabled(false);
-        setDirectiveMessage("후속 제안이 없어 자동 연쇄 실행을 종료했습니다.");
-      }
       return;
     }
     if (submitDirectiveMutation.isPending || autoFollowUpSubmittingRef.current) {
       return;
     }
+    if (Date.now() < autoFollowUpRetryAfterMsRef.current) {
+      return;
+    }
 
     const submissionKey = [
-      runtimeStageContext.activeWorkId,
+      followUpTargetWorkId,
       compoundFollowUpSuggestion.directiveDraft,
     ].join("::");
     if (autoFollowUpSubmittedKeysRef.current.has(submissionKey)) {
@@ -2276,19 +2353,20 @@ export function DashboardPage() {
 
     autoFollowUpSubmittedKeysRef.current.add(submissionKey);
     autoFollowUpSubmittingRef.current = true;
-    const activeWorkId = runtimeStageContext.activeWorkId;
+    const activeWorkId = followUpTargetWorkId;
     void submitDirectiveMutation
       .mutateAsync(compoundFollowUpSuggestion.directiveDraft)
       .then((response) => {
+        autoFollowUpRetryAfterMsRef.current = 0;
         setDirectiveMessage(
           `[자동 후속] ${activeWorkId} 후속 directive 등록 완료: ${response.directiveId}`,
         );
       })
       .catch((error) => {
         autoFollowUpSubmittedKeysRef.current.delete(submissionKey);
-        setAutoFollowUpEnabled(false);
+        autoFollowUpRetryAfterMsRef.current = Date.now() + 10_000;
         setDirectiveMessage(
-          `[자동 후속] 실행 실패로 자동 연쇄를 중지했습니다: ${toUiErrorMessage(error, "directive 실행 오류")}`,
+          `[자동 후속] 실행 실패: ${toUiErrorMessage(error, "directive 실행 오류")} (10초 후 재시도)`,
         );
       })
       .finally(() => {
@@ -2298,12 +2376,9 @@ export function DashboardPage() {
     autoFollowUpEnabled,
     normalizedWorkdir,
     hasChiefTarget,
-    runtimeStageContext.currentStage,
-    runtimeStageContext.isCycleCompleted,
-    runtimeStageContext.activeWorkId,
+    followUpTargetWorkId,
     compoundFollowUpSuggestion,
     compoundFollowUpQuery.isFetching,
-    compoundFollowUpQuery.isSuccess,
     submitDirectiveMutation,
   ]);
 
@@ -2428,33 +2503,29 @@ export function DashboardPage() {
       <section className="agent-activity-rail">
         <header className="agent-activity-rail-header">
           <div>
-            <p>Agent Activity Radar</p>
+            <p>실시간 팀 브리핑</p>
             <h3>누가 지금 무엇을 하는지</h3>
           </div>
-          <span>{executionStatusCounts.total} agents</span>
+          <span>총 {executionStatusCounts.total}명</span>
         </header>
         <div className="agent-activity-rail-stats">
           <div>
-            <span>실행 중</span>
+            <span>진행 중</span>
             <strong>{executionStatusCounts.busy}</strong>
           </div>
           <div>
-            <span>작업 중</span>
+            <span>업데이트 중</span>
             <strong>{executionStatusCounts.active}</strong>
           </div>
           <div>
-            <span>주의</span>
-            <strong>{executionStatusCounts.warning}</strong>
-          </div>
-          <div>
-            <span>대기</span>
+            <span>대기 중</span>
             <strong>{executionStatusCounts.idle}</strong>
           </div>
         </div>
 
         <div className="agent-activity-rail-list">
           {agentExecutionSnapshots.length === 0 ? (
-            <p className="agent-activity-empty">에이전트 데이터를 기다리는 중입니다.</p>
+            <p className="agent-activity-empty">에이전트가 시작되면 진행 상황이 여기에 표시됩니다.</p>
           ) : (
             agentExecutionSnapshots.map((snapshot) => {
               const agent = agentsQuery.data?.find((item) => item.id === snapshot.agentId);
@@ -2467,7 +2538,7 @@ export function DashboardPage() {
                   <div className="agent-activity-card-head">
                     <div>
                       <strong>{agent.displayName}</strong>
-                      <span>{agent.orgLevel} · {agent.roleName}</span>
+                      <span>{toFriendlyOrgLevelLabel(agent.orgLevel)} · {agent.roleName}</span>
                     </div>
                     <span
                       className="agent-activity-status"
@@ -2483,13 +2554,13 @@ export function DashboardPage() {
                   <p className="agent-activity-headline">{snapshot.headline}</p>
                   <p className="agent-activity-detail">{snapshot.detail}</p>
                   <p className="agent-activity-meta">
-                    최신 업데이트 {snapshot.updatedAgo}
+                    최근 업데이트: {snapshot.updatedAgo}
                   </p>
                   {snapshot.history.length > 0 ? (
                     <ul className="agent-activity-history">
                       {snapshot.history.slice(0, 3).map((event, index) => (
                         <li key={`${agent.id}-${event.timestamp}-${index}`}>
-                          <span>{event.stage || event.source || "EVENT"}</span>
+                          <span>{toFriendlyActivityHistoryLabel(event)}</span>
                           <p>{truncateMessage(event.message || "업데이트 없음", 68)}</p>
                         </li>
                       ))}
@@ -2773,10 +2844,12 @@ export function DashboardPage() {
               type="button"
               className={`ceo-compound-suggest-btn${autoFollowUpEnabled ? " ceo-compound-suggest-btn-active" : ""}`}
               disabled={!autoFollowUpEnabled && !canEnableAutoFollowUp}
+              aria-pressed={autoFollowUpEnabled}
               onClick={() => {
                 if (autoFollowUpEnabled) {
                   setAutoFollowUpEnabled(false);
                   autoFollowUpSubmittingRef.current = false;
+                  autoFollowUpRetryAfterMsRef.current = 0;
                   setDirectiveMessage("후속 자동 연쇄 실행을 중지했습니다.");
                   return;
                 }
@@ -2785,17 +2858,18 @@ export function DashboardPage() {
                   return;
                 }
                 autoFollowUpSubmittedKeysRef.current.clear();
+                autoFollowUpRetryAfterMsRef.current = 0;
                 setAutoFollowUpEnabled(true);
-                setDirectiveMessage("후속 자동 연쇄 실행을 시작했습니다. 후속 제안이 사라질 때까지 반복합니다.");
+                setDirectiveMessage("자동 연쇄 실행을 ON으로 전환했습니다. 후속 제안이 나오면 계속 자동 실행합니다.");
               }}
             >
-              {autoFollowUpEnabled ? "■ 자동 중지" : "↻ 자동 연쇄 실행"}
+              {autoFollowUpEnabled ? "↻ 자동 연쇄 실행 ON" : "↻ 자동 연쇄 실행 OFF"}
             </button>
           </div>
         </div>
         {autoFollowUpEnabled && (
           <p className="ceo-feedback-meta">
-            자동 후속 연쇄 실행 활성화됨: COMPOUND 후속 제안이 없어질 때까지 directive를 자동 등록합니다.
+            자동 연쇄 실행 ON: 중간에 OFF로 바꾸기 전까지, 후속 제안이 감지되면 자동으로 실행합니다.
           </p>
         )}
 
@@ -2884,7 +2958,7 @@ export function DashboardPage() {
                 const isDone = isCompletedTaskStatus(task.status);
                 const normalizedTaskStatus = task.status.trim().toLowerCase();
                 const isInProgress = [
-                  "working", "work", "in-progress", "reviewing", "review",
+                  "working", "work", "in-progress", "reviewing", "review", "compounding",
                 ].includes(normalizedTaskStatus);
 
                 const statusMeta = isDone
@@ -2897,7 +2971,7 @@ export function DashboardPage() {
                         ? { label: "실행 중", color: "#34d399", icon: "⚡" }
                         : normalizedTaskStatus === "review" || normalizedTaskStatus === "reviewing"
                           ? { label: "검토 중", color: "#f59e0b", icon: "🔍" }
-                          : normalizedTaskStatus === "compound"
+                          : normalizedTaskStatus === "compound" || normalizedTaskStatus === "compounding"
                             ? { label: "통합 중", color: "#a78bfa", icon: "🔗" }
                             : { label: task.status.toUpperCase(), color: "#94a3b8", icon: "◎" };
 

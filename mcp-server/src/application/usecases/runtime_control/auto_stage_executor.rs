@@ -22,6 +22,8 @@ use crate::{
     },
 };
 
+const RUNTIME_STDOUT_CAPTURE_FILE: &str = "_runtime-stream.log";
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn execute_auto_stage_command(
     push_tx: &broadcast::Sender<super::WsPushEvent>,
@@ -187,9 +189,9 @@ pub(super) async fn execute_auto_stage_command(
         );
     }
 
-    // CLI stdout을 UI 스트림과 함께 work_output_dir/output.md 파일에도 저장한다.
-    // 병렬 실행 충돌을 피하기 위해 stage/agent-id 단위 경로로 분리한다.
-    let stdout_capture_path = Some(work_output_dir.join("output.md"));
+    // CLI stdout을 UI 스트림과 함께 내부 런타임 캡처 파일에도 저장한다.
+    // output.md는 에이전트 산출물 전용으로 두고, 스트림 캡처는 별도 파일로 분리한다.
+    let stdout_capture_path = Some(work_output_dir.join(RUNTIME_STDOUT_CAPTURE_FILE));
 
     super::push_agent_stream_message(
         push_tx,
@@ -432,6 +434,13 @@ pub(super) async fn read_work_output_artifact_fingerprints(
                 continue;
             }
 
+            if entry_path
+                .file_name()
+                .is_some_and(|name| name == RUNTIME_STDOUT_CAPTURE_FILE)
+            {
+                continue;
+            }
+
             let Ok(relative_path) = entry_path.strip_prefix(workdir) else {
                 continue;
             };
@@ -620,6 +629,11 @@ fn classify_work_change_path(
         return;
     }
 
+    if is_runtime_internal_output_capture_path(path, work_id) {
+        runtime_internal_paths.insert(path.to_string());
+        return;
+    }
+
     if is_work_output_artifact_path(path, work_id) {
         artifact_paths.insert(path.to_string());
         return;
@@ -690,6 +704,11 @@ fn is_runtime_internal_mutation_path(path: &str) -> bool {
 
 fn is_work_output_artifact_path(path: &str, work_id: &str) -> bool {
     path.starts_with(&format!(".agentCompany/work/{}/", work_id))
+}
+
+fn is_runtime_internal_output_capture_path(path: &str, work_id: &str) -> bool {
+    path.starts_with(&format!(".agentCompany/work/{}/", work_id))
+        && path.ends_with(&format!("/{}", RUNTIME_STDOUT_CAPTURE_FILE))
 }
 
 #[cfg(test)]
