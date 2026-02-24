@@ -104,10 +104,7 @@ fn build_work_role_instruction(stage: &str, agent: &RuntimeUserAgent, task: &Wor
 
     match agent.org_level.as_str() {
         "lead" => {
-            let plan_dir = format!(
-                ".agentCompany/work/{}/plan",
-                task.work_id
-            );
+            let plan_dir = format!(".agentCompany/work/{}/plan", task.work_id);
             format!(
                 "- Chief가 PLAN 단계에서 작성한 실행 계획이 `{plan_dir}/` 하위에 있습니다.\n\
 - 반드시 먼저 해당 디렉토리의 `execution-plan.md`와 `chief-brief.md`를 읽으세요.\n\

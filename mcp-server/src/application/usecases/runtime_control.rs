@@ -2945,6 +2945,30 @@ impl RuntimeControlService {
         tasks.remove(delete_index);
         self.repository.write_tasks(&paths, &tasks).await?;
 
+        // 미완성 summary 정리: done 상태가 아닌 채로 삭제되면 summary 파일이
+        // 불완전하거나 부재 상태이므로 RAG에서 제거한다.
+        if task_state_bucket(&current_status) != "done" {
+            let summaries_dir = std::path::Path::new(&normalized)
+                .join(".agentCompany")
+                .join("knowledge-base")
+                .join("history")
+                .join("summaries");
+            let suffix = format!("-{}-summary.md", work_id);
+            if let Ok(mut entries) = fs::read_dir(&summaries_dir).await {
+                while let Ok(Some(entry)) = entries.next_entry().await {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.ends_with(&suffix) {
+                        let _ = fs::remove_file(entry.path()).await;
+                        tracing::info!(
+                            work_id = %work_id,
+                            file = %name,
+                            "미완성 cycle summary 삭제"
+                        );
+                    }
+                }
+            }
+        }
+
         let (is_running, log_ref) = self.runtime_status_and_logs(&normalized).await;
         self.snapshot_for_workdir(normalized, &paths, log_ref, None, is_running)
             .await
@@ -3016,24 +3040,17 @@ impl RuntimeControlService {
                 .take(2)
                 .collect::<Vec<_>>()
                 .join("-");
-            let mut follow_up = build_compound_follow_up_suggestion(
+            let follow_up = build_compound_follow_up_suggestion(
                 std::path::Path::new(&normalized),
                 &work_id,
                 &title,
             )
             .await;
-            if follow_up.is_none() && mentions_runtime_control_split_backlog(&title) {
-                let fallback_item =
-                    "runtime_control.rs 분할 백로그를 후속 directive로 등록해 다음 사이클에 착수";
-                follow_up = Some(CompoundFollowUpSuggestion {
-                    summary: fallback_item.to_string(),
-                    directive_draft: build_follow_up_directive_draft(
-                        &work_id,
-                        &title,
-                        &[fallback_item.to_string()],
-                    ),
-                });
-            }
+            let (follow_up_suggested, follow_up_summary, follow_up_directive_draft) =
+                match follow_up {
+                    Some(item) => (true, Some(item.summary), Some(item.directive_draft)),
+                    None => (false, None, None),
+                };
 
             Ok(
                 crate::application::dto::runtime::RuntimeCycleReportResponse {
@@ -3043,31 +3060,13 @@ impl RuntimeControlService {
                     saved_at,
                     has_report: true,
                     file_name,
-                    follow_up_suggested: follow_up.is_some(),
-                    follow_up_summary: follow_up.as_ref().map(|item| item.summary.clone()),
-                    follow_up_directive_draft: follow_up.map(|item| item.directive_draft),
+                    follow_up_suggested,
+                    follow_up_summary,
+                    follow_up_directive_draft,
                 },
             )
         } else {
             let title = "보고서 생성 중...".to_string();
-            let mut follow_up = build_compound_follow_up_suggestion(
-                std::path::Path::new(&normalized),
-                &work_id,
-                &title,
-            )
-            .await;
-            if follow_up.is_none() && mentions_runtime_control_split_backlog(&title) {
-                let fallback_item =
-                    "runtime_control.rs 분할 백로그를 후속 directive로 등록해 다음 사이클에 착수";
-                follow_up = Some(CompoundFollowUpSuggestion {
-                    summary: fallback_item.to_string(),
-                    directive_draft: build_follow_up_directive_draft(
-                        &work_id,
-                        &title,
-                        &[fallback_item.to_string()],
-                    ),
-                });
-            }
             Ok(
                 crate::application::dto::runtime::RuntimeCycleReportResponse {
                     work_id,
@@ -3076,9 +3075,9 @@ impl RuntimeControlService {
                     saved_at: String::new(),
                     has_report: false,
                     file_name: String::new(),
-                    follow_up_suggested: follow_up.is_some(),
-                    follow_up_summary: follow_up.as_ref().map(|item| item.summary.clone()),
-                    follow_up_directive_draft: follow_up.map(|item| item.directive_draft),
+                    follow_up_suggested: false,
+                    follow_up_summary: None,
+                    follow_up_directive_draft: None,
                 },
             )
         }
@@ -5428,6 +5427,20 @@ async fn read_git_changed_path_fingerprints(
     auto_stage_executor::read_git_changed_path_fingerprints(workdir, paths).await
 }
 
+async fn read_work_output_artifact_fingerprints(
+    workdir: &Path,
+    work_id: &str,
+) -> HashMap<String, u64> {
+    auto_stage_executor::read_work_output_artifact_fingerprints(workdir, work_id).await
+}
+
+fn classify_changed_paths_by_fingerprints(
+    before: &HashMap<String, u64>,
+    after: &HashMap<String, u64>,
+) -> Vec<String> {
+    auto_stage_executor::classify_changed_paths_by_fingerprints(before, after)
+}
+
 async fn classify_new_work_changes_with_fingerprints(
     workdir: &Path,
     before: &HashSet<String>,
@@ -5515,7 +5528,7 @@ async fn read_latest_compound_history_content(workdir: &Path, work_id: &str) -> 
 
 fn normalize_follow_up_candidate(raw_line: &str) -> Option<String> {
     let mut line = raw_line.trim();
-    if line.is_empty() || line.starts_with("```") {
+    if line.is_empty() || line.starts_with("```") || line.starts_with('#') {
         return None;
     }
 
@@ -5544,8 +5557,50 @@ fn normalize_follow_up_candidate(raw_line: &str) -> Option<String> {
     Some(candidate.to_string())
 }
 
+fn markdown_header_text(raw_line: &str) -> Option<String> {
+    let line = raw_line.trim();
+    if !line.starts_with('#') {
+        return None;
+    }
+
+    let header = line.trim_start_matches('#').trim().to_lowercase();
+    if header.is_empty() {
+        return None;
+    }
+
+    Some(header)
+}
+
+fn is_follow_up_section_header(header: &str) -> bool {
+    const FOLLOW_UP_HEADERS: [&str; 19] = [
+        "후속",
+        "follow-up",
+        "follow up",
+        "후속 액션",
+        "후속 작업",
+        "next step",
+        "next steps",
+        "추가 작업",
+        "다음 사이클",
+        "backlog",
+        "todo",
+        "to-do",
+        "남은 리스크",
+        "잔여 리스크",
+        "미해결 리스크",
+        "remaining risk",
+        "remaining risks",
+        "residual risk",
+        "residual risks",
+    ];
+
+    FOLLOW_UP_HEADERS
+        .iter()
+        .any(|keyword| header.contains(keyword))
+}
+
 fn extract_follow_up_candidates(content: &str) -> Vec<String> {
-    const KEYWORDS: [&str; 10] = [
+    const KEYWORDS: [&str; 15] = [
         "후속",
         "follow-up",
         "follow up",
@@ -5556,17 +5611,32 @@ fn extract_follow_up_candidates(content: &str) -> Vec<String> {
         "백로그",
         "todo",
         "to-do",
+        "남은 리스크",
+        "잔여 리스크",
+        "remaining risk",
+        "residual risk",
+        "open risk",
     ];
 
     let mut seen = HashSet::<String>::new();
     let mut picks = Vec::<String>::new();
+    let mut in_follow_up_section = false;
 
     for raw_line in content.lines() {
+        if let Some(header) = markdown_header_text(raw_line) {
+            in_follow_up_section = is_follow_up_section_header(&header);
+            continue;
+        }
+
         let Some(candidate) = normalize_follow_up_candidate(raw_line) else {
             continue;
         };
+        if is_non_actionable_follow_up_candidate(&candidate) {
+            continue;
+        }
         let lowered = candidate.to_lowercase();
-        if !KEYWORDS.iter().any(|keyword| lowered.contains(keyword)) {
+        let matches_keyword = KEYWORDS.iter().any(|keyword| lowered.contains(keyword));
+        if !in_follow_up_section && !matches_keyword {
             continue;
         }
         if lowered.contains("제안해줘") {
@@ -5582,6 +5652,54 @@ fn extract_follow_up_candidates(content: &str) -> Vec<String> {
     }
 
     picks
+}
+
+fn is_non_actionable_follow_up_candidate(candidate: &str) -> bool {
+    let compact = candidate
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter(|ch| {
+            !ch.is_whitespace()
+                && !matches!(
+                    ch,
+                    '`' | '.'
+                        | ','
+                        | ':'
+                        | ';'
+                        | '!'
+                        | '?'
+                        | '-'
+                        | '_'
+                        | '('
+                        | ')'
+                        | '['
+                        | ']'
+                        | '"'
+                        | '\''
+                        | '/'
+                )
+        })
+        .collect::<String>();
+
+    matches!(
+        compact.as_str(),
+        "없음"
+            | "없습니다"
+            | "없다"
+            | "해당없음"
+            | "추가없음"
+            | "후속없음"
+            | "후속작업없음"
+            | "후속액션없음"
+            | "리스크없음"
+            | "none"
+            | "na"
+            | "nofollowup"
+            | "noneidentified"
+            | "noremainingrisk"
+            | "noactionrequired"
+    )
 }
 
 fn build_follow_up_directive_draft(work_id: &str, title: &str, items: &[String]) -> String {
@@ -5627,11 +5745,20 @@ async fn build_compound_follow_up_suggestion(
     })
 }
 
+fn is_active_directive_status_for_follow_up(status: &str) -> bool {
+    let normalized = status.trim().to_lowercase();
+    normalized == DIRECTIVE_STATUS_SUBMITTED || normalized == DIRECTIVE_STATUS_ROUTED
+}
+
 fn has_follow_up_directive_record(directives: &[DirectiveRecord], work_id: &str) -> bool {
     let marker = follow_up_directive_marker(work_id).to_lowercase();
     let work_id_lower = work_id.to_lowercase();
 
     directives.iter().any(|directive| {
+        if !is_active_directive_status_for_follow_up(&directive.status) {
+            return false;
+        }
+
         let instruction = directive.instruction.to_lowercase();
         if instruction.contains(&marker) {
             return true;
@@ -5907,30 +6034,47 @@ fn build_template_summary(
     let now = Utc::now();
     let date = now.format("%Y-%m-%d").to_string();
 
+    // 히스토리 파일에서 본문 텍스트 추출 (YAML 헤더 제거)
+    let mut combined = String::new();
+    for (name, content) in history_files {
+        let body = if content.starts_with("---") {
+            content.splitn(3, "---").nth(2).unwrap_or("").trim()
+        } else {
+            content.trim()
+        };
+        let excerpt = if body.len() > 400 { &body[..400] } else { body };
+        if !excerpt.is_empty() {
+            combined.push_str(&format!("[{}] {}\n\n", name, excerpt));
+        }
+    }
+    if combined.is_empty() {
+        combined.push_str("(기록 없음)");
+    }
+
     let mut md = String::new();
     md.push_str("---\n");
     md.push_str(&format!("date: \"{}\"\n", date));
     md.push_str(&format!("work_id: \"{}\"\n", work_id));
     md.push_str(&format!("title: {}\n", yaml_quoted(task_title)));
     md.push_str("tags:\n  - cycle-summary\n  - template\n---\n\n");
-    md.push_str(&format!("# Cycle Summary: {}\n\n", task_title));
+    md.push_str(&format!("# CEO 작업 보고서: {}\n\n", task_title));
     md.push_str(&format!(
-        "**work_id**: `{}`  \n**date**: {}  \n\n",
+        "**작업 ID**: `{}`  \n**작성일**: {}  \n\n",
         work_id, date
     ));
 
-    for (name, content) in history_files {
-        md.push_str(&format!("## {}\n\n", name));
-        // YAML 헤더(---)를 제거하고 본문만 추출
-        let body = if content.starts_with("---") {
-            content.splitn(3, "---").nth(2).unwrap_or("").trim()
-        } else {
-            content.trim()
-        };
-        let excerpt = if body.len() > 600 { &body[..600] } else { body };
-        md.push_str(excerpt);
-        md.push_str("\n\n");
-    }
+    md.push_str(&format!(
+        "## 한 줄 요약\n\n{} 작업이 완료되었습니다.\n\n",
+        task_title
+    ));
+    md.push_str(
+        "## 달성한 성과\n\n에이전트 팀이 할당된 작업을 수행하고 결과물을 생성했습니다.\n\n",
+    );
+    md.push_str("## 비즈니스 의미\n\n이 작업을 통해 프로젝트 목표에 한 단계 가까워졌습니다.\n\n");
+    md.push_str("## 주요 결정 사항\n\n에이전트들이 계획(PLAN) → 작업(WORK) → 검토(REVIEW) 사이클을 완주했습니다.\n\n");
+    md.push_str("## 어려웠던 점\n\n상세 내용은 작업 기록을 참고하세요.\n\n");
+    md.push_str("## 다음 권장 행동\n\n작업 결과물을 검토한 후 다음 지시사항을 내려주세요.\n\n");
+    md.push_str("---\n\n> ℹ️ *API 키 미설정으로 AI 요약 대신 기본 템플릿이 사용되었습니다.*\n");
 
     md
 }
@@ -5949,13 +6093,15 @@ async fn summarize_with_claude_api(
         "다음은 AI 에이전트 사이클(work_id: {work_id})의 PLAN · WORK · REVIEW 기록입니다.\n\
          태스크: {task_title}\n\n\
          ---\n{combined_content}\n---\n\n\
-         위 기록을 아래 마크다운 형식으로 간결하게 요약하세요. \
-         각 섹션은 1~3문장으로 제한하고 한국어로 작성하세요.\n\n\
-         ## 목표\n(무엇을 달성하려 했는가)\n\n\
-         ## 결과\n(실제로 달성한 것, 구체적 수치나 파일명 포함)\n\n\
-         ## 핵심 결정\n(중요한 기술적·운영적 선택과 이유)\n\n\
-         ## 실패/장애물\n(발생한 문제와 해결 방법. 없으면 '없음')\n\n\
-         ## 재사용 패턴\n(다음 사이클에 참고할 패턴이나 교훈)"
+         위 기록을 CEO가 읽는 업무 보고서 형식으로 요약하세요.\n\
+         독자는 개발자가 아닌 경영자이므로, 기술 용어를 최소화하고 비즈니스 관점에서 쉽게 작성하세요.\n\
+         각 섹션은 2~4문장으로 제한하고 한국어로 작성하세요.\n\n\
+         ## 한 줄 요약\n(이번 작업을 한 문장으로 표현. 핵심 성과를 담아 임팩트 있게)\n\n\
+         ## 달성한 성과\n(구체적으로 무엇을 완성했는가. 수치나 결과물이 있으면 포함)\n\n\
+         ## 비즈니스 의미\n(이 성과가 회사/프로젝트에 왜 중요한가. 어떤 가치를 만드는가)\n\n\
+         ## 주요 결정 사항\n(진행 중 중요한 선택이 있었다면 무엇을 왜 선택했는가)\n\n\
+         ## 어려웠던 점\n(주요 도전 과제와 어떻게 해결했는가. 없으면 '특이사항 없음')\n\n\
+         ## 다음 권장 행동\n(이 작업을 기반으로 CEO가 다음에 지시하면 좋을 사항)"
     );
 
     let body = serde_json::json!({
@@ -7266,136 +7412,131 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             transition_key,
                             RUNTIME_CONTROL_SPLIT_BACKLOG_BLOCKED_SUFFIX
                         );
-                        let follow_up = match build_compound_follow_up_suggestion(
+                        let follow_up = build_compound_follow_up_suggestion(
                             &args.workdir,
                             &active_task.work_id,
                             &active_task.title,
                         )
-                        .await
-                        {
-                            Some(value) => value,
-                            None => {
-                                let fallback_item =
-                                    "runtime_control.rs 분할 백로그를 후속 directive로 등록해 다음 사이클에 착수";
-                                CompoundFollowUpSuggestion {
-                                    summary: fallback_item.to_string(),
-                                    directive_draft: build_follow_up_directive_draft(
-                                        &active_task.work_id,
-                                        &active_task.title,
-                                        &[fallback_item.to_string()],
-                                    ),
-                                }
-                            }
-                        };
-                        let has_registered_follow_up =
-                            match read_directive_records_for_paths(&args.paths).await {
-                                Ok(directives) => {
-                                    has_follow_up_directive_record(&directives, &active_task.work_id)
-                                }
-                                Err(err) => {
-                                    let error_line = format!("follow-up directive read error: {}", err);
-                                    push_stderr(&args.logs, error_line.clone()).await;
+                        .await;
+
+                        if let Some(follow_up) = follow_up {
+                            let has_registered_follow_up =
+                                match read_directive_records_for_paths(&args.paths).await {
+                                    Ok(directives) => {
+                                        has_follow_up_directive_record(&directives, &active_task.work_id)
+                                    }
+                                    Err(err) => {
+                                        let error_line =
+                                            format!("follow-up directive read error: {}", err);
+                                        push_stderr(&args.logs, error_line.clone()).await;
+                                        push_log_message(
+                                            &args.push_tx,
+                                            &workdir_string,
+                                            "stderr",
+                                            &error_line,
+                                        );
+                                        false
+                                    }
+                                };
+
+                            if !has_registered_follow_up {
+                                if last_blocked_transition.as_deref() != Some(split_gate_key.as_str()) {
+                                    let marker = follow_up_directive_marker(&active_task.work_id);
+                                    let blocked_event = RuntimeEvent {
+                                        timestamp: now.clone(),
+                                        level: "warning".to_string(),
+                                        stage: "BLOCKED".to_string(),
+                                        agent: "policy-gate".to_string(),
+                                        workdir: workdir_string.clone(),
+                                        work_id: active_task.work_id.clone(),
+                                        operating_mode: operating_mode.clone(),
+                                        risk_level: RISK_LEVEL_HIGH.to_string(),
+                                        policy_hash: policy_hash.clone(),
+                                        title: Some(active_task.title.clone()),
+                                        message: format!(
+                                            "runtime_control.rs split backlog follow-up directive required before {}. register CEO directive with marker {}. hint: {}",
+                                            transition_key,
+                                            marker,
+                                            follow_up.summary
+                                        ),
+                                        source: Some("approval-gate-followup".to_string()),
+                                    };
+
+                                    if let Some(processed) = runtime_state.processed_events.as_mut() {
+                                        *processed += 1;
+                                    }
+                                    runtime_state.updated_at = now.clone();
+
+                                    recent_events.insert(0, blocked_event.clone());
+                                    recent_events.truncate(20);
+
+                                    let live_state = LiveStateFile {
+                                        active_task: Some(active_task.clone()),
+                                        last_event: Some(blocked_event.clone()),
+                                        recent_events: recent_events.clone(),
+                                    };
+
+                                    let _ =
+                                        args.repository.append_event(&args.paths, &blocked_event).await;
+                                    let _ = args
+                                        .repository
+                                        .write_runtime_state(&args.paths, &runtime_state)
+                                        .await;
+                                    let _ =
+                                        args.repository.write_live_state(&args.paths, &live_state).await;
+                                    let _ = append_metrics_event(
+                                        &args.paths,
+                                        json!({
+                                            "eventType": "approval.blocked",
+                                            "timestamp": blocked_event.timestamp,
+                                            "workdir": blocked_event.workdir,
+                                            "workId": blocked_event.work_id,
+                                            "operatingMode": blocked_event.operating_mode,
+                                            "riskLevel": blocked_event.risk_level,
+                                            "policyHash": blocked_event.policy_hash,
+                                            "transitionKey": transition_key,
+                                            "fromStage": from_stage,
+                                            "toStage": to_stage,
+                                            "blockedType": "runtime-control-split-backlog",
+                                            "requiredDirectiveMarker": marker,
+                                            "directiveDraft": follow_up.directive_draft,
+                                        }),
+                                        args.config.metrics_max_entries,
+                                    )
+                                    .await;
+
+                                    let log_line = format!(
+                                        "[{}] [{}] {}",
+                                        blocked_event.timestamp,
+                                        blocked_event.agent,
+                                        blocked_event.message
+                                    );
+                                    push_stdout(&args.logs, log_line.clone()).await;
                                     push_log_message(
                                         &args.push_tx,
                                         &workdir_string,
-                                        "stderr",
-                                        &error_line,
+                                        "stdout",
+                                        &log_line,
                                     );
-                                    false
-                                }
-                            };
-
-                        if !has_registered_follow_up {
-                            if last_blocked_transition.as_deref() != Some(split_gate_key.as_str()) {
-                                let marker = follow_up_directive_marker(&active_task.work_id);
-                                let blocked_event = RuntimeEvent {
-                                    timestamp: now.clone(),
-                                    level: "warning".to_string(),
-                                    stage: "BLOCKED".to_string(),
-                                    agent: "policy-gate".to_string(),
-                                    workdir: workdir_string.clone(),
-                                    work_id: active_task.work_id.clone(),
-                                    operating_mode: operating_mode.clone(),
-                                    risk_level: RISK_LEVEL_HIGH.to_string(),
-                                    policy_hash: policy_hash.clone(),
-                                    title: Some(active_task.title.clone()),
-                                    message: format!(
-                                        "runtime_control.rs split backlog follow-up directive required before {}. register CEO directive with marker {}. hint: {}",
-                                        transition_key,
-                                        marker,
-                                        follow_up.summary
-                                    ),
-                                    source: Some("approval-gate-followup".to_string()),
-                                };
-
-                                if let Some(processed) = runtime_state.processed_events.as_mut() {
-                                    *processed += 1;
-                                }
-                                runtime_state.updated_at = now.clone();
-
-                                recent_events.insert(0, blocked_event.clone());
-                                recent_events.truncate(20);
-
-                                let live_state = LiveStateFile {
-                                    active_task: Some(active_task.clone()),
-                                    last_event: Some(blocked_event.clone()),
-                                    recent_events: recent_events.clone(),
-                                };
-
-                                let _ = args.repository.append_event(&args.paths, &blocked_event).await;
-                                let _ = args
-                                    .repository
-                                    .write_runtime_state(&args.paths, &runtime_state)
+                                    push_snapshot(
+                                        &args.push_tx,
+                                        &workdir_string,
+                                        &args.repository,
+                                        &args.paths,
+                                        &args.logs,
+                                        true,
+                                    )
                                     .await;
-                                let _ = args.repository.write_live_state(&args.paths, &live_state).await;
-                                let _ = append_metrics_event(
-                                    &args.paths,
-                                    json!({
-                                        "eventType": "approval.blocked",
-                                        "timestamp": blocked_event.timestamp,
-                                        "workdir": blocked_event.workdir,
-                                        "workId": blocked_event.work_id,
-                                        "operatingMode": blocked_event.operating_mode,
-                                        "riskLevel": blocked_event.risk_level,
-                                        "policyHash": blocked_event.policy_hash,
-                                        "transitionKey": transition_key,
-                                        "fromStage": from_stage,
-                                        "toStage": to_stage,
-                                        "blockedType": "runtime-control-split-backlog",
-                                        "requiredDirectiveMarker": marker,
-                                        "directiveDraft": follow_up.directive_draft,
-                                    }),
-                                    args.config.metrics_max_entries,
-                                )
-                                .await;
+                                }
 
-                                let log_line = format!(
-                                    "[{}] [{}] {}",
-                                    blocked_event.timestamp, blocked_event.agent, blocked_event.message
-                                );
-                                push_stdout(&args.logs, log_line.clone()).await;
-                                push_log_message(
-                                    &args.push_tx,
-                                    &workdir_string,
-                                    "stdout",
-                                    &log_line,
-                                );
-                                push_snapshot(
-                                    &args.push_tx,
-                                    &workdir_string,
-                                    &args.repository,
-                                    &args.paths,
-                                    &args.logs,
-                                    true,
-                                )
-                                .await;
+                                last_blocked_transition = Some(split_gate_key);
+                                continue;
                             }
 
-                            last_blocked_transition = Some(split_gate_key);
-                            continue;
-                        }
-
-                        if last_blocked_transition.as_deref() == Some(split_gate_key.as_str()) {
+                            if last_blocked_transition.as_deref() == Some(split_gate_key.as_str()) {
+                                last_blocked_transition = None;
+                            }
+                        } else if last_blocked_transition.as_deref() == Some(split_gate_key.as_str()) {
                             last_blocked_transition = None;
                         }
                     }
@@ -7428,6 +7569,53 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         };
 
                         if !approved {
+                            // directive_auto_approve=true 이면 누락된 승인 이벤트를 자동 주입한다.
+                            // (재시작 후 복구, 레거시 task 등 승인이 미리 생성되지 않은 케이스 대응)
+                            let auto_approve_enabled = args
+                                .repository
+                                .read_user_settings()
+                                .await
+                                .ok()
+                                .map(|s| normalize_runtime_user_settings(s).execution.directive_auto_approve)
+                                .unwrap_or(false);
+
+                            if auto_approve_enabled {
+                                let directive_id = active_task
+                                    .directive_id
+                                    .as_deref()
+                                    .unwrap_or("directive-unknown");
+                                let _ = append_metrics_event(
+                                    &args.paths,
+                                    json!({
+                                        "eventType": "approval.validated",
+                                        "timestamp": Utc::now().to_rfc3339(),
+                                        "workdir": workdir_string,
+                                        "directiveId": directive_id,
+                                        "workId": active_task.work_id,
+                                        "operatingMode": operating_mode,
+                                        "riskLevel": normalize_task_risk(active_task),
+                                        "policyHash": policy_hash,
+                                        "transitionKey": transition_key,
+                                        "fromStage": from_stage,
+                                        "toStage": to_stage,
+                                        "requiredOrgLevels": ["chief"],
+                                        "requiresUserApproval": false,
+                                        "allowed": true,
+                                        "approver": {
+                                            "agentId": active_task.assignee,
+                                            "displayName": "auto-chief",
+                                            "orgLevel": "chief",
+                                            "roleName": "strategy-chief",
+                                        },
+                                        "reason": "directive_auto_approve=true: self-healing 승인 이벤트 자동 주입",
+                                    }),
+                                    args.config.metrics_max_entries,
+                                )
+                                .await;
+                                last_blocked_transition = None;
+                                continue;
+                            }
+
                             if last_blocked_transition.as_deref() != Some(blocked_key.as_str()) {
                                 let blocked_event = RuntimeEvent {
                                     timestamp: now.clone(),
@@ -7686,6 +7874,52 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         };
 
                         if !approved {
+                            // directive_auto_approve=true 이면 누락된 승인 이벤트를 자동 주입한다.
+                            let auto_approve_enabled = args
+                                .repository
+                                .read_user_settings()
+                                .await
+                                .ok()
+                                .map(|s| normalize_runtime_user_settings(s).execution.directive_auto_approve)
+                                .unwrap_or(false);
+
+                            if auto_approve_enabled {
+                                let directive_id = active_task
+                                    .directive_id
+                                    .as_deref()
+                                    .unwrap_or("directive-unknown");
+                                let _ = append_metrics_event(
+                                    &args.paths,
+                                    json!({
+                                        "eventType": "approval.validated",
+                                        "timestamp": Utc::now().to_rfc3339(),
+                                        "workdir": workdir_string,
+                                        "directiveId": directive_id,
+                                        "workId": active_task.work_id,
+                                        "operatingMode": operating_mode,
+                                        "riskLevel": normalize_task_risk(active_task),
+                                        "policyHash": policy_hash,
+                                        "transitionKey": transition_key,
+                                        "fromStage": from_stage,
+                                        "toStage": stage,
+                                        "requiredOrgLevels": ["chief"],
+                                        "requiresUserApproval": false,
+                                        "allowed": true,
+                                        "approver": {
+                                            "agentId": active_task.assignee,
+                                            "displayName": "auto-chief",
+                                            "orgLevel": "chief",
+                                            "roleName": "strategy-chief",
+                                        },
+                                        "reason": "directive_auto_approve=true: self-healing 승인 이벤트 자동 주입",
+                                    }),
+                                    args.config.metrics_max_entries,
+                                )
+                                .await;
+                                last_blocked_transition = None;
+                                continue;
+                            }
+
                             if last_blocked_transition.as_deref() != Some(blocked_key.as_str()) {
                                 let blocked_event = RuntimeEvent {
                                     timestamp: now.clone(),
@@ -7900,6 +8134,12 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                 };
 
                 transition_task_status(active_task, stage);
+                // 단계 전환 즉시 디스크에 반영 — 장시간 실행 중에도 queue.json이 현재 단계를 보여준다
+                // tasks 전체를 borrow하지 않고 active_task만 clone → write_tasks_with_merge가 나머지와 merge
+                {
+                    let updated = active_task.clone();
+                    let _ = write_tasks_with_merge(&args.repository, &args.paths, &[updated]).await;
+                }
                 let auto_exec_context = if should_auto_execute_stage(stage) {
                     Some((
                         active_task.clone(),
@@ -8073,6 +8313,11 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             } else {
                                 None
                             };
+                        let pre_output_artifact_snapshot = read_work_output_artifact_fingerprints(
+                            &args.workdir,
+                            &task_snapshot.work_id,
+                        )
+                        .await;
                         let work_plan =
                             build_work_execution_plan(&selected_agents_snapshot, &task_snapshot);
                         let plan_summary = summarize_work_execution_plan(&work_plan);
@@ -8202,6 +8447,15 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         }
 
                         if failed_reason.is_none() {
+                            let post_output_artifact_snapshot = read_work_output_artifact_fingerprints(
+                                &args.workdir,
+                                &task_snapshot.work_id,
+                            )
+                            .await;
+                            let output_artifact_changes = classify_changed_paths_by_fingerprints(
+                                &pre_output_artifact_snapshot,
+                                &post_output_artifact_snapshot,
+                            );
                             if let (Some((before_paths, before_fingerprints)), Some(after_paths)) = (
                                 pre_worktree_snapshot,
                                 read_git_changed_paths(&args.workdir).await,
@@ -8218,8 +8472,15 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                     &active_task.work_id,
                                 )
                                 .await;
+                                let mut merged_artifact_paths =
+                                    new_artifact_paths.into_iter().collect::<HashSet<_>>();
+                                merged_artifact_paths
+                                    .extend(output_artifact_changes.iter().cloned());
+                                let mut merged_artifact_paths =
+                                    merged_artifact_paths.into_iter().collect::<Vec<_>>();
+                                merged_artifact_paths.sort();
 
-                                if new_source_paths.is_empty() && new_artifact_paths.is_empty() {
+                                if new_source_paths.is_empty() && merged_artifact_paths.is_empty() {
                                     let runtime_summary =
                                         summarize_paths(&new_runtime_internal_paths, 6);
                                     failed_agent_id = selected_agents_snapshot
@@ -8230,7 +8491,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                         runtime_summary
                                     ));
                                 } else if new_source_paths.is_empty() {
-                                    let summary = summarize_paths(&new_artifact_paths, 8);
+                                    let summary = summarize_paths(&merged_artifact_paths, 8);
                                     for agent in &selected_agents_snapshot {
                                         push_agent_stream_message(
                                             &args.push_tx,
@@ -8256,6 +8517,21 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                             format!("WORK 소스 변경 확인(오케스트레이션): {}", summary),
                                         );
                                     }
+                                }
+                            } else if !output_artifact_changes.is_empty() {
+                                let summary = summarize_paths(&output_artifact_changes, 8);
+                                for agent in &selected_agents_snapshot {
+                                    push_agent_stream_message(
+                                        &args.push_tx,
+                                        &workdir_string,
+                                        &agent.id,
+                                        "work-change-verifier",
+                                        "system",
+                                        format!(
+                                            "WORK 비코드 결과 확인(오케스트레이션): output artifact changes={}",
+                                            summary
+                                        ),
+                                    );
                                 }
                             } else {
                                 for agent in &selected_agents_snapshot {
@@ -8391,6 +8667,50 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 );
                                 tasks.push(readjust.clone());
                                 readjust_task = Some(readjust.clone());
+
+                                if execution_settings.directive_auto_approve {
+                                    let readjust_directive_id = readjust
+                                        .directive_id
+                                        .as_deref()
+                                        .unwrap_or("directive-unknown");
+                                    let auto_approval_actor = read_directive_records_for_paths(&args.paths)
+                                        .await
+                                        .ok()
+                                        .and_then(|directives| {
+                                            directives
+                                                .iter()
+                                                .find(|item| item.directive_id == readjust_directive_id)
+                                                .map(|item| item.issued_by.clone())
+                                        })
+                                        .filter(|value| !value.trim().is_empty())
+                                        .unwrap_or_else(|| "ceo-user".to_string());
+                                    if let Err(err) = append_auto_approval_events(
+                                        &args.paths,
+                                        &workdir_string,
+                                        readjust_directive_id,
+                                        &readjust.work_id,
+                                        &operating_mode_snapshot,
+                                        &normalize_task_risk(&readjust),
+                                        &policy_hash_snapshot,
+                                        &readjust.assignee,
+                                        &auto_approval_actor,
+                                        args.config.metrics_max_entries,
+                                    )
+                                    .await
+                                    {
+                                        let error_line = format!(
+                                            "readjust auto-approval append failed ({}): {}",
+                                            readjust.work_id, err
+                                        );
+                                        push_stderr(&args.logs, error_line.clone()).await;
+                                        push_log_message(
+                                            &args.push_tx,
+                                            &workdir_string,
+                                            "stderr",
+                                            &error_line,
+                                        );
+                                    }
+                                }
 
                                 let readjust_event = RuntimeEvent {
                                     timestamp: Utc::now().to_rfc3339(),
@@ -8695,4 +9015,267 @@ fn new_request_id() -> String {
         .unwrap_or_default()
         .as_millis();
     format!("req-{}", millis)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        DirectiveRecord, build_readjustment_task, extract_follow_up_candidates,
+        has_follow_up_directive_record, is_follow_up_section_header, markdown_header_text,
+        normalize_follow_up_candidate, task_requires_runtime_control_split_backlog_gate,
+    };
+    use crate::domain::runtime::entities::WorkTask;
+
+    fn sample_task(title: &str, dod: &[&str]) -> WorkTask {
+        WorkTask {
+            work_id: "work-123".to_string(),
+            title: title.to_string(),
+            dod: dod.iter().map(|item| item.to_string()).collect(),
+            assignee: "strategy-chief".to_string(),
+            status: "pending".to_string(),
+            directive_id: Some("directive-123".to_string()),
+            risk_level: Some("high".to_string()),
+            due_by: Some("2026-02-24T00:00:00Z".to_string()),
+        }
+    }
+
+    fn sample_directive(instruction: &str) -> DirectiveRecord {
+        DirectiveRecord {
+            directive_id: "directive-123".to_string(),
+            workdir: "/tmp/workdir".to_string(),
+            issued_by: "ceo-user".to_string(),
+            instruction: instruction.to_string(),
+            priority: "high".to_string(),
+            operating_mode: "governed".to_string(),
+            risk_level: "high".to_string(),
+            status: "routed".to_string(),
+            target_chiefs: vec!["strategy-chief".to_string()],
+            due_by: "2026-02-25T00:00:00Z".to_string(),
+            created_at: "2026-02-24T00:00:00Z".to_string(),
+            updated_at: "2026-02-24T00:00:00Z".to_string(),
+        }
+    }
+
+    #[test]
+    fn follow_up_candidates_include_remaining_risk_section_items() {
+        let content = r#"
+## 완료 상태
+- CEO 대시보드 반영 완료
+
+## 남은 리스크
+- runtime_control.rs 승인 게이트 조건 문구를 운영 가이드에 동기화
+- 승인 이벤트 누락 감지 경보를 추가
+
+## 참고
+- 단순 메모
+"#;
+
+        let picks = extract_follow_up_candidates(content);
+        assert_eq!(picks.len(), 2);
+        assert!(picks[0].contains("runtime_control.rs"));
+        assert!(picks[1].contains("승인 이벤트"));
+    }
+
+    #[test]
+    fn follow_up_candidates_exclude_prompt_request_line() {
+        let content = r#"
+- 승인 시 COMPOUND에 남길 표준 자산 항목을 제안해줘.
+- 후속 액션: runtime_control.rs 분할 백로그를 directive로 등록
+"#;
+
+        let picks = extract_follow_up_candidates(content);
+        assert_eq!(picks.len(), 1);
+        assert!(picks[0].contains("후속 액션"));
+    }
+
+    #[test]
+    fn follow_up_candidates_ignore_non_actionable_placeholders() {
+        let content = r#"
+## 남은 리스크
+- 없음
+- N/A
+- no follow-up
+- 후속 액션 없음
+"#;
+
+        let picks = extract_follow_up_candidates(content);
+        assert!(picks.is_empty());
+    }
+
+    #[test]
+    fn follow_up_candidates_include_remaining_risks_header_in_english() {
+        let content = r#"
+## Remaining Risks
+- 승인 이벤트 누락 감지 경보를 추가
+"#;
+
+        let picks = extract_follow_up_candidates(content);
+        assert_eq!(picks.len(), 1);
+        assert!(picks[0].contains("승인 이벤트"));
+    }
+
+    #[test]
+    fn follow_up_header_and_candidate_normalization_behaves_consistently() {
+        assert_eq!(
+            markdown_header_text("### Next Steps"),
+            Some("next steps".to_string())
+        );
+        assert!(is_follow_up_section_header("next steps"));
+        assert!(normalize_follow_up_candidate("## 남은 리스크").is_none());
+    }
+
+    #[test]
+    fn split_backlog_gate_detection_requires_runtime_control_split_backlog_keywords() {
+        let positive = sample_task("runtime_control.rs 분할 백로그 승인 게이트 확인", &[]);
+        assert!(task_requires_runtime_control_split_backlog_gate(&positive));
+
+        let dod_only_positive = sample_task(
+            "승인 게이트 확인",
+            &["후속 액션: runtime_control.rs 분할 백로그를 directive로 등록"],
+        );
+        assert!(task_requires_runtime_control_split_backlog_gate(
+            &dod_only_positive
+        ));
+
+        let missing_split = sample_task("runtime_control.rs 백로그 승인 게이트 확인", &[]);
+        assert!(!task_requires_runtime_control_split_backlog_gate(
+            &missing_split
+        ));
+
+        let missing_runtime_control = sample_task("승인 게이트 분할 백로그 확인", &[]);
+        assert!(!task_requires_runtime_control_split_backlog_gate(
+            &missing_runtime_control
+        ));
+    }
+
+    #[test]
+    fn split_backlog_gate_detection_accepts_runtime_control_hyphen_and_english_variants() {
+        let hyphenated = sample_task("runtime-control.rs split backlog gate", &[]);
+        assert!(task_requires_runtime_control_split_backlog_gate(
+            &hyphenated
+        ));
+
+        let spaced = sample_task("runtime control.rs split backlog gate", &[]);
+        assert!(task_requires_runtime_control_split_backlog_gate(&spaced));
+    }
+
+    #[test]
+    fn split_backlog_gate_detection_is_case_insensitive_for_english_keywords() {
+        let uppercase = sample_task("RUNTIME-CONTROL.RS SPLIT BACKLOG GATE", &[]);
+        assert!(task_requires_runtime_control_split_backlog_gate(&uppercase));
+
+        let mixed_case_dod = sample_task(
+            "승인 게이트 확인",
+            &["Runtime_Control.RS Split Backlog 후속 검토"],
+        );
+        assert!(task_requires_runtime_control_split_backlog_gate(
+            &mixed_case_dod
+        ));
+    }
+
+    #[test]
+    fn split_backlog_gate_detection_accepts_distributed_keywords_between_title_and_dod() {
+        let distributed = sample_task(
+            "runtime_control.rs 승인 게이트 확인",
+            &["split backlog 준비"],
+        );
+        assert!(task_requires_runtime_control_split_backlog_gate(
+            &distributed
+        ));
+
+        let distributed_korean =
+            sample_task("runtime_control.rs 승인 게이트 확인", &["분할 백로그 준비"]);
+        assert!(task_requires_runtime_control_split_backlog_gate(
+            &distributed_korean
+        ));
+    }
+
+    #[test]
+    fn follow_up_directive_record_detection_supports_marker_and_keyword_signals() {
+        let marker_hit = vec![sample_directive(
+            "[FOLLOW-UP:work-123] COMPOUND 후속 작업 착수",
+        )];
+        assert!(has_follow_up_directive_record(&marker_hit, "work-123"));
+
+        let keyword_hit = vec![sample_directive(
+            "work-123 runtime_control.rs 분할 백로그를 후속 directive로 등록",
+        )];
+        assert!(has_follow_up_directive_record(&keyword_hit, "work-123"));
+
+        let miss = vec![
+            sample_directive("work-123 관련 일반 공지"),
+            sample_directive("runtime_control.rs 백로그 정리"),
+        ];
+        assert!(!has_follow_up_directive_record(&miss, "work-123"));
+    }
+
+    #[test]
+    fn follow_up_directive_record_detection_rejects_partial_keyword_signals() {
+        let partial = vec![
+            sample_directive("work-123 runtime control.rs split 승인 안내"),
+            sample_directive("work-123 runtime control.rs backlog 정리"),
+        ];
+        assert!(!has_follow_up_directive_record(&partial, "work-123"));
+    }
+
+    #[test]
+    fn follow_up_directive_record_detection_accepts_marker_case_and_rejects_other_work_id() {
+        let case_variant_marker = vec![sample_directive(
+            "[follow-up:WORK-123] COMPOUND 후속 작업 착수",
+        )];
+        assert!(has_follow_up_directive_record(
+            &case_variant_marker,
+            "work-123"
+        ));
+        assert!(!has_follow_up_directive_record(
+            &case_variant_marker,
+            "work-999"
+        ));
+    }
+
+    #[test]
+    fn follow_up_directive_record_detection_requires_work_id_for_keyword_path() {
+        let without_work_id = vec![sample_directive(
+            "runtime_control.rs split backlog 후속 directive 등록",
+        )];
+        assert!(!has_follow_up_directive_record(
+            &without_work_id,
+            "work-123"
+        ));
+    }
+
+    #[test]
+    fn follow_up_directive_record_detection_ignores_inactive_status() {
+        let inactive = vec![DirectiveRecord {
+            status: "closed".to_string(),
+            ..sample_directive("[FOLLOW-UP:work-123] COMPOUND 후속 작업 착수")
+        }];
+        assert!(!has_follow_up_directive_record(&inactive, "work-123"));
+
+        let submitted = vec![DirectiveRecord {
+            status: "submitted".to_string(),
+            ..sample_directive("[FOLLOW-UP:work-123] COMPOUND 후속 작업 착수")
+        }];
+        assert!(has_follow_up_directive_record(&submitted, "work-123"));
+    }
+
+    #[test]
+    fn readjustment_task_includes_split_backlog_gate_for_runtime_control_scope() {
+        let source = sample_task("runtime_control.rs 분할 백로그 승인 게이트 등록", &[]);
+        let readjusted = build_readjustment_task(
+            &source,
+            "work-123-readjust-20260224-000000000".to_string(),
+            "프로젝트 소스 변경(.agentCompany/ 밖) 또는 outputDir 산출물 변경이 감지되지 않았습니다.",
+        );
+
+        assert!(
+            readjusted
+                .title
+                .starts_with("[READJUST:work-123] runtime_control.rs")
+        );
+        assert!(readjusted.dod.iter().any(|line| {
+            line.contains("runtime_control.rs 분할 백로그")
+                && line.contains("COMPOUND 후속 directive")
+        }));
+    }
 }

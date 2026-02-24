@@ -320,10 +320,7 @@ async fn scaffold_role_doc(role_name: &str, kb_roles_dir: &Path) -> RoleProfile 
         display_name,
         org_level: "member".to_string(),
         persona_summary: format!("{} 역할 수행", role_name),
-        primary_goal: format!(
-            "chief/lead 지시에 따라 {} 담당 범위를 구현한다.",
-            role_name
-        ),
+        primary_goal: format!("chief/lead 지시에 따라 {} 담당 범위를 구현한다.", role_name),
     }
 }
 

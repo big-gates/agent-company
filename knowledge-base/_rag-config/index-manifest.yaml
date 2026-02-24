@@ -1,7 +1,7 @@
 # index-manifest.yaml
 # Knowledge Base 인덱스 메타데이터 매니페스트
 # 벡터 인덱스 구축 시 사용하는 파일 목록 및 메타데이터 정의
-# 최종 수정: 2026-02-23
+# 최종 수정: 2026-02-24
 
 version: "1.0"
 
@@ -345,6 +345,24 @@ index_entries:
     path: "knowledge-base/history/plans/README.md"
     tags: ["history", "plans", "archive"]
 
+  - id: "history-plan-work-522bbc48-1-20260224-050220156-readjust-20260224-051811769"
+    domain: "history"
+    subdomain: "plans"
+    path: "knowledge-base/history/plans/work-522bbc48-1-20260224-050220156-readjust-20260224-051811769-plan.md"
+    tags: ["history", "plans", "readjust", "work-522bbc48", "strategy-chief"]
+
+  - id: "history-solution-2026-02-24-work-522bbc48-readjust"
+    domain: "history"
+    subdomain: "solutions"
+    path: "knowledge-base/history/solutions/2026-02-24-work-522bbc48-readjust-solution.md"
+    tags: ["history", "solutions", "readjust", "work-522bbc48", "delivery-lead"]
+
+  - id: "history-summary-20260224-144058-work-522bbc48-readjust"
+    domain: "history"
+    subdomain: "summaries"
+    path: "knowledge-base/history/summaries/20260224-144058-work-522bbc48-1-20260224-050220156-readjust-20260224-051811769-summary.md"
+    tags: ["history", "summaries", "readjust", "work-522bbc48", "strategy-chief", "compound"]
+
   - id: "history-solutions"
     domain: "history"
     subdomain: "solutions"
@@ -361,13 +379,13 @@ index_entries:
 # 통계 요약
 # ──────────────────────────────────────────────────────
 stats:
-  total_documents: 45
+  total_documents: 48
   by_domain:
     agents: 13
     governance: 12
     operations: 3
     technical: 17
     rag_pipeline: 3
-    history: 3
+    history: 6
   last_built: null    # 인덱스 빌드 시 자동 업데이트
   index_version: "1.0.0"

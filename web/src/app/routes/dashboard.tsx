@@ -569,6 +569,48 @@ function formatInlineMarkdown(text: string) {
   );
 }
 
+// 보고서 섹션 파싱: ## 헤더로 분리
+function parseReportSections(content: string): { title: string; body: string }[] {
+  // YAML 프론트매터 제거
+  let body = content;
+  if (content.startsWith("---")) {
+    const parts = content.split("---");
+    body = parts.slice(2).join("---").trim();
+  }
+  // # H1 제목 제거
+  body = body.replace(/^#\s+[^\n]+\n/, "").replace(/^\*\*작업 ID\*\*.*\n\*\*작성일\*\*.*\n/, "").trim();
+
+  const sections: { title: string; body: string }[] = [];
+  const lines = body.split("\n");
+  let currentTitle = "";
+  let currentLines: string[] = [];
+
+  for (const line of lines) {
+    if (line.startsWith("## ")) {
+      if (currentTitle) {
+        sections.push({ title: currentTitle, body: currentLines.join("\n").trim() });
+      }
+      currentTitle = line.replace(/^##\s+/, "").trim();
+      currentLines = [];
+    } else {
+      currentLines.push(line);
+    }
+  }
+  if (currentTitle) {
+    sections.push({ title: currentTitle, body: currentLines.join("\n").trim() });
+  }
+  return sections;
+}
+
+const REPORT_SECTION_CONFIG: Record<string, { icon: string; color: string; colorClass: string }> = {
+  "한 줄 요약":     { icon: "⚡", color: "#f59e0b", colorClass: "amber" },
+  "달성한 성과":    { icon: "✅", color: "#4ade80", colorClass: "green" },
+  "비즈니스 의미":  { icon: "💼", color: "#60a5fa", colorClass: "blue" },
+  "주요 결정 사항": { icon: "🎯", color: "#a78bfa", colorClass: "purple" },
+  "어려웠던 점":    { icon: "🔧", color: "#fb923c", colorClass: "orange" },
+  "다음 권장 행동": { icon: "🚀", color: "#34d399", colorClass: "teal" },
+};
+
 function WorkReportModal({
   workId,
   workdir,
@@ -592,7 +634,6 @@ function WorkReportModal({
       if (cancelled.value) return;
       setReport(r);
       setLoading(false);
-      // 보고서가 아직 없으면 2초 뒤 자동 재시도 (모달이 열려 있는 동안 계속)
       if (!r.hasReport) {
         pollTimerRef.current = setTimeout(() => {
           if (!cancelled.value) fetchReport.current(cancelled);
@@ -605,7 +646,6 @@ function WorkReportModal({
     });
   });
 
-  // workId / workdir 변경 시 초기 로드
   useEffect(() => {
     const cancelled = { value: false };
     if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
@@ -618,7 +658,6 @@ function WorkReportModal({
     };
   }, [workId, workdir]);
 
-  // [cycle-summary] 저장 완료 WebSocket 신호 → 즉시 재조회
   useEffect(() => {
     if (refetchKey === 0) return;
     const cancelled = { value: false };
@@ -628,159 +667,94 @@ function WorkReportModal({
     return () => { cancelled.value = true; };
   }, [refetchKey]);
 
-  // YAML 프론트매터 제거
-  const bodyContent = (() => {
-    if (!report?.content) return "";
-    if (report.content.startsWith("---")) {
-      const parts = report.content.split("---");
-      return parts.slice(2).join("---").trim();
-    }
-    return report.content;
-  })();
+  const sections = report?.hasReport && report.content
+    ? parseReportSections(report.content)
+    : [];
 
-  const lines = bodyContent.split("\n");
+  const summarySection = sections.find(s => s.title === "한 줄 요약");
+  const cardSections = sections.filter(s => s.title !== "한 줄 요약");
 
   return (
-    <div
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 9000,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        background: "rgba(2,6,23,0.85)",
-        backdropFilter: "blur(8px)",
-        padding: "24px",
-      }}
-      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
-    >
-      <div style={{
-        width: "100%",
-        maxWidth: "680px",
-        maxHeight: "85vh",
-        background: "rgba(15,23,42,0.98)",
-        border: "1px solid rgba(255,255,255,0.1)",
-        borderRadius: "20px",
-        display: "flex",
-        flexDirection: "column",
-        boxShadow: "0 25px 80px rgba(0,0,0,0.7), 0 0 0 1px rgba(99,102,241,0.2)",
-        overflow: "hidden",
-      }}>
+    <div className="report-overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="report-container">
         {/* 헤더 */}
-        <div style={{
-          padding: "20px 24px",
-          borderBottom: "1px solid rgba(255,255,255,0.07)",
-          background: "linear-gradient(135deg, rgba(99,102,241,0.15), rgba(139,92,246,0.08))",
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "flex-start",
-          flexShrink: 0,
-        }}>
-          <div>
-            <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "6px" }}>
-              <span style={{ fontSize: "20px" }}>📋</span>
-              <span style={{ fontSize: "11px", fontWeight: "700", color: "#818cf8", textTransform: "uppercase", letterSpacing: "0.1em" }}>
-                업무 완료 보고서
-              </span>
-              <span style={{
-                fontSize: "10px",
-                padding: "2px 8px",
-                borderRadius: "20px",
-                background: "rgba(74,222,128,0.15)",
-                color: "#4ade80",
-                fontWeight: "700",
-                border: "1px solid rgba(74,222,128,0.3)",
-              }}>
-                완료
-              </span>
-            </div>
-            <div style={{ fontSize: "16px", fontWeight: "800", color: "#f1f5f9", letterSpacing: "-0.4px", lineHeight: 1.3 }}>
-              {report?.title || taskTitle}
-            </div>
-            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "4px", fontFamily: "monospace" }}>
-              #{workId.slice(0, 16)}
-            </div>
+        <div className="report-header">
+          <div className="report-header-meta">
+            <span className="report-badge-label">CEO 작업 보고서</span>
+            <span className="report-badge-done">완료</span>
           </div>
-          <button
-            onClick={onClose}
-            style={{
-              background: "rgba(255,255,255,0.06)",
-              border: "1px solid rgba(255,255,255,0.1)",
-              borderRadius: "8px",
-              color: "#94a3b8",
-              cursor: "pointer",
-              fontSize: "16px",
-              width: "32px",
-              height: "32px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              flexShrink: 0,
-            }}
-          >
-            ×
-          </button>
+          <div className="report-header-title">{report?.title || taskTitle}</div>
+          <div className="report-header-id">#{workId.slice(0, 8)}…</div>
+          <button className="report-close-btn" onClick={onClose}>×</button>
         </div>
 
         {/* 본문 */}
-        <div style={{ flex: 1, overflowY: "auto", padding: "24px" }}>
+        <div className="report-body">
           {loading && (
-            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "12px", padding: "40px 0" }}>
-              <div style={{ fontSize: "28px", animation: "spin 1.5s linear infinite" }}>⏳</div>
-              <div style={{ fontSize: "13px", color: "#64748b" }}>보고서 생성 중...</div>
+            <div className="report-loading">
+              <span className="report-loading-icon">⏳</span>
+              <span>보고서 생성 중...</span>
             </div>
           )}
           {error && (
-            <div style={{ padding: "16px", borderRadius: "10px", background: "rgba(239,68,68,0.1)", border: "1px solid rgba(239,68,68,0.2)", color: "#fca5a5", fontSize: "12px" }}>
-              보고서를 불러오지 못했습니다: {error}
-            </div>
+            <div className="report-error">보고서를 불러오지 못했습니다: {error}</div>
           )}
           {!loading && !error && !report?.hasReport && (
-            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "16px", padding: "40px 0" }}>
-              <div style={{ fontSize: "32px" }}>⏱️</div>
-              <div style={{ fontSize: "14px", fontWeight: "600", color: "#94a3b8" }}>보고서 작성 중</div>
-              <div style={{ fontSize: "12px", color: "#475569", textAlign: "center" }}>
+            <div className="report-pending">
+              <div className="report-pending-icon">⏱️</div>
+              <div className="report-pending-title">보고서 작성 중</div>
+              <div className="report-pending-desc">
                 에이전트들이 업무 결과를 정리하고 있습니다.<br />잠시 후 자동으로 갱신됩니다.
               </div>
             </div>
           )}
-          {!loading && !error && report?.hasReport && (
-            <div>
-              {lines.map((line, idx) => renderMarkdownLine(line, idx))}
+          {!loading && !error && report?.hasReport && sections.length > 0 && (
+            <>
+              {/* 한 줄 요약 히어로 */}
+              {summarySection && (
+                <div className="report-hero">
+                  <div className="report-hero-icon">⚡</div>
+                  <div className="report-hero-text">{summarySection.body.replace(/^["'"']|["'"']$/g, "")}</div>
+                </div>
+              )}
+              {/* 섹션 카드 그리드 */}
+              <div className="report-cards-grid">
+                {cardSections.map((sec) => {
+                  const cfg = REPORT_SECTION_CONFIG[sec.title] ?? { icon: "📌", color: "#94a3b8", colorClass: "gray" };
+                  return (
+                    <div key={sec.title} className={`report-card report-card-${cfg.colorClass}`}>
+                      <div className="report-card-header">
+                        <span className="report-card-icon">{cfg.icon}</span>
+                        <span className="report-card-title">{sec.title}</span>
+                      </div>
+                      <div className="report-card-body">
+                        {sec.body || "해당 내용 없음"}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              {/* 원본 마크다운이 섹션 파싱 안 된 경우 폴백 */}
+              {sections.length === 0 && (
+                <div className="report-raw">
+                  {report.content.split("\n").map((line, idx) => renderMarkdownLine(line, idx))}
+                </div>
+              )}
+            </>
+          )}
+          {/* 섹션이 없는 경우 (구 형식 보고서) 폴백 렌더링 */}
+          {!loading && !error && report?.hasReport && sections.length === 0 && (
+            <div className="report-raw">
+              {(report.content || "").split("\n").map((line, idx) => renderMarkdownLine(line, idx))}
             </div>
           )}
         </div>
 
         {/* 푸터 */}
         {report?.hasReport && (
-          <div style={{
-            padding: "14px 24px",
-            borderTop: "1px solid rgba(255,255,255,0.06)",
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexShrink: 0,
-            background: "rgba(15,23,42,0.6)",
-          }}>
-            <span style={{ fontSize: "10px", color: "#475569", fontFamily: "monospace" }}>
-              {report.fileName}
-            </span>
-            <button
-              onClick={onClose}
-              style={{
-                padding: "8px 20px",
-                borderRadius: "8px",
-                background: "rgba(99,102,241,0.2)",
-                border: "1px solid rgba(99,102,241,0.4)",
-                color: "#a5b4fc",
-                fontSize: "12px",
-                fontWeight: "700",
-                cursor: "pointer",
-              }}
-            >
-              확인
-            </button>
+          <div className="report-footer">
+            <span className="report-footer-file">{report.fileName}</span>
+            <button className="report-footer-btn" onClick={onClose}>확인</button>
           </div>
         )}
       </div>
@@ -2019,11 +1993,69 @@ export function DashboardPage() {
       latestByWork.set(workId, event);
     }
 
+    // task status lookup — events can lag behind; tasks reflect actual state
+    const taskStatusByWorkId = new Map<string, string>();
+    for (const task of runtimeSnapshot.tasks ?? []) {
+      if (task.workId?.trim()) {
+        taskStatusByWorkId.set(task.workId.trim(), task.status ?? "");
+      }
+    }
+
     const inbox: StageInboxItem[] = [];
     for (const [workId, event] of latestByWork) {
       const normalizedStage = normalizeExecutionStage(event.stage);
       const stageUpper = (event.stage || "").toUpperCase();
       if (stageUpper === "BLOCKED") {
+        // If the actual task has already progressed past the blocked gate,
+        // the BLOCKED event is stale — use the real task status instead.
+        const actualStatus = taskStatusByWorkId.get(workId) ?? "";
+        const actualStage = resolveStageFromTaskStatus(actualStatus);
+
+        if (actualStage === "REVIEW") {
+          const transition = inferDefaultTransition("REVIEW");
+          inbox.push({
+            id: `review-${workId}-${event.timestamp}`,
+            stage: "REVIEW",
+            level: "attention",
+            workId,
+            title: event.title?.trim() || workId,
+            reason: truncateMessage("REVIEW 증빙 확인 후 승인 또는 재작업 지시 필요", 110),
+            updatedAt: event.timestamp,
+            fromStage: transition?.fromStage,
+            toStage: transition?.toStage,
+            transitionKey: transition?.transitionKey,
+            requiresUserApproval: false,
+          });
+          continue;
+        }
+
+        if (actualStage === "WORK") {
+          const transition = inferDefaultTransition("WORK");
+          inbox.push({
+            id: `work-${workId}-${event.timestamp}`,
+            stage: "WORK",
+            level: "info",
+            workId,
+            title: event.title?.trim() || workId,
+            reason: truncateMessage(
+              "WORK 실행 중입니다. 자동 승인과 별개로 작업이 끝나면 REVIEW 단계로 이동합니다.",
+              110,
+            ),
+            updatedAt: event.timestamp,
+            fromStage: transition?.fromStage,
+            toStage: transition?.toStage,
+            transitionKey: transition?.transitionKey,
+            requiresUserApproval: false,
+          });
+          continue;
+        }
+
+        if (actualStage !== null) {
+          // Task moved to PLAN/COMPOUND or is done — skip stale BLOCKED entry
+          continue;
+        }
+
+        // Task status not resolvable → treat as truly BLOCKED
         const rawReason = event.message || "승인 대기 상태입니다.";
         const blockedTransitionKey = extractTransitionKeyFromReason(rawReason);
         const blockedTransition = blockedTransitionKey
@@ -2344,161 +2376,199 @@ export function DashboardPage() {
         </div>
       </section>
 
-      <section className="team-capacity-panel section-card">
-        <header className="team-capacity-header">
+      <section className="team-capacity-panel ceo-command-center">
+        {/* ── 헤더 ── */}
+        <header className="ceo-cc-header">
           <div>
-            <p>Team Capacity</p>
-            <h3>Chief Capacity Controller</h3>
+            <p className="ceo-cc-eyebrow">CEO Command Center</p>
+            <h3 className="ceo-cc-title">지휘 본부</h3>
           </div>
-          <select
-            value={selectedGroupId}
-            onChange={(event) => setSelectedChiefGroupId(event.target.value)}
-            disabled={!orgChartQuery.data?.groups.length}
-          >
-            {(orgChartQuery.data?.groups ?? []).map((group) => (
-              <option key={group.groupId} value={group.groupId}>
-                {group.groupName}
-              </option>
-            ))}
-          </select>
+          {(orgChartQuery.data?.groups ?? []).length > 1 && (
+            <select
+              className="ceo-cc-group-select"
+              value={selectedGroupId}
+              onChange={(event) => setSelectedChiefGroupId(event.target.value)}
+            >
+              {(orgChartQuery.data?.groups ?? []).map((group) => (
+                <option key={group.groupId} value={group.groupId}>
+                  {group.groupName}
+                </option>
+              ))}
+            </select>
+          )}
         </header>
 
-        <div className="team-capacity-status-grid">
-          <article>
-            <span>Queue</span>
-            <strong>{currentScalingStatus?.queueDepth ?? 0}</strong>
-          </article>
-          <article>
-            <span>In Progress</span>
-            <strong>{currentScalingStatus?.inProgressWorkOrders ?? 0}</strong>
-          </article>
-          <article>
-            <span>Risk High</span>
-            <strong>{currentScalingStatus?.riskHighCount ?? 0}</strong>
-          </article>
-          <article>
-            <span>Lead</span>
-            <strong>
-              {(currentScalingStatus?.lead.active ? "active" : "off") +
-                ` / ${currentScalingStatus?.lead.required ? "required" : "optional"}`}
+        {/* ── 1. CEO 지시 (HERO) ── */}
+        <form
+          className="ceo-directive-hero"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const trimmed = directiveInstruction.trim();
+            if (!trimmed || !normalizedWorkdir) return;
+            if (!hasChiefTarget) {
+              setDirectiveMessage("Directive 실행 전 chief 에이전트를 최소 1명 생성해 주세요.");
+              return;
+            }
+            submitDirectiveMutation.mutate(trimmed);
+          }}
+        >
+          <label htmlFor="ceo-directive-input" className="ceo-directive-label">
+            지시 내리기
+          </label>
+          <textarea
+            id="ceo-directive-input"
+            className="ceo-directive-textarea"
+            value={directiveInstruction}
+            onChange={(event) => setDirectiveInstruction(event.target.value)}
+            placeholder={"에이전트들에게 지시를 내려보세요\n예: 결제 이탈률 20% 개선 실행 사이클을 시작해줘"}
+            rows={3}
+          />
+          <div className="ceo-directive-row">
+            <select
+              className="ceo-pill-select"
+              value={directivePriority}
+              onChange={(event) => setDirectivePriority(event.target.value as "low" | "medium" | "high")}
+            >
+              <option value="high">🔴 긴급</option>
+              <option value="medium">🟡 보통</option>
+              <option value="low">🟢 일반</option>
+            </select>
+            <select
+              className="ceo-pill-select"
+              value={directiveRiskLevel}
+              onChange={(event) => setDirectiveRiskLevel(event.target.value as RuntimeRiskLevel)}
+            >
+              <option value="low">위험 낮음</option>
+              <option value="unknown">위험 미확인</option>
+              <option value="high">위험 높음</option>
+            </select>
+            <button
+              type="submit"
+              className="ceo-directive-submit"
+              disabled={submitDirectiveMutation.isPending || !normalizedWorkdir || !hasChiefTarget}
+            >
+              {submitDirectiveMutation.isPending ? "실행 중..." : "▶ 지시 실행"}
+            </button>
+          </div>
+          {directiveMessage && <p className="ceo-feedback-msg">{directiveMessage}</p>}
+          {activeExecutionMessage && <p className="ceo-feedback-meta">{activeExecutionMessage}</p>}
+          {!hasChiefTarget && (
+            <p className="ceo-feedback-warn">
+              chief 에이전트가 없습니다. 사이드바에서 에이전트를 먼저 생성해 주세요.
+            </p>
+          )}
+        </form>
+
+        {/* ── 2. 현황 요약 KPI ── */}
+        <div className="ceo-kpi-row">
+          <div className="ceo-kpi-item">
+            <span>진행 중</span>
+            <strong style={{ color: workTasks.filter((t) => !["done", "cycle_end"].includes(t.status)).length > 0 ? "#38bdf8" : "#94a3b8" }}>
+              {workTasks.filter((t) => !["done", "cycle_end"].includes(t.status)).length}
             </strong>
-          </article>
-          <article>
-            <span>Members</span>
-            <strong>
-              {`${currentScalingStatus?.members.active ?? 0} active`}
+          </div>
+          <div className="ceo-kpi-divider" />
+          <div className="ceo-kpi-item">
+            <span>승인 대기</span>
+            <strong style={{ color: runtimeStageContext.inbox.length > 0 ? "#fb923c" : "#94a3b8" }}>
+              {runtimeStageContext.inbox.length}
             </strong>
-          </article>
-          <article>
-            <span>Desired</span>
-            <strong>
-              {`${currentScalingStatus?.members.desired ?? 0} target`}
+          </div>
+          <div className="ceo-kpi-divider" />
+          <div className="ceo-kpi-item">
+            <span>완료</span>
+            <strong style={{ color: workTasks.filter((t) => ["done", "cycle_end"].includes(t.status)).length > 0 ? "#4ade80" : "#94a3b8" }}>
+              {workTasks.filter((t) => ["done", "cycle_end"].includes(t.status)).length}
             </strong>
-          </article>
+          </div>
         </div>
 
-        <section className="stage-flow-panel">
-          <header className="stage-flow-header">
-            <div>
-              <p>Cycle Stage</p>
-              <h4>PLAN · WORK · REVIEW · COMPOUND</h4>
-            </div>
-            <span>
-              {runtimeStageContext.activeWorkId
-                ? `work: ${runtimeStageContext.activeWorkId}`
-                : "work: 없음"}
-            </span>
-          </header>
-          <div className="stage-flow-track" role="tablist" aria-label="cycle-stage-track">
-            {EXECUTION_STAGES.map((stage) => {
-              const progress = runtimeStageContext.stageProgress[stage];
-              return (
+        {/* ── 3. 사이클 단계 ── */}
+        <div className="ceo-cycle-bar">
+          {EXECUTION_STAGES.map((stage, index) => {
+            const progress = runtimeStageContext.stageProgress[stage];
+            return (
+              <div key={stage} className="ceo-cycle-step-wrapper">
                 <button
-                  key={stage}
                   type="button"
-                  className={`stage-flow-chip stage-flow-chip-${progress} ${
-                    focusedStage === stage ? "stage-flow-chip-focused" : ""
-                  }`}
+                  className={`ceo-cycle-step ceo-cycle-${progress}`}
                   onClick={() => setFocusedStage(stage)}
+                  title={STAGE_GUIDES[stage].ceoAction}
                 >
-                  <strong>{stage}</strong>
-                  <span>{STAGE_GUIDES[stage].label}</span>
+                  <span className="ceo-cycle-dot">
+                    {progress === "done" ? "✓" : progress === "current" ? "●" : String(index + 1)}
+                  </span>
+                  <span className="ceo-cycle-label">{STAGE_GUIDES[stage].label}</span>
                 </button>
-              );
-            })}
-          </div>
-          <article className="stage-flow-brief">
-            <header>
-              <strong>{focusedStageGuide.label}</strong>
-              <span>Owner: {focusedStageGuide.owner}</span>
-            </header>
-            <p>{focusedStageGuide.ceoAction}</p>
-            {runtimeStageContext.stageSummary ? (
-              <p className="stage-flow-summary">
-                latest: {truncateMessage(runtimeStageContext.stageSummary, 96)}
-              </p>
-            ) : null}
-            <ul>
-              {focusedStageGuide.checklist.map((item) => (
-                <li key={`${focusedStage}-${item}`}>{item}</li>
-              ))}
-            </ul>
-            <div className="stage-flow-actions">
-              <button
-                type="button"
-                className="button secondary"
-                onClick={() => {
-                  setDirectiveInstruction(focusedStageTemplate);
-                  setDirectiveMessage(`${focusedStage} 단계 지시 템플릿을 입력했습니다.`);
-                }}
-              >
-                단계 지시 템플릿 입력
-              </button>
-            </div>
-          </article>
-        </section>
+                {index < EXECUTION_STAGES.length - 1 && (
+                  <span className={`ceo-cycle-connector${progress === "done" ? " ceo-cycle-connector-done" : ""}`} />
+                )}
+              </div>
+            );
+          })}
+        </div>
+        {runtimeStageContext.stageSummary && (
+          <p className="ceo-stage-summary-text">
+            {truncateMessage(runtimeStageContext.stageSummary, 100)}
+          </p>
+        )}
 
-        <section className="stage-inbox-panel">
-          <header>
-            <strong>Approval Inbox</strong>
-            <span>{runtimeStageContext.inbox.length} items</span>
-          </header>
-          {runtimeStageContext.currentStage === "WORK" ? (
-            <p className="team-capacity-meta">
-              WORK 단계는 승인 게이트를 통과해도 실행이 끝나야 REVIEW로 전환됩니다.
-            </p>
-          ) : null}
-          {runtimeStageContext.inbox.length === 0 ? (
-            <p>현재 승인/리뷰 대기 항목이 없습니다.</p>
-          ) : (
-            <div className="stage-inbox-list">
+        {/* ── 4. COMPOUND 후속 제안 ── */}
+        {compoundFollowUpSuggestion && (
+          <div className="ceo-compound-suggest">
+            <p className="ceo-compound-suggest-text">{compoundFollowUpSuggestion.summary}</p>
+            <button
+              type="button"
+              className="ceo-compound-suggest-btn"
+              onClick={() => {
+                setDirectiveInstruction(compoundFollowUpSuggestion.directiveDraft);
+                setDirectiveMessage("COMPOUND 후속 제안을 지시 입력창에 반영했습니다.");
+              }}
+            >
+              ↑ 지시로 반영
+            </button>
+          </div>
+        )}
+        {runtimeStageContext.currentStage === "COMPOUND" &&
+        compoundFollowUpQuery.isFetching &&
+        !compoundFollowUpSuggestion ? (
+          <p className="ceo-feedback-meta">후속 제안을 분석하고 있습니다...</p>
+        ) : null}
+
+        {/* ── 5. 승인 필요 ── */}
+        {runtimeStageContext.inbox.length > 0 && (
+          <section className="ceo-inbox-section">
+            <header className="ceo-section-header">
+              <span>🔔 승인 필요</span>
+              <span className="ceo-badge ceo-badge-orange">{runtimeStageContext.inbox.length}</span>
+            </header>
+            <div className="ceo-approval-list">
               {runtimeStageContext.inbox.map((item) => {
-                const templateStage = item.stage === "BLOCKED" ? "REVIEW" : item.stage;
                 const transition = resolveInboxTransition(item);
-                const canCreateApproval = !!transition;
+                const canApprove = !!transition;
+                const isUserApprovalNeeded = item.requiresUserApproval;
+                const templateStage = item.stage === "BLOCKED" ? "REVIEW" : item.stage;
 
                 return (
-                  <article key={item.id} className={`stage-inbox-item stage-inbox-${item.level}`}>
-                    <header>
-                      <strong>{item.stage}</strong>
-                      <span>{formatRelativeTime(item.updatedAt, activityNowMs)}</span>
-                    </header>
-                    <p>{truncateMessage(item.title, 72)}</p>
-                    <p>{item.reason}</p>
-                    {transition ? (
-                      <p className="stage-inbox-transition">
-                        transition: {transition.transitionKey}
-                        {item.requiresUserApproval ? " · user approval 필요" : ""}
-                      </p>
-                    ) : (
-                      <p className="stage-inbox-transition">
-                        승인 전환 키를 자동으로 판단하지 못했습니다.
-                      </p>
+                  <article key={item.id} className={`ceo-approval-item ceo-approval-level-${item.level}`}>
+                    <div className="ceo-approval-meta">
+                      <span className={`ceo-stage-tag ceo-stage-tag-${item.level}`}>
+                        {item.stage === "BLOCKED"
+                          ? item.fromStage && item.toStage
+                            ? `${item.fromStage} → ${item.toStage}`
+                            : "승인 대기"
+                          : item.stage}
+                      </span>
+                      <span className="ceo-approval-time">{formatRelativeTime(item.updatedAt, activityNowMs)}</span>
+                    </div>
+                    <p className="ceo-approval-title">{truncateMessage(item.title, 60)}</p>
+                    {isUserApprovalNeeded && (
+                      <p className="ceo-approval-user-badge">CEO 최종 승인 필요</p>
                     )}
-                    <div className="stage-inbox-actions">
+                    <div className="ceo-approval-actions">
                       <button
                         type="button"
-                        className="button secondary"
+                        className="ceo-btn-ghost"
                         onClick={() => {
                           setDirectiveInstruction(
                             buildStageDirectiveTemplate(templateStage, {
@@ -2507,47 +2577,44 @@ export function DashboardPage() {
                               status: runtimeStageContext.activeStatus,
                             }),
                           );
-                          setDirectiveMessage(
-                            `${item.workId} 대응을 위한 ${templateStage} 지시 템플릿을 입력했습니다.`,
-                          );
+                          setDirectiveMessage(`${item.workId} 대응 지시 템플릿을 입력했습니다.`);
                         }}
                       >
-                        대응 지시 템플릿
+                        지시 작성
                       </button>
                       <button
                         type="button"
-                        className="button"
+                        className="ceo-btn-approve"
                         onClick={() => createApprovalEventMutation.mutate(item)}
-                        disabled={
-                          !canCreateApproval ||
-                          createApprovalEventMutation.isPending
-                        }
+                        disabled={!canApprove || createApprovalEventMutation.isPending}
                       >
-                        {createApprovalEventMutation.isPending &&
-                        activeApprovalItemId === item.id
-                          ? "승인 이벤트 생성 중..."
-                          : "승인 이벤트 생성"}
+                        {createApprovalEventMutation.isPending && activeApprovalItemId === item.id
+                          ? "처리 중..."
+                          : "승인 →"}
                       </button>
                     </div>
                   </article>
                 );
               })}
             </div>
-          )}
-        </section>
+          </section>
+        )}
 
-        <section className="stage-inbox-panel">
-          <header>
-            <strong>업무 현황</strong>
-            <span>{workTasks.length}건</span>
+        {/* ── 6. 업무 현황 ── */}
+        <section className="ceo-tasks-section">
+          <header className="ceo-section-header">
+            <span>📋 업무 현황</span>
+            {workTasks.length > 0 && (
+              <span className="ceo-badge">{workTasks.length}</span>
+            )}
           </header>
           {workTasks.length === 0 ? (
-            <div style={{ padding: "24px 16px", textAlign: "center", color: "#475569", fontSize: "12px" }}>
-              <div style={{ fontSize: "24px", marginBottom: "8px", opacity: 0.4 }}>🏢</div>
-              진행 중인 업무가 없습니다
+            <div className="ceo-empty-state">
+              <span>🏢</span>
+              <p>진행 중인 업무가 없습니다</p>
             </div>
           ) : (
-            <div className="stage-inbox-list">
+            <div className="ceo-task-list">
               {workTasks.map((task) => {
                 const isPaused = task.status === "paused";
                 const isDone = ["done", "cycle_end"].includes(task.status);
@@ -2557,110 +2624,81 @@ export function DashboardPage() {
                 ].includes(normalizedTaskStatus);
 
                 const statusMeta = isDone
-                  ? { label: "완료", color: "#4ade80", bg: "rgba(74,222,128,0.1)", icon: "✅" }
+                  ? { label: "완료", color: "#4ade80", icon: "✓" }
                   : isPaused
-                    ? { label: "일시정지", color: "#94a3b8", bg: "rgba(148,163,184,0.1)", icon: "⏸️" }
+                    ? { label: "정지됨", color: "#94a3b8", icon: "⏸" }
                     : normalizedTaskStatus === "plan" || normalizedTaskStatus === "planning"
-                      ? { label: "기획 중", color: "#60a5fa", bg: "rgba(96,165,250,0.1)", icon: "🗺️" }
+                      ? { label: "기획 중", color: "#60a5fa", icon: "🗺" }
                       : normalizedTaskStatus === "work" || normalizedTaskStatus === "working"
-                        ? { label: "실행 중", color: "#34d399", bg: "rgba(52,211,153,0.1)", icon: "⚡" }
+                        ? { label: "실행 중", color: "#34d399", icon: "⚡" }
                         : normalizedTaskStatus === "review" || normalizedTaskStatus === "reviewing"
-                          ? { label: "검토 중", color: "#f59e0b", bg: "rgba(245,158,11,0.1)", icon: "🔍" }
+                          ? { label: "검토 중", color: "#f59e0b", icon: "🔍" }
                           : normalizedTaskStatus === "compound"
-                            ? { label: "통합 중", color: "#a78bfa", bg: "rgba(167,139,250,0.1)", icon: "🔗" }
-                            : { label: task.status.toUpperCase(), color: "#94a3b8", bg: "rgba(148,163,184,0.08)", icon: "📋" };
+                            ? { label: "통합 중", color: "#a78bfa", icon: "🔗" }
+                            : { label: task.status.toUpperCase(), color: "#94a3b8", icon: "◎" };
 
                 return (
                   <article
                     key={task.workId}
-                    style={{
-                      padding: "14px",
-                      borderRadius: "12px",
-                      background: isDone ? "rgba(74,222,128,0.05)" : "rgba(15,23,42,0.5)",
-                      border: `1px solid ${isDone ? "rgba(74,222,128,0.2)" : "rgba(255,255,255,0.06)"}`,
-                      marginBottom: "8px",
-                      transition: "border-color 0.2s ease",
-                    }}
+                    className={`ceo-task-item${isDone ? " ceo-task-done" : ""}${isPaused ? " ceo-task-paused" : ""}`}
                   >
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "8px" }}>
-                      <span style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "5px",
-                        fontSize: "10px",
-                        fontWeight: "700",
-                        padding: "3px 8px",
-                        borderRadius: "6px",
-                        background: statusMeta.bg,
-                        color: statusMeta.color,
-                        border: `1px solid ${statusMeta.color}33`,
-                      }}>
+                    <div className="ceo-task-top">
+                      <span
+                        className="ceo-task-status-badge"
+                        style={{
+                          color: statusMeta.color,
+                          borderColor: `${statusMeta.color}30`,
+                          background: `${statusMeta.color}12`,
+                        }}
+                      >
                         {statusMeta.icon} {statusMeta.label}
                       </span>
-                      <span style={{ fontSize: "10px", color: "#475569", fontFamily: "monospace" }}>
-                        {task.assignee}
-                      </span>
-                    </div>
-                    <div style={{ fontSize: "12px", fontWeight: "600", color: "#e2e8f0", lineHeight: 1.4, marginBottom: "10px" }}>
-                      {task.title}
-                    </div>
-                    <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                       {isDone && (
                         <button
                           type="button"
-                          style={{
-                            padding: "6px 12px",
-                            borderRadius: "7px",
-                            background: "rgba(99,102,241,0.15)",
-                            border: "1px solid rgba(99,102,241,0.35)",
-                            color: "#a5b4fc",
-                            fontSize: "11px",
-                            fontWeight: "700",
-                            cursor: "pointer",
-                            display: "flex",
-                            alignItems: "center",
-                            gap: "4px",
-                          }}
+                          className="ceo-task-report-btn"
                           onClick={() => setReportModalTask({ workId: task.workId, title: task.title })}
                         >
-                          📋 보고서 보기
+                          📋 보고서
                         </button>
                       )}
-                      {!isDone && !isPaused ? (
-                        <button
-                          type="button"
-                          className="button secondary"
-                          disabled={pauseTaskMutation.isPending}
-                          onClick={() => pauseTaskMutation.mutate(task.workId)}
-                        >
-                          일시정지
-                        </button>
-                      ) : null}
-                      {isPaused ? (
-                        <button
-                          type="button"
-                          className="button"
-                          disabled={resumeTaskMutation.isPending}
-                          onClick={() => resumeTaskMutation.mutate(task.workId)}
-                        >
-                          재개
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        className="button danger"
-                        disabled={deleteTaskMutation.isPending || isInProgress}
-                        onClick={() => {
-                          if (!confirm(`정말 task를 삭제하시겠습니까?\n\n${task.workId}`)) {
-                            return;
-                          }
-                          deleteTaskMutation.mutate(task.workId);
-                        }}
-                        title={isInProgress ? "실행 중 task는 일시정지 후 삭제할 수 있습니다." : undefined}
-                      >
-                        삭제
-                      </button>
                     </div>
+                    <p className="ceo-task-title">{task.title}</p>
+                    {!isDone && (
+                      <div className="ceo-task-actions">
+                        {!isPaused ? (
+                          <button
+                            type="button"
+                            className="ceo-btn-ghost"
+                            disabled={pauseTaskMutation.isPending}
+                            onClick={() => pauseTaskMutation.mutate(task.workId)}
+                          >
+                            ⏸ 일시정지
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="ceo-btn-ghost"
+                            disabled={resumeTaskMutation.isPending}
+                            onClick={() => resumeTaskMutation.mutate(task.workId)}
+                          >
+                            ▶ 재개
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="ceo-btn-danger"
+                          disabled={deleteTaskMutation.isPending || isInProgress}
+                          title={isInProgress ? "실행 중 업무는 먼저 일시정지하세요" : undefined}
+                          onClick={() => {
+                            if (!confirm(`정말 삭제하시겠습니까?\n\n${task.workId}`)) return;
+                            deleteTaskMutation.mutate(task.workId);
+                          }}
+                        >
+                          삭제
+                        </button>
+                      </div>
+                    )}
                   </article>
                 );
               })}
@@ -2668,375 +2706,243 @@ export function DashboardPage() {
           )}
         </section>
 
-        <section className="runtime-execution-panel">
-          <header>
-            <strong>Execution & Permission Settings</strong>
-            <span>Codex · Claude · Gemini</span>
-          </header>
-          <label>
-            CLI timeout (ms)
-            <input
-              type="number"
-              min={1000}
-              step={1000}
-              value={executionSettingsDraft.cliTimeoutMs}
-              onChange={(event) =>
-                setExecutionSettingsDraft((previous) => ({
-                  ...previous,
-                  cliTimeoutMs: Math.max(1000, Number(event.target.value) || 1000),
-                }))
-              }
-            />
-          </label>
-          <label className="runtime-execution-toggle">
-            <input
-              type="checkbox"
-              checked={executionSettingsDraft.directiveAutoApprove}
-              onChange={(event) =>
-                setExecutionSettingsDraft((previous) => ({
-                  ...previous,
-                  directiveAutoApprove: event.target.checked,
-                }))
-              }
-            />
-            <span>Directive 자동 승인 사용 (`false`면 Approval Inbox에서 수동 승인)</span>
-          </label>
-          <label>
-            codex extra args
-            <input
-              type="text"
-              value={executionSettingsDraft.codexExtraArgs}
-              onChange={(event) =>
-                setExecutionSettingsDraft((previous) => ({
-                  ...previous,
-                  codexExtraArgs: event.target.value,
-                }))
-              }
-              placeholder="예: --sandbox workspace-write --ask-for-approval on-failure"
-            />
-          </label>
-          <label>
-            claude extra args
-            <input
-              type="text"
-              value={executionSettingsDraft.claudeExtraArgs}
-              onChange={(event) =>
-                setExecutionSettingsDraft((previous) => ({
-                  ...previous,
-                  claudeExtraArgs: event.target.value,
-                }))
-              }
-              placeholder="예: --permission-mode workspace-write"
-            />
-          </label>
-          <label>
-            gemini extra args
-            <input
-              type="text"
-              value={executionSettingsDraft.geminiExtraArgs}
-              onChange={(event) =>
-                setExecutionSettingsDraft((previous) => ({
-                  ...previous,
-                  geminiExtraArgs: event.target.value,
-                }))
-              }
-              placeholder="예: --sandbox workspace-write"
-            />
-          </label>
-          <div className="runtime-execution-actions">
+        {/* ── 7. 하단 버튼 + 고급 설정 ── */}
+        <div className="ceo-bottom-row">
+          {normalizedWorkdir && (
             <button
               type="button"
-              className="button secondary"
-              onClick={() => {
-                if (!runtimeSettingsQuery.data?.execution) {
-                  setExecutionSettingsDraft(DEFAULT_EXECUTION_SETTINGS);
-                  return;
-                }
-                setExecutionSettingsDraft(runtimeSettingsQuery.data.execution);
-              }}
-              disabled={saveExecutionSettingsMutation.isPending}
+              className="ceo-terminal-btn"
+              onClick={() => setIsLogTerminalOpen(true)}
             >
-              되돌리기
+              ❯_ 터미널
             </button>
-            <button
-              type="button"
-              className="button"
-              onClick={() => saveExecutionSettingsMutation.mutate(executionSettingsDraft)}
-              disabled={saveExecutionSettingsMutation.isPending}
-            >
-              {saveExecutionSettingsMutation.isPending
-                ? "실행 설정 저장 중..."
-                : "실행 설정 저장"}
-            </button>
-          </div>
-        </section>
-
-        <section className="runtime-execution-panel">
-          <header>
-            <strong>User Approval Actor</strong>
-            <span>최종 승인 이벤트용</span>
-          </header>
-          <label>
-            user id
-            <input
-              type="text"
-              value={approvalActor}
-              onChange={(event) => setApprovalActor(event.target.value)}
-              placeholder="ceo-user"
-            />
-          </label>
-          <label>
-            user token
-            <input
-              type="password"
-              value={approvalToken}
-              onChange={(event) => setApprovalToken(event.target.value)}
-              placeholder="AGENT_COMPANY_USER_APPROVAL_TOKEN"
-            />
-          </label>
-          <p className="team-capacity-meta">
-            서버 토큰이 설정된 경우에만 값이 검증됩니다. 미설정이면 user id만으로 진행됩니다.
-          </p>
-        </section>
-
-        {compoundFollowUpSuggestion ? (
-          <section className="stage-inbox-panel">
-            <header>
-              <strong>COMPOUND Follow-up</strong>
-              <span>CEO Directive 추천</span>
-            </header>
-            <p className="team-capacity-meta">{compoundFollowUpSuggestion.summary}</p>
-            <div className="stage-inbox-actions">
-              <button
-                type="button"
-                className="button secondary"
-                onClick={() => {
-                  setDirectiveInstruction(compoundFollowUpSuggestion.directiveDraft);
-                  setDirectiveMessage(
-                    "COMPOUND 후속 제안을 CEO Directive 입력창에 반영했습니다.",
-                  );
-                }}
-              >
-                CEO Directive에 반영
-              </button>
-            </div>
-          </section>
-        ) : null}
-        {runtimeStageContext.currentStage === "COMPOUND" &&
-        compoundFollowUpQuery.isFetching &&
-        !compoundFollowUpSuggestion ? (
-          <p className="team-capacity-meta">COMPOUND 후속 제안을 확인 중입니다...</p>
-        ) : null}
-
-        <form
-          className="team-capacity-directive-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const trimmed = directiveInstruction.trim();
-            if (!trimmed || !normalizedWorkdir) {
-              return;
-            }
-            if (!hasChiefTarget) {
-              setDirectiveMessage(
-                "Directive 실행 전 chief 에이전트를 최소 1명 생성해 주세요.",
-              );
-              return;
-            }
-            submitDirectiveMutation.mutate(trimmed);
-          }}
-        >
-          <label htmlFor="ceo-directive-input">CEO Directive</label>
-          <textarea
-            id="ceo-directive-input"
-            value={directiveInstruction}
-            onChange={(event) => setDirectiveInstruction(event.target.value)}
-            placeholder="예: 결제 이탈률 20% 개선을 위한 실행 사이클을 시작해줘"
-            rows={3}
-          />
-          <div className="team-capacity-inline">
-            <select
-              value={directivePriority}
-              onChange={(event) =>
-                setDirectivePriority(event.target.value as "low" | "medium" | "high")
-              }
-            >
-              <option value="low">priority: low</option>
-              <option value="medium">priority: medium</option>
-              <option value="high">priority: high</option>
-            </select>
-            <select
-              value={directiveRiskLevel}
-              onChange={(event) =>
-                setDirectiveRiskLevel(event.target.value as RuntimeRiskLevel)
-              }
-            >
-              <option value="low">risk: low</option>
-              <option value="unknown">risk: unknown</option>
-              <option value="high">risk: high</option>
-            </select>
-            <button
-              type="submit"
-              className="button"
-              disabled={
-                submitDirectiveMutation.isPending ||
-                !normalizedWorkdir ||
-                !hasChiefTarget
-              }
-            >
-              {submitDirectiveMutation.isPending ? "Directive 실행 중..." : "CEO Directive 실행"}
-            </button>
-          </div>
-        </form>
-
-        <div className="team-capacity-policy-grid">
-          <label>
-            minMembers
-            <input
-              type="number"
-              min={1}
-              value={scalingPolicyDraft.minMembers}
-              onChange={(event) =>
-                setScalingPolicyDraft((previous) => ({
-                  ...previous,
-                  minMembers: Math.max(1, Number(event.target.value) || 1),
-                }))
-              }
-            />
-          </label>
-          <label>
-            maxMembers
-            <input
-              type="number"
-              min={scalingPolicyDraft.minMembers}
-              value={scalingPolicyDraft.maxMembers}
-              onChange={(event) =>
-                setScalingPolicyDraft((previous) => ({
-                  ...previous,
-                  maxMembers: Math.max(previous.minMembers, Number(event.target.value) || previous.minMembers),
-                }))
-              }
-            />
-          </label>
-          <label>
-            throughput/member
-            <input
-              type="number"
-              min={1}
-              value={scalingPolicyDraft.targetThroughputPerMember}
-              onChange={(event) =>
-                setScalingPolicyDraft((previous) => ({
-                  ...previous,
-                  targetThroughputPerMember: Math.max(1, Number(event.target.value) || 1),
-                }))
-              }
-            />
-          </label>
-          <label>
-            evalSec
-            <input
-              type="number"
-              min={10}
-              value={scalingPolicyDraft.evaluationIntervalSec}
-              onChange={(event) =>
-                setScalingPolicyDraft((previous) => ({
-                  ...previous,
-                  evaluationIntervalSec: Math.max(10, Number(event.target.value) || 10),
-                }))
-              }
-            />
-          </label>
-          <label>
-            cooldownSec
-            <input
-              type="number"
-              min={60}
-              value={scalingPolicyDraft.cooldownSec}
-              onChange={(event) =>
-                setScalingPolicyDraft((previous) => ({
-                  ...previous,
-                  cooldownSec: Math.max(60, Number(event.target.value) || 60),
-                }))
-              }
-            />
-          </label>
-        </div>
-
-        <div className="team-capacity-actions">
-          <button
-            type="button"
-            className="button secondary"
-            onClick={() => saveScalingPolicyMutation.mutate(scalingPolicyDraft)}
-            disabled={!normalizedWorkdir || saveScalingPolicyMutation.isPending}
-          >
-            {saveScalingPolicyMutation.isPending ? "정책 저장 중..." : "정책 저장"}
-          </button>
-          <button
-            type="button"
-            className="button"
-            onClick={() => reconcileScalingMutation.mutate("dashboard-manual")}
-            disabled={!normalizedWorkdir || !selectedGroupId || reconcileScalingMutation.isPending}
-          >
-            {reconcileScalingMutation.isPending ? "Reconcile 중..." : "Reconcile 실행"}
-          </button>
-        </div>
-
-        {selectedGroup ? (
-          <p className="team-capacity-meta">
-            selected chief group: {selectedGroup.groupName}
-          </p>
-        ) : null}
-        {directiveMessage ? (
-          <p className="team-capacity-message">{directiveMessage}</p>
-        ) : null}
-        {activeExecutionMessage ? (
-          <p className="team-capacity-meta">{activeExecutionMessage}</p>
-        ) : null}
-
-        {normalizedWorkdir ? (
-          <button
-            onClick={() => setIsLogTerminalOpen(true)}
-            style={{
-              marginTop: 6,
-              padding: "5px 12px",
-              background: "rgba(99,102,241,0.12)",
-              border: "1px solid rgba(99,102,241,0.35)",
-              borderRadius: 6,
-              color: "#a5b4fc",
-              fontSize: 12,
-              cursor: "pointer",
-              fontFamily: "monospace",
-              letterSpacing: "0.02em",
-            }}
-          >
-            ❯_ 터미널 열기
-          </button>
-        ) : null}
-
-        {!hasChiefTarget ? (
-          <p className="team-capacity-message">
-            현재 chief가 없어 Directive가 실행되지 않습니다.
-          </p>
-        ) : null}
-
-        <div className="team-capacity-feed">
-          {scalingFeed.length === 0 ? (
-            <p>스케일링 이벤트를 기다리는 중입니다.</p>
-          ) : (
-            scalingFeed.map((item) => (
-              <article key={item.id}>
-                <header>
-                  <strong>{item.eventType}</strong>
-                  <span>{formatRelativeTime(item.timestamp, activityNowMs)}</span>
-                </header>
-                <p>{`group=${item.chiefGroupId} / state=${item.state}`}</p>
-                <p>{item.reason}</p>
-                {item.decisions.length > 0 ? (
-                  <p>{item.decisions.join(", ")}</p>
-                ) : null}
-              </article>
-            ))
           )}
+          <details className="ceo-advanced-details">
+            <summary className="ceo-advanced-summary">⚙ 고급 설정</summary>
+            <div className="ceo-advanced-body">
+
+              {/* 실행 설정 */}
+              <div className="ceo-adv-section">
+                <p className="ceo-adv-title">실행 설정</p>
+                <label className="ceo-adv-label">
+                  CLI 타임아웃 (ms)
+                  <input
+                    type="number"
+                    min={1000}
+                    step={1000}
+                    value={executionSettingsDraft.cliTimeoutMs}
+                    onChange={(event) =>
+                      setExecutionSettingsDraft((previous) => ({
+                        ...previous,
+                        cliTimeoutMs: Math.max(1000, Number(event.target.value) || 1000),
+                      }))
+                    }
+                  />
+                </label>
+                <label className="ceo-adv-label ceo-adv-toggle">
+                  <input
+                    type="checkbox"
+                    checked={executionSettingsDraft.directiveAutoApprove}
+                    onChange={(event) =>
+                      setExecutionSettingsDraft((previous) => ({
+                        ...previous,
+                        directiveAutoApprove: event.target.checked,
+                      }))
+                    }
+                  />
+                  <span>Directive 자동 승인 ({executionSettingsDraft.directiveAutoApprove ? "켜짐" : "꺼짐"})</span>
+                </label>
+                <label className="ceo-adv-label">
+                  Codex 옵션
+                  <input
+                    type="text"
+                    value={executionSettingsDraft.codexExtraArgs}
+                    onChange={(event) =>
+                      setExecutionSettingsDraft((previous) => ({
+                        ...previous,
+                        codexExtraArgs: event.target.value,
+                      }))
+                    }
+                    placeholder="-s danger-full-access"
+                  />
+                </label>
+                <label className="ceo-adv-label">
+                  Claude 옵션
+                  <input
+                    type="text"
+                    value={executionSettingsDraft.claudeExtraArgs}
+                    onChange={(event) =>
+                      setExecutionSettingsDraft((previous) => ({
+                        ...previous,
+                        claudeExtraArgs: event.target.value,
+                      }))
+                    }
+                    placeholder="-p --dangerously-skip-permissions"
+                  />
+                </label>
+                <label className="ceo-adv-label">
+                  Gemini 옵션
+                  <input
+                    type="text"
+                    value={executionSettingsDraft.geminiExtraArgs}
+                    onChange={(event) =>
+                      setExecutionSettingsDraft((previous) => ({
+                        ...previous,
+                        geminiExtraArgs: event.target.value,
+                      }))
+                    }
+                    placeholder="-y -p"
+                  />
+                </label>
+                <div className="ceo-adv-actions">
+                  <button
+                    type="button"
+                    className="ceo-btn-ghost"
+                    onClick={() => {
+                      if (!runtimeSettingsQuery.data?.execution) {
+                        setExecutionSettingsDraft(DEFAULT_EXECUTION_SETTINGS);
+                        return;
+                      }
+                      setExecutionSettingsDraft(runtimeSettingsQuery.data.execution);
+                    }}
+                    disabled={saveExecutionSettingsMutation.isPending}
+                  >
+                    되돌리기
+                  </button>
+                  <button
+                    type="button"
+                    className="ceo-btn-primary"
+                    onClick={() => saveExecutionSettingsMutation.mutate(executionSettingsDraft)}
+                    disabled={saveExecutionSettingsMutation.isPending}
+                  >
+                    {saveExecutionSettingsMutation.isPending ? "저장 중..." : "저장"}
+                  </button>
+                </div>
+              </div>
+
+              {/* 스케일링 정책 */}
+              <div className="ceo-adv-section">
+                <p className="ceo-adv-title">스케일링 정책</p>
+                <div className="ceo-adv-grid">
+                  <label className="ceo-adv-label">
+                    최소 인원
+                    <input
+                      type="number"
+                      min={1}
+                      value={scalingPolicyDraft.minMembers}
+                      onChange={(event) =>
+                        setScalingPolicyDraft((previous) => ({
+                          ...previous,
+                          minMembers: Math.max(1, Number(event.target.value) || 1),
+                        }))
+                      }
+                    />
+                  </label>
+                  <label className="ceo-adv-label">
+                    최대 인원
+                    <input
+                      type="number"
+                      min={scalingPolicyDraft.minMembers}
+                      value={scalingPolicyDraft.maxMembers}
+                      onChange={(event) =>
+                        setScalingPolicyDraft((previous) => ({
+                          ...previous,
+                          maxMembers: Math.max(previous.minMembers, Number(event.target.value) || previous.minMembers),
+                        }))
+                      }
+                    />
+                  </label>
+                  <label className="ceo-adv-label">
+                    처리량/인원
+                    <input
+                      type="number"
+                      min={1}
+                      value={scalingPolicyDraft.targetThroughputPerMember}
+                      onChange={(event) =>
+                        setScalingPolicyDraft((previous) => ({
+                          ...previous,
+                          targetThroughputPerMember: Math.max(1, Number(event.target.value) || 1),
+                        }))
+                      }
+                    />
+                  </label>
+                  <label className="ceo-adv-label">
+                    평가 주기 (초)
+                    <input
+                      type="number"
+                      min={10}
+                      value={scalingPolicyDraft.evaluationIntervalSec}
+                      onChange={(event) =>
+                        setScalingPolicyDraft((previous) => ({
+                          ...previous,
+                          evaluationIntervalSec: Math.max(10, Number(event.target.value) || 10),
+                        }))
+                      }
+                    />
+                  </label>
+                  <label className="ceo-adv-label">
+                    쿨다운 (초)
+                    <input
+                      type="number"
+                      min={60}
+                      value={scalingPolicyDraft.cooldownSec}
+                      onChange={(event) =>
+                        setScalingPolicyDraft((previous) => ({
+                          ...previous,
+                          cooldownSec: Math.max(60, Number(event.target.value) || 60),
+                        }))
+                      }
+                    />
+                  </label>
+                </div>
+                <div className="ceo-adv-actions">
+                  <button
+                    type="button"
+                    className="ceo-btn-ghost"
+                    onClick={() => saveScalingPolicyMutation.mutate(scalingPolicyDraft)}
+                    disabled={!normalizedWorkdir || saveScalingPolicyMutation.isPending}
+                  >
+                    {saveScalingPolicyMutation.isPending ? "저장 중..." : "정책 저장"}
+                  </button>
+                  <button
+                    type="button"
+                    className="ceo-btn-primary"
+                    onClick={() => reconcileScalingMutation.mutate("dashboard-manual")}
+                    disabled={!normalizedWorkdir || !selectedGroupId || reconcileScalingMutation.isPending}
+                  >
+                    {reconcileScalingMutation.isPending ? "처리 중..." : "Reconcile"}
+                  </button>
+                </div>
+              </div>
+
+              {/* CEO 승인 계정 */}
+              <div className="ceo-adv-section">
+                <p className="ceo-adv-title">CEO 승인 계정</p>
+                <label className="ceo-adv-label">
+                  User ID
+                  <input
+                    type="text"
+                    value={approvalActor}
+                    onChange={(event) => setApprovalActor(event.target.value)}
+                    placeholder="ceo-user"
+                  />
+                </label>
+                <label className="ceo-adv-label">
+                  Token
+                  <input
+                    type="password"
+                    value={approvalToken}
+                    onChange={(event) => setApprovalToken(event.target.value)}
+                    placeholder="AGENT_COMPANY_USER_APPROVAL_TOKEN"
+                  />
+                </label>
+                <p className="ceo-adv-hint">토큰 미설정 시 User ID만으로 승인이 진행됩니다.</p>
+              </div>
+
+            </div>
+          </details>
         </div>
+
       </section>
 
       <div 

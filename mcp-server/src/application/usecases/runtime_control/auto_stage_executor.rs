@@ -136,6 +136,11 @@ pub(super) async fn execute_auto_stage_command(
     } else {
         None
     };
+    let pre_output_artifact_snapshot = if stage == "WORK" && enforce_work_change {
+        Some(read_work_output_artifact_fingerprints(&workdir_path, &active_task.work_id).await)
+    } else {
+        None
+    };
 
     {
         let mut state = execution_state.lock().await;
@@ -217,7 +222,34 @@ pub(super) async fn execute_auto_stage_command(
         return outcome;
     }
 
+    let output_artifact_changes =
+        if let Some(before_output_artifact_snapshot) = pre_output_artifact_snapshot.as_ref() {
+            let after_output_artifact_snapshot =
+                read_work_output_artifact_fingerprints(&workdir_path, &active_task.work_id).await;
+            classify_changed_paths_by_fingerprints(
+                before_output_artifact_snapshot,
+                &after_output_artifact_snapshot,
+            )
+        } else {
+            Vec::new()
+        };
+
     let Some((before_paths, before_fingerprints)) = pre_worktree_snapshot else {
+        if !output_artifact_changes.is_empty() {
+            super::push_agent_stream_message(
+                push_tx,
+                &workdir_string,
+                &selected_agent.id,
+                "work-change-verifier",
+                "system",
+                format!(
+                    "WORK 비코드 결과 확인: output artifact changes={}",
+                    summarize_paths(&output_artifact_changes, 8)
+                ),
+            );
+            return outcome;
+        }
+
         super::push_agent_stream_message(
             push_tx,
             &workdir_string,
@@ -230,6 +262,21 @@ pub(super) async fn execute_auto_stage_command(
     };
 
     let Some(after_paths) = read_git_changed_paths(&workdir_path).await else {
+        if !output_artifact_changes.is_empty() {
+            super::push_agent_stream_message(
+                push_tx,
+                &workdir_string,
+                &selected_agent.id,
+                "work-change-verifier",
+                "system",
+                format!(
+                    "WORK 비코드 결과 확인: output artifact changes={}",
+                    summarize_paths(&output_artifact_changes, 8)
+                ),
+            );
+            return outcome;
+        }
+
         super::push_agent_stream_message(
             push_tx,
             &workdir_string,
@@ -250,7 +297,12 @@ pub(super) async fn execute_auto_stage_command(
             &active_task.work_id,
         )
         .await;
-    if new_source_paths.is_empty() && new_artifact_paths.is_empty() {
+    let mut all_artifact_paths = new_artifact_paths.into_iter().collect::<HashSet<_>>();
+    all_artifact_paths.extend(output_artifact_changes);
+    let mut all_artifact_paths = all_artifact_paths.into_iter().collect::<Vec<_>>();
+    all_artifact_paths.sort();
+
+    if new_source_paths.is_empty() && all_artifact_paths.is_empty() {
         let runtime_summary = summarize_paths(&new_runtime_internal_paths, 6);
         super::push_agent_stream_message(
             push_tx,
@@ -278,7 +330,7 @@ pub(super) async fn execute_auto_stage_command(
             "system",
             format!(
                 "WORK 비코드 결과 확인: output artifact changes={}",
-                summarize_paths(&new_artifact_paths, 8)
+                summarize_paths(&all_artifact_paths, 8)
             ),
         );
         return outcome;
@@ -297,6 +349,74 @@ pub(super) async fn execute_auto_stage_command(
     );
 
     outcome
+}
+
+pub(super) async fn read_work_output_artifact_fingerprints(
+    workdir: &Path,
+    work_id: &str,
+) -> HashMap<String, u64> {
+    let mut fingerprints = HashMap::new();
+    let root = workdir.join(".agentCompany").join("work").join(work_id);
+    let mut pending = vec![root];
+
+    while let Some(directory) = pending.pop() {
+        let mut entries = match fs::read_dir(&directory).await {
+            Ok(entries) => entries,
+            Err(_) => continue,
+        };
+
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let entry_path = entry.path();
+            let metadata = match entry.metadata().await {
+                Ok(metadata) => metadata,
+                Err(_) => continue,
+            };
+
+            if metadata.is_dir() {
+                pending.push(entry_path);
+                continue;
+            }
+
+            if !metadata.is_file() {
+                continue;
+            }
+
+            let Ok(relative_path) = entry_path.strip_prefix(workdir) else {
+                continue;
+            };
+            let relative_path = relative_path.to_string_lossy().replace('\\', "/");
+            let fingerprint = compute_path_fingerprint(workdir, &relative_path).await;
+            fingerprints.insert(relative_path, fingerprint);
+        }
+    }
+
+    fingerprints
+}
+
+pub(super) fn classify_changed_paths_by_fingerprints(
+    before: &HashMap<String, u64>,
+    after: &HashMap<String, u64>,
+) -> Vec<String> {
+    let mut changed_paths = HashSet::new();
+
+    for (path, after_fingerprint) in after {
+        match before.get(path) {
+            Some(before_fingerprint) if before_fingerprint == after_fingerprint => {}
+            _ => {
+                changed_paths.insert(path.clone());
+            }
+        }
+    }
+
+    for path in before.keys() {
+        if !after.contains_key(path) {
+            changed_paths.insert(path.clone());
+        }
+    }
+
+    let mut changed_paths = changed_paths.into_iter().collect::<Vec<_>>();
+    changed_paths.sort();
+    changed_paths
 }
 
 pub(super) async fn read_git_changed_paths(workdir: &Path) -> Option<HashSet<String>> {
@@ -519,4 +639,43 @@ fn is_runtime_internal_mutation_path(path: &str) -> bool {
 
 fn is_work_output_artifact_path(path: &str, work_id: &str) -> bool {
     path.starts_with(&format!(".agentCompany/work/{}/", work_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::classify_changed_paths_by_fingerprints;
+    use std::collections::HashMap;
+
+    #[test]
+    fn classify_changed_paths_by_fingerprints_detects_added_modified_and_removed() {
+        let before = HashMap::from([
+            ("a.txt".to_string(), 1_u64),
+            ("b.txt".to_string(), 2_u64),
+            ("c.txt".to_string(), 3_u64),
+        ]);
+        let after = HashMap::from([
+            ("b.txt".to_string(), 5_u64),
+            ("c.txt".to_string(), 3_u64),
+            ("d.txt".to_string(), 7_u64),
+        ]);
+
+        let changed = classify_changed_paths_by_fingerprints(&before, &after);
+        assert_eq!(
+            changed,
+            vec![
+                "a.txt".to_string(),
+                "b.txt".to_string(),
+                "d.txt".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn classify_changed_paths_by_fingerprints_returns_empty_when_identical() {
+        let before = HashMap::from([("x.log".to_string(), 10_u64), ("y.log".to_string(), 11_u64)]);
+        let after = HashMap::from([("x.log".to_string(), 10_u64), ("y.log".to_string(), 11_u64)]);
+
+        let changed = classify_changed_paths_by_fingerprints(&before, &after);
+        assert!(changed.is_empty());
+    }
 }
