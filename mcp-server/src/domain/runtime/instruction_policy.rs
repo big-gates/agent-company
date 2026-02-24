@@ -1,4 +1,12 @@
-use super::rag_context_policy::{rag_context_profile, truncate_with_ellipsis};
+use std::collections::HashSet;
+
+use super::{
+    context_budget_policy::{
+        RuntimeOrgLevel, RuntimeStage, resolve_org_level, resolve_runtime_stage,
+        runtime_context_budget,
+    },
+    rag_context_policy::truncate_with_ellipsis,
+};
 
 const LANGUAGE_MAX_CHARS: usize = 64;
 const STREAM_CONTENT_MAX_CHARS: usize = 4_000;
@@ -108,12 +116,14 @@ fn compact_named_bullet_section(
     let mut in_section = false;
     let mut item_count = 0usize;
     let mut previous_blank = false;
+    let mut seen_items = HashSet::<String>::new();
 
     for line in raw.lines() {
         let trimmed = line.trim();
         if section_headers.iter().any(|header| trimmed == *header) {
             in_section = true;
             item_count = 0;
+            seen_items.clear();
             lines.push(trimmed.to_string());
             previous_blank = false;
             continue;
@@ -129,13 +139,20 @@ fn compact_named_bullet_section(
                 continue;
             }
 
-            if trimmed.starts_with('-') {
+            if let Some(bullet) = parse_section_bullet(trimmed) {
+                let normalized = normalize_inline_whitespace(&bullet);
+                if normalized.is_empty() {
+                    continue;
+                }
+                let dedupe_key = normalized.to_lowercase();
+                if !seen_items.insert(dedupe_key) {
+                    continue;
+                }
                 if item_count < max_items {
                     item_count += 1;
-                    let bullet = trimmed.trim_start_matches('-').trim();
                     lines.push(format!(
                         "- {}",
-                        truncate_with_ellipsis(bullet, max_item_chars)
+                        truncate_with_ellipsis(&normalized, max_item_chars)
                     ));
                     previous_blank = false;
                 }
@@ -164,6 +181,33 @@ fn compact_named_bullet_section(
     lines.join("\n")
 }
 
+fn parse_section_bullet(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    for prefix in ["- ", "* ", "+ "] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return Some(rest.trim().to_string());
+        }
+    }
+
+    if let Some((head, rest)) = trimmed.split_once(". ")
+        && head.chars().all(|ch| ch.is_ascii_digit())
+    {
+        return Some(rest.trim().to_string());
+    }
+
+    if let Some((head, rest)) = trimmed.split_once(") ")
+        && head.chars().all(|ch| ch.is_ascii_digit())
+    {
+        return Some(rest.trim().to_string());
+    }
+
+    None
+}
+
+fn normalize_inline_whitespace(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn append_language_guide(command: &str, language: Option<&str>) -> String {
     let Some(language) = language.map(str::trim).filter(|value| !value.is_empty()) else {
         return command.to_string();
@@ -183,31 +227,30 @@ fn append_language_guide(command: &str, language: Option<&str>) -> String {
 }
 
 fn dod_item_limit(org_level: &str) -> usize {
-    match org_level {
-        "chief" => 8,
-        "member" => 5,
-        _ => 6,
+    match resolve_org_level(org_level) {
+        RuntimeOrgLevel::Chief => 8,
+        RuntimeOrgLevel::Member => 5,
+        RuntimeOrgLevel::Lead => 6,
     }
 }
 
 fn collaboration_item_limit(org_level: &str) -> usize {
-    match org_level {
-        "chief" => 4,
-        "member" => 2,
-        _ => 3,
+    match resolve_org_level(org_level) {
+        RuntimeOrgLevel::Chief => 4,
+        RuntimeOrgLevel::Member => 2,
+        RuntimeOrgLevel::Lead => 3,
     }
 }
 
 fn artifact_item_limit(stage: &str) -> usize {
-    match stage {
-        "PLAN" | "REVIEW" => 4,
+    match resolve_runtime_stage(stage) {
+        RuntimeStage::Plan | RuntimeStage::Review => 4,
         _ => 3,
     }
 }
 
-fn command_max_chars(org_level: &str, _stage: &str) -> usize {
-    let profile = rag_context_profile(org_level);
-    (profile.llm_guideline_max_chars / 3).clamp(2_200, 4_200)
+fn command_max_chars(org_level: &str, stage: &str) -> usize {
+    runtime_context_budget(org_level, stage).command_max_chars
 }
 
 fn truncate_preserving_edges(value: &str, max_chars: usize) -> String {
@@ -290,6 +333,21 @@ mod tests {
         assert!(rendered.contains("- e"));
         assert!(!rendered.contains("- f"));
         assert!(!rendered.contains("- g"));
+    }
+
+    #[test]
+    fn build_agent_instruction_deduplicates_and_normalizes_numbered_items() {
+        let rendered = build_agent_instruction(
+            "DoD:\n1.  add tests\n- add   tests\n2) document   risk\n- DOCUMENT risk",
+            InstructionPolicyContext {
+                org_level: "lead",
+                stage: "REVIEW",
+                language: None,
+            },
+        );
+
+        assert_eq!(rendered.matches("- add tests").count(), 1);
+        assert_eq!(rendered.matches("document risk").count(), 1);
     }
 
     #[test]

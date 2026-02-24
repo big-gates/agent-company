@@ -66,6 +66,19 @@ import type {
   RuntimeSocketMessage,
   WorkTask,
 } from "@/features/runtime-control/model/runtime-types";
+import {
+  EXECUTION_STAGES,
+  type ExecutionStage,
+  type StageTransition,
+  buildStageProgress,
+  buildTransitionKey,
+  extractTransitionKeyFromReason,
+  inferDefaultTransition,
+  isCompletedTaskStatus,
+  normalizeExecutionStage,
+  parseTransitionKey,
+  resolveStageFromTaskStatus,
+} from "@/features/runtime-control/model/runtime-stage";
 import { RuntimeLogTerminal } from "@/features/runtime-control/ui/runtime-log-terminal";
 import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
 import { queryKeys } from "@/shared/api/query-keys";
@@ -80,7 +93,6 @@ const CENTER_STACK_OFFSET = 24;
 const ACTIVITY_RECENT_MS = 45_000;
 const ACTIVITY_HISTORY_LIMIT = 5;
 const SCALING_FEED_LIMIT = 18;
-const EXECUTION_STAGES = ["PLAN", "WORK", "REVIEW", "COMPOUND"] as const;
 
 const DEFAULT_SCALING_POLICY: RuntimeScalingPolicy = {
   minMembers: 1,
@@ -189,8 +201,6 @@ type ScalingFeedItem = {
   decisions: string[];
 };
 
-type ExecutionStage = (typeof EXECUTION_STAGES)[number];
-type ExecutionStageStatus = "done" | "current" | "pending";
 type StageInboxLevel = "critical" | "attention" | "info";
 
 type StageInboxItem = {
@@ -206,67 +216,6 @@ type StageInboxItem = {
   transitionKey?: string;
   requiresUserApproval?: boolean;
 };
-
-type StageTransition = {
-  fromStage: string;
-  toStage: string;
-  transitionKey: string;
-};
-
-function buildTransitionKey(fromStage: string, toStage: string) {
-  return `${fromStage}->${toStage}`;
-}
-
-function parseTransitionKey(transitionKey: string): StageTransition | null {
-  const [fromStage, toStage] = transitionKey.split("->");
-  if (!fromStage || !toStage) {
-    return null;
-  }
-
-  return {
-    fromStage,
-    toStage,
-    transitionKey: buildTransitionKey(fromStage, toStage),
-  };
-}
-
-function inferDefaultTransition(stage: ExecutionStage): StageTransition | null {
-  if (stage === "PLAN") {
-    return {
-      fromStage: "PLAN",
-      toStage: "WORK",
-      transitionKey: "PLAN->WORK",
-    };
-  }
-  if (stage === "REVIEW") {
-    return {
-      fromStage: "REVIEW",
-      toStage: "COMPOUND",
-      transitionKey: "REVIEW->COMPOUND",
-    };
-  }
-  if (stage === "COMPOUND") {
-    return {
-      fromStage: "COMPOUND",
-      toStage: "CYCLE_END",
-      transitionKey: "COMPOUND->CYCLE_END",
-    };
-  }
-  if (stage === "WORK") {
-    return {
-      fromStage: "WORK",
-      toStage: "REVIEW",
-      transitionKey: "WORK->REVIEW",
-    };
-  }
-
-  return null;
-}
-
-function extractTransitionKeyFromReason(reason: string) {
-  const matched = reason.toUpperCase().match(/([A-Z_]+->[A-Z_]+)/);
-  return matched?.[1] ?? null;
-}
 
 function resolveInboxTransition(item: StageInboxItem): StageTransition | null {
   if (item.transitionKey) {
@@ -338,72 +287,6 @@ const STAGE_GUIDES: Record<
     ],
   },
 };
-
-function normalizeExecutionStage(value: unknown): ExecutionStage | null {
-  if (typeof value !== "string") {
-    return null;
-  }
-
-  const normalized = value.trim().toUpperCase();
-  if (normalized === "ADDITIONAL_WORK") {
-    return "WORK";
-  }
-
-  if (
-    normalized === "PLAN" ||
-    normalized === "WORK" ||
-    normalized === "REVIEW" ||
-    normalized === "COMPOUND"
-  ) {
-    return normalized;
-  }
-
-  return null;
-}
-
-function resolveStageFromTaskStatus(value: unknown): ExecutionStage | null {
-  if (typeof value !== "string") {
-    return null;
-  }
-
-  const normalized = value.trim().toLowerCase();
-  if (["pending", "planning", "draft", "planned"].includes(normalized)) {
-    return "PLAN";
-  }
-  if (["working", "work", "in-progress"].includes(normalized)) {
-    return "WORK";
-  }
-  if (["review", "reviewing"].includes(normalized)) {
-    return "REVIEW";
-  }
-  if (["done", "completed", "compound", "archived"].includes(normalized)) {
-    return "COMPOUND";
-  }
-
-  return null;
-}
-
-function buildStageProgress(
-  currentStage: ExecutionStage | null,
-): Record<ExecutionStage, ExecutionStageStatus> {
-  const fallback: Record<ExecutionStage, ExecutionStageStatus> = {
-    PLAN: "pending",
-    WORK: "pending",
-    REVIEW: "pending",
-    COMPOUND: "pending",
-  };
-  if (!currentStage) {
-    return fallback;
-  }
-
-  const currentIndex = EXECUTION_STAGES.indexOf(currentStage);
-  return {
-    PLAN: currentIndex > 0 ? "done" : currentIndex === 0 ? "current" : "pending",
-    WORK: currentIndex > 1 ? "done" : currentIndex === 1 ? "current" : "pending",
-    REVIEW: currentIndex > 2 ? "done" : currentIndex === 2 ? "current" : "pending",
-    COMPOUND: currentIndex > 3 ? "done" : currentIndex === 3 ? "current" : "pending",
-  };
-}
 
 function buildStageDirectiveTemplate(
   stage: ExecutionStage,
@@ -1529,7 +1412,7 @@ export function DashboardPage() {
   useEffect(() => {
     const tasks = runtimeStatusQuery.data?.tasks ?? [];
     for (const task of tasks) {
-      if (["done", "cycle_end"].includes(task.status)) {
+      if (isCompletedTaskStatus(task.status)) {
         shownReportTaskIdsRef.current.add(task.workId);
       }
     }
@@ -1573,7 +1456,7 @@ export function DashboardPage() {
           // 새로 완료된 task 감지 → 보고서 모달 자동 오픈
           const newlyDone = (parsed.payload.tasks ?? []).filter(
             (t) =>
-              ["done", "cycle_end"].includes(t.status) &&
+              isCompletedTaskStatus(t.status) &&
               !shownReportTaskIdsRef.current.has(t.workId),
           );
           if (newlyDone.length > 0) {
@@ -1943,6 +1826,7 @@ export function DashboardPage() {
       activeTitle: "",
       activeStatus: "",
       currentStage: null as ExecutionStage | null,
+      isCycleCompleted: false,
       stageProgress: buildStageProgress(null),
       stageSummary: "",
       inbox: [] as StageInboxItem[],
@@ -1983,6 +1867,12 @@ export function DashboardPage() {
       : null;
     const currentStage =
       currentStageFromEvent ?? resolveStageFromTaskStatus(activeStatus);
+    const latestStageRaw =
+      typeof latestStageEvent?.stage === "string"
+        ? latestStageEvent.stage.trim().toUpperCase()
+        : "";
+    const isCycleCompleted =
+      isCompletedTaskStatus(activeStatus) || latestStageRaw === "CYCLE_END";
 
     const latestByWork = new Map<string, RuntimeEvent>();
     for (const event of sortedEvents) {
@@ -2160,8 +2050,13 @@ export function DashboardPage() {
       activeTitle,
       activeStatus,
       currentStage,
-      stageProgress: buildStageProgress(currentStage),
-      stageSummary: latestStageEvent?.message?.trim() || "",
+      isCycleCompleted,
+      stageProgress: buildStageProgress(currentStage, {
+        completed: isCycleCompleted,
+      }),
+      stageSummary:
+        latestStageEvent?.message?.trim() ||
+        (isCycleCompleted ? "CYCLE_END 승인까지 완료되었습니다." : ""),
       inbox: inbox.slice(0, 6),
     };
   }, [runtimeSnapshot]);
@@ -2178,10 +2073,14 @@ export function DashboardPage() {
     enabled:
       !!normalizedWorkdir &&
       runtimeStageContext.currentStage === "COMPOUND" &&
+      !runtimeStageContext.isCycleCompleted &&
       !!runtimeStageContext.activeWorkId,
     staleTime: 5_000,
     refetchInterval:
-      runtimeStageContext.currentStage === "COMPOUND" ? 10_000 : false,
+      runtimeStageContext.currentStage === "COMPOUND" &&
+      !runtimeStageContext.isCycleCompleted
+        ? 10_000
+        : false,
   });
 
   const compoundFollowUpSuggestion = useMemo(() => {
@@ -2204,6 +2103,10 @@ export function DashboardPage() {
   }, [compoundFollowUpQuery.data]);
 
   const workTasks: WorkTask[] = runtimeSnapshot?.tasks ?? [];
+  const completedTaskCount = workTasks.filter((task) =>
+    isCompletedTaskStatus(task.status),
+  ).length;
+  const inProgressTaskCount = workTasks.length - completedTaskCount;
 
   useEffect(() => {
     if (runtimeStageContext.currentStage) {
@@ -2463,8 +2366,8 @@ export function DashboardPage() {
         <div className="ceo-kpi-row">
           <div className="ceo-kpi-item">
             <span>진행 중</span>
-            <strong style={{ color: workTasks.filter((t) => !["done", "cycle_end"].includes(t.status)).length > 0 ? "#38bdf8" : "#94a3b8" }}>
-              {workTasks.filter((t) => !["done", "cycle_end"].includes(t.status)).length}
+            <strong style={{ color: inProgressTaskCount > 0 ? "#38bdf8" : "#94a3b8" }}>
+              {inProgressTaskCount}
             </strong>
           </div>
           <div className="ceo-kpi-divider" />
@@ -2477,8 +2380,8 @@ export function DashboardPage() {
           <div className="ceo-kpi-divider" />
           <div className="ceo-kpi-item">
             <span>완료</span>
-            <strong style={{ color: workTasks.filter((t) => ["done", "cycle_end"].includes(t.status)).length > 0 ? "#4ade80" : "#94a3b8" }}>
-              {workTasks.filter((t) => ["done", "cycle_end"].includes(t.status)).length}
+            <strong style={{ color: completedTaskCount > 0 ? "#4ade80" : "#94a3b8" }}>
+              {completedTaskCount}
             </strong>
           </div>
         </div>
@@ -2530,6 +2433,7 @@ export function DashboardPage() {
           </div>
         )}
         {runtimeStageContext.currentStage === "COMPOUND" &&
+        !runtimeStageContext.isCycleCompleted &&
         compoundFollowUpQuery.isFetching &&
         !compoundFollowUpSuggestion ? (
           <p className="ceo-feedback-meta">후속 제안을 분석하고 있습니다...</p>
@@ -2617,7 +2521,7 @@ export function DashboardPage() {
             <div className="ceo-task-list">
               {workTasks.map((task) => {
                 const isPaused = task.status === "paused";
-                const isDone = ["done", "cycle_end"].includes(task.status);
+                const isDone = isCompletedTaskStatus(task.status);
                 const normalizedTaskStatus = task.status.trim().toLowerCase();
                 const isInProgress = [
                   "working", "work", "in-progress", "reviewing", "review",

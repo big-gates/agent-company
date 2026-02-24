@@ -20,12 +20,19 @@ use tokio::{
 use tracing::{error, info, warn};
 
 mod auto_stage_executor;
+mod follow_up;
 mod organization_routing;
 mod policy;
 mod rag_context;
+mod runtime_environment;
 mod stage_prompting;
 mod workstream_agent;
 
+use self::follow_up::{
+    build_compound_follow_up_suggestion, follow_up_directive_marker,
+    is_runtime_control_split_backlog_follow_up_instruction,
+    task_requires_runtime_control_split_backlog_gate,
+};
 use self::organization_routing::{
     build_effective_reports_to_map, build_org_chart_groups, build_work_execution_plan,
     find_first_agent, infer_org_level_from_role_name, org_level_priority, resolve_group_root_id,
@@ -44,6 +51,10 @@ use self::policy::{
 use self::rag_context::{
     build_llm_guideline_excerpt_with_rag, build_template_stage_message_with_rag,
     reindex_rag_history_domain,
+};
+use self::runtime_environment::{
+    discover_rag_engine_root_runtime, format_exit_status_detail, is_binary_installed,
+    resolve_uv_binary_runtime, should_emit_rag_progress_line,
 };
 use self::stage_prompting::build_auto_stage_command;
 
@@ -73,6 +84,7 @@ use crate::{
         },
     },
     domain::runtime::{
+        context_budget_policy::runtime_context_budget,
         entities::{LiveStateFile, RuntimeEvent, RuntimeStateFile, WorkTask},
         instruction_policy::{
             InstructionPolicyContext, build_agent_instruction, truncate_stream_payload,
@@ -222,231 +234,12 @@ const ACTION_UP: &str = "up";
 const ACTION_DOWN: &str = "down";
 const ACTION_ACTIVATE: &str = "activate";
 const ACTION_DEACTIVATE: &str = "deactivate";
-const HISTORY_OUTPUT_EXCERPT_MAX_CHARS: usize = 12_000;
-const FOLLOW_UP_DIRECTIVE_MARKER_PREFIX: &str = "[FOLLOW-UP:";
 const RUNTIME_CONTROL_SPLIT_BACKLOG_BLOCKED_SUFFIX: &str = "::RUNTIME_CONTROL_SPLIT_BACKLOG";
 const AGENT_DOCS_DOMAIN: &str = "agents";
 const AGENT_DOCS_SUBDOMAIN_PERSONAS: &str = "personas";
 const AGENT_DOCS_SUBDOMAIN_ROLES: &str = "roles";
 const AGENT_DOCS_MANIFEST_STATS_MARKER: &str =
     "\n# ──────────────────────────────────────────────────────\n# 통계 요약";
-
-fn resolve_user_home_dir() -> Option<PathBuf> {
-    if let Some(home) = env::var_os("HOME")
-        && !home.is_empty()
-    {
-        return Some(PathBuf::from(home));
-    }
-
-    if let Some(user_profile) = env::var_os("USERPROFILE")
-        && !user_profile.is_empty()
-    {
-        return Some(PathBuf::from(user_profile));
-    }
-
-    if let (Some(home_drive), Some(home_path)) = (env::var_os("HOMEDRIVE"), env::var_os("HOMEPATH"))
-        && !home_drive.is_empty()
-        && !home_path.is_empty()
-    {
-        let mut path = PathBuf::from(home_drive);
-        path.push(home_path);
-        return Some(path);
-    }
-
-    None
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        path.metadata()
-            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
-    }
-
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
-
-fn find_binary_in_path(binary: &str) -> Option<PathBuf> {
-    let path_value = env::var_os("PATH")?;
-
-    for dir in env::split_paths(&path_value) {
-        if cfg!(windows) {
-            for suffix in windows_executable_suffixes() {
-                let candidate = if suffix.is_empty() {
-                    dir.join(binary)
-                } else {
-                    dir.join(format!("{}{}", binary, suffix))
-                };
-
-                if is_executable_file(&candidate) {
-                    return Some(candidate);
-                }
-            }
-            continue;
-        }
-
-        let candidate = dir.join(binary);
-        if is_executable_file(&candidate) {
-            return Some(candidate);
-        }
-    }
-
-    None
-}
-
-fn resolve_uv_binary_runtime() -> Option<PathBuf> {
-    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    if let Ok(raw) = env::var("AGENT_COMPANY_UV_BIN") {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            let parsed = PathBuf::from(trimmed);
-            let resolved = if parsed.is_absolute() {
-                parsed
-            } else {
-                cwd.join(parsed)
-            };
-
-            if is_executable_file(&resolved) {
-                return Some(resolved);
-            }
-        }
-    }
-
-    let mut candidates = vec![
-        PathBuf::from("/usr/local/bin/uv"),
-        PathBuf::from("/opt/homebrew/bin/uv"),
-    ];
-    if let Some(home_dir) = resolve_user_home_dir() {
-        candidates.push(home_dir.join(".local/bin/uv"));
-        candidates.push(home_dir.join(".cargo/bin/uv"));
-    }
-
-    for candidate in candidates {
-        if is_executable_file(&candidate) {
-            return Some(candidate);
-        }
-    }
-
-    find_binary_in_path("uv")
-}
-
-fn is_valid_rag_engine_root(path: &Path) -> bool {
-    path.join("cli.py").exists() && path.join("pyproject.toml").exists()
-}
-
-fn discover_latest_versioned_rag_engine_root(base: &Path) -> Option<PathBuf> {
-    let entries = std::fs::read_dir(base).ok()?;
-    let mut latest: Option<(SystemTime, PathBuf)> = None;
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() || !is_valid_rag_engine_root(&path) {
-            continue;
-        }
-
-        let modified = entry
-            .metadata()
-            .ok()
-            .and_then(|meta| meta.modified().ok())
-            .unwrap_or(UNIX_EPOCH);
-
-        match latest.as_ref() {
-            None => latest = Some((modified, path)),
-            Some((current_modified, current_path))
-                if modified > *current_modified
-                    || (modified == *current_modified && path > *current_path) =>
-            {
-                latest = Some((modified, path));
-            }
-            _ => {}
-        }
-    }
-
-    latest.map(|(_, path)| path)
-}
-
-fn discover_rag_engine_root_runtime() -> Option<PathBuf> {
-    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    if let Ok(raw) = env::var("AGENT_COMPANY_RAG_ENGINE_ROOT") {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            let parsed = PathBuf::from(trimmed);
-            let resolved = if parsed.is_absolute() {
-                parsed
-            } else {
-                cwd.join(parsed)
-            };
-            if is_valid_rag_engine_root(&resolved) {
-                return Some(resolved);
-            }
-        }
-    }
-
-    let mut candidates = vec![cwd.join("rag-engine"), cwd.join("../rag-engine")];
-
-    if let Ok(current_exe) = env::current_exe()
-        && let Some(exe_dir) = current_exe.parent()
-    {
-        candidates.push(exe_dir.join("rag-engine"));
-        candidates.push(exe_dir.join("../rag-engine"));
-        candidates.push(exe_dir.join("../../rag-engine"));
-        candidates.push(exe_dir.join("../../../rag-engine"));
-    }
-
-    if let Some(home_dir) = resolve_user_home_dir() {
-        let home_rag_root = home_dir.join(".agentCompany").join("rag-engine");
-        candidates.push(home_rag_root.clone());
-        candidates.push(home_rag_root.join("current"));
-        if let Some(versioned) = discover_latest_versioned_rag_engine_root(&home_rag_root) {
-            candidates.push(versioned);
-        }
-    }
-
-    candidates
-        .into_iter()
-        .find(|path| is_valid_rag_engine_root(path))
-}
-
-fn should_emit_rag_progress_line(line: &str) -> bool {
-    let normalized = line.trim().to_lowercase();
-    if normalized.is_empty() {
-        return false;
-    }
-
-    [
-        "rag",
-        "reindex",
-        "ingest",
-        "index",
-        "install",
-        "download",
-        "resolve",
-        "build",
-        "huggingface",
-        "sentence-transformers",
-        "bge-m3",
-        "chromadb",
-        "설치",
-        "다운로드",
-        "인덱",
-        "완료",
-        "실패",
-        "error",
-        "failed",
-    ]
-    .iter()
-    .any(|keyword| normalized.contains(keyword))
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -463,12 +256,6 @@ struct DirectiveRecord {
     due_by: String,
     created_at: String,
     updated_at: String,
-}
-
-#[derive(Debug, Clone)]
-struct CompoundFollowUpSuggestion {
-    summary: String,
-    directive_draft: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -5245,26 +5032,6 @@ fn build_provider_status_item(provider: &str, binary: &str) -> ProviderStatusIte
     }
 }
 
-fn is_binary_installed(binary: &str) -> bool {
-    find_binary_in_path(binary).is_some()
-}
-
-fn windows_executable_suffixes() -> Vec<String> {
-    let mut values = vec![String::new()];
-    if let Some(raw) = env::var_os("PATHEXT") {
-        let normalized = raw.to_string_lossy();
-        for token in normalized.split(';') {
-            let trimmed = token.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            values.push(trimmed.to_string());
-        }
-    }
-
-    values
-}
-
 fn resolve_cli_args(
     provider_binary: &str,
     raw_command: &str,
@@ -5471,280 +5238,6 @@ fn stage_history_subdirectory(stage: &str) -> Option<&'static str> {
     }
 }
 
-fn follow_up_directive_marker(work_id: &str) -> String {
-    format!("{FOLLOW_UP_DIRECTIVE_MARKER_PREFIX}{work_id}]")
-}
-
-fn mentions_runtime_control_split_backlog(text: &str) -> bool {
-    let normalized = text.to_lowercase();
-    let mentions_runtime_control = normalized.contains("runtime_control.rs")
-        || normalized.contains("runtime-control.rs")
-        || normalized.contains("runtime control.rs");
-    let mentions_split = normalized.contains("분할") || normalized.contains("split");
-    let mentions_backlog = normalized.contains("백로그") || normalized.contains("backlog");
-
-    mentions_runtime_control && mentions_split && mentions_backlog
-}
-
-fn task_requires_runtime_control_split_backlog_gate(task: &WorkTask) -> bool {
-    let mut haystack = String::with_capacity(task.title.len() + task.dod.len() * 32);
-    haystack.push_str(&task.title);
-    if !task.dod.is_empty() {
-        haystack.push(' ');
-        haystack.push_str(&task.dod.join(" "));
-    }
-    mentions_runtime_control_split_backlog(&haystack)
-}
-
-async fn read_latest_compound_history_content(workdir: &Path, work_id: &str) -> Option<String> {
-    let solutions_dir = workdir
-        .join(".agentCompany")
-        .join("knowledge-base")
-        .join("history")
-        .join("solutions");
-    if !solutions_dir.exists() {
-        return None;
-    }
-
-    let suffix = format!("-{}-compound.md", work_id);
-    let mut matches: Vec<(String, PathBuf)> = Vec::new();
-    let mut entries = fs::read_dir(&solutions_dir).await.ok()?;
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let file_name = entry.file_name().to_string_lossy().to_string();
-        if file_name.ends_with(&suffix) {
-            matches.push((file_name, entry.path()));
-        }
-    }
-
-    matches.sort_by(|a, b| a.0.cmp(&b.0));
-    let (_, latest_path) = matches.last()?.clone();
-    let content = fs::read_to_string(latest_path).await.ok()?;
-    if content.trim().is_empty() {
-        return None;
-    }
-
-    Some(content)
-}
-
-fn normalize_follow_up_candidate(raw_line: &str) -> Option<String> {
-    let mut line = raw_line.trim();
-    if line.is_empty() || line.starts_with("```") || line.starts_with('#') {
-        return None;
-    }
-
-    for prefix in ["- ", "* ", "+ "] {
-        if let Some(rest) = line.strip_prefix(prefix) {
-            line = rest.trim_start();
-            break;
-        }
-    }
-
-    if let Some((head, rest)) = line.split_once(". ")
-        && head.chars().all(|ch| ch.is_ascii_digit())
-    {
-        line = rest.trim_start();
-    } else if let Some((head, rest)) = line.split_once(") ")
-        && head.chars().all(|ch| ch.is_ascii_digit())
-    {
-        line = rest.trim_start();
-    }
-
-    let candidate = line.trim_matches('`').trim();
-    if candidate.is_empty() {
-        return None;
-    }
-
-    Some(candidate.to_string())
-}
-
-fn markdown_header_text(raw_line: &str) -> Option<String> {
-    let line = raw_line.trim();
-    if !line.starts_with('#') {
-        return None;
-    }
-
-    let header = line.trim_start_matches('#').trim().to_lowercase();
-    if header.is_empty() {
-        return None;
-    }
-
-    Some(header)
-}
-
-fn is_follow_up_section_header(header: &str) -> bool {
-    const FOLLOW_UP_HEADERS: [&str; 19] = [
-        "후속",
-        "follow-up",
-        "follow up",
-        "후속 액션",
-        "후속 작업",
-        "next step",
-        "next steps",
-        "추가 작업",
-        "다음 사이클",
-        "backlog",
-        "todo",
-        "to-do",
-        "남은 리스크",
-        "잔여 리스크",
-        "미해결 리스크",
-        "remaining risk",
-        "remaining risks",
-        "residual risk",
-        "residual risks",
-    ];
-
-    FOLLOW_UP_HEADERS
-        .iter()
-        .any(|keyword| header.contains(keyword))
-}
-
-fn extract_follow_up_candidates(content: &str) -> Vec<String> {
-    const KEYWORDS: [&str; 15] = [
-        "후속",
-        "follow-up",
-        "follow up",
-        "추가 작업",
-        "next cycle",
-        "next directive",
-        "다음 사이클",
-        "백로그",
-        "todo",
-        "to-do",
-        "남은 리스크",
-        "잔여 리스크",
-        "remaining risk",
-        "residual risk",
-        "open risk",
-    ];
-
-    let mut seen = HashSet::<String>::new();
-    let mut picks = Vec::<String>::new();
-    let mut in_follow_up_section = false;
-
-    for raw_line in content.lines() {
-        if let Some(header) = markdown_header_text(raw_line) {
-            in_follow_up_section = is_follow_up_section_header(&header);
-            continue;
-        }
-
-        let Some(candidate) = normalize_follow_up_candidate(raw_line) else {
-            continue;
-        };
-        if is_non_actionable_follow_up_candidate(&candidate) {
-            continue;
-        }
-        let lowered = candidate.to_lowercase();
-        let matches_keyword = KEYWORDS.iter().any(|keyword| lowered.contains(keyword));
-        if !in_follow_up_section && !matches_keyword {
-            continue;
-        }
-        if lowered.contains("제안해줘") {
-            continue;
-        }
-        if !seen.insert(lowered) {
-            continue;
-        }
-        picks.push(truncate_with_ellipsis(&candidate, 180));
-        if picks.len() >= 4 {
-            break;
-        }
-    }
-
-    picks
-}
-
-fn is_non_actionable_follow_up_candidate(candidate: &str) -> bool {
-    let compact = candidate
-        .trim()
-        .to_lowercase()
-        .chars()
-        .filter(|ch| {
-            !ch.is_whitespace()
-                && !matches!(
-                    ch,
-                    '`' | '.'
-                        | ','
-                        | ':'
-                        | ';'
-                        | '!'
-                        | '?'
-                        | '-'
-                        | '_'
-                        | '('
-                        | ')'
-                        | '['
-                        | ']'
-                        | '"'
-                        | '\''
-                        | '/'
-                )
-        })
-        .collect::<String>();
-
-    matches!(
-        compact.as_str(),
-        "없음"
-            | "없습니다"
-            | "없다"
-            | "해당없음"
-            | "추가없음"
-            | "후속없음"
-            | "후속작업없음"
-            | "후속액션없음"
-            | "리스크없음"
-            | "none"
-            | "na"
-            | "nofollowup"
-            | "noneidentified"
-            | "noremainingrisk"
-            | "noactionrequired"
-    )
-}
-
-fn build_follow_up_directive_draft(work_id: &str, title: &str, items: &[String]) -> String {
-    let marker = follow_up_directive_marker(work_id);
-    let clean_title = title.replace('\n', " ").trim().to_string();
-    let mut lines = vec![
-        format!("{marker} COMPOUND 후속 작업 착수"),
-        format!("- originWorkId: {work_id}"),
-        format!("- originTitle: {clean_title}"),
-        "- 목적: compound 단계에서 식별한 후속 항목을 backlog로 분해하고 PLAN을 시작한다."
-            .to_string(),
-    ];
-
-    if items.is_empty() {
-        lines.push("- 후속 항목: compound 기록을 검토해 1개 이상 정의해 주세요.".to_string());
-    } else {
-        for item in items {
-            lines.push(format!("- 후속 항목: {item}"));
-        }
-    }
-
-    lines.push(
-        "- 요청: chief가 DoD/승인 게이트를 확정하고 lead/member 실행 계획으로 위임해 주세요."
-            .to_string(),
-    );
-    lines.join("\n")
-}
-
-async fn build_compound_follow_up_suggestion(
-    workdir: &Path,
-    work_id: &str,
-    title: &str,
-) -> Option<CompoundFollowUpSuggestion> {
-    let history = read_latest_compound_history_content(workdir, work_id).await?;
-    let items = extract_follow_up_candidates(&history);
-    if items.is_empty() {
-        return None;
-    }
-
-    Some(CompoundFollowUpSuggestion {
-        summary: truncate_with_ellipsis(&items.join(" | "), 260),
-        directive_draft: build_follow_up_directive_draft(work_id, title, &items),
-    })
-}
-
 fn is_active_directive_status_for_follow_up(status: &str) -> bool {
     let normalized = status.trim().to_lowercase();
     normalized == DIRECTIVE_STATUS_SUBMITTED || normalized == DIRECTIVE_STATUS_ROUTED
@@ -5759,19 +5252,11 @@ fn has_follow_up_directive_record(directives: &[DirectiveRecord], work_id: &str)
             return false;
         }
 
-        let instruction = directive.instruction.to_lowercase();
-        if instruction.contains(&marker) {
-            return true;
-        }
-
-        let mentions_work_id = instruction.contains(&work_id_lower);
-        let mentions_runtime_control = instruction.contains("runtime_control.rs")
-            || instruction.contains("runtime-control.rs")
-            || instruction.contains("runtime control.rs");
-        let mentions_split = instruction.contains("분할") || instruction.contains("split");
-        let mentions_backlog = instruction.contains("백로그") || instruction.contains("backlog");
-
-        mentions_work_id && mentions_runtime_control && mentions_split && mentions_backlog
+        is_runtime_control_split_backlog_follow_up_instruction(
+            directive.instruction.as_str(),
+            work_id_lower.as_str(),
+            marker.as_str(),
+        )
     })
 }
 
@@ -5892,6 +5377,14 @@ async fn archive_stage_record_to_history(
         markdown.push('\n');
     }
 
+    let history_excerpt_limit = selected_agents
+        .iter()
+        .map(|agent| {
+            runtime_context_budget(agent.org_level.as_str(), stage).history_output_excerpt_max_chars
+        })
+        .max()
+        .unwrap_or_else(|| runtime_context_budget("lead", stage).history_output_excerpt_max_chars);
+
     let mut wrote_agent_artifacts = false;
     for agent in selected_agents {
         let output_dir = workdir
@@ -5925,10 +5418,7 @@ async fn archive_stage_record_to_history(
                 if trimmed.is_empty() {
                     None
                 } else {
-                    Some(truncate_with_ellipsis(
-                        trimmed,
-                        HISTORY_OUTPUT_EXCERPT_MAX_CHARS,
-                    ))
+                    Some(truncate_with_ellipsis(trimmed, history_excerpt_limit))
                 }
             }
             Err(_) => None,
@@ -6293,32 +5783,6 @@ struct ExecuteAgentCommandArgs {
     /// WORK 단계 통합 로그 파일 경로: stdout+stderr 모두 append.
     /// "터미널 열기" 기능이 이 파일을 읽는다.
     log_tail_path: Option<PathBuf>,
-}
-
-#[cfg(unix)]
-fn signal_name(signal: i32) -> &'static str {
-    match signal {
-        2 => "SIGINT",
-        9 => "SIGKILL",
-        15 => "SIGTERM",
-        _ => "UNKNOWN",
-    }
-}
-
-fn format_exit_status_detail(status: &std::process::ExitStatus) -> String {
-    if let Some(code) = status.code() {
-        return format!("exitCode={code}");
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(signal) = status.signal() {
-            return format!("signal={}({})", signal, signal_name(signal));
-        }
-    }
-
-    "terminated-without-exit-code".to_string()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -9019,11 +8483,7 @@ fn new_request_id() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        DirectiveRecord, build_readjustment_task, extract_follow_up_candidates,
-        has_follow_up_directive_record, is_follow_up_section_header, markdown_header_text,
-        normalize_follow_up_candidate, task_requires_runtime_control_split_backlog_gate,
-    };
+    use super::{DirectiveRecord, build_readjustment_task, has_follow_up_directive_record};
     use crate::domain::runtime::entities::WorkTask;
 
     fn sample_task(title: &str, dod: &[&str]) -> WorkTask {
@@ -9054,140 +8514,6 @@ mod tests {
             created_at: "2026-02-24T00:00:00Z".to_string(),
             updated_at: "2026-02-24T00:00:00Z".to_string(),
         }
-    }
-
-    #[test]
-    fn follow_up_candidates_include_remaining_risk_section_items() {
-        let content = r#"
-## 완료 상태
-- CEO 대시보드 반영 완료
-
-## 남은 리스크
-- runtime_control.rs 승인 게이트 조건 문구를 운영 가이드에 동기화
-- 승인 이벤트 누락 감지 경보를 추가
-
-## 참고
-- 단순 메모
-"#;
-
-        let picks = extract_follow_up_candidates(content);
-        assert_eq!(picks.len(), 2);
-        assert!(picks[0].contains("runtime_control.rs"));
-        assert!(picks[1].contains("승인 이벤트"));
-    }
-
-    #[test]
-    fn follow_up_candidates_exclude_prompt_request_line() {
-        let content = r#"
-- 승인 시 COMPOUND에 남길 표준 자산 항목을 제안해줘.
-- 후속 액션: runtime_control.rs 분할 백로그를 directive로 등록
-"#;
-
-        let picks = extract_follow_up_candidates(content);
-        assert_eq!(picks.len(), 1);
-        assert!(picks[0].contains("후속 액션"));
-    }
-
-    #[test]
-    fn follow_up_candidates_ignore_non_actionable_placeholders() {
-        let content = r#"
-## 남은 리스크
-- 없음
-- N/A
-- no follow-up
-- 후속 액션 없음
-"#;
-
-        let picks = extract_follow_up_candidates(content);
-        assert!(picks.is_empty());
-    }
-
-    #[test]
-    fn follow_up_candidates_include_remaining_risks_header_in_english() {
-        let content = r#"
-## Remaining Risks
-- 승인 이벤트 누락 감지 경보를 추가
-"#;
-
-        let picks = extract_follow_up_candidates(content);
-        assert_eq!(picks.len(), 1);
-        assert!(picks[0].contains("승인 이벤트"));
-    }
-
-    #[test]
-    fn follow_up_header_and_candidate_normalization_behaves_consistently() {
-        assert_eq!(
-            markdown_header_text("### Next Steps"),
-            Some("next steps".to_string())
-        );
-        assert!(is_follow_up_section_header("next steps"));
-        assert!(normalize_follow_up_candidate("## 남은 리스크").is_none());
-    }
-
-    #[test]
-    fn split_backlog_gate_detection_requires_runtime_control_split_backlog_keywords() {
-        let positive = sample_task("runtime_control.rs 분할 백로그 승인 게이트 확인", &[]);
-        assert!(task_requires_runtime_control_split_backlog_gate(&positive));
-
-        let dod_only_positive = sample_task(
-            "승인 게이트 확인",
-            &["후속 액션: runtime_control.rs 분할 백로그를 directive로 등록"],
-        );
-        assert!(task_requires_runtime_control_split_backlog_gate(
-            &dod_only_positive
-        ));
-
-        let missing_split = sample_task("runtime_control.rs 백로그 승인 게이트 확인", &[]);
-        assert!(!task_requires_runtime_control_split_backlog_gate(
-            &missing_split
-        ));
-
-        let missing_runtime_control = sample_task("승인 게이트 분할 백로그 확인", &[]);
-        assert!(!task_requires_runtime_control_split_backlog_gate(
-            &missing_runtime_control
-        ));
-    }
-
-    #[test]
-    fn split_backlog_gate_detection_accepts_runtime_control_hyphen_and_english_variants() {
-        let hyphenated = sample_task("runtime-control.rs split backlog gate", &[]);
-        assert!(task_requires_runtime_control_split_backlog_gate(
-            &hyphenated
-        ));
-
-        let spaced = sample_task("runtime control.rs split backlog gate", &[]);
-        assert!(task_requires_runtime_control_split_backlog_gate(&spaced));
-    }
-
-    #[test]
-    fn split_backlog_gate_detection_is_case_insensitive_for_english_keywords() {
-        let uppercase = sample_task("RUNTIME-CONTROL.RS SPLIT BACKLOG GATE", &[]);
-        assert!(task_requires_runtime_control_split_backlog_gate(&uppercase));
-
-        let mixed_case_dod = sample_task(
-            "승인 게이트 확인",
-            &["Runtime_Control.RS Split Backlog 후속 검토"],
-        );
-        assert!(task_requires_runtime_control_split_backlog_gate(
-            &mixed_case_dod
-        ));
-    }
-
-    #[test]
-    fn split_backlog_gate_detection_accepts_distributed_keywords_between_title_and_dod() {
-        let distributed = sample_task(
-            "runtime_control.rs 승인 게이트 확인",
-            &["split backlog 준비"],
-        );
-        assert!(task_requires_runtime_control_split_backlog_gate(
-            &distributed
-        ));
-
-        let distributed_korean =
-            sample_task("runtime_control.rs 승인 게이트 확인", &["분할 백로그 준비"]);
-        assert!(task_requires_runtime_control_split_backlog_gate(
-            &distributed_korean
-        ));
     }
 
     #[test]

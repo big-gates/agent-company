@@ -7,10 +7,11 @@ use std::{
 use tokio::process::Command;
 
 use crate::domain::runtime::{
+    context_budget_policy::runtime_context_budget,
     entities::WorkTask,
     rag_context_policy::{
         build_rag_query_for_stage, compact_multiline_context, extract_rag_hint_line,
-        normalize_stage_for_rag, rag_context_profile, truncate_with_ellipsis,
+        normalize_stage_for_rag, truncate_with_ellipsis,
     },
 };
 
@@ -28,8 +29,8 @@ pub(super) async fn search_rag_context_excerpt(
     if !cli_path.exists() {
         return None;
     }
-    let uv_binary = super::resolve_uv_binary_runtime()?;
-    let profile = rag_context_profile(role);
+    let uv_binary = super::runtime_environment::resolve_uv_binary_runtime()?;
+    let budget = runtime_context_budget(role, stage);
 
     let query = build_rag_query_for_stage(task, role, stage);
     if query.is_empty() {
@@ -52,7 +53,7 @@ pub(super) async fn search_rag_context_excerpt(
         .arg("--stage")
         .arg(rag_stage)
         .arg("--top-k")
-        .arg(profile.rag_top_k)
+        .arg(budget.rag_top_k.to_string())
         .env(
             "RAG_ENGINE_DATA_DIR",
             rag_data_dir.to_string_lossy().to_string(),
@@ -74,8 +75,8 @@ pub(super) async fn search_rag_context_excerpt(
     let raw = String::from_utf8_lossy(&output.stdout);
     let compacted = compact_multiline_context(
         &raw,
-        profile.rag_context_max_lines,
-        profile.rag_context_line_max_chars,
+        budget.rag_context_max_lines,
+        budget.rag_context_line_max_chars,
     );
     if compacted.is_empty() || compacted.contains("결과 없음") {
         return None;
@@ -83,7 +84,7 @@ pub(super) async fn search_rag_context_excerpt(
 
     Some(truncate_with_ellipsis(
         &compacted,
-        profile.rag_context_max_chars,
+        budget.rag_context_max_chars,
     ))
 }
 
@@ -94,7 +95,7 @@ pub(super) async fn reindex_rag_history_domain(
 ) -> Result<String, String> {
     let resolved_root = rag_engine_root
         .cloned()
-        .or_else(super::discover_rag_engine_root_runtime)
+        .or_else(super::runtime_environment::discover_rag_engine_root_runtime)
         .ok_or_else(|| {
             "rag-engine root unresolved (set AGENT_COMPANY_RAG_ENGINE_ROOT or install ~/.agentCompany/rag-engine/<version>)"
                 .to_string()
@@ -115,7 +116,7 @@ pub(super) async fn reindex_rag_history_domain(
             rag_docs_root.to_string_lossy()
         ));
     }
-    let uv_binary = super::resolve_uv_binary_runtime().ok_or_else(|| {
+    let uv_binary = super::runtime_environment::resolve_uv_binary_runtime().ok_or_else(|| {
         "uv binary unresolved (set AGENT_COMPANY_UV_BIN or install uv in PATH)".to_string()
     })?;
     let output = Command::new(uv_binary)
@@ -144,7 +145,7 @@ pub(super) async fn reindex_rag_history_domain(
         .map_err(|err| format!("uv run ingest failed: {}", err))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let status = super::format_exit_status_detail(&output.status);
+        let status = super::runtime_environment::format_exit_status_detail(&output.status);
         let detail = if stderr.is_empty() {
             status
         } else {
@@ -183,7 +184,7 @@ pub(super) async fn build_llm_guideline_excerpt_with_rag(
         return cached.clone();
     }
 
-    let profile = rag_context_profile(role);
+    let budget = runtime_context_budget(role, stage);
     let base = base_guideline.to_string();
     let Some(rag_excerpt) =
         search_rag_context_excerpt(rag_engine_root, workdir, company_dir, stage, role, task).await
@@ -193,7 +194,7 @@ pub(super) async fn build_llm_guideline_excerpt_with_rag(
     };
 
     let merged = format!("{base_guideline}\n\n## Runtime RAG Context\n{rag_excerpt}");
-    let final_excerpt = truncate_with_ellipsis(&merged, profile.llm_guideline_max_chars);
+    let final_excerpt = truncate_with_ellipsis(&merged, budget.llm_guideline_max_chars);
     cache.insert(cache_key, final_excerpt.clone());
     final_excerpt
 }
@@ -213,7 +214,7 @@ pub(super) async fn build_template_stage_message_with_rag(
         return (cached.clone(), cached != base_message);
     }
 
-    let profile = rag_context_profile(role);
+    let budget = runtime_context_budget(role, stage);
     let Some(rag_excerpt) =
         search_rag_context_excerpt(rag_engine_root, workdir, company_dir, stage, role, task).await
     else {
@@ -222,7 +223,7 @@ pub(super) async fn build_template_stage_message_with_rag(
         return (base, false);
     };
 
-    let Some(hint) = extract_rag_hint_line(&rag_excerpt, profile.rag_hint_max_chars) else {
+    let Some(hint) = extract_rag_hint_line(&rag_excerpt, budget.rag_hint_max_chars) else {
         let base = base_message.to_string();
         cache.insert(cache_key, base.clone());
         return (base, false);
@@ -230,7 +231,7 @@ pub(super) async fn build_template_stage_message_with_rag(
 
     let merged = truncate_with_ellipsis(
         &format!("{base_message} | RAG 힌트: {hint}"),
-        profile.stage_message_max_chars,
+        budget.stage_message_max_chars,
     );
     cache.insert(cache_key, merged.clone());
     (merged, true)
