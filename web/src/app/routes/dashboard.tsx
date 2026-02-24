@@ -747,6 +747,7 @@ export function DashboardPage() {
   const [directiveOperatingMode, setDirectiveOperatingMode] =
     useState<RuntimeOperatingMode>("governed");
   const [directiveMessage, setDirectiveMessage] = useState("");
+  const [autoFollowUpEnabled, setAutoFollowUpEnabled] = useState(false);
   const [activeExecutionMessage, setActiveExecutionMessage] = useState("");
   const [isTaskListExpanded, setIsTaskListExpanded] = useState(false);
   const [focusedStage, setFocusedStage] = useState<ExecutionStage>("PLAN");
@@ -832,6 +833,8 @@ export function DashboardPage() {
   const [reportModalTask, setReportModalTask] = useState<{ workId: string; title: string } | null>(null);
   const [reportRefetchKey, setReportRefetchKey] = useState(0);
   const shownReportTaskIdsRef = useRef<Set<string>>(new Set());
+  const autoFollowUpSubmittedKeysRef = useRef<Set<string>>(new Set());
+  const autoFollowUpSubmittingRef = useRef(false);
   const [reportingPulses, setReportingPulses] = useState<Array<{ from: string; to: string; id: string }>>([]);
   const [commandPulses, setCommandPulses] = useState<Array<{ from: string; to: string; id: string }>>([]);
   const [receivingState, setReceivingState] = useState<Record<string, boolean>>({});
@@ -2197,6 +2200,83 @@ export function DashboardPage() {
     };
   }, [compoundFollowUpQuery.data]);
 
+  useEffect(() => {
+    setAutoFollowUpEnabled(false);
+    autoFollowUpSubmittedKeysRef.current.clear();
+    autoFollowUpSubmittingRef.current = false;
+  }, [normalizedWorkdir]);
+
+  useEffect(() => {
+    if (!autoFollowUpEnabled) {
+      return;
+    }
+    if (!normalizedWorkdir) {
+      setAutoFollowUpEnabled(false);
+      return;
+    }
+    if (!hasChiefTarget) {
+      setAutoFollowUpEnabled(false);
+      setDirectiveMessage("자동 후속 실행을 중지했습니다. chief 에이전트를 먼저 생성해 주세요.");
+      return;
+    }
+    if (runtimeStageContext.currentStage !== "COMPOUND" || runtimeStageContext.isCycleCompleted) {
+      return;
+    }
+    if (compoundFollowUpQuery.isFetching || !runtimeStageContext.activeWorkId) {
+      return;
+    }
+    if (!compoundFollowUpSuggestion) {
+      if (compoundFollowUpQuery.isSuccess) {
+        setAutoFollowUpEnabled(false);
+        setDirectiveMessage("후속 제안이 없어 자동 연쇄 실행을 종료했습니다.");
+      }
+      return;
+    }
+    if (submitDirectiveMutation.isPending || autoFollowUpSubmittingRef.current) {
+      return;
+    }
+
+    const submissionKey = [
+      runtimeStageContext.activeWorkId,
+      compoundFollowUpSuggestion.directiveDraft,
+    ].join("::");
+    if (autoFollowUpSubmittedKeysRef.current.has(submissionKey)) {
+      return;
+    }
+
+    autoFollowUpSubmittedKeysRef.current.add(submissionKey);
+    autoFollowUpSubmittingRef.current = true;
+    const activeWorkId = runtimeStageContext.activeWorkId;
+    void submitDirectiveMutation
+      .mutateAsync(compoundFollowUpSuggestion.directiveDraft)
+      .then((response) => {
+        setDirectiveMessage(
+          `[자동 후속] ${activeWorkId} 후속 directive 등록 완료: ${response.directiveId}`,
+        );
+      })
+      .catch((error) => {
+        autoFollowUpSubmittedKeysRef.current.delete(submissionKey);
+        setAutoFollowUpEnabled(false);
+        setDirectiveMessage(
+          `[자동 후속] 실행 실패로 자동 연쇄를 중지했습니다: ${toUiErrorMessage(error, "directive 실행 오류")}`,
+        );
+      })
+      .finally(() => {
+        autoFollowUpSubmittingRef.current = false;
+      });
+  }, [
+    autoFollowUpEnabled,
+    normalizedWorkdir,
+    hasChiefTarget,
+    runtimeStageContext.currentStage,
+    runtimeStageContext.isCycleCompleted,
+    runtimeStageContext.activeWorkId,
+    compoundFollowUpSuggestion,
+    compoundFollowUpQuery.isFetching,
+    compoundFollowUpQuery.isSuccess,
+    submitDirectiveMutation,
+  ]);
+
   const workTasks: WorkTask[] = useMemo(
     () => sortWorkTasksByLatest(runtimeSnapshot?.tasks ?? [], runtimeSnapshot?.events ?? []),
     [runtimeSnapshot?.events, runtimeSnapshot?.tasks],
@@ -2644,17 +2724,45 @@ export function DashboardPage() {
         {compoundFollowUpSuggestion && (
           <div className="ceo-compound-suggest">
             <p className="ceo-compound-suggest-text">{compoundFollowUpSuggestion.summary}</p>
-            <button
-              type="button"
-              className="ceo-compound-suggest-btn"
-              onClick={() => {
-                setDirectiveInstruction(compoundFollowUpSuggestion.directiveDraft);
-                setDirectiveMessage("COMPOUND 후속 제안을 지시 입력창에 반영했습니다.");
-              }}
-            >
-              ↑ 지시로 반영
-            </button>
+            <div className="ceo-compound-suggest-actions">
+              <button
+                type="button"
+                className="ceo-compound-suggest-btn"
+                onClick={() => {
+                  setDirectiveInstruction(compoundFollowUpSuggestion.directiveDraft);
+                  setDirectiveMessage("COMPOUND 후속 제안을 지시 입력창에 반영했습니다.");
+                }}
+              >
+                ↑ 지시로 반영
+              </button>
+              <button
+                type="button"
+                className={`ceo-compound-suggest-btn${autoFollowUpEnabled ? " ceo-compound-suggest-btn-active" : ""}`}
+                onClick={() => {
+                  if (autoFollowUpEnabled) {
+                    setAutoFollowUpEnabled(false);
+                    autoFollowUpSubmittingRef.current = false;
+                    setDirectiveMessage("후속 자동 연쇄 실행을 중지했습니다.");
+                    return;
+                  }
+                  if (!hasChiefTarget) {
+                    setDirectiveMessage("자동 후속 실행 전 chief 에이전트를 최소 1명 생성해 주세요.");
+                    return;
+                  }
+                  autoFollowUpSubmittedKeysRef.current.clear();
+                  setAutoFollowUpEnabled(true);
+                  setDirectiveMessage("후속 자동 연쇄 실행을 시작했습니다. 후속 제안이 사라질 때까지 반복합니다.");
+                }}
+              >
+                {autoFollowUpEnabled ? "■ 자동 중지" : "↻ 자동 연쇄 실행"}
+              </button>
+            </div>
           </div>
+        )}
+        {autoFollowUpEnabled && (
+          <p className="ceo-feedback-meta">
+            자동 후속 연쇄 실행 활성화됨: COMPOUND 후속 제안이 없어질 때까지 directive를 자동 등록합니다.
+          </p>
         )}
         {runtimeStageContext.currentStage === "COMPOUND" &&
         !runtimeStageContext.isCycleCompleted &&

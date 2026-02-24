@@ -1243,6 +1243,12 @@ body {
   line-height: 1.45;
   flex: 1;
 }
+.ceo-compound-suggest-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
 .ceo-compound-suggest-btn {
   flex-shrink: 0;
   padding: 5px 10px;
@@ -1254,6 +1260,11 @@ body {
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
+}
+.ceo-compound-suggest-btn-active {
+  background: rgba(22,163,74,0.2);
+  border-color: rgba(74,222,128,0.45);
+  color: #86efac;
 }
 
 /* ── 섹션 공통 헤더 ── */
