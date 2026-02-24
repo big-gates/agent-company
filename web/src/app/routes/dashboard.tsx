@@ -94,7 +94,7 @@ const SCALING_FEED_LIMIT = 18;
 const TASK_LIST_INITIAL_VISIBLE_COUNT = 5;
 
 const DEFAULT_SCALING_POLICY: RuntimeScalingPolicy = {
-  minMembers: 1,
+  minMembers: 0,
   maxMembers: 6,
   targetThroughputPerMember: 2,
   evaluationIntervalSec: 60,
@@ -1155,6 +1155,7 @@ export function DashboardPage() {
 
   const selectedGroupId =
     selectedChiefGroupId ||
+    orgChartQuery.data?.groups.find((group) => !!group.chiefAgentId)?.groupId ||
     orgChartQuery.data?.groups[0]?.groupId ||
     "";
   const hasChiefTarget =
@@ -1253,12 +1254,10 @@ export function DashboardPage() {
         priority: directivePriority,
         operatingMode: directiveOperatingMode,
         riskLevel: directiveRiskLevel,
-        targetChiefs: selectedChiefGroupId
-          ? orgChartQuery.data?.groups
-              .filter((group) => group.groupId === selectedChiefGroupId)
-              .map((group) => group.chiefAgentId || "")
-              .filter((value) => !!value)
-          : undefined,
+        targetChiefs: orgChartQuery.data?.groups
+          .filter((group) => group.groupId === selectedGroupId)
+          .map((group) => group.chiefAgentId || "")
+          .filter((value) => !!value),
         dueBy: toDirectiveDueBy(24),
       }),
     onSuccess: (response) => {
@@ -1789,7 +1788,11 @@ export function DashboardPage() {
             ) {
               return previous;
             }
-            return "";
+            return (
+              parsed.payload.groups.find((group) => !!group.chiefAgentId)?.groupId ||
+              parsed.payload.groups[0]?.groupId ||
+              ""
+            );
           });
           void queryClient.invalidateQueries({
             queryKey: ["runtime", "scaling-status", parsed.payload.workdir],
@@ -3355,12 +3358,12 @@ export function DashboardPage() {
                     최소 인원
                     <input
                       type="number"
-                      min={1}
+                      min={0}
                       value={scalingPolicyDraft.minMembers}
                       onChange={(event) =>
                         setScalingPolicyDraft((previous) => ({
                           ...previous,
-                          minMembers: Math.max(1, Number(event.target.value) || 1),
+                          minMembers: Math.max(0, Number(event.target.value) || 0),
                         }))
                       }
                     />
