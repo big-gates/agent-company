@@ -2199,6 +2199,36 @@ export function DashboardPage() {
       directiveDraft,
     };
   }, [compoundFollowUpQuery.data]);
+  const isCompoundActive =
+    runtimeStageContext.currentStage === "COMPOUND" &&
+    !runtimeStageContext.isCycleCompleted;
+  const canSubmitDirective =
+    !!normalizedWorkdir && hasChiefTarget && !submitDirectiveMutation.isPending;
+  const canApplyFollowUpDraft =
+    !!compoundFollowUpSuggestion?.directiveDraft && canSubmitDirective;
+  const canEnableAutoFollowUp =
+    !!normalizedWorkdir &&
+    hasChiefTarget &&
+    isCompoundActive &&
+    !submitDirectiveMutation.isPending;
+  const compoundFollowUpStatusText = (() => {
+    if (!runtimeStageContext.activeWorkId) {
+      return "활성 작업이 없어 후속 제안을 대기 중입니다.";
+    }
+    if (runtimeStageContext.currentStage !== "COMPOUND") {
+      return `현재 ${runtimeStageContext.currentStage} 단계입니다. COMPOUND 단계에서 후속 제안이 생성됩니다.`;
+    }
+    if (runtimeStageContext.isCycleCompleted) {
+      return "사이클이 종료되어 후속 제안이 없습니다.";
+    }
+    if (compoundFollowUpQuery.isFetching) {
+      return "후속 제안을 분석하고 있습니다...";
+    }
+    if (!compoundFollowUpSuggestion) {
+      return "현재 자동 생성된 후속 제안이 없습니다.";
+    }
+    return compoundFollowUpSuggestion.summary;
+  })();
 
   useEffect(() => {
     setAutoFollowUpEnabled(false);
@@ -2721,55 +2751,53 @@ export function DashboardPage() {
         )}
 
         {/* ── 4. COMPOUND 후속 제안 ── */}
-        {compoundFollowUpSuggestion && (
-          <div className="ceo-compound-suggest">
-            <p className="ceo-compound-suggest-text">{compoundFollowUpSuggestion.summary}</p>
-            <div className="ceo-compound-suggest-actions">
-              <button
-                type="button"
-                className="ceo-compound-suggest-btn"
-                onClick={() => {
-                  setDirectiveInstruction(compoundFollowUpSuggestion.directiveDraft);
-                  setDirectiveMessage("COMPOUND 후속 제안을 지시 입력창에 반영했습니다.");
-                }}
-              >
-                ↑ 지시로 반영
-              </button>
-              <button
-                type="button"
-                className={`ceo-compound-suggest-btn${autoFollowUpEnabled ? " ceo-compound-suggest-btn-active" : ""}`}
-                onClick={() => {
-                  if (autoFollowUpEnabled) {
-                    setAutoFollowUpEnabled(false);
-                    autoFollowUpSubmittingRef.current = false;
-                    setDirectiveMessage("후속 자동 연쇄 실행을 중지했습니다.");
-                    return;
-                  }
-                  if (!hasChiefTarget) {
-                    setDirectiveMessage("자동 후속 실행 전 chief 에이전트를 최소 1명 생성해 주세요.");
-                    return;
-                  }
-                  autoFollowUpSubmittedKeysRef.current.clear();
-                  setAutoFollowUpEnabled(true);
-                  setDirectiveMessage("후속 자동 연쇄 실행을 시작했습니다. 후속 제안이 사라질 때까지 반복합니다.");
-                }}
-              >
-                {autoFollowUpEnabled ? "■ 자동 중지" : "↻ 자동 연쇄 실행"}
-              </button>
-            </div>
+        <div className="ceo-compound-suggest">
+          <p className="ceo-compound-suggest-text">{compoundFollowUpStatusText}</p>
+          <div className="ceo-compound-suggest-actions">
+            <button
+              type="button"
+              className="ceo-compound-suggest-btn"
+              disabled={!canApplyFollowUpDraft}
+              onClick={() => {
+                if (!compoundFollowUpSuggestion?.directiveDraft) {
+                  setDirectiveMessage("반영할 후속 directive 초안이 아직 없습니다.");
+                  return;
+                }
+                setDirectiveInstruction(compoundFollowUpSuggestion.directiveDraft);
+                setDirectiveMessage("COMPOUND 후속 제안을 지시 입력창에 반영했습니다.");
+              }}
+            >
+              ↑ 지시로 반영
+            </button>
+            <button
+              type="button"
+              className={`ceo-compound-suggest-btn${autoFollowUpEnabled ? " ceo-compound-suggest-btn-active" : ""}`}
+              disabled={!autoFollowUpEnabled && !canEnableAutoFollowUp}
+              onClick={() => {
+                if (autoFollowUpEnabled) {
+                  setAutoFollowUpEnabled(false);
+                  autoFollowUpSubmittingRef.current = false;
+                  setDirectiveMessage("후속 자동 연쇄 실행을 중지했습니다.");
+                  return;
+                }
+                if (!hasChiefTarget) {
+                  setDirectiveMessage("자동 후속 실행 전 chief 에이전트를 최소 1명 생성해 주세요.");
+                  return;
+                }
+                autoFollowUpSubmittedKeysRef.current.clear();
+                setAutoFollowUpEnabled(true);
+                setDirectiveMessage("후속 자동 연쇄 실행을 시작했습니다. 후속 제안이 사라질 때까지 반복합니다.");
+              }}
+            >
+              {autoFollowUpEnabled ? "■ 자동 중지" : "↻ 자동 연쇄 실행"}
+            </button>
           </div>
-        )}
+        </div>
         {autoFollowUpEnabled && (
           <p className="ceo-feedback-meta">
             자동 후속 연쇄 실행 활성화됨: COMPOUND 후속 제안이 없어질 때까지 directive를 자동 등록합니다.
           </p>
         )}
-        {runtimeStageContext.currentStage === "COMPOUND" &&
-        !runtimeStageContext.isCycleCompleted &&
-        compoundFollowUpQuery.isFetching &&
-        !compoundFollowUpSuggestion ? (
-          <p className="ceo-feedback-meta">후속 제안을 분석하고 있습니다...</p>
-        ) : null}
 
         {/* ── 5. 승인 필요 ── */}
         {runtimeStageContext.inbox.length > 0 && (
@@ -2900,6 +2928,9 @@ export function DashboardPage() {
                       )}
                     </div>
                     <p className="ceo-task-title">{task.title}</p>
+                    <p className="ceo-task-work-id" title={task.workId}>
+                      workId: {task.workId}
+                    </p>
                     {!isDone && (
                       <div className="ceo-task-actions">
                         {!isPaused ? (

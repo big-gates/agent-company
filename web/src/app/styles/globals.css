@@ -1261,6 +1261,10 @@ body {
   cursor: pointer;
   white-space: nowrap;
 }
+.ceo-compound-suggest-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
 .ceo-compound-suggest-btn-active {
   background: rgba(22,163,74,0.2);
   border-color: rgba(74,222,128,0.45);
@@ -1473,6 +1477,14 @@ body {
   font-weight: 600;
   color: #e2e8f0;
   line-height: 1.4;
+}
+.ceo-task-work-id {
+  margin: -2px 0 0;
+  font-size: 10px;
+  color: #94a3b8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  word-break: break-all;
+  line-height: 1.35;
 }
 .ceo-task-actions { display: flex; gap: 6px; }
 
