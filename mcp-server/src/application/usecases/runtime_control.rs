@@ -24,6 +24,7 @@ mod approval;
 mod archive;
 mod auto_stage_executor;
 mod command_execution;
+mod directive_routing;
 mod follow_up;
 mod organization_routing;
 mod policy;
@@ -34,6 +35,7 @@ mod stage_prompting;
 mod workstream_agent;
 
 use self::agent_docs::sync_agent_knowledge_docs;
+use self::directive_routing::resolve_directive_target_chiefs;
 use self::follow_up::{
     build_compound_follow_up_suggestion, follow_up_directive_marker,
     is_runtime_control_split_backlog_follow_up_instruction,
@@ -1470,36 +1472,8 @@ impl RuntimeControlService {
             ));
         }
 
-        let mut routed_chiefs = Vec::<RuntimeUserAgent>::new();
-        if target_chiefs.is_empty() {
-            return Err(ApplicationError::Validation(
-                "directive 실행 전에 chief 그룹을 선택해 주세요.".to_string(),
-            ));
-        }
-        for target in target_chiefs {
-            let chief = resolve_runtime_agent(&agents, &target)?
-                .ok_or_else(|| {
-                    ApplicationError::NotFound(format!("chief를 찾을 수 없습니다: {}", target))
-                })?
-                .clone();
-            if chief.org_level != "chief" {
-                return Err(ApplicationError::Forbidden(format!(
-                    "directive 수신자는 chief만 허용됩니다: {}({})",
-                    chief.display_name, chief.org_level
-                )));
-            }
-            if routed_chiefs.iter().any(|item| item.id == chief.id) {
-                continue;
-            }
-            routed_chiefs.push(chief);
-        }
-
-        if routed_chiefs.is_empty() {
-            return Err(ApplicationError::Validation(
-                "directive를 라우팅할 chief가 없습니다. chief 에이전트를 먼저 등록해 주세요."
-                    .to_string(),
-            ));
-        }
+        let routed_chiefs =
+            resolve_directive_target_chiefs(&agents, &target_chiefs, &normalized_instruction)?;
 
         let directive_id = format!("directive-{}", uuid::Uuid::new_v4());
         let request_id = format!("req-{}", uuid::Uuid::new_v4());

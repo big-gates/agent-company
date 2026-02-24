@@ -1254,10 +1254,7 @@ export function DashboardPage() {
         priority: directivePriority,
         operatingMode: directiveOperatingMode,
         riskLevel: directiveRiskLevel,
-        targetChiefs: orgChartQuery.data?.groups
-          .filter((group) => group.groupId === selectedGroupId)
-          .map((group) => group.chiefAgentId || "")
-          .filter((value) => !!value),
+        // backend가 지시문 의미를 기반으로 chief를 자동 라우팅하도록 기본값을 사용한다.
         dueBy: toDirectiveDueBy(24),
       }),
     onSuccess: (response) => {
