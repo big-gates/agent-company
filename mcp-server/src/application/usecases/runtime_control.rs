@@ -1472,11 +1472,13 @@ impl RuntimeControlService {
 
         let mut routed_chiefs = Vec::<RuntimeUserAgent>::new();
         if target_chiefs.is_empty() {
-            routed_chiefs = sorted_agent_refs(&agents)
+            let available_chiefs = sorted_agent_refs(&agents)
                 .into_iter()
                 .filter(|agent| agent.org_level == "chief")
                 .cloned()
                 .collect();
+            routed_chiefs =
+                auto_route_chiefs_by_instruction(&normalized_instruction, available_chiefs);
         } else {
             for target in target_chiefs {
                 let chief = resolve_runtime_agent(&agents, &target)?
@@ -4088,6 +4090,278 @@ fn is_runtime_stop_cancellation_reason(reason: &str) -> bool {
         && (reason.contains("RUNTIME_STOP_REQUESTED(") || reason.contains("RUNTIME_STOP_ALL("))
 }
 
+const CHIEF_DOMAIN_TECH: &str = "tech";
+const CHIEF_DOMAIN_PRODUCT: &str = "product";
+const CHIEF_DOMAIN_DESIGN: &str = "design";
+const CHIEF_DOMAIN_PLATFORM: &str = "platform";
+const CHIEF_DOMAIN_BUSINESS: &str = "business";
+const CHIEF_DOMAIN_GROWTH: &str = "growth";
+const CHIEF_DOMAIN_INTEGRATION: &str = "integration";
+const CHIEF_DOMAIN_STRATEGY: &str = "strategy";
+
+fn auto_route_chiefs_by_instruction(
+    instruction: &str,
+    available_chiefs: Vec<RuntimeUserAgent>,
+) -> Vec<RuntimeUserAgent> {
+    if available_chiefs.len() <= 1 {
+        return available_chiefs;
+    }
+
+    let requested_domains = detect_chief_domains_from_instruction(instruction);
+    if requested_domains.is_empty() {
+        return available_chiefs;
+    }
+
+    let mut selected = Vec::<RuntimeUserAgent>::new();
+    let mut seen = HashSet::<String>::new();
+    for chief in &available_chiefs {
+        let chief_domains = detect_chief_domains_from_agent(chief);
+        if chief_domains
+            .iter()
+            .any(|domain| requested_domains.contains(*domain))
+            && seen.insert(chief.id.clone())
+        {
+            selected.push(chief.clone());
+        }
+    }
+
+    if selected.is_empty() {
+        return available_chiefs;
+    }
+
+    selected
+}
+
+fn contains_any_keyword(value: &str, keywords: &[&str]) -> bool {
+    keywords.iter().any(|keyword| value.contains(keyword))
+}
+
+fn detect_chief_domains_from_instruction(instruction: &str) -> HashSet<&'static str> {
+    let mut domains = HashSet::<&'static str>::new();
+    let normalized = instruction.to_lowercase();
+
+    if contains_any_keyword(
+        &normalized,
+        &[
+            "기술",
+            "tech",
+            "engineering",
+            "엔지니어",
+            "개발",
+            "코드",
+            "아키텍처",
+            "architecture",
+            "backend",
+            "frontend",
+            "api",
+            "runtime",
+            "refactor",
+            "리팩터",
+            "테스트",
+            "test",
+            "성능",
+            "performance",
+        ],
+    ) {
+        domains.insert(CHIEF_DOMAIN_TECH);
+    }
+
+    if contains_any_keyword(
+        &normalized,
+        &[
+            "요구사항",
+            "요건",
+            "requirement",
+            "제품",
+            "product",
+            "로드맵",
+            "roadmap",
+            "릴리즈 기준",
+            "release criteria",
+            "release gate",
+            "기획",
+            "feature",
+            "우선순위",
+            "mvp",
+            "user story",
+            "스토리",
+            "prd",
+        ],
+    ) {
+        domains.insert(CHIEF_DOMAIN_PRODUCT);
+    }
+
+    if contains_any_keyword(
+        &normalized,
+        &[
+            "디자인",
+            "design",
+            "ux",
+            "ui",
+            "접근성",
+            "사용성",
+            "브랜드",
+            "brand",
+        ],
+    ) {
+        domains.insert(CHIEF_DOMAIN_DESIGN);
+    }
+
+    if contains_any_keyword(
+        &normalized,
+        &[
+            "플랫폼",
+            "platform",
+            "infra",
+            "인프라",
+            "운영",
+            "devops",
+            "sre",
+            "배포",
+            "deployment",
+            "observability",
+            "monitoring",
+            "보안",
+            "security",
+            "compliance",
+            "ci/cd",
+            " ci ",
+            " cd ",
+        ],
+    ) {
+        domains.insert(CHIEF_DOMAIN_PLATFORM);
+    }
+
+    if contains_any_keyword(
+        &normalized,
+        &[
+            "비즈니스",
+            "business",
+            "사업",
+            "수익",
+            "revenue",
+            "가격",
+            "pricing",
+            "kpi",
+            "시장",
+            "market",
+            "roi",
+            "매출",
+        ],
+    ) {
+        domains.insert(CHIEF_DOMAIN_BUSINESS);
+    }
+
+    if contains_any_keyword(
+        &normalized,
+        &[
+            "growth",
+            "성장",
+            "퍼널",
+            "funnel",
+            "전환",
+            "conversion",
+            "실험",
+            "ab test",
+            "a/b",
+            "retention",
+            "acquisition",
+        ],
+    ) {
+        domains.insert(CHIEF_DOMAIN_GROWTH);
+    }
+
+    if contains_any_keyword(
+        &normalized,
+        &[
+            "cross-chief",
+            "cross chief",
+            "통합",
+            "integration",
+            "조정",
+            "갈등",
+            "conflict",
+            "shared",
+            "공유",
+            "의사결정 로그",
+        ],
+    ) {
+        domains.insert(CHIEF_DOMAIN_INTEGRATION);
+    }
+
+    if contains_any_keyword(
+        &normalized,
+        &["strategy", "전략", "vision", "방향성", "포트폴리오"],
+    ) {
+        domains.insert(CHIEF_DOMAIN_STRATEGY);
+    }
+
+    domains
+}
+
+fn detect_chief_domains_from_agent(agent: &RuntimeUserAgent) -> HashSet<&'static str> {
+    let mut domains = HashSet::<&'static str>::new();
+    let profile = format!(
+        "{} {} {} {}",
+        agent.role_name.to_lowercase(),
+        agent.display_name.to_lowercase(),
+        agent.persona_summary.to_lowercase(),
+        agent.primary_goal.to_lowercase()
+    );
+
+    if contains_any_keyword(&profile, &["chief-tech", "tech-chief", " tech ", "기술"]) {
+        domains.insert(CHIEF_DOMAIN_TECH);
+    }
+    if contains_any_keyword(
+        &profile,
+        &["chief-product", "product-chief", " product ", "제품"],
+    ) {
+        domains.insert(CHIEF_DOMAIN_PRODUCT);
+    }
+    if contains_any_keyword(&profile, &["chief-design", "design-chief", " design ", "디자인"]) {
+        domains.insert(CHIEF_DOMAIN_DESIGN);
+    }
+    if contains_any_keyword(
+        &profile,
+        &["chief-platform", "platform-chief", " platform ", "플랫폼"],
+    ) {
+        domains.insert(CHIEF_DOMAIN_PLATFORM);
+    }
+    if contains_any_keyword(
+        &profile,
+        &["chief-business", "business-chief", " business ", "비즈니스", "사업"],
+    ) {
+        domains.insert(CHIEF_DOMAIN_BUSINESS);
+    }
+    if contains_any_keyword(&profile, &["chief-growth", "growth-chief", " growth ", "성장"]) {
+        domains.insert(CHIEF_DOMAIN_GROWTH);
+    }
+    if contains_any_keyword(
+        &profile,
+        &[
+            "chief-integration",
+            "integration-chief",
+            " integration ",
+            "통합",
+            "shared",
+        ],
+    ) {
+        domains.insert(CHIEF_DOMAIN_INTEGRATION);
+    }
+    if contains_any_keyword(
+        &profile,
+        &["strategy-chief", "chief-strategy", " strategy ", "전략"],
+    ) {
+        domains.insert(CHIEF_DOMAIN_STRATEGY);
+    }
+
+    if domains.is_empty() {
+        domains.insert(CHIEF_DOMAIN_STRATEGY);
+    }
+
+    domains
+}
+
 fn find_next_runnable_task_index(tasks: &[WorkTask], start_index: usize) -> Option<usize> {
     if tasks.is_empty() {
         return None;
@@ -6686,7 +6960,31 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         });
                     }
 
+                    let completed_work_id = active_task.work_id.clone();
                     let _ = active_task;
+                    // CYCLE_END 직후 capacity를 재평가해 chief 제외 role(lead/member)을 자동 scale-in/out한다.
+                    let _ = write_tasks_with_merge(&args.repository, &args.paths, &tasks).await;
+                    let scaling_service = RuntimeControlService {
+                        repository: args.repository.clone(),
+                        llm: args.llm.clone(),
+                        config: args.config.clone(),
+                        state: args.execution_state.clone(),
+                        push_tx: args.push_tx.clone(),
+                        loop_wakeups: Arc::new(Mutex::new(HashMap::new())),
+                    };
+                    let reconcile_reason =
+                        format!("cycle-end-auto-reconcile:{}", completed_work_id);
+                    if let Err(err) = scaling_service
+                        .reconcile_scaling(workdir_string.clone(), None, Some(reconcile_reason))
+                        .await
+                    {
+                        let error_line = format!(
+                            "cycle-end scaling reconcile failed (workId={}): {}",
+                            completed_work_id, err
+                        );
+                        push_stderr(&args.logs, error_line.clone()).await;
+                        push_log_message(&args.push_tx, &workdir_string, "stderr", &error_line);
+                    }
                     stage_index = 0;
                     task_index =
                         find_next_runnable_task_index(&tasks, task_index + 1).unwrap_or(tasks.len());
@@ -6945,8 +7243,9 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                 }
                 // WORK 단계 시작 전, chief execution-plan.md 에 명시된 Workstream Owner role 중
                 // 미등록된 에이전트를 knowledge-base role doc (없으면 template) 기반으로 자동 생성한다.
+                let mut required_work_roles = HashSet::<String>::new();
                 if stage == "WORK" {
-                    workstream_agent::ensure_work_agents_from_plan(
+                    required_work_roles = workstream_agent::ensure_work_agents_from_plan(
                         &args.paths,
                         &active_task.work_id,
                         &mut agents,
@@ -6968,6 +7267,11 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     &agents,
                     &reports_to_map,
                     &org_level_by_id,
+                    if stage == "WORK" && !required_work_roles.is_empty() {
+                        Some(&required_work_roles)
+                    } else {
+                        None
+                    },
                 ) {
                     Ok(value) => value,
                     Err(err) => {
@@ -7970,9 +8274,11 @@ fn new_request_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        DirectiveRecord, build_readjustment_task, has_follow_up_directive_record,
+        DirectiveRecord, auto_route_chiefs_by_instruction, build_readjustment_task,
+        has_follow_up_directive_record,
         is_runtime_stop_cancellation_reason,
     };
+    use crate::application::ports::outbound::RuntimeUserAgent;
     use crate::domain::runtime::entities::WorkTask;
 
     fn sample_task(title: &str, dod: &[&str]) -> WorkTask {
@@ -8002,6 +8308,24 @@ mod tests {
             due_by: "2026-02-25T00:00:00Z".to_string(),
             created_at: "2026-02-24T00:00:00Z".to_string(),
             updated_at: "2026-02-24T00:00:00Z".to_string(),
+        }
+    }
+
+    fn sample_chief(id: &str, role_name: &str, display_name: &str) -> RuntimeUserAgent {
+        RuntimeUserAgent {
+            id: id.to_string(),
+            r#type: "codex".to_string(),
+            display_name: display_name.to_string(),
+            persona_summary: format!("{} 도메인 총괄", display_name),
+            org_level: "chief".to_string(),
+            role_name: role_name.to_string(),
+            primary_goal: "CEO 지시를 도메인 계획으로 전환한다.".to_string(),
+            reports_to: None,
+            created_at: "2026-02-24T00:00:00Z".to_string(),
+            tone: None,
+            strengths: vec![],
+            limitations: vec![],
+            primary_kpis: vec![],
         }
     }
 
@@ -8113,5 +8437,57 @@ mod tests {
         assert!(!is_runtime_stop_cancellation_reason(
             "실행 종료: non-zero exit (exit_code=2)"
         ));
+    }
+
+    #[test]
+    fn auto_route_chiefs_by_instruction_routes_tech_and_product_domains() {
+        let chiefs = vec![
+            sample_chief("chief-tech", "chief-tech", "Chief Tech"),
+            sample_chief("chief-product", "chief-product", "Chief Product"),
+            sample_chief("chief-integration", "chief-integration", "Chief Integration"),
+        ];
+
+        let tech_only =
+            auto_route_chiefs_by_instruction("runtime 성능과 아키텍처 안정화 기술 과제를 진행", chiefs.clone());
+        assert_eq!(tech_only.len(), 1);
+        assert_eq!(tech_only[0].role_name, "chief-tech");
+
+        let product_only =
+            auto_route_chiefs_by_instruction("요구사항/로드맵/릴리즈 기준을 정리해줘", chiefs.clone());
+        assert_eq!(product_only.len(), 1);
+        assert_eq!(product_only[0].role_name, "chief-product");
+    }
+
+    #[test]
+    fn auto_route_chiefs_by_instruction_routes_multiple_domains_when_keywords_overlap() {
+        let chiefs = vec![
+            sample_chief("chief-tech", "chief-tech", "Chief Tech"),
+            sample_chief("chief-product", "chief-product", "Chief Product"),
+            sample_chief("chief-design", "chief-design", "Chief Design"),
+        ];
+
+        let routed = auto_route_chiefs_by_instruction(
+            "신규 기능 요구사항을 정리하고 기술 아키텍처 구현 계획까지 확정해줘",
+            chiefs,
+        );
+
+        let routed_roles = routed.into_iter().map(|chief| chief.role_name).collect::<Vec<_>>();
+        assert_eq!(
+            routed_roles,
+            vec!["chief-tech".to_string(), "chief-product".to_string()]
+        );
+    }
+
+    #[test]
+    fn auto_route_chiefs_by_instruction_falls_back_to_all_when_no_domain_match() {
+        let chiefs = vec![
+            sample_chief("chief-tech", "chief-tech", "Chief Tech"),
+            sample_chief("chief-product", "chief-product", "Chief Product"),
+        ];
+
+        let routed = auto_route_chiefs_by_instruction("일반 운영 공지입니다.", chiefs.clone());
+        assert_eq!(routed.len(), chiefs.len());
+        assert_eq!(routed[0].role_name, "chief-tech");
+        assert_eq!(routed[1].role_name, "chief-product");
     }
 }

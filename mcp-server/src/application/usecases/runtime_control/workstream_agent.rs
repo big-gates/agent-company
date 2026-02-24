@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 use chrono::Utc;
 use tokio::sync::broadcast;
@@ -24,7 +24,7 @@ pub(super) async fn ensure_work_agents_from_plan(
     workdir_key: &str,
     push_tx: &broadcast::Sender<WsPushEvent>,
     repository: &dyn RuntimeRepository,
-) {
+) -> HashSet<String> {
     // 1. plan/ 디렉토리에서 execution-plan.md 탐색
     let plan_dir = paths
         .company_dir
@@ -32,13 +32,18 @@ pub(super) async fn ensure_work_agents_from_plan(
         .join(active_work_id)
         .join("plan");
     let Some(plan_content) = read_execution_plan(&plan_dir).await else {
-        return;
+        return HashSet::new();
     };
 
     // 2. Workstream 테이블에서 Owner role 추출
-    let required_roles = parse_workstream_owners(&plan_content);
+    let required_roles = parse_workstream_owners(&plan_content)
+        .into_iter()
+        .map(|raw| normalise_role_name(&raw))
+        .filter(|role| !role.is_empty())
+        .collect::<Vec<_>>();
+    let required_role_set: HashSet<String> = required_roles.iter().cloned().collect();
     if required_roles.is_empty() {
-        return;
+        return required_role_set;
     }
 
     // 3. 기존 role_name 집합
@@ -52,7 +57,7 @@ pub(super) async fn ensure_work_agents_from_plan(
         .or_else(|| agents.iter().find(|a| a.org_level == "chief"))
         .map(|a| a.id.clone());
     let Some(parent_id) = parent_id else {
-        return;
+        return required_role_set;
     };
 
     // 5. 신규 에이전트에 사용할 type (chief 제외 기존 에이전트에서 상속)
@@ -71,8 +76,8 @@ pub(super) async fn ensure_work_agents_from_plan(
 
     let mut newly_created: Vec<RuntimeUserAgent> = Vec::new();
 
-    for raw_role in &required_roles {
-        let role_name = normalise_role_name(raw_role);
+    for role_name in &required_roles {
+        let role_name = role_name.to_string();
 
         // delivery-lead / chief 계열은 이미 별도 에이전트로 처리됨
         if role_name.contains("lead") || role_name.contains("chief") {
@@ -119,7 +124,7 @@ pub(super) async fn ensure_work_agents_from_plan(
     }
 
     if newly_created.is_empty() {
-        return;
+        return required_role_set;
     }
 
     // 6. 메모리 목록 업데이트
@@ -127,7 +132,7 @@ pub(super) async fn ensure_work_agents_from_plan(
 
     // 7. agents.json 영구 저장
     let Ok(mut user_agents) = repository.read_user_agents().await else {
-        return;
+        return required_role_set;
     };
     let bucket = user_agents
         .workdirs
@@ -139,6 +144,8 @@ pub(super) async fn ensure_work_agents_from_plan(
         }
     }
     let _ = repository.write_user_agents(&user_agents).await;
+
+    required_role_set
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -166,10 +173,27 @@ async fn read_execution_plan(plan_dir: &Path) -> Option<String> {
 fn parse_workstream_owners(content: &str) -> Vec<String> {
     let mut roles = Vec::new();
     let mut in_table = false;
-    let mut header_done = false;
+    let mut owner_col_idx: Option<usize> = None;
+    let mut saw_divider = false;
+
+    let mut push_owner_roles = |raw_owner: &str| {
+        for role in split_owner_roles(raw_owner) {
+            let normalized = normalise_role_name(&role);
+            if !normalized.is_empty() {
+                roles.push(normalized);
+            }
+        }
+    };
 
     for line in content.lines() {
         let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        if let Some(raw_owner) = extract_owner_line_value(trimmed) {
+            push_owner_roles(raw_owner);
+        }
 
         if !in_table {
             // Workstream 테이블 헤더 감지
@@ -177,40 +201,91 @@ fn parse_workstream_owners(content: &str) -> Vec<String> {
                 && trimmed.to_lowercase().contains("workstream")
                 && trimmed.contains('|')
             {
+                let headers = parse_markdown_table_cells(trimmed);
+                owner_col_idx = headers
+                    .iter()
+                    .position(|cell| cell.trim().eq_ignore_ascii_case("owner"))
+                    .or_else(|| {
+                        headers
+                            .iter()
+                            .position(|cell| cell.to_lowercase().contains("owner"))
+                    });
                 in_table = true;
-                header_done = false;
+                saw_divider = false;
                 continue;
             }
-        } else {
-            if !trimmed.starts_with('|') {
-                // 테이블 종료
-                break;
-            }
-            // 구분선 행
-            if trimmed.contains("---") {
-                header_done = true;
-                continue;
-            }
-            if !header_done {
-                // 헤더 행 자체는 skip
-                header_done = true;
-                continue;
-            }
-            // 데이터 행: `| WS-N ... | owner-role | ... |`
-            let cols: Vec<&str> = trimmed.split('|').collect();
-            // split('|') 결과: ["", " WS-1 ... ", " owner-role ", " ... ", ""]
-            // → index 2 가 Owner 열
-            if cols.len() > 2 {
-                let owner = cols[2].trim();
-                if !owner.is_empty() && !owner.starts_with('-') {
-                    roles.push(owner.to_string());
-                }
+            continue;
+        }
+
+        if !trimmed.starts_with('|') {
+            in_table = false;
+            owner_col_idx = None;
+            saw_divider = false;
+            continue;
+        }
+
+        if is_markdown_table_divider(trimmed) {
+            saw_divider = true;
+            continue;
+        }
+
+        if !saw_divider {
+            continue;
+        }
+
+        let cols = parse_markdown_table_cells(trimmed);
+        let idx = owner_col_idx.unwrap_or(1);
+        if idx < cols.len() {
+            let owner = cols[idx].trim();
+            if !owner.is_empty() && !owner.starts_with('-') {
+                push_owner_roles(owner);
             }
         }
     }
 
     roles.dedup();
     roles
+}
+
+fn extract_owner_line_value(line: &str) -> Option<&str> {
+    let compact = line
+        .trim_start()
+        .trim_start_matches(|ch: char| ch == '-' || ch == '*' || ch == '+' || ch.is_whitespace())
+        .trim_start();
+    let (label, value) = compact.split_once(':')?;
+    if !label.trim().eq_ignore_ascii_case("owner") {
+        return None;
+    }
+    Some(value.trim())
+}
+
+fn parse_markdown_table_cells(line: &str) -> Vec<String> {
+    line.trim()
+        .trim_start_matches('|')
+        .trim_end_matches('|')
+        .split('|')
+        .map(|cell| cell.trim().to_string())
+        .collect()
+}
+
+fn is_markdown_table_divider(line: &str) -> bool {
+    line.trim()
+        .trim_start_matches('|')
+        .trim_end_matches('|')
+        .split('|')
+        .all(|cell| cell.trim().chars().all(|ch| ch == '-' || ch == ':' || ch == ' '))
+}
+
+fn split_owner_roles(raw_owner: &str) -> Vec<String> {
+    raw_owner
+        .replace('`', " ")
+        .replace("·", ",")
+        .replace('/', ",")
+        .split(',')
+        .map(|token| token.trim())
+        .filter(|token| !token.is_empty())
+        .map(|token| token.to_string())
+        .collect()
 }
 
 /// knowledge-base/agents/roles/{role}.md 를 읽어 RoleProfile을 반환한다.
@@ -342,7 +417,18 @@ fn role_name_to_display(role_name: &str) -> String {
 
 /// role 이름을 소문자 kebab-case로 정규화한다.
 fn normalise_role_name(raw: &str) -> String {
-    raw.trim().to_lowercase().replace(' ', "-")
+    raw.trim()
+        .trim_matches(|ch: char| {
+            matches!(
+                ch,
+                '`' | '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | '.' | ';' | ':'
+            )
+        })
+        .replace('_', "-")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_lowercase()
 }
 
 struct RoleProfile {
@@ -350,4 +436,45 @@ struct RoleProfile {
     org_level: String,
     persona_summary: String,
     primary_goal: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_workstream_owners;
+
+    #[test]
+    fn parse_workstream_owners_supports_bullet_owner_lines_with_multi_roles() {
+        let content = r#"
+### WS-D Dashboard 반영 경로 점검
+- Owner: `dashboard-member`, `telemetry-member`
+- Delegated by: `runtime-platform-lead`
+"#;
+        let roles = parse_workstream_owners(content);
+        assert_eq!(
+            roles,
+            vec![
+                "dashboard-member".to_string(),
+                "telemetry-member".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_workstream_owners_supports_markdown_table_owner_column() {
+        let content = r#"
+| Workstream | Owner | Delegated by | 상태 |
+|---|---|---|---|
+| WS-1 | `runtime-refactor-member` | `runtime-platform-lead` | 진행 |
+| WS-2 | `dashboard-member`, `telemetry-member` | `runtime-platform-lead` | 진행 |
+"#;
+        let roles = parse_workstream_owners(content);
+        assert_eq!(
+            roles,
+            vec![
+                "runtime-refactor-member".to_string(),
+                "dashboard-member".to_string(),
+                "telemetry-member".to_string(),
+            ]
+        );
+    }
 }

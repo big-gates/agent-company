@@ -18,6 +18,7 @@ type AgentCharacterCardProps = {
   agent: Agent;
   latestEvent?: RuntimeEvent;
   activitySummary?: {
+    status?: "busy" | "active" | "warning" | "idle";
     statusLabel: string;
     statusColor: string;
     headline: string;
@@ -64,6 +65,7 @@ function AgentStatusPanel({
 }: {
   latestEvent?: RuntimeEvent;
   activitySummary?: {
+    status?: "busy" | "active" | "warning" | "idle";
     statusLabel: string;
     statusColor: string;
     headline: string;
@@ -254,7 +256,13 @@ export function AgentCharacterCard({
   const [isResizing, setIsResizing] = useState(false);
 
   const theme = AGENT_THEMES[agent.type];
-  const isActive = !!latestEvent;
+  const status = activitySummary?.status;
+  const hasActivityStatus = typeof status === "string";
+  const isWorkingStatus = status === "busy" || status === "active";
+  // 카드 글로우 애니메이션은 실제 작업 중일 때만 활성화한다.
+  const isActive = hasActivityStatus ? isWorkingStatus : !!latestEvent;
+  const latestEventForPanel =
+    hasActivityStatus && status === "idle" ? undefined : latestEvent;
   const position = agentPositions[agent.id] || { x: 0, y: 0 };
   const size = agentSizes[agent.id] || DEFAULT_CARD_SIZE;
 
@@ -763,7 +771,11 @@ export function AgentCharacterCard({
       </div>
 
       {/* 업무 현황 */}
-      <AgentStatusPanel latestEvent={latestEvent} activitySummary={activitySummary} themeColor={theme.color} />
+      <AgentStatusPanel
+        latestEvent={latestEventForPanel}
+        activitySummary={activitySummary}
+        themeColor={theme.color}
+      />
 
       <div
         className="resize-handle resize-handle-nw"

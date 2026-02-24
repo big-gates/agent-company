@@ -346,6 +346,7 @@ pub(super) fn resolve_stage_executors(
     agents: &[RuntimeUserAgent],
     reports_to: &HashMap<String, Option<String>>,
     org_level_by_id: &HashMap<String, String>,
+    required_work_roles: Option<&HashSet<String>>,
 ) -> Result<Vec<RuntimeUserAgent>, ApplicationError> {
     let primary = resolve_stage_executor(stage, active_task, agents, reports_to, org_level_by_id)?;
     if stage != "WORK" {
@@ -398,7 +399,46 @@ pub(super) fn resolve_stage_executors(
     } else {
         2
     };
-    member_candidates.truncate(member_limit);
+
+    if let Some(required_roles) = required_work_roles {
+        let mut normalized_required_roles = required_roles
+            .iter()
+            .map(|value| normalize_work_role_name(value))
+            .filter(|value| !value.is_empty())
+            .collect::<HashSet<_>>();
+        normalized_required_roles.retain(|role| !role.contains("lead") && !role.contains("chief"));
+
+        if !normalized_required_roles.is_empty() {
+            let mut prioritized = Vec::<RuntimeUserAgent>::new();
+            let mut fallback = Vec::<RuntimeUserAgent>::new();
+
+            for candidate in member_candidates {
+                let normalized_role = normalize_work_role_name(candidate.role_name.as_str());
+                if normalized_required_roles.contains(&normalized_role) {
+                    prioritized.push(candidate);
+                } else {
+                    fallback.push(candidate);
+                }
+            }
+
+            if prioritized.is_empty() {
+                member_candidates = fallback;
+                member_candidates.truncate(member_limit);
+            } else {
+                let remain = member_limit.saturating_sub(prioritized.len());
+                if remain > 0 {
+                    fallback.truncate(remain);
+                    prioritized.extend(fallback);
+                }
+                member_candidates = prioritized;
+            }
+        } else {
+            member_candidates.truncate(member_limit);
+        }
+    } else {
+        member_candidates.truncate(member_limit);
+    }
+
     selected.extend(member_candidates);
     if primary.org_level == "lead" || primary.org_level == "member" {
         selected.push(primary);
@@ -540,6 +580,21 @@ fn score_member_for_work_task(member: &RuntimeUserAgent, task: &WorkTask) -> i32
 
 fn has_any_keyword(value: &str, keywords: &[&str]) -> bool {
     keywords.iter().any(|keyword| value.contains(keyword))
+}
+
+fn normalize_work_role_name(raw: &str) -> String {
+    raw.trim()
+        .trim_matches(|ch: char| {
+            matches!(
+                ch,
+                '`' | '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | '.' | ';' | ':'
+            )
+        })
+        .replace('_', "-")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_lowercase()
 }
 
 #[derive(Debug, Clone)]
