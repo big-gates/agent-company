@@ -381,26 +381,42 @@ fn is_provider_input_token_key(key: &str) -> bool {
         .map(|value| value.to_ascii_lowercase())
         .collect::<String>();
 
-    normalized == "inputtokens" || normalized == "prompttokens"
+    matches!(
+        normalized.as_str(),
+        "inputtoken"
+            | "inputtokens"
+            | "inputtokencount"
+            | "prompttoken"
+            | "prompttokens"
+            | "prompttokencount"
+    )
 }
 
 fn as_positive_usize(value: &Value) -> Option<usize> {
     match value {
         Value::Number(number) => number.as_u64().map(|value| value as usize),
-        Value::String(text) => text.trim().parse::<usize>().ok(),
+        Value::String(text) => parse_positive_usize_string(text),
         _ => None,
     }
     .filter(|value| *value > 0)
 }
 
+fn parse_positive_usize_string(raw: &str) -> Option<usize> {
+    raw.trim().replace([',', '_'], "").parse::<usize>().ok()
+}
+
 fn extract_provider_usage_input_tokens_from_text(raw: &str) -> Option<usize> {
     let lowered = raw.to_ascii_lowercase();
     [
+        "input_token_count",
         "input_tokens",
         "input tokens",
+        "inputtoken",
         "inputtokens",
+        "prompt_token_count",
         "prompt_tokens",
         "prompt tokens",
+        "prompttoken",
         "prompttokens",
     ]
     .iter()
@@ -503,6 +519,18 @@ mod tests {
     fn extract_provider_usage_input_tokens_supports_text_pattern() {
         let raw = "token usage prompt_tokens: 412 output_tokens: 155";
         assert_eq!(extract_provider_usage_input_tokens(raw), Some(412));
+    }
+
+    #[test]
+    fn extract_provider_usage_input_tokens_supports_count_aliases() {
+        let raw = "usage input_token_count=901 output_token_count=244";
+        assert_eq!(extract_provider_usage_input_tokens(raw), Some(901));
+    }
+
+    #[test]
+    fn extract_provider_usage_input_tokens_supports_formatted_numeric_string() {
+        let raw = r#"{"usage":{"prompt_token_count":"1,234"}}"#;
+        assert_eq!(extract_provider_usage_input_tokens(raw), Some(1234));
     }
 
     #[test]
