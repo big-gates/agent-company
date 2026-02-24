@@ -22,6 +22,7 @@ use tracing::{error, info, warn};
 mod approval;
 mod archive;
 mod auto_stage_executor;
+mod command_execution;
 mod follow_up;
 mod organization_routing;
 mod policy;
@@ -55,7 +56,7 @@ use self::rag_context::{
     RagStageContext, build_llm_guideline_excerpt_with_rag, build_template_stage_message_with_rag,
     reindex_rag_history_domain,
 };
-use self::reporting::summarize_stage_input_tokens;
+use self::reporting::{summarize_stage_input_token_calibration, summarize_stage_input_tokens};
 use self::runtime_environment::{
     discover_rag_engine_root_runtime, format_exit_status_detail, is_binary_installed,
     resolve_uv_binary_runtime, should_emit_rag_progress_line,
@@ -551,6 +552,7 @@ impl RuntimeControlService {
                 count: 0,
                 source_path: source_path.to_string_lossy().to_string(),
                 stage_input_tokens: vec![],
+                stage_token_calibration: vec![],
                 events: vec![],
             });
         }
@@ -572,12 +574,14 @@ impl RuntimeControlService {
         let start = events.len().saturating_sub(safe_limit);
         let selected = events[start..].to_vec();
         let stage_input_tokens = summarize_stage_input_tokens(&selected);
+        let stage_token_calibration = summarize_stage_input_token_calibration(&selected);
 
         Ok(RuntimeMetricsResponse {
             workdir: normalized.to_string_lossy().to_string(),
             count: selected.len(),
             source_path: source_path.to_string_lossy().to_string(),
             stage_input_tokens,
+            stage_token_calibration,
             events: selected,
         })
     }
@@ -3260,20 +3264,23 @@ impl RuntimeControlService {
         }
 
         tokio::spawn(async move {
-            let _ = execute_agent_command(ExecuteAgentCommandArgs {
-                push_tx,
-                workdir: workdir_for_task,
-                stream_agent: stream_agent_for_task,
-                command_label: "manual-command".to_string(),
-                provider_binary: provider_for_task,
-                request_id: request_id_for_task,
-                cli_args,
-                timeout_ms,
-                cancel_rx,
-                execution_state: state_for_task,
-                stdout_capture_path: None, // 수동 명령 실행은 파일 캡처 없음
-                log_tail_path: None,       // 수동 명령은 터미널 로그 파일에 기록하지 않음
-            })
+            let _ = command_execution::execute_agent_command(
+                command_execution::ExecuteAgentCommandArgs {
+                    push_tx,
+                    workdir: workdir_for_task,
+                    stream_agent: stream_agent_for_task,
+                    command_label: "manual-command".to_string(),
+                    provider_binary: provider_for_task,
+                    request_id: request_id_for_task,
+                    cli_args,
+                    timeout_ms,
+                    cancel_rx,
+                    execution_state: state_for_task,
+                    stdout_capture_path: None, // 수동 명령 실행은 파일 캡처 없음
+                    log_tail_path: None,       // 수동 명령은 터미널 로그 파일에 기록하지 않음
+                    token_telemetry: None,
+                },
+            )
             .await;
         });
 
@@ -3975,6 +3982,12 @@ fn is_runnable_task_status(status: &str) -> bool {
             | "review"
     )
     // "paused" 는 명시적으로 제외 — 런타임 루프가 건너뜀
+}
+
+fn is_runtime_stop_cancellation_reason(reason: &str) -> bool {
+    let reason = reason.trim();
+    !reason.is_empty()
+        && (reason.contains("RUNTIME_STOP_REQUESTED(") || reason.contains("RUNTIME_STOP_ALL("))
 }
 
 fn find_next_runnable_task_index(tasks: &[WorkTask], start_index: usize) -> Option<usize> {
@@ -5251,7 +5264,7 @@ async fn summarize_with_claude_api(
     if !response.status().is_success() {
         let status = response.status();
         let text = response.text().await.unwrap_or_default();
-        let preview = &text[..text.len().min(300)];
+        let preview = truncate_with_ellipsis(&text, 300);
         return Err(format!("API {status}: {preview}"));
     }
 
@@ -5321,11 +5334,8 @@ async fn generate_cycle_summary(args: CycleSummaryArgs) {
     const MAX_PER_FILE_CHARS: usize = 3_000;
     let mut combined = String::new();
     for (name, content) in &history_files {
-        let excerpt = if content.len() > MAX_PER_FILE_CHARS {
-            &content[..MAX_PER_FILE_CHARS]
-        } else {
-            content.as_str()
-        };
+        // UTF-8 멀티바이트 경계를 깨지 않도록 문자 단위로 잘라 panic을 방지한다.
+        let excerpt = truncate_with_ellipsis(content, MAX_PER_FILE_CHARS);
         combined.push_str(&format!("## {name}\n\n{excerpt}\n\n---\n\n"));
         if combined.len() >= MAX_COMBINED_CHARS {
             break;
@@ -5416,481 +5426,6 @@ async fn generate_cycle_summary(args: CycleSummaryArgs) {
             );
         }
     }
-}
-
-struct ExecuteAgentCommandArgs {
-    push_tx: broadcast::Sender<WsPushEvent>,
-    workdir: PathBuf,
-    stream_agent: String,
-    command_label: String,
-    provider_binary: String,
-    request_id: String,
-    cli_args: Vec<String>,
-    timeout_ms: u64,
-    cancel_rx: oneshot::Receiver<String>,
-    execution_state: Arc<Mutex<RuntimeExecutionState>>,
-    /// CLI stdout을 저장할 파일 경로 (None이면 저장 안 함)
-    stdout_capture_path: Option<PathBuf>,
-    /// WORK 단계 통합 로그 파일 경로: stdout+stderr 모두 append.
-    /// "터미널 열기" 기능이 이 파일을 읽는다.
-    log_tail_path: Option<PathBuf>,
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn wait_for_stream_reader_shutdown(
-    mut task: JoinHandle<()>,
-    stream_name: &str,
-    drain_timeout_ms: u64,
-    push_tx: &broadcast::Sender<WsPushEvent>,
-    workdir: &str,
-    stream_agent: &str,
-    request_id: &str,
-    command_label: &str,
-) {
-    tokio::select! {
-        join_result = &mut task => {
-            if let Err(error) = join_result {
-                push_agent_stream_message(
-                    push_tx,
-                    workdir,
-                    stream_agent,
-                    request_id,
-                    "stderr",
-                    format!(
-                        "스트림 리더 종료 오류: label={} requestId={} stream={} error={}",
-                        command_label, request_id, stream_name, error
-                    ),
-                );
-            }
-        }
-        _ = tokio::time::sleep(Duration::from_millis(drain_timeout_ms)) => {
-            task.abort();
-            let _ = task.await;
-            push_agent_stream_message(
-                push_tx,
-                workdir,
-                stream_agent,
-                request_id,
-                "stderr",
-                format!(
-                    "스트림 리더 종료 타임아웃: label={} requestId={} stream={} drainTimeoutMs={} (reader abort)",
-                    command_label, request_id, stream_name, drain_timeout_ms
-                ),
-            );
-        }
-    }
-}
-
-async fn execute_agent_command(args: ExecuteAgentCommandArgs) -> CommandExecutionOutcome {
-    let ExecuteAgentCommandArgs {
-        push_tx,
-        workdir,
-        stream_agent,
-        command_label,
-        provider_binary,
-        request_id,
-        cli_args,
-        timeout_ms,
-        mut cancel_rx,
-        execution_state,
-        stdout_capture_path,
-        log_tail_path,
-    } = args;
-    let workdir_string = workdir.to_string_lossy().to_string();
-    let rendered_command = format!("{} {}", provider_binary, cli_args.join(" "));
-    let started_at = Utc::now();
-    let started_at_rfc3339 = started_at.to_rfc3339();
-
-    push_agent_stream_message(
-        &push_tx,
-        &workdir_string,
-        &stream_agent,
-        &request_id,
-        "system",
-        format!("실행 시작: {}", rendered_command),
-    );
-
-    let mut child = match Command::new(&provider_binary)
-        .args(&cli_args)
-        .current_dir(&workdir)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(error) => {
-            push_agent_stream_message(
-                &push_tx,
-                &workdir_string,
-                &stream_agent,
-                &request_id,
-                "stderr",
-                format!("실행 실패: {}", error),
-            );
-            remove_active_command(&execution_state, &request_id).await;
-            return CommandExecutionOutcome::failed(format!("실행 실패: {}", error));
-        }
-    };
-    let pid_display = child
-        .id()
-        .map(|pid| pid.to_string())
-        .unwrap_or_else(|| "-".to_string());
-    let started_monotonic = std::time::Instant::now();
-    push_agent_stream_message(
-        &push_tx,
-        &workdir_string,
-        &stream_agent,
-        &request_id,
-        "system",
-        format!(
-            "프로세스 시작: label={} requestId={} pid={} timeoutMs={} startedAt={}",
-            command_label, request_id, pid_display, timeout_ms, started_at_rfc3339
-        ),
-    );
-
-    let mut stdout_task = None;
-    if let Some(stdout) = child.stdout.take() {
-        let push_tx_clone = push_tx.clone();
-        let workdir_clone = workdir_string.clone();
-        let stream_agent_clone = stream_agent.clone();
-        let request_id_clone = request_id.clone();
-        let log_tail_path_clone = log_tail_path.clone();
-        // stdout_capture_path가 있으면 UI 스트림과 동시에 파일로도 저장한다.
-        // 파일은 .agentCompany/work/{work_id}/{stage}/{agent_id}/output.md 경로이며
-        // 서버 재시작 후에도 스테이지 산출물을 파일로 조회할 수 있다.
-        stdout_task = Some(tokio::spawn(async move {
-            use tokio::io::AsyncWriteExt as _;
-            let mut capture_file = if let Some(ref path) = stdout_capture_path {
-                tokio::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(path)
-                    .await
-                    .ok()
-            } else {
-                None
-            };
-            let mut tail_file = if let Some(ref path) = log_tail_path_clone {
-                tokio::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(path)
-                    .await
-                    .ok()
-            } else {
-                None
-            };
-            let mut lines = BufReader::new(stdout).lines();
-            loop {
-                match lines.next_line().await {
-                    Ok(Some(line)) => {
-                        push_agent_stream_message(
-                            &push_tx_clone,
-                            &workdir_clone,
-                            &stream_agent_clone,
-                            &request_id_clone,
-                            "stdout",
-                            line.clone(),
-                        );
-                        // 산출물 파일에도 한 줄씩 append
-                        if let Some(ref mut f) = capture_file {
-                            let _ = f.write_all(line.as_bytes()).await;
-                            let _ = f.write_all(b"\n").await;
-                        }
-                        // 터미널 로그 파일에도 append
-                        if let Some(ref mut f) = tail_file {
-                            let _ = f.write_all(line.as_bytes()).await;
-                            let _ = f.write_all(b"\n").await;
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(error) => {
-                        push_agent_stream_message(
-                            &push_tx_clone,
-                            &workdir_clone,
-                            &stream_agent_clone,
-                            &request_id_clone,
-                            "stderr",
-                            format!("stdout 읽기 실패: {}", error),
-                        );
-                        break;
-                    }
-                }
-            }
-        }));
-    }
-
-    let mut stderr_task = None;
-    if let Some(stderr) = child.stderr.take() {
-        let push_tx_clone = push_tx.clone();
-        let workdir_clone = workdir_string.clone();
-        let stream_agent_clone = stream_agent.clone();
-        let request_id_clone = request_id.clone();
-        let log_tail_path_clone = log_tail_path.clone();
-        stderr_task = Some(tokio::spawn(async move {
-            use tokio::io::AsyncWriteExt as _;
-            let mut tail_file = if let Some(ref path) = log_tail_path_clone {
-                tokio::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(path)
-                    .await
-                    .ok()
-            } else {
-                None
-            };
-            let mut lines = BufReader::new(stderr).lines();
-            loop {
-                match lines.next_line().await {
-                    Ok(Some(line)) => {
-                        push_agent_stream_message(
-                            &push_tx_clone,
-                            &workdir_clone,
-                            &stream_agent_clone,
-                            &request_id_clone,
-                            "stderr",
-                            line.clone(),
-                        );
-                        if let Some(ref mut f) = tail_file {
-                            let _ = f.write_all(b"[stderr] ").await;
-                            let _ = f.write_all(line.as_bytes()).await;
-                            let _ = f.write_all(b"\n").await;
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(error) => {
-                        push_agent_stream_message(
-                            &push_tx_clone,
-                            &workdir_clone,
-                            &stream_agent_clone,
-                            &request_id_clone,
-                            "stderr",
-                            format!("stderr 읽기 실패: {}", error),
-                        );
-                        break;
-                    }
-                }
-            }
-        }));
-    }
-
-    let outcome = tokio::select! {
-        cancel_reason = &mut cancel_rx => {
-            let (cancel_source, reason) = match cancel_reason {
-                Ok(value) => ("explicit-signal", value),
-                Err(_) => ("channel-closed", "CANCEL_CHANNEL_CLOSED".to_string()),
-            };
-            if let Err(error) = child.kill().await {
-                push_agent_stream_message(
-                    &push_tx,
-                    &workdir_string,
-                    &stream_agent,
-                    &request_id,
-                    "stderr",
-                    format!("실행 취소 kill 실패: {}", error),
-                );
-            }
-            let duration_ms = started_monotonic.elapsed().as_millis();
-
-            if let Err(error) = child.wait().await {
-                push_agent_stream_message(
-                    &push_tx,
-                    &workdir_string,
-                    &stream_agent,
-                    &request_id,
-                    "stderr",
-                    format!("취소 후 프로세스 종료 대기 실패: {}", error),
-                );
-            }
-
-            push_agent_stream_message(
-                &push_tx,
-                &workdir_string,
-                &stream_agent,
-                &request_id,
-                "system",
-                format!(
-                    "실행 취소: label={} requestId={} pid={} source={} reason={} durationMs={}",
-                    command_label, request_id, pid_display, cancel_source, reason, duration_ms
-                ),
-            );
-            CommandExecutionOutcome::failed(format!(
-                "실행 취소: {} (source={}, requestId={}, pid={}, durationMs={})",
-                reason, cancel_source, request_id, pid_display, duration_ms
-            ))
-        }
-        wait_result = tokio::time::timeout(Duration::from_millis(timeout_ms), child.wait()) => {
-            match wait_result {
-                Ok(Ok(status)) => {
-                    let duration_ms = started_monotonic.elapsed().as_millis();
-                    let ended_at_rfc3339 = Utc::now().to_rfc3339();
-                    let status_detail = format_exit_status_detail(&status);
-                    let status_message = format!(
-                        "실행 종료: label={} requestId={} pid={} {} durationMs={} startedAt={} endedAt={}",
-                        command_label, request_id, pid_display, status_detail, duration_ms, started_at_rfc3339, ended_at_rfc3339
-                    );
-                    push_agent_stream_message(
-                        &push_tx,
-                        &workdir_string,
-                        &stream_agent,
-                        &request_id,
-                        "system",
-                        status_message,
-                    );
-                    if status.success() {
-                        CommandExecutionOutcome::Succeeded
-                    } else {
-                        warn!(
-                            "command non-zero exit: label={}, request_id={}, pid={}, status_detail={}",
-                            command_label, request_id, pid_display, status_detail
-                        );
-                        CommandExecutionOutcome::failed(format!(
-                            "실행 종료: non-zero exit ({}, requestId={}, pid={}, durationMs={})",
-                            status_detail, request_id, pid_display, duration_ms
-                        ))
-                    }
-                }
-                Ok(Err(error)) => {
-                    let duration_ms = started_monotonic.elapsed().as_millis();
-                    push_agent_stream_message(
-                        &push_tx,
-                        &workdir_string,
-                        &stream_agent,
-                        &request_id,
-                        "stderr",
-                        format!("프로세스 종료 대기 실패: {}", error),
-                    );
-                    CommandExecutionOutcome::failed(format!(
-                        "프로세스 종료 대기 실패: {} (requestId={}, pid={}, durationMs={})",
-                        error, request_id, pid_display, duration_ms
-                    ))
-                }
-                Err(_) => {
-                    let duration_ms = started_monotonic.elapsed().as_millis();
-                    let kill_result = child.kill().await;
-                    let wait_after_kill = child.wait().await;
-                    let post_kill = match wait_after_kill {
-                        Ok(status) => format_exit_status_detail(&status),
-                        Err(error) => format!("wait-error: {}", error),
-                    };
-                    push_agent_stream_message(
-                        &push_tx,
-                        &workdir_string,
-                        &stream_agent,
-                        &request_id,
-                        "stderr",
-                        format!(
-                            "실행 시간 초과: {}ms (label={}, requestId={}, pid={}, durationMs={}, killResult={}, postKill={})",
-                            timeout_ms,
-                            command_label,
-                            request_id,
-                            pid_display,
-                            duration_ms,
-                            if kill_result.is_ok() { "ok" } else { "err" },
-                            post_kill
-                        ),
-                    );
-                    CommandExecutionOutcome::failed(format!(
-                        "실행 시간 초과: {}ms (requestId={}, pid={}, durationMs={}, postKill={})",
-                        timeout_ms, request_id, pid_display, duration_ms, post_kill
-                    ))
-                }
-            }
-        }
-    };
-
-    let drain_timeout_ms = resolve_stream_drain_timeout_ms();
-    let has_stream_reader = stdout_task.is_some() || stderr_task.is_some();
-    if has_stream_reader {
-        push_agent_stream_message(
-            &push_tx,
-            &workdir_string,
-            &stream_agent,
-            &request_id,
-            "system",
-            format!(
-                "후처리 시작: stream-reader 종료 대기 (label={} requestId={} drainTimeoutMs={})",
-                command_label, request_id, drain_timeout_ms
-            ),
-        );
-    }
-
-    if let Some(task) = stdout_task {
-        wait_for_stream_reader_shutdown(
-            task,
-            "stdout",
-            drain_timeout_ms,
-            &push_tx,
-            &workdir_string,
-            &stream_agent,
-            &request_id,
-            &command_label,
-        )
-        .await;
-    }
-    if let Some(task) = stderr_task {
-        wait_for_stream_reader_shutdown(
-            task,
-            "stderr",
-            drain_timeout_ms,
-            &push_tx,
-            &workdir_string,
-            &stream_agent,
-            &request_id,
-            &command_label,
-        )
-        .await;
-    }
-
-    if has_stream_reader {
-        push_agent_stream_message(
-            &push_tx,
-            &workdir_string,
-            &stream_agent,
-            &request_id,
-            "system",
-            format!(
-                "후처리 완료: stream-reader 종료 (label={} requestId={})",
-                command_label, request_id
-            ),
-        );
-    }
-
-    remove_active_command(&execution_state, &request_id).await;
-
-    let outcome_detail = outcome
-        .message()
-        .map(|value| truncate_with_ellipsis(value, 220))
-        .unwrap_or_else(|| "ok".to_string());
-    push_agent_stream_message(
-        &push_tx,
-        &workdir_string,
-        &stream_agent,
-        &request_id,
-        "system",
-        format!(
-            "실행 결과 요약: label={} requestId={} outcome={} detail={}",
-            command_label,
-            request_id,
-            if outcome.is_success() {
-                "success"
-            } else {
-                "failed"
-            },
-            outcome_detail
-        ),
-    );
-
-    outcome
-}
-
-async fn remove_active_command(
-    execution_state: &Arc<Mutex<RuntimeExecutionState>>,
-    request_id: &str,
-) {
-    let mut state = execution_state.lock().await;
-    state.active_commands.remove(request_id);
 }
 
 fn normalize_workdir(raw: &str) -> Result<PathBuf, ApplicationError> {
@@ -7743,7 +7278,110 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         }
                     }
 
-                if let Some(reason) = failed_reason.as_deref() {
+                    if let Some(reason) = failed_reason.as_deref() {
+                        let failed_agent = failed_agent_id
+                            .clone()
+                            .or_else(|| selected_agents_snapshot.first().map(|agent| agent.id.clone()))
+                            .unwrap_or_else(|| "unknown-agent".to_string());
+
+                        if is_runtime_stop_cancellation_reason(reason) {
+                            active_task.status = "pending".to_string();
+                            let active_task_snapshot = active_task.clone();
+                            let interrupted_event = RuntimeEvent {
+                                timestamp: Utc::now().to_rfc3339(),
+                                level: "info".to_string(),
+                                stage: "PENDING".to_string(),
+                                agent: failed_agent.clone(),
+                                workdir: workdir_string.clone(),
+                                work_id: active_task_snapshot.work_id.clone(),
+                                operating_mode: operating_mode_snapshot.clone(),
+                                risk_level: normalize_task_risk(&active_task_snapshot),
+                                policy_hash: policy_hash_snapshot.clone(),
+                                title: Some(active_task_snapshot.title.clone()),
+                                message: format!(
+                                    "{} 자동 실행 중단(런타임 정지 요청): {}. task를 pending으로 복구합니다.",
+                                    stage_execution_key, reason
+                                ),
+                                source: Some("auto-cli".to_string()),
+                            };
+
+                            if let Some(processed) = runtime_state.processed_events.as_mut() {
+                                *processed += 1;
+                            }
+                            runtime_state.updated_at = interrupted_event.timestamp.clone();
+
+                            recent_events.insert(0, interrupted_event.clone());
+                            recent_events.truncate(20);
+
+                            let interrupted_live_state = LiveStateFile {
+                                active_task: Some(active_task_snapshot.clone()),
+                                last_event: Some(interrupted_event.clone()),
+                                recent_events: recent_events.clone(),
+                            };
+
+                            let _ = args
+                                .repository
+                                .append_event(&args.paths, &interrupted_event)
+                                .await;
+                            let _ = args
+                                .repository
+                                .write_runtime_state(&args.paths, &runtime_state)
+                                .await;
+                            let _ = args
+                                .repository
+                                .write_live_state(&args.paths, &interrupted_live_state)
+                                .await;
+                            let _ = append_metrics_event(
+                                &args.paths,
+                                json!({
+                                    "eventType": "stage.execution.interrupted",
+                                    "timestamp": interrupted_event.timestamp,
+                                    "workdir": interrupted_event.workdir,
+                                    "workId": interrupted_event.work_id,
+                                    "operatingMode": interrupted_event.operating_mode,
+                                    "riskLevel": interrupted_event.risk_level,
+                                    "policyHash": interrupted_event.policy_hash,
+                                    "reason": interrupted_event.message,
+                                    "interruptedType": "runtime-stop-signal",
+                                    "stage": stage_execution_key.clone(),
+                                    "agent": failed_agent,
+                                }),
+                                args.config.metrics_max_entries,
+                            )
+                            .await;
+
+                            let interrupted_line = format!(
+                                "[{}] [{}] {}",
+                                interrupted_event.timestamp,
+                                interrupted_event.agent,
+                                interrupted_event.message
+                            );
+                            push_stdout(&args.logs, interrupted_line.clone()).await;
+                            push_log_message(
+                                &args.push_tx,
+                                &workdir_string,
+                                "stdout",
+                                &interrupted_line,
+                            );
+                            push_snapshot(
+                                &args.push_tx,
+                                &workdir_string,
+                                &args.repository,
+                                &args.paths,
+                                &args.logs,
+                                true,
+                            )
+                            .await;
+
+                            last_blocked_transition = None;
+                            stage_index = 0;
+                            task_index = find_next_runnable_task_index(&tasks, task_index)
+                                .unwrap_or(tasks.len());
+                            let _ =
+                                write_tasks_with_merge(&args.repository, &args.paths, &tasks).await;
+                            continue;
+                        }
+
                         active_task.status = "blocked".to_string();
                         let active_task_snapshot = active_task.clone();
                         let active_work_id = active_task_snapshot.work_id.clone();
@@ -7752,19 +7390,11 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         let mut readjust_task: Option<WorkTask> = None;
 
                         if last_blocked_transition.as_deref() != Some(blocked_key.as_str()) {
-                            let failed_agent = failed_agent_id
-                                .clone()
-                                .or_else(|| {
-                                    selected_agents_snapshot
-                                        .first()
-                                        .map(|agent| agent.id.clone())
-                                })
-                                .unwrap_or_else(|| "unknown-agent".to_string());
                             let blocked_event = RuntimeEvent {
                                 timestamp: Utc::now().to_rfc3339(),
                                 level: "warning".to_string(),
                                 stage: "BLOCKED".to_string(),
-                                agent: failed_agent,
+                                agent: failed_agent.clone(),
                                 workdir: workdir_string.clone(),
                                 work_id: active_work_id.clone(),
                                 operating_mode: operating_mode_snapshot.clone(),
@@ -8188,7 +7818,10 @@ fn new_request_id() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{DirectiveRecord, build_readjustment_task, has_follow_up_directive_record};
+    use super::{
+        DirectiveRecord, build_readjustment_task, has_follow_up_directive_record,
+        is_runtime_stop_cancellation_reason,
+    };
     use crate::domain::runtime::entities::WorkTask;
 
     fn sample_task(title: &str, dod: &[&str]) -> WorkTask {
@@ -8308,5 +7941,26 @@ mod tests {
             line.contains("runtime_control.rs 분할 백로그")
                 && line.contains("COMPOUND 후속 directive")
         }));
+    }
+
+    #[test]
+    fn runtime_stop_cancellation_reason_detects_stop_all_and_requested_markers() {
+        assert!(is_runtime_stop_cancellation_reason(
+            "실행 취소: RUNTIME_STOP_ALL(requestId=req-1)"
+        ));
+        assert!(is_runtime_stop_cancellation_reason(
+            "실행 취소: RUNTIME_STOP_REQUESTED(workdir=/tmp,wid=req-2)"
+        ));
+    }
+
+    #[test]
+    fn runtime_stop_cancellation_reason_ignores_general_failures() {
+        assert!(!is_runtime_stop_cancellation_reason(""));
+        assert!(!is_runtime_stop_cancellation_reason(
+            "실행 실패: binary not found"
+        ));
+        assert!(!is_runtime_stop_cancellation_reason(
+            "실행 종료: non-zero exit (exit_code=2)"
+        ));
     }
 }

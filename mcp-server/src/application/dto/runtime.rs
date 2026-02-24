@@ -466,12 +466,25 @@ pub struct RuntimeStageInputTokenSummaryItem {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RuntimeStageInputTokenCalibrationSummaryItem {
+    pub stage: String,
+    pub samples: usize,
+    pub p50_scale: f64,
+    pub p95_scale: f64,
+    pub latest_scale: f64,
+    pub avg_abs_error_tokens: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RuntimeMetricsResponse {
     pub workdir: String,
     pub count: usize,
     pub source_path: String,
     #[serde(default)]
     pub stage_input_tokens: Vec<RuntimeStageInputTokenSummaryItem>,
+    #[serde(default)]
+    pub stage_token_calibration: Vec<RuntimeStageInputTokenCalibrationSummaryItem>,
     pub events: Vec<Value>,
 }
 

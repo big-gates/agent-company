@@ -108,6 +108,7 @@ pub(super) async fn execute_auto_stage_command(
     );
     let estimated_input_tokens = super::reporting::estimate_input_tokens(&command_with_language);
     let prompt_chars = command_with_language.chars().count();
+    let risk_level = super::normalize_task_risk(active_task);
 
     if let Err(error) = super::reporting::append_stage_input_token_metric(
         paths,
@@ -118,7 +119,7 @@ pub(super) async fn execute_auto_stage_command(
         &selected_agent.org_level,
         &provider_binary,
         operating_mode,
-        &super::normalize_task_risk(active_task),
+        &risk_level,
         policy_hash,
         estimated_input_tokens,
         prompt_chars,
@@ -208,20 +209,38 @@ pub(super) async fn execute_auto_stage_command(
         ),
     );
 
-    let outcome = super::execute_agent_command(super::ExecuteAgentCommandArgs {
-        push_tx: push_tx.clone(),
-        workdir: workdir_path.clone(),
-        stream_agent: selected_agent.id.clone(),
-        command_label: format!("auto-stage:{}:{}", stage, active_task.work_id),
-        provider_binary,
-        request_id: request_id.clone(),
-        cli_args,
-        timeout_ms,
-        cancel_rx,
-        execution_state: execution_state.clone(),
-        stdout_capture_path,
-        log_tail_path,
-    })
+    let provider_for_telemetry = provider_binary.clone();
+    let outcome = super::command_execution::execute_agent_command(
+        super::command_execution::ExecuteAgentCommandArgs {
+            push_tx: push_tx.clone(),
+            workdir: workdir_path.clone(),
+            stream_agent: selected_agent.id.clone(),
+            command_label: format!("auto-stage:{}:{}", stage, active_task.work_id),
+            provider_binary,
+            request_id: request_id.clone(),
+            cli_args,
+            timeout_ms,
+            cancel_rx,
+            execution_state: execution_state.clone(),
+            stdout_capture_path,
+            log_tail_path,
+            token_telemetry: Some(super::command_execution::CommandTokenTelemetry {
+                paths: paths.clone(),
+                workdir: workdir_string.clone(),
+                work_id: active_task.work_id.clone(),
+                stage: stage.trim().to_uppercase(),
+                agent_id: selected_agent.id.clone(),
+                org_level: selected_agent.org_level.clone(),
+                provider: provider_for_telemetry,
+                operating_mode: operating_mode.to_string(),
+                risk_level,
+                policy_hash: policy_hash.to_string(),
+                estimated_input_tokens,
+                prompt_chars,
+                metrics_max_entries,
+            }),
+        },
+    )
     .await;
 
     let stage_duration_ms = stage_started_at.elapsed().as_millis();
