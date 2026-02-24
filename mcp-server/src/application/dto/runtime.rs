@@ -482,6 +482,11 @@ pub struct RuntimeCycleReportResponse {
     pub saved_at: String,
     pub has_report: bool,
     pub file_name: String,
+    pub follow_up_suggested: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follow_up_summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follow_up_directive_draft: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

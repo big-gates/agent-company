@@ -1,11 +1,14 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
+    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
+    time::UNIX_EPOCH,
 };
 
 use tokio::{
+    fs,
     process::Command,
     sync::{Mutex, broadcast, oneshot},
 };
@@ -123,8 +126,13 @@ pub(super) async fn execute_auto_stage_command(
 
     let timeout_ms = super::resolve_cli_timeout_ms(execution_settings);
     let (cancel_tx, cancel_rx) = oneshot::channel::<String>();
-    let pre_worktree_changed_paths = if stage == "WORK" && enforce_work_change {
-        read_git_changed_paths(&workdir_path).await
+    let pre_worktree_snapshot = if stage == "WORK" && enforce_work_change {
+        if let Some(paths) = read_git_changed_paths(&workdir_path).await {
+            let fingerprints = read_git_changed_path_fingerprints(&workdir_path, &paths).await;
+            Some((paths, fingerprints))
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -209,7 +217,7 @@ pub(super) async fn execute_auto_stage_command(
         return outcome;
     }
 
-    let Some(before_paths) = pre_worktree_changed_paths else {
+    let Some((before_paths, before_fingerprints)) = pre_worktree_snapshot else {
         super::push_agent_stream_message(
             push_tx,
             &workdir_string,
@@ -234,7 +242,14 @@ pub(super) async fn execute_auto_stage_command(
     };
 
     let (new_source_paths, new_artifact_paths, new_runtime_internal_paths) =
-        classify_new_work_changes(&before_paths, &after_paths, &active_task.work_id);
+        classify_new_work_changes_with_fingerprints(
+            &workdir_path,
+            &before_paths,
+            &after_paths,
+            &before_fingerprints,
+            &active_task.work_id,
+        )
+        .await;
     if new_source_paths.is_empty() && new_artifact_paths.is_empty() {
         let runtime_summary = summarize_paths(&new_runtime_internal_paths, 6);
         super::push_agent_stream_message(
@@ -312,37 +327,73 @@ pub(super) async fn read_git_changed_paths(workdir: &Path) -> Option<HashSet<Str
     Some(paths)
 }
 
+pub(super) async fn read_git_changed_path_fingerprints(
+    workdir: &Path,
+    paths: &HashSet<String>,
+) -> HashMap<String, u64> {
+    let mut fingerprints = HashMap::with_capacity(paths.len());
+    for path in paths {
+        let fingerprint = compute_path_fingerprint(workdir, path).await;
+        fingerprints.insert(path.clone(), fingerprint);
+    }
+    fingerprints
+}
+
 pub(super) fn classify_new_work_changes(
     before: &HashSet<String>,
     after: &HashSet<String>,
     work_id: &str,
 ) -> (Vec<String>, Vec<String>, Vec<String>) {
-    let mut source_paths = Vec::new();
-    let mut artifact_paths = Vec::new();
-    let mut runtime_internal_paths = Vec::new();
+    let mut source_paths = HashSet::new();
+    let mut artifact_paths = HashSet::new();
+    let mut runtime_internal_paths = HashSet::new();
 
     for path in after.difference(before) {
-        if is_runtime_internal_mutation_path(path) {
-            runtime_internal_paths.push(path.clone());
-            continue;
-        }
-
-        if is_work_output_artifact_path(path, work_id) {
-            artifact_paths.push(path.clone());
-            continue;
-        }
-
-        if path.starts_with(".agentCompany/") {
-            continue;
-        }
-
-        source_paths.push(path.clone());
+        classify_work_change_path(
+            path,
+            work_id,
+            &mut source_paths,
+            &mut artifact_paths,
+            &mut runtime_internal_paths,
+        );
     }
 
-    source_paths.sort();
-    artifact_paths.sort();
-    runtime_internal_paths.sort();
-    (source_paths, artifact_paths, runtime_internal_paths)
+    finalize_classified_paths(source_paths, artifact_paths, runtime_internal_paths)
+}
+
+pub(super) async fn classify_new_work_changes_with_fingerprints(
+    workdir: &Path,
+    before: &HashSet<String>,
+    after: &HashSet<String>,
+    before_fingerprints: &HashMap<String, u64>,
+    work_id: &str,
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let (base_source_paths, base_artifact_paths, base_runtime_internal_paths) =
+        classify_new_work_changes(before, after, work_id);
+
+    let mut source_paths = base_source_paths.into_iter().collect::<HashSet<_>>();
+    let mut artifact_paths = base_artifact_paths.into_iter().collect::<HashSet<_>>();
+    let mut runtime_internal_paths = base_runtime_internal_paths
+        .into_iter()
+        .collect::<HashSet<_>>();
+
+    for path in before.intersection(after) {
+        let before_fingerprint = before_fingerprints.get(path).copied().unwrap_or_default();
+        let after_fingerprint = compute_path_fingerprint(workdir, path).await;
+        if before_fingerprint == after_fingerprint {
+            continue;
+        }
+
+        classify_work_change_path(
+            path,
+            work_id,
+            &mut source_paths,
+            &mut artifact_paths,
+            &mut runtime_internal_paths,
+        );
+    }
+
+    finalize_classified_paths(source_paths, artifact_paths, runtime_internal_paths)
 }
 
 pub(super) fn summarize_paths(paths: &[String], max_items: usize) -> String {
@@ -384,6 +435,80 @@ fn normalize_git_status_path(line: &str) -> Option<String> {
     }
 
     Some(normalized.to_string())
+}
+
+fn classify_work_change_path(
+    path: &str,
+    work_id: &str,
+    source_paths: &mut HashSet<String>,
+    artifact_paths: &mut HashSet<String>,
+    runtime_internal_paths: &mut HashSet<String>,
+) {
+    if is_runtime_internal_mutation_path(path) {
+        runtime_internal_paths.insert(path.to_string());
+        return;
+    }
+
+    if is_work_output_artifact_path(path, work_id) {
+        artifact_paths.insert(path.to_string());
+        return;
+    }
+
+    if path.starts_with(".agentCompany/") {
+        return;
+    }
+
+    source_paths.insert(path.to_string());
+}
+
+fn finalize_classified_paths(
+    source_paths: HashSet<String>,
+    artifact_paths: HashSet<String>,
+    runtime_internal_paths: HashSet<String>,
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut source_paths = source_paths.into_iter().collect::<Vec<_>>();
+    let mut artifact_paths = artifact_paths.into_iter().collect::<Vec<_>>();
+    let mut runtime_internal_paths = runtime_internal_paths.into_iter().collect::<Vec<_>>();
+
+    source_paths.sort();
+    artifact_paths.sort();
+    runtime_internal_paths.sort();
+
+    (source_paths, artifact_paths, runtime_internal_paths)
+}
+
+async fn compute_path_fingerprint(workdir: &Path, relative_path: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    relative_path.hash(&mut hasher);
+
+    let full_path = workdir.join(relative_path);
+    match fs::read(&full_path).await {
+        Ok(content) => {
+            "file".hash(&mut hasher);
+            content.hash(&mut hasher);
+            hasher.finish()
+        }
+        Err(_) => match fs::symlink_metadata(&full_path).await {
+            Ok(metadata) => {
+                "meta".hash(&mut hasher);
+                metadata.len().hash(&mut hasher);
+                metadata.file_type().is_dir().hash(&mut hasher);
+                metadata.file_type().is_symlink().hash(&mut hasher);
+                let modified = metadata
+                    .modified()
+                    .ok()
+                    .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
+                    .map(|value| value.as_nanos())
+                    .unwrap_or_default();
+                modified.hash(&mut hasher);
+                hasher.finish()
+            }
+            Err(_) => {
+                "missing".hash(&mut hasher);
+                hasher.finish()
+            }
+        },
+    }
 }
 
 fn is_runtime_internal_mutation_path(path: &str) -> bool {

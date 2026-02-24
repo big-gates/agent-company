@@ -1550,6 +1550,17 @@ export function DashboardPage() {
     return () => canvas.removeEventListener("wheel", handleWheelManual);
   }, [zoom, pan, setZoom, setPan]);
 
+  // 페이지 로드 시 이미 완료된 태스크는 자동 모달 오픈 대상에서 제외한다.
+  // (WebSocket 첫 스냅샷에서 과거 done 태스크로 모달이 뜨는 것을 방지)
+  useEffect(() => {
+    const tasks = runtimeStatusQuery.data?.tasks ?? [];
+    for (const task of tasks) {
+      if (["done", "cycle_end"].includes(task.status)) {
+        shownReportTaskIdsRef.current.add(task.workId);
+      }
+    }
+  }, [runtimeStatusQuery.data]);
+
   useEffect(() => {
     // workdir 변경(또는 초기화) 시 에이전트 활동 기록 초기화
     setAgentActivityMap({});
@@ -2122,6 +2133,43 @@ export function DashboardPage() {
       inbox: inbox.slice(0, 6),
     };
   }, [runtimeSnapshot]);
+
+  const compoundFollowUpQuery = useQuery({
+    queryKey: [
+      "runtime",
+      "cycle-report-follow-up",
+      normalizedWorkdir || "none",
+      runtimeStageContext.activeWorkId || "none",
+    ],
+    queryFn: () =>
+      getCycleReport(normalizedWorkdir, runtimeStageContext.activeWorkId),
+    enabled:
+      !!normalizedWorkdir &&
+      runtimeStageContext.currentStage === "COMPOUND" &&
+      !!runtimeStageContext.activeWorkId,
+    staleTime: 5_000,
+    refetchInterval:
+      runtimeStageContext.currentStage === "COMPOUND" ? 10_000 : false,
+  });
+
+  const compoundFollowUpSuggestion = useMemo(() => {
+    const report = compoundFollowUpQuery.data;
+    if (!report?.followUpSuggested) {
+      return null;
+    }
+
+    const directiveDraft = report.followUpDirectiveDraft?.trim() || "";
+    if (!directiveDraft) {
+      return null;
+    }
+
+    return {
+      summary:
+        report.followUpSummary?.trim() ||
+        "COMPOUND 단계에서 후속 실행 항목이 감지되었습니다.",
+      directiveDraft,
+    };
+  }, [compoundFollowUpQuery.data]);
 
   const workTasks: WorkTask[] = runtimeSnapshot?.tasks ?? [];
 
@@ -2750,6 +2798,35 @@ export function DashboardPage() {
             서버 토큰이 설정된 경우에만 값이 검증됩니다. 미설정이면 user id만으로 진행됩니다.
           </p>
         </section>
+
+        {compoundFollowUpSuggestion ? (
+          <section className="stage-inbox-panel">
+            <header>
+              <strong>COMPOUND Follow-up</strong>
+              <span>CEO Directive 추천</span>
+            </header>
+            <p className="team-capacity-meta">{compoundFollowUpSuggestion.summary}</p>
+            <div className="stage-inbox-actions">
+              <button
+                type="button"
+                className="button secondary"
+                onClick={() => {
+                  setDirectiveInstruction(compoundFollowUpSuggestion.directiveDraft);
+                  setDirectiveMessage(
+                    "COMPOUND 후속 제안을 CEO Directive 입력창에 반영했습니다.",
+                  );
+                }}
+              >
+                CEO Directive에 반영
+              </button>
+            </div>
+          </section>
+        ) : null}
+        {runtimeStageContext.currentStage === "COMPOUND" &&
+        compoundFollowUpQuery.isFetching &&
+        !compoundFollowUpSuggestion ? (
+          <p className="team-capacity-meta">COMPOUND 후속 제안을 확인 중입니다...</p>
+        ) : null}
 
         <form
           className="team-capacity-directive-form"

@@ -31,6 +31,9 @@ export type CycleReport = {
   savedAt: string;
   hasReport: boolean;
   fileName: string;
+  followUpSuggested?: boolean;
+  followUpSummary?: string;
+  followUpDirectiveDraft?: string;
 };
 
 export type RuntimeSnapshot = {
