@@ -512,6 +512,12 @@ pub struct RuntimeCycleReportResponse {
     pub follow_up_summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub follow_up_directive_draft: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report_phase: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report_phase_message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report_phase_updated_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

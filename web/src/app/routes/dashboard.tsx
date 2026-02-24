@@ -627,6 +627,18 @@ function WorkReportModal({
 
   const summarySection = sections.find(s => s.title === "한 줄 요약");
   const cardSections = sections.filter(s => s.title !== "한 줄 요약");
+  const reportPhase = report?.reportPhase ?? "pending";
+  const reportPhaseLabel = ({
+    pending: "대기 중",
+    "collecting-history": "히스토리 수집",
+    "generating-summary": "요약 생성",
+    "saving-summary": "저장",
+    "reindexing-history": "히스토리 재인덱싱",
+    completed: "완료",
+    ready: "완료",
+    failed: "실패",
+  } as Record<string, string>)[reportPhase] ?? reportPhase;
+  const reportPhaseMessage = report?.reportPhaseMessage?.trim() || "에이전트들이 업무 결과를 정리하고 있습니다.";
 
   return (
     <div className="report-overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
@@ -647,7 +659,7 @@ function WorkReportModal({
           {loading && (
             <div className="report-loading">
               <span className="report-loading-icon">⏳</span>
-              <span>보고서 생성 중...</span>
+              <span>{report?.reportPhaseMessage?.trim() || "보고서 생성 상태 확인 중..."}</span>
             </div>
           )}
           {error && (
@@ -656,9 +668,9 @@ function WorkReportModal({
           {!loading && !error && !report?.hasReport && (
             <div className="report-pending">
               <div className="report-pending-icon">⏱️</div>
-              <div className="report-pending-title">보고서 작성 중</div>
+              <div className="report-pending-title">보고서 작성 중 · {reportPhaseLabel}</div>
               <div className="report-pending-desc">
-                에이전트들이 업무 결과를 정리하고 있습니다.<br />잠시 후 자동으로 갱신됩니다.
+                {reportPhaseMessage}<br />잠시 후 자동으로 갱신됩니다.
               </div>
             </div>
           )}
@@ -974,6 +986,8 @@ export function DashboardPage() {
     refetchInterval: 30_000,
   });
   const stageInputTokenSummaries = runtimeMetricsQuery.data?.stageInputTokens ?? [];
+  const stageTokenCalibrationSummaries =
+    runtimeMetricsQuery.data?.stageTokenCalibration ?? [];
 
   const saveScalingPolicyMutation = useMutation({
     mutationFn: (policy: RuntimeScalingPolicy) =>
@@ -2540,6 +2554,60 @@ export function DashboardPage() {
               ))}
             </div>
           )}
+          <div
+            style={{
+              marginTop: "10px",
+              paddingTop: "10px",
+              borderTop: "1px solid rgba(148, 163, 184, 0.18)",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                marginBottom: "8px",
+              }}
+            >
+              <strong style={{ fontSize: "12px", color: "#e2e8f0" }}>
+                Stage Token Calibration (scale p50/p95/latest)
+              </strong>
+              <span style={{ fontSize: "11px", color: "#94a3b8" }}>
+                {stageTokenCalibrationSummaries.length > 0
+                  ? `samples=${stageTokenCalibrationSummaries.reduce((sum, item) => sum + item.samples, 0)}`
+                  : "수집 대기"}
+              </span>
+            </div>
+            {stageTokenCalibrationSummaries.length === 0 ? (
+              <p className="ceo-feedback-meta" style={{ margin: 0 }}>
+                provider usage 토큰이 수집되면 stage별 보정 계수(p50/p95/latest)가 표시됩니다.
+              </p>
+            ) : (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                {stageTokenCalibrationSummaries.map((item) => (
+                  <article
+                    key={`calibration-${item.stage}`}
+                    style={{
+                      minWidth: "180px",
+                      flex: "1 1 180px",
+                      borderRadius: "10px",
+                      border: "1px solid rgba(148, 163, 184, 0.18)",
+                      background: "rgba(15, 23, 42, 0.5)",
+                      padding: "8px 10px",
+                    }}
+                  >
+                    <div style={{ fontSize: "11px", color: "#94a3b8" }}>{item.stage}</div>
+                    <div style={{ fontSize: "14px", color: "#22d3ee", fontWeight: 700 }}>
+                      {item.p50Scale.toFixed(2)}/{item.p95Scale.toFixed(2)}/{item.latestScale.toFixed(2)}
+                    </div>
+                    <div style={{ fontSize: "10px", color: "#a5b4fc" }}>
+                      n={item.samples}, avg|err|={item.avgAbsErrorTokens.toFixed(1)}
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </div>
         </section>
 
         {/* ── 3. 사이클 단계 ── */}

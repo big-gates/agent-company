@@ -34,6 +34,9 @@ export type CycleReport = {
   followUpSuggested?: boolean;
   followUpSummary?: string;
   followUpDirectiveDraft?: string;
+  reportPhase?: string;
+  reportPhaseMessage?: string;
+  reportPhaseUpdatedAt?: string;
 };
 
 export type RuntimeSnapshot = {
@@ -193,6 +196,14 @@ export type RuntimeMetricsResponse = {
     p50InputTokens: number;
     p95InputTokens: number;
     latestInputTokens: number;
+  }>;
+  stageTokenCalibration: Array<{
+    stage: string;
+    samples: number;
+    p50Scale: number;
+    p95Scale: number;
+    latestScale: number;
+    avgAbsErrorTokens: number;
   }>;
   events: Array<Record<string, unknown>>;
 };

@@ -3,8 +3,8 @@ use std::{
     env,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    sync::{Arc, OnceLock},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use chrono::Utc;
@@ -190,6 +190,24 @@ struct RuntimeExecutionState {
     last_active_workdir: Option<String>,
     active_commands: HashMap<String, ActiveCommand>,
 }
+
+#[derive(Debug, Clone, Default)]
+struct HistoryReindexQueueState {
+    running: bool,
+    queued: bool,
+}
+
+#[derive(Debug, Clone)]
+struct CycleReportProgress {
+    phase: String,
+    message: String,
+    updated_at: String,
+}
+
+static HISTORY_REINDEX_QUEUE: OnceLock<Mutex<HashMap<String, HistoryReindexQueueState>>> =
+    OnceLock::new();
+static CYCLE_REPORT_PROGRESS: OnceLock<Mutex<HashMap<String, CycleReportProgress>>> =
+    OnceLock::new();
 
 #[derive(Debug, Clone)]
 enum CommandExecutionOutcome {
@@ -2820,6 +2838,7 @@ impl RuntimeControlService {
         }
 
         matches.sort(); // timestamp prefix → newest last
+        let progress = read_cycle_report_progress(&normalized, &work_id).await;
 
         if let Some(file_name) = matches.last().cloned() {
             let file_path = summaries_dir.join(&file_name);
@@ -2845,6 +2864,14 @@ impl RuntimeControlService {
                     Some(item) => (true, Some(item.summary), Some(item.directive_draft)),
                     None => (false, None, None),
                 };
+            let (report_phase_message, report_phase_updated_at) = match progress {
+                Some(item) => (Some(item.message), Some(item.updated_at)),
+                None => (
+                    Some("보고서 생성이 완료되었습니다.".to_string()),
+                    Some(Utc::now().to_rfc3339()),
+                ),
+            };
+            clear_cycle_report_progress(&normalized, &work_id).await;
 
             Ok(
                 crate::application::dto::runtime::RuntimeCycleReportResponse {
@@ -2857,10 +2884,21 @@ impl RuntimeControlService {
                     follow_up_suggested,
                     follow_up_summary,
                     follow_up_directive_draft,
+                    report_phase: Some("ready".to_string()),
+                    report_phase_message,
+                    report_phase_updated_at,
                 },
             )
         } else {
             let title = "보고서 생성 중...".to_string();
+            let (phase, message, updated_at) = match progress {
+                Some(item) => (item.phase, item.message, Some(item.updated_at)),
+                None => (
+                    "pending".to_string(),
+                    "보고서 생성 작업을 준비 중입니다.".to_string(),
+                    None,
+                ),
+            };
             Ok(
                 crate::application::dto::runtime::RuntimeCycleReportResponse {
                     work_id,
@@ -2872,6 +2910,9 @@ impl RuntimeControlService {
                     follow_up_suggested: false,
                     follow_up_summary: None,
                     follow_up_directive_draft: None,
+                    report_phase: Some(phase),
+                    report_phase_message: Some(message),
+                    report_phase_updated_at: updated_at,
                 },
             )
         }
@@ -3200,6 +3241,10 @@ impl RuntimeControlService {
         let operating_mode = read_operating_mode_from_config(&paths).await?;
         let live_state = self.repository.read_live_state_value(&paths).await?;
         let current_stage = infer_runtime_stage(live_state.as_ref())?;
+        let active_task = live_state
+            .as_ref()
+            .and_then(|value| value.get("activeTask"))
+            .and_then(|value| serde_json::from_value::<WorkTask>(value.clone()).ok());
         let allowed_levels = allowed_command_org_levels(&current_stage, &operating_mode)?;
         if !allowed_levels
             .iter()
@@ -3232,6 +3277,40 @@ impl RuntimeControlService {
                 language: normalized_language.as_deref(),
             },
         );
+        let estimated_input_tokens = reporting::estimate_input_tokens(&command_with_language);
+        let prompt_chars = command_with_language.chars().count();
+        let workdir_for_telemetry = normalized_workdir.to_string_lossy().to_string();
+        let work_id_for_telemetry = active_task
+            .as_ref()
+            .map(|task| task.work_id.clone())
+            .unwrap_or_else(|| "manual-command".to_string());
+        let risk_level_for_telemetry = active_task
+            .as_ref()
+            .map(normalize_task_risk)
+            .unwrap_or_else(|| RISK_LEVEL_UNKNOWN.to_string());
+        let policy_hash = read_policy_hash_for_paths(&paths).await?;
+        if let Err(err) = reporting::append_stage_input_token_metric(
+            &paths,
+            &workdir_for_telemetry,
+            &work_id_for_telemetry,
+            &current_stage,
+            &resolved_agent.id,
+            &resolved_agent.org_level,
+            &provider_binary,
+            &operating_mode,
+            &risk_level_for_telemetry,
+            &policy_hash,
+            estimated_input_tokens,
+            prompt_chars,
+            self.config.metrics_max_entries,
+        )
+        .await
+        {
+            warn!(
+                "failed to append manual stage.input.tokens metric event: {}",
+                err
+            );
+        }
         let cli_args = resolve_cli_args(
             &provider_binary,
             &command_with_language,
@@ -3244,9 +3323,26 @@ impl RuntimeControlService {
         let push_tx = self.push_tx.clone();
         let workdir_for_task = normalized_workdir;
         let stream_agent_for_task = resolved_agent.id.clone();
+        let org_level_for_telemetry = resolved_agent.org_level.clone();
         let provider_for_task = provider_binary;
+        let provider_for_telemetry = provider_for_task.clone();
         let request_id_for_task = request_id.clone();
         let state_for_task = self.state.clone();
+        let token_telemetry = Some(command_execution::CommandTokenTelemetry {
+            paths: paths.clone(),
+            workdir: workdir_for_telemetry,
+            work_id: work_id_for_telemetry,
+            stage: current_stage.clone(),
+            agent_id: stream_agent_for_task.clone(),
+            org_level: org_level_for_telemetry,
+            provider: provider_for_telemetry,
+            operating_mode: operating_mode.clone(),
+            risk_level: risk_level_for_telemetry,
+            policy_hash,
+            estimated_input_tokens,
+            prompt_chars,
+            metrics_max_entries: self.config.metrics_max_entries,
+        });
 
         {
             let mut state = self.state.lock().await;
@@ -3275,7 +3371,7 @@ impl RuntimeControlService {
                     execution_state: state_for_task,
                     stdout_capture_path: None, // 수동 명령 실행은 파일 캡처 없음
                     log_tail_path: None,       // 수동 명령은 터미널 로그 파일에 기록하지 않음
-                    token_telemetry: None,
+                    token_telemetry,
                 },
             )
             .await;
@@ -5037,6 +5133,239 @@ async fn summarize_with_claude_api(
     Ok(markdown)
 }
 
+/// `claude -p "<prompt>"` CLI를 subprocess로 실행해 요약을 생성한다.
+/// ANTHROPIC_API_KEY 없이 claude CLI 인증만으로 AI 요약이 가능하도록 한다.
+async fn summarize_with_claude_cli(
+    combined_content: &str,
+    task_title: &str,
+    work_id: &str,
+) -> Result<String, String> {
+    // claude 바이너리 탐색 (PATH 우선, 공통 설치 경로 폴백)
+    let claude_bin = runtime_environment::find_binary_in_path("claude")
+        .or_else(|| {
+            let candidates = [
+                PathBuf::from("/Users").join(
+                    std::env::var("USER").unwrap_or_default()
+                ).join(".local/bin/claude"),
+                PathBuf::from("/usr/local/bin/claude"),
+                PathBuf::from("/opt/homebrew/bin/claude"),
+            ];
+            candidates
+                .into_iter()
+                .find(|p| runtime_environment::is_executable_file(p))
+        })
+        .ok_or_else(|| "claude CLI를 찾을 수 없습니다.".to_string())?;
+
+    let prompt = format!(
+        "다음은 AI 에이전트 사이클(work_id: {work_id})의 PLAN · WORK · REVIEW 기록입니다.\n\
+         태스크: {task_title}\n\n\
+         ---\n{combined_content}\n---\n\n\
+         위 기록을 CEO가 읽는 업무 보고서 형식으로 한국어로 요약하세요.\n\
+         독자는 개발자가 아닌 경영자이므로 기술 용어를 최소화하고 비즈니스 관점으로 작성하세요.\n\
+         각 섹션은 2~4문장으로 제한하세요.\n\n\
+         ## 한 줄 요약\n(이번 작업을 한 문장으로. 핵심 성과를 담아 임팩트 있게)\n\n\
+         ## 달성한 성과\n(구체적으로 무엇을 완성했는가. 수치나 결과물 포함)\n\n\
+         ## 비즈니스 의미\n(왜 중요한가. 어떤 가치를 만드는가)\n\n\
+         ## 주요 결정 사항\n(중요한 기술적 선택과 이유)\n\n\
+         ## 어려웠던 점\n(주요 도전과 해결 방법. 없으면 '특이사항 없음')\n\n\
+         ## 다음 권장 행동\n(CEO가 다음에 지시하면 좋을 사항)"
+    );
+
+    let output = tokio::process::Command::new(&claude_bin)
+        .args(["-p", "--dangerously-skip-permissions", &prompt])
+        .output()
+        .await
+        .map_err(|e| format!("claude CLI 실행 실패: {e}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "claude CLI 종료코드 {}: {}",
+            output.status.code().unwrap_or(-1),
+            truncate_with_ellipsis(stderr.trim(), 200)
+        ));
+    }
+
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if text.is_empty() {
+        return Err("claude CLI 출력이 비어있습니다.".to_string());
+    }
+
+    let now = Utc::now();
+    let date = now.format("%Y-%m-%d").to_string();
+    let quoted_title = serde_json::to_string(task_title).unwrap_or_else(|_| "\"\"".to_string());
+    let markdown = format!(
+        "---\ndate: \"{date}\"\nwork_id: \"{work_id}\"\ntitle: {title}\ntags:\n  - cycle-summary\n---\n\n\
+         # Cycle Summary: {task_title}\n\n{text}\n",
+        title = quoted_title,
+    );
+
+    Ok(markdown)
+}
+
+fn history_reindex_queue_store() -> &'static Mutex<HashMap<String, HistoryReindexQueueState>> {
+    HISTORY_REINDEX_QUEUE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cycle_report_progress_store() -> &'static Mutex<HashMap<String, CycleReportProgress>> {
+    CYCLE_REPORT_PROGRESS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cycle_report_progress_key(workdir: &Path, work_id: &str) -> String {
+    format!("{}::{}", runtime_workdir_key(workdir), work_id)
+}
+
+async fn set_cycle_report_progress(workdir: &Path, work_id: &str, phase: &str, message: &str) {
+    let key = cycle_report_progress_key(workdir, work_id);
+    let mut progress = cycle_report_progress_store().lock().await;
+    progress.insert(
+        key,
+        CycleReportProgress {
+            phase: phase.to_string(),
+            message: message.to_string(),
+            updated_at: Utc::now().to_rfc3339(),
+        },
+    );
+}
+
+async fn read_cycle_report_progress(workdir: &Path, work_id: &str) -> Option<CycleReportProgress> {
+    let key = cycle_report_progress_key(workdir, work_id);
+    let progress = cycle_report_progress_store().lock().await;
+    progress.get(&key).cloned()
+}
+
+async fn clear_cycle_report_progress(workdir: &Path, work_id: &str) {
+    let key = cycle_report_progress_key(workdir, work_id);
+    let mut progress = cycle_report_progress_store().lock().await;
+    progress.remove(&key);
+}
+
+#[derive(Clone)]
+struct HistoryReindexDispatchArgs {
+    rag_engine_root: Option<PathBuf>,
+    workdir: PathBuf,
+    company_dir: PathBuf,
+    workdir_string: String,
+    push_tx: broadcast::Sender<WsPushEvent>,
+    logs: Arc<RwLock<LogBuffers>>,
+    trigger: String,
+}
+
+async fn dispatch_history_reindex(args: HistoryReindexDispatchArgs) {
+    let workdir_key = runtime_workdir_key(&args.workdir);
+    {
+        let mut queue = history_reindex_queue_store().lock().await;
+        let entry = queue.entry(workdir_key.clone()).or_default();
+        if entry.running {
+            entry.queued = true;
+            let queued_msg = format!(
+                "[history-reindex] 실행 중인 작업에 재요청 큐잉: trigger={}",
+                args.trigger
+            );
+            push_stdout(&args.logs, queued_msg.clone()).await;
+            push_log_message(&args.push_tx, &args.workdir_string, "stdout", &queued_msg);
+            return;
+        }
+        entry.running = true;
+        entry.queued = false;
+    }
+
+    let history_reindex_args = args.clone();
+    tokio::spawn(async move {
+        let workdir_key = runtime_workdir_key(&history_reindex_args.workdir);
+        let mut attempt = 0usize;
+        loop {
+            attempt += 1;
+            let started_at = Instant::now();
+            let start_msg = format!(
+                "[history-reindex] 시작: trigger={}, attempt={}",
+                history_reindex_args.trigger, attempt
+            );
+            push_stdout(&history_reindex_args.logs, start_msg.clone()).await;
+            push_log_message(
+                &history_reindex_args.push_tx,
+                &history_reindex_args.workdir_string,
+                "stdout",
+                &start_msg,
+            );
+
+            match reindex_rag_history_domain(
+                history_reindex_args.rag_engine_root.as_ref(),
+                &history_reindex_args.workdir,
+                &history_reindex_args.company_dir,
+            )
+            .await
+            {
+                Ok(summary) => {
+                    let msg = format!(
+                        "[history-reindex] 완료 ({}ms): {}",
+                        started_at.elapsed().as_millis(),
+                        summary
+                    );
+                    push_stdout(&history_reindex_args.logs, msg.clone()).await;
+                    push_log_message(
+                        &history_reindex_args.push_tx,
+                        &history_reindex_args.workdir_string,
+                        "stdout",
+                        &msg,
+                    );
+                }
+                Err(err) => {
+                    let msg = format!(
+                        "[history-reindex] 실패(비차단, {}ms): {}",
+                        started_at.elapsed().as_millis(),
+                        err
+                    );
+                    push_stderr(&history_reindex_args.logs, msg.clone()).await;
+                    push_log_message(
+                        &history_reindex_args.push_tx,
+                        &history_reindex_args.workdir_string,
+                        "stderr",
+                        &msg,
+                    );
+                }
+            }
+
+            let rerun = {
+                let mut queue = history_reindex_queue_store().lock().await;
+                match queue.get_mut(&workdir_key) {
+                    Some(entry) => {
+                        if entry.queued {
+                            entry.queued = false;
+                            true
+                        } else {
+                            entry.running = false;
+                            false
+                        }
+                    }
+                    None => false,
+                }
+            };
+
+            if rerun {
+                let msg = "[history-reindex] 대기 중인 재요청 감지, 즉시 재실행".to_string();
+                push_stdout(&history_reindex_args.logs, msg.clone()).await;
+                push_log_message(
+                    &history_reindex_args.push_tx,
+                    &history_reindex_args.workdir_string,
+                    "stdout",
+                    &msg,
+                );
+                continue;
+            }
+
+            let mut queue = history_reindex_queue_store().lock().await;
+            if queue
+                .get(&workdir_key)
+                .is_some_and(|entry| !entry.running && !entry.queued)
+            {
+                queue.remove(&workdir_key);
+            }
+            break;
+        }
+    });
+}
+
 struct CycleSummaryArgs {
     workdir: PathBuf,
     work_id: String,
@@ -5063,10 +5392,24 @@ async fn generate_cycle_summary(args: CycleSummaryArgs) {
 
     let msg = format!("[cycle-summary] {} 요약 생성 중...", work_id);
     push_log_message(&push_tx, &workdir_string, "stdout", &msg);
+    set_cycle_report_progress(
+        &workdir,
+        &work_id,
+        "collecting-history",
+        "히스토리 기록을 수집하는 중입니다.",
+    )
+    .await;
 
     // 1. 해당 work_id의 history 파일 수집
     let history_files = collect_history_files_for_work(&workdir, &work_id).await;
     if history_files.is_empty() {
+        set_cycle_report_progress(
+            &workdir,
+            &work_id,
+            "failed",
+            "히스토리 기록이 없어 보고서를 생성할 수 없습니다.",
+        )
+        .await;
         push_log_message(
             &push_tx,
             &workdir_string,
@@ -5089,33 +5432,62 @@ async fn generate_cycle_summary(args: CycleSummaryArgs) {
         }
     }
 
-    // 3. 요약 생성 (Claude API 또는 템플릿 폴백)
-    let summary_content = if let Ok(api_key) = std::env::var("ANTHROPIC_API_KEY") {
-        if api_key.trim().is_empty() {
-            build_template_summary(&work_id, &task_title, &history_files)
-        } else {
-            match summarize_with_claude_api(&api_key, &combined, &task_title, &work_id).await {
-                Ok(content) => {
-                    push_log_message(
-                        &push_tx,
-                        &workdir_string,
-                        "stdout",
-                        &format!("[cycle-summary] Claude API 요약 완료: {}", work_id),
-                    );
-                    content
-                }
-                Err(err) => {
-                    push_log_message(
-                        &push_tx,
-                        &workdir_string,
-                        "stderr",
-                        &format!("[cycle-summary] Claude API 실패, 템플릿 사용: {}", err),
-                    );
-                    build_template_summary(&work_id, &task_title, &history_files)
+    // 3. 요약 생성: ANTHROPIC_API_KEY → claude CLI → 템플릿 순으로 시도한다.
+    set_cycle_report_progress(
+        &workdir,
+        &work_id,
+        "generating-summary",
+        "보고서 본문을 생성하는 중입니다.",
+    )
+    .await;
+    let summary_content = 'summary: {
+        // 3-a. ANTHROPIC_API_KEY 직접 호출
+        if let Ok(api_key) = std::env::var("ANTHROPIC_API_KEY") {
+            if !api_key.trim().is_empty() {
+                match summarize_with_claude_api(&api_key, &combined, &task_title, &work_id).await {
+                    Ok(content) => {
+                        push_log_message(
+                            &push_tx,
+                            &workdir_string,
+                            "stdout",
+                            &format!("[cycle-summary] Claude API 요약 완료: {}", work_id),
+                        );
+                        break 'summary content;
+                    }
+                    Err(err) => {
+                        push_log_message(
+                            &push_tx,
+                            &workdir_string,
+                            "stderr",
+                            &format!("[cycle-summary] Claude API 실패, CLI 시도: {}", err),
+                        );
+                    }
                 }
             }
         }
-    } else {
+
+        // 3-b. claude CLI (API 키 없어도 CLI 인증으로 동작)
+        match summarize_with_claude_cli(&combined, &task_title, &work_id).await {
+            Ok(content) => {
+                push_log_message(
+                    &push_tx,
+                    &workdir_string,
+                    "stdout",
+                    &format!("[cycle-summary] Claude CLI 요약 완료: {}", work_id),
+                );
+                break 'summary content;
+            }
+            Err(err) => {
+                push_log_message(
+                    &push_tx,
+                    &workdir_string,
+                    "stderr",
+                    &format!("[cycle-summary] Claude CLI 실패, 템플릿 사용: {}", err),
+                );
+            }
+        }
+
+        // 3-c. 템플릿 폴백
         build_template_summary(&work_id, &task_title, &history_files)
     };
 
@@ -5126,7 +5498,21 @@ async fn generate_cycle_summary(args: CycleSummaryArgs) {
         .join("history")
         .join("summaries");
 
+    set_cycle_report_progress(
+        &workdir,
+        &work_id,
+        "saving-summary",
+        "보고서를 저장하는 중입니다.",
+    )
+    .await;
     if let Err(err) = fs::create_dir_all(&summaries_dir).await {
+        set_cycle_report_progress(
+            &workdir,
+            &work_id,
+            "failed",
+            "보고서 저장 디렉터리 생성에 실패했습니다.",
+        )
+        .await;
         push_log_message(
             &push_tx,
             &workdir_string,
@@ -5141,6 +5527,13 @@ async fn generate_cycle_summary(args: CycleSummaryArgs) {
     let summary_path = summaries_dir.join(&file_name);
 
     if let Err(err) = fs::write(&summary_path, &summary_content).await {
+        set_cycle_report_progress(
+            &workdir,
+            &work_id,
+            "failed",
+            "보고서 저장에 실패했습니다.",
+        )
+        .await;
         push_log_message(
             &push_tx,
             &workdir_string,
@@ -5156,23 +5549,28 @@ async fn generate_cycle_summary(args: CycleSummaryArgs) {
     );
     push_stdout(&logs, saved_msg.clone()).await;
     push_log_message(&push_tx, &workdir_string, "stdout", &saved_msg);
+    set_cycle_report_progress(
+        &workdir,
+        &work_id,
+        "completed",
+        "보고서가 생성되었습니다.",
+    )
+    .await;
 
-    // 5. RAG 재인덱싱
-    match reindex_rag_history_domain(rag_engine_root.as_ref(), &workdir, &company_dir).await {
-        Ok(summary) => {
-            let msg = format!("[cycle-summary] RAG 재인덱싱 완료: {}", summary);
-            push_stdout(&logs, msg.clone()).await;
-            push_log_message(&push_tx, &workdir_string, "stdout", &msg);
-        }
-        Err(err) => {
-            push_log_message(
-                &push_tx,
-                &workdir_string,
-                "stderr",
-                &format!("[cycle-summary] RAG 재인덱싱 실패(비차단): {}", err),
-            );
-        }
-    }
+    // 5. history RAG 재인덱싱은 백그라운드 큐로 넘긴다 (보고서 노출을 블로킹하지 않음).
+    let reindex_queued = "[cycle-summary] history RAG 재인덱싱을 백그라운드 큐에 등록했습니다.";
+    push_stdout(&logs, reindex_queued.to_string()).await;
+    push_log_message(&push_tx, &workdir_string, "stdout", reindex_queued);
+    dispatch_history_reindex(HistoryReindexDispatchArgs {
+        rag_engine_root,
+        workdir,
+        company_dir,
+        workdir_string,
+        push_tx,
+        logs,
+        trigger: format!("cycle-summary:{work_id}"),
+    })
+    .await;
 }
 
 fn normalize_workdir(raw: &str) -> Result<PathBuf, ApplicationError> {
@@ -7393,31 +7791,19 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         push_stdout(&args.logs, line.clone()).await;
                         push_log_message(&args.push_tx, &workdir_string, "stdout", &line);
 
-                        match reindex_rag_history_domain(
-                            args.config.rag_engine_root.as_ref(),
-                            &args.workdir,
-                            &args.paths.company_dir,
-                        )
-                        .await
-                        {
-                            Ok(summary) => {
-                                let msg = format!(
-                                    "[{}] [history-reindex] {}",
-                                    Utc::now().to_rfc3339(),
-                                    summary
-                                );
-                                push_stdout(&args.logs, msg.clone()).await;
-                                push_log_message(&args.push_tx, &workdir_string, "stdout", &msg);
-                            }
-                            Err(err) => {
-                                let msg = format!(
-                                    "[history-reindex] history 도메인 재인덱싱 실패(비차단): {}",
-                                    err
-                                );
-                                push_stderr(&args.logs, msg.clone()).await;
-                                push_log_message(&args.push_tx, &workdir_string, "stderr", &msg);
-                            }
-                        }
+                        dispatch_history_reindex(HistoryReindexDispatchArgs {
+                            rag_engine_root: args.config.rag_engine_root.clone(),
+                            workdir: args.workdir.clone(),
+                            company_dir: args.paths.company_dir.clone(),
+                            workdir_string: workdir_string.clone(),
+                            push_tx: args.push_tx.clone(),
+                            logs: args.logs.clone(),
+                            trigger: format!(
+                                "history-archive:{}:{}",
+                                active_task.work_id, stage
+                            ),
+                        })
+                        .await;
                     }
                     Ok(None) => {}
                     Err(err) => {
