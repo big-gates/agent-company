@@ -168,6 +168,96 @@ require_lock_spec() {
   echo "[PASS] $label"
 }
 
+normalize_inline_whitespace() {
+  local value="$1"
+  value="$(printf '%s' "$value" | tr '\t' ' ')"
+  value="$(printf '%s' "$value" | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//')"
+  printf '%s\n' "$value"
+}
+
+extract_workstream_row() {
+  local token="$1"
+  awk -F'|' -v token="$token" '
+    function trim(value) {
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
+      return value
+    }
+    /^\|/ {
+      workstream = trim($2)
+      owner = trim($3)
+      delegated_by = trim($4)
+      deliverable = trim($5)
+      reviewer = trim($6)
+      if (workstream ~ /^WS-FU[0-9]+/ && index(workstream, token) == 1) {
+        printf "%s\t%s\t%s\t%s\t%s\n", workstream, owner, delegated_by, deliverable, reviewer
+        exit
+      }
+    }
+  ' "$TARGET_FILE"
+}
+
+read_workstream_cell() {
+  local token="$1"
+  local cell="$2"
+  local row
+  row="$(extract_workstream_row "$token")"
+  if [[ -z "$row" ]]; then
+    return 1
+  fi
+
+  local workstream=""
+  local owner=""
+  local delegated_by=""
+  local deliverable=""
+  local reviewer=""
+  IFS=$'\t' read -r workstream owner delegated_by deliverable reviewer <<<"$row"
+
+  case "$cell" in
+    workstream)
+      printf '%s\n' "$workstream"
+      ;;
+    owner)
+      printf '%s\n' "$owner"
+      ;;
+    delegated_by)
+      printf '%s\n' "$delegated_by"
+      ;;
+    deliverable)
+      printf '%s\n' "$deliverable"
+      ;;
+    reviewer)
+      printf '%s\n' "$reviewer"
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+require_workstream_cell_equals() {
+  local token="$1"
+  local cell="$2"
+  local expected="$3"
+  local label="$4"
+  local actual
+  actual="$(read_workstream_cell "$token" "$cell" || true)"
+  if [[ -z "$actual" ]]; then
+    echo "[FAIL] $label row/cell missing in $TARGET_FILE ($token/$cell)" >&2
+    exit 1
+  fi
+
+  local actual_normalized=""
+  local expected_normalized=""
+  actual_normalized="$(normalize_inline_whitespace "$actual")"
+  expected_normalized="$(normalize_inline_whitespace "$expected")"
+  if [[ "$actual_normalized" != "$expected_normalized" ]]; then
+    echo "[FAIL] $label mismatch in $TARGET_FILE ($token/$cell): expected='$expected_normalized' actual='$actual_normalized'" >&2
+    exit 1
+  fi
+
+  echo "[PASS] $label"
+}
+
 require_file "$TARGET_FILE" "work breakdown exists"
 
 require_match "$WORK_ID" "$TARGET_FILE" "work breakdown references current work id"
@@ -181,13 +271,17 @@ require_match '`chief -> lead -> member`' "$TARGET_FILE" "work breakdown chain o
 require_match 'Workstream 위임 표 \(Owner 고정\)' "$TARGET_FILE" "work breakdown owner-fixed table section"
 require_match "$WS_FU2_ROW_COMPOUND_PATTERN" "$TARGET_FILE" "WS-FU2 workstream includes compound gate pre-apply intent"
 require_match "$WS_FU2_ROW_DASHBOARD_PATTERN" "$TARGET_FILE" "WS-FU2 workstream includes dashboard regression intent"
-require_match 'WS-FU1.*`data-analyst`' "$TARGET_FILE" "WS-FU1 owner matches plan"
-require_match 'WS-FU2.*`implementation-engineer`' "$TARGET_FILE" "WS-FU2 owner matches plan"
-require_match 'WS-FU2.*lead-member-execution\.md.*verification-log\.md' "$TARGET_FILE" "WS-FU2 deliverables match plan"
-require_match 'WS-FU2.*`delivery-lead`' "$TARGET_FILE" "WS-FU2 reviewer matches plan"
-require_match 'WS-FU3.*`implementation-engineer`, `data-analyst`' "$TARGET_FILE" "WS-FU3 owner matches plan"
-require_match 'WS-FU3.*lead-member-review\.md.*dashboard-status-update\.md' "$TARGET_FILE" "WS-FU3 deliverables match plan"
-require_match 'WS-FU3.*`strategy-chief`' "$TARGET_FILE" "WS-FU3 reviewer matches plan"
+require_workstream_cell_equals 'WS-FU1' owner '`data-analyst`' "WS-FU1 owner matches plan"
+require_workstream_cell_equals 'WS-FU1' delegated_by '`delivery-lead`' "WS-FU1 delegated-by matches plan"
+require_workstream_cell_equals 'WS-FU1' reviewer '`delivery-lead`' "WS-FU1 reviewer matches plan"
+require_workstream_cell_equals 'WS-FU2' owner '`implementation-engineer`' "WS-FU2 owner matches plan"
+require_workstream_cell_equals 'WS-FU2' delegated_by '`delivery-lead`' "WS-FU2 delegated-by matches plan"
+require_workstream_cell_equals 'WS-FU2' deliverable '`lead-member-execution.md`, `verification-log.md`' "WS-FU2 deliverables match plan"
+require_workstream_cell_equals 'WS-FU2' reviewer '`delivery-lead`' "WS-FU2 reviewer matches plan"
+require_workstream_cell_equals 'WS-FU3' owner '`implementation-engineer`, `data-analyst`' "WS-FU3 owner matches plan"
+require_workstream_cell_equals 'WS-FU3' delegated_by '`delivery-lead`' "WS-FU3 delegated-by matches plan"
+require_workstream_cell_equals 'WS-FU3' deliverable '`lead-member-review.md`, `dashboard-status-update.md`' "WS-FU3 deliverables match plan"
+require_workstream_cell_equals 'WS-FU3' reviewer '`strategy-chief`' "WS-FU3 reviewer matches plan"
 require_match '파일 잠금 전략 \(동일 파일 동시 수정 금지\)' "$TARGET_FILE" "work breakdown lock strategy section"
 require_match 'Lock-1' "$TARGET_FILE" "work breakdown lock strategy item 1"
 require_match 'Lock-2' "$TARGET_FILE" "work breakdown lock strategy item 2"
@@ -218,7 +312,7 @@ require_order ".agentCompany/work/$WORK_ID/plan/.*/chief-brief\\.md" ".agentComp
 require_order '^.*Lock-1:' '^.*Lock-2:' "$TARGET_FILE" "lock strategy order lock1->lock2"
 require_order '^.*Lock-2:' '^.*Lock-3:' "$TARGET_FILE" "lock strategy order lock2->lock3"
 require_order '^.*Lock-3:' '^.*Lock-4:' "$TARGET_FILE" "lock strategy order lock3->lock4"
-require_order 'WS-FU1' 'WS-FU2' "$TARGET_FILE" "workstream order WS-FU1->WS-FU2"
-require_order 'WS-FU2' 'WS-FU3' "$TARGET_FILE" "workstream order WS-FU2->WS-FU3"
+require_order '^\| WS-FU1 ' '^\| WS-FU2 ' "$TARGET_FILE" "workstream row order WS-FU1->WS-FU2"
+require_order '^\| WS-FU2 ' '^\| WS-FU3 ' "$TARGET_FILE" "workstream row order WS-FU2->WS-FU3"
 
 echo "[DONE] work breakdown verification passed"
