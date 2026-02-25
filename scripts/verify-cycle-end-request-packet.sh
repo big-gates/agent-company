@@ -144,6 +144,7 @@ require_match 'chief -> lead -> member' "$FILE" "packet includes chain-of-comman
 require_match 'chief-brief\.md' "$FILE" "packet links chief brief"
 require_match 'execution-plan\.md' "$FILE" "packet links execution plan"
 require_match 'dashboard-status-update\.md' "$FILE" "packet links dashboard evidence"
+require_match 'verification-log\.md' "$FILE" "packet links verification-log evidence"
 require_match '사용자 승인 SLA' "$FILE" "packet includes user approval SLA"
 require_match '\| Priority \| SLA \| 기준 \|' "$FILE" "packet includes SLA table header"
 require_match '대체 채널' "$FILE" "packet includes fallback channel"
@@ -167,9 +168,11 @@ if [[ -n "$SHARED_WORK_DIR" ]]; then
   require_file "$SHARED_WORK_DIR/dashboard-status-update.md" "shared dashboard status exists"
   require_file "$SHARED_WORK_DIR/lead-member-review.md" "shared lead-member review exists"
   require_file "$SHARED_WORK_DIR/lead-member-execution.md" "shared lead-member execution exists"
+  require_file "$SHARED_WORK_DIR/verification-log.md" "shared verification log exists"
   require_literal "$SHARED_WORK_DIR/dashboard-status-update.md" "$FILE" "packet links shared dashboard path"
   require_literal "$SHARED_WORK_DIR/lead-member-review.md" "$FILE" "packet links shared review path"
   require_literal "$SHARED_WORK_DIR/lead-member-execution.md" "$FILE" "packet links shared execution path"
+  require_literal "$SHARED_WORK_DIR/verification-log.md" "$FILE" "packet links shared verification log path"
 fi
 
 echo "[DONE] cycle-end request packet verification passed"
