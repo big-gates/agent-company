@@ -116,6 +116,22 @@ require_file "$OUTPUT_DIR/verification-log.md" "member verification log exists"
 require_match '\| Status \| `approved` \|' "$PLAN_DIR/chief-brief.md" "chief approved status"
 require_match '\| status \| `completed` \|' "$ORIGIN_DASHBOARD" "origin dashboard completed status"
 require_match 'DoD 판정' "$ORIGIN_REVIEW" "origin review includes dod verdict"
+require_match '승인 요청 체크리스트' "$OUTPUT_DIR/cycle-end-request-packet.md" "member packet includes approval checklist"
+require_match '증빙 링크 체인' "$OUTPUT_DIR/cycle-end-request-packet.md" "member packet includes evidence chain"
+require_match "$WORK_ID" "$OUTPUT_DIR/cycle-end-request-packet.md" "member packet references current work id"
+require_match "$ORIGIN_WORK_ID" "$OUTPUT_DIR/cycle-end-request-packet.md" "member packet references origin work id"
+require_match 'REVIEW -> COMPOUND' "$OUTPUT_DIR/cycle-end-request-packet.md" "member packet includes governed review gate"
+require_match 'COMPOUND -> CYCLE_END' "$OUTPUT_DIR/cycle-end-request-packet.md" "member packet includes governed cycle-end gate"
+require_match '필수 필드' "$OUTPUT_DIR/lead-member-review.md" "member review includes required-field policy"
+require_match 'transitionKey' "$OUTPUT_DIR/lead-member-review.md" "member review includes transitionKey policy"
+require_match 'requiresUserApproval' "$OUTPUT_DIR/lead-member-review.md" "member review includes approval field policy"
+if ! rg -n 'WS-FU1|WS-FU2' "$OUTPUT_DIR/lead-member-execution.md" >/dev/null; then
+  echo "[FAIL] member execution report includes FU1 or FU2 scope not matched in $OUTPUT_DIR/lead-member-execution.md" >&2
+  exit 1
+fi
+echo "[PASS] member execution report includes FU1 or FU2 scope"
+require_match 'WS-FU3' "$OUTPUT_DIR/lead-member-execution.md" "member execution report includes WS-FU3 scope"
+require_match 'verify-(work-member-evidence|followup-dod)\.sh' "$OUTPUT_DIR/verification-log.md" "member verification log includes verifier command trace"
 require_match 'isCompletedTaskStatus' "$ROOT_DIR/web/src/features/runtime-control/model/runtime-stage.ts" "runtime completed status helper"
 require_match 'isCycleCompleted' "$ROOT_DIR/web/src/app/routes/dashboard.tsx" "dashboard completion predicate"
 

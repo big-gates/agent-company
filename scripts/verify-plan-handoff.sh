@@ -14,7 +14,7 @@ resolve_script_dir() {
 
 usage() {
   cat <<'USAGE'
-usage: verify-plan-handoff.sh --work-id <id> --origin-work-id <id> --output-dir <path> [--lead-id <id>] [--skip-typecheck]
+usage: verify-plan-handoff.sh --work-id <id> --origin-work-id <id> --output-dir <path> [--lead-id <id>] [--policy-hash <hash>] [--skip-typecheck]
 USAGE
 }
 
@@ -25,6 +25,7 @@ WORK_ID=""
 ORIGIN_WORK_ID=""
 OUTPUT_DIR=""
 LEAD_ID="a070da46-086c-4259-9274-f7671d48efdd"
+POLICY_HASH=""
 SKIP_TYPECHECK="false"
 
 while [[ $# -gt 0 ]]; do
@@ -43,6 +44,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --lead-id)
       LEAD_ID="${2:-}"
+      shift 2
+      ;;
+    --policy-hash)
+      POLICY_HASH="${2:-}"
       shift 2
       ;;
     --skip-typecheck)
@@ -128,6 +133,11 @@ require_match 'WS-FU3' "$EXEC_PLAN" "execution plan includes WS-FU3"
 require_match 'Handoff Notes' "$EXEC_PLAN" "execution plan handoff notes section"
 require_match 'verify-plan-handoff\.sh' "$EXEC_PLAN" "execution plan includes plan verifier"
 require_match 'verify-followup-dod\.sh' "$EXEC_PLAN" "execution plan includes follow-up verifier"
+
+if [[ -n "$POLICY_HASH" ]]; then
+  require_match "$POLICY_HASH" "$CHIEF_BRIEF" "chief brief references policy hash"
+  require_match "$POLICY_HASH" "$EXEC_PLAN" "execution plan references policy hash"
+fi
 
 require_match 'DoD 판정' "$ORIGIN_REVIEW" "origin review DoD section"
 require_match 'DoD 판정' "$ORIGIN_WORK_REVIEW" "origin work review DoD section"

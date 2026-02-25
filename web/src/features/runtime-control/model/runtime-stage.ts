@@ -13,9 +13,15 @@ type TransitionEventFields = {
   transitionKey?: unknown;
   fromStage?: unknown;
   toStage?: unknown;
+  requiresUserApproval?: unknown;
   transition_key?: unknown;
   from_stage?: unknown;
   to_stage?: unknown;
+  requires_user_approval?: unknown;
+};
+
+type TransitionEventFieldPolicy = {
+  requireApprovalFlag?: boolean;
 };
 
 const PLAN_TASK_STATUSES = new Set(["pending", "planning", "draft", "planned"]);
@@ -94,6 +100,54 @@ function readTransitionEventField(
     if (value !== undefined && value !== null) {
       return value;
     }
+  }
+
+  return null;
+}
+
+function parseTransitionApprovalFlag(value: unknown): boolean | null {
+  if (typeof value === "boolean") {
+    return value;
+  }
+
+  if (typeof value === "number") {
+    if (value === 1) {
+      return true;
+    }
+    if (value === 0) {
+      return false;
+    }
+    return null;
+  }
+
+  if (typeof value !== "string") {
+    return null;
+  }
+
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) {
+    return null;
+  }
+
+  if (
+    normalized === "true" ||
+    normalized === "1" ||
+    normalized === "yes" ||
+    normalized === "y" ||
+    normalized === "on" ||
+    normalized === "t"
+  ) {
+    return true;
+  }
+  if (
+    normalized === "false" ||
+    normalized === "0" ||
+    normalized === "no" ||
+    normalized === "n" ||
+    normalized === "off" ||
+    normalized === "f"
+  ) {
+    return false;
   }
 
   return null;
@@ -183,6 +237,44 @@ export function resolveTransitionFromEventFields(
   }
 
   return transitionFromStages;
+}
+
+export function hasRequiredTransitionEventFields(
+  fields: TransitionEventFields,
+  policy?: TransitionEventFieldPolicy,
+): boolean {
+  const transitionKeyField = readTransitionEventField(fields, [
+    "transitionKey",
+    "transition_key",
+  ]);
+  const fromStageField = readTransitionEventField(fields, ["fromStage", "from_stage"]);
+  const toStageField = readTransitionEventField(fields, ["toStage", "to_stage"]);
+
+  if (!transitionKeyField || !fromStageField || !toStageField) {
+    return false;
+  }
+
+  const transitionFromKey = parseTransitionKey(String(transitionKeyField));
+  const transitionFromStages = parseTransitionKey(
+    buildTransitionKey(String(fromStageField), String(toStageField)),
+  );
+  if (!transitionFromKey || !transitionFromStages) {
+    return false;
+  }
+
+  if (policy?.requireApprovalFlag) {
+    const requiresUserApprovalField = readTransitionEventField(fields, [
+      "requiresUserApproval",
+      "requires_user_approval",
+    ]);
+    const normalizedRequiresUserApproval =
+      parseTransitionApprovalFlag(requiresUserApprovalField);
+    if (normalizedRequiresUserApproval === null) {
+      return false;
+    }
+  }
+
+  return transitionFromKey.transitionKey === transitionFromStages.transitionKey;
 }
 
 export function inferDefaultTransition(stage: ExecutionStage): StageTransition | null {

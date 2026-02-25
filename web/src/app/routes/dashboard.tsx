@@ -14,7 +14,7 @@ import {
   useDroppable,
   type CollisionDetection,
 } from "@dnd-kit/core";
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLoaderData } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -72,6 +72,7 @@ import {
   type StageTransition,
   buildStageProgress,
   extractTransitionKeyFromReason,
+  hasRequiredTransitionEventFields,
   inferDefaultTransition,
   isCompletedTaskStatus,
   normalizeExecutionStage,
@@ -111,6 +112,7 @@ const DEFAULT_EXECUTION_SETTINGS: RuntimeExecutionSettings = {
 
 const APPROVAL_USER_ID_KEY = "agent-company.approval.user-id";
 const APPROVAL_USER_TOKEN_KEY = "agent-company.approval.user-token";
+const AUTO_FOLLOW_UP_ENABLED_KEY_PREFIX = "agent-company.auto-follow-up.enabled.";
 
 const AgentCreateFormLazy = lazy(async () => {
   const module = await import("@/features/agent-management/ui/agent-create-form");
@@ -152,6 +154,36 @@ function saveLocalStorageValue(key: string, value: string) {
   }
 
   window.localStorage.setItem(key, normalized);
+}
+
+function buildAutoFollowUpEnabledStorageKey(workdir: string) {
+  return `${AUTO_FOLLOW_UP_ENABLED_KEY_PREFIX}${workdir}`;
+}
+
+function readAutoFollowUpEnabled(workdir: string): boolean {
+  const normalizedWorkdir = workdir.trim();
+  if (!normalizedWorkdir) {
+    return false;
+  }
+
+  return (
+    readLocalStorageValue(
+      buildAutoFollowUpEnabledStorageKey(normalizedWorkdir),
+      "false",
+    ) === "true"
+  );
+}
+
+function saveAutoFollowUpEnabled(workdir: string, enabled: boolean) {
+  const normalizedWorkdir = workdir.trim();
+  if (!normalizedWorkdir) {
+    return;
+  }
+
+  saveLocalStorageValue(
+    buildAutoFollowUpEnabledStorageKey(normalizedWorkdir),
+    enabled ? "true" : "",
+  );
 }
 
 function isRuntimeSocketMessage(value: unknown): value is RuntimeSocketMessage {
@@ -246,6 +278,16 @@ function parseApprovalFlag(value: unknown): boolean | null {
     return value;
   }
 
+  if (typeof value === "number") {
+    if (value === 1) {
+      return true;
+    }
+    if (value === 0) {
+      return false;
+    }
+    return null;
+  }
+
   if (typeof value !== "string") {
     return null;
   }
@@ -255,10 +297,24 @@ function parseApprovalFlag(value: unknown): boolean | null {
     return null;
   }
 
-  if (normalized === "true" || normalized === "1" || normalized === "yes") {
+  if (
+    normalized === "true" ||
+    normalized === "1" ||
+    normalized === "yes" ||
+    normalized === "y" ||
+    normalized === "on" ||
+    normalized === "t"
+  ) {
     return true;
   }
-  if (normalized === "false" || normalized === "0" || normalized === "no") {
+  if (
+    normalized === "false" ||
+    normalized === "0" ||
+    normalized === "no" ||
+    normalized === "n" ||
+    normalized === "off" ||
+    normalized === "f"
+  ) {
     return false;
   }
 
@@ -315,7 +371,10 @@ function inferBlockedTransitionFromSource(source?: string): StageTransition | nu
 
 function resolveBlockedTransition(event: RuntimeEvent): StageTransition | null {
   const structuredTransition = resolveTransitionFromEventFields(event);
-  if (structuredTransition) {
+  if (
+    structuredTransition &&
+    hasRequiredTransitionEventFields(event, { requireApprovalFlag: true })
+  ) {
     return structuredTransition;
   }
 
@@ -327,7 +386,12 @@ function resolveBlockedTransition(event: RuntimeEvent): StageTransition | null {
     }
   }
 
-  return inferBlockedTransitionFromSource(event.source);
+  const inferredFromSource = inferBlockedTransitionFromSource(event.source);
+  if (inferredFromSource) {
+    return inferredFromSource;
+  }
+
+  return structuredTransition;
 }
 
 function resolveBlockedRequiresUserApproval(
@@ -2602,8 +2666,16 @@ export function DashboardPage() {
     return compoundFollowUpSuggestion.summary;
   })();
 
+  const setAutoFollowUpEnabledForCurrentWorkdir = useCallback(
+    (enabled: boolean) => {
+      setAutoFollowUpEnabled(enabled);
+      saveAutoFollowUpEnabled(normalizedWorkdir, enabled);
+    },
+    [normalizedWorkdir],
+  );
+
   useEffect(() => {
-    setAutoFollowUpEnabled(false);
+    setAutoFollowUpEnabled(readAutoFollowUpEnabled(normalizedWorkdir));
     autoFollowUpSubmittedKeysRef.current.clear();
     autoFollowUpSubmittingRef.current = false;
     autoFollowUpRetryAfterMsRef.current = 0;
@@ -2629,7 +2701,7 @@ export function DashboardPage() {
       if (!submitDirectiveMutation.isPending && !autoFollowUpSubmittingRef.current) {
         autoFollowUpStopAfterCurrentRef.current = false;
         autoFollowUpRetryAfterMsRef.current = 0;
-        setAutoFollowUpEnabled(false);
+        setAutoFollowUpEnabledForCurrentWorkdir(false);
         setDirectiveMessage("현재 진행 중인 후속 실행 완료 후 자동 연쇄 실행을 중지했습니다.");
       }
       return;
@@ -2686,6 +2758,7 @@ export function DashboardPage() {
     followUpTargetWorkId,
     compoundFollowUpSuggestion,
     compoundFollowUpQuery.isFetching,
+    setAutoFollowUpEnabledForCurrentWorkdir,
     submitDirectiveMutation,
   ]);
 
@@ -3165,7 +3238,7 @@ export function DashboardPage() {
                   }
                   autoFollowUpStopAfterCurrentRef.current = false;
                   autoFollowUpRetryAfterMsRef.current = 0;
-                  setAutoFollowUpEnabled(false);
+                  setAutoFollowUpEnabledForCurrentWorkdir(false);
                   setDirectiveMessage("후속 자동 연쇄 실행을 중지했습니다.");
                   return;
                 }
@@ -3176,7 +3249,7 @@ export function DashboardPage() {
                 autoFollowUpSubmittedKeysRef.current.clear();
                 autoFollowUpStopAfterCurrentRef.current = false;
                 autoFollowUpRetryAfterMsRef.current = 0;
-                setAutoFollowUpEnabled(true);
+                setAutoFollowUpEnabledForCurrentWorkdir(true);
                 setDirectiveMessage("자동 연쇄 실행을 ON으로 전환했습니다. 후속 제안이 나오면 계속 자동 실행합니다.");
               }}
             >
