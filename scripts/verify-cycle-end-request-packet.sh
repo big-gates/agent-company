@@ -192,7 +192,9 @@ collect_backtick_paths_in_source_change_section() {
       line=$0
       while (match(line, /`[^`]+`/)) {
         token=substr(line, RSTART + 1, RLENGTH - 2)
-        print token
+        if (token ~ /^[-_.\/[:alnum:]]+$/ && (token ~ /\// || token ~ /\.[[:alnum:]]+$/)) {
+          print token
+        }
         line=substr(line, RSTART + RLENGTH)
       }
     }
