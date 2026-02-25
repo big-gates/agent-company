@@ -27,9 +27,11 @@ OUTPUT_DIR=""
 POLICY_HASH=""
 WS_FU2_ROW_COMPOUND_PATTERN='WS-FU2.*COMPOUND 검증 게이트 선적용'
 WS_FU2_ROW_DASHBOARD_PATTERN='WS-FU2.*Dashboard 완료 상태/회귀 검증'
+WS_FU2_ROW_COMBINED_PATTERN='WS-FU2.*COMPOUND 검증 게이트 선적용.*Dashboard 완료 상태/회귀 검증'
 WS_FU2_STEP3_BASE_PATTERN='^3\. WS-FU2 '
 WS_FU2_STEP3_COMPOUND_PATTERN='^3\. WS-FU2 .*COMPOUND 검증 게이트 선적용'
 WS_FU2_STEP3_DASHBOARD_PATTERN='^3\. WS-FU2 .*Dashboard 완료 상태/회귀 검증'
+WS_FU2_STEP3_COMBINED_PATTERN='^3\. WS-FU2 .*COMPOUND 검증 게이트 선적용.*Dashboard 완료 상태/회귀 검증'
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -181,6 +183,7 @@ require_match '`chief -> lead -> member`' "$TARGET_FILE" "work breakdown chain o
 require_match 'Workstream 위임 표 \(Owner 고정\)' "$TARGET_FILE" "work breakdown owner-fixed table section"
 require_match "$WS_FU2_ROW_COMPOUND_PATTERN" "$TARGET_FILE" "WS-FU2 workstream includes compound gate pre-apply intent"
 require_match "$WS_FU2_ROW_DASHBOARD_PATTERN" "$TARGET_FILE" "WS-FU2 workstream includes dashboard regression intent"
+require_match "$WS_FU2_ROW_COMBINED_PATTERN" "$TARGET_FILE" "WS-FU2 workstream keeps compound+dashboard intent on a single row"
 require_match 'WS-FU1.*`data-analyst`' "$TARGET_FILE" "WS-FU1 owner matches plan"
 require_match 'WS-FU2.*`implementation-engineer`' "$TARGET_FILE" "WS-FU2 owner matches plan"
 require_match 'WS-FU2.*lead-member-execution\.md.*verification-log\.md' "$TARGET_FILE" "WS-FU2 deliverables match plan"
@@ -205,6 +208,7 @@ require_match '^2\. WS-FU1 산출물 작성' "$TARGET_FILE" "work breakdown exec
 require_match "$WS_FU2_STEP3_BASE_PATTERN" "$TARGET_FILE" "work breakdown execution order step 3 exists"
 require_match "$WS_FU2_STEP3_COMPOUND_PATTERN" "$TARGET_FILE" "work breakdown execution order step 3 includes compound gate pre-apply intent"
 require_match "$WS_FU2_STEP3_DASHBOARD_PATTERN" "$TARGET_FILE" "work breakdown execution order step 3 includes dashboard regression intent"
+require_match "$WS_FU2_STEP3_COMBINED_PATTERN" "$TARGET_FILE" "work breakdown execution order step 3 keeps compound+dashboard intent on a single step"
 require_match '^4\. WS-FU3 리뷰 완료/위임 근거 패킷 통합' "$TARGET_FILE" "work breakdown execution order step 4"
 require_match '^5\. lead 최종 통합 및 WORK 완료 판정' "$TARGET_FILE" "work breakdown execution order step 5"
 require_match '기준선 문서 경로' "$TARGET_FILE" "work breakdown baseline document path section"

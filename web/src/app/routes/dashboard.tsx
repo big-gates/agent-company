@@ -2994,16 +2994,19 @@ export function DashboardPage() {
     const activeStatus =
       typeof activeTask?.status === "string" ? activeTask.status.trim() : "";
 
-    // task status lookup — events can lag behind; tasks reflect actual state
+    const sortedTasksByLatest = sortWorkTasksByLatest(runtimeSnapshot.tasks ?? [], sortedEvents);
+
+    // Use the latest task ordering to avoid stale status override for duplicated workId entries.
     const taskStatusByWorkId = new Map<string, string>();
-    for (const task of runtimeSnapshot.tasks ?? []) {
-      if (task.workId?.trim()) {
-        taskStatusByWorkId.set(task.workId.trim(), task.status ?? "");
+    for (const task of sortedTasksByLatest) {
+      const workId = task.workId?.trim();
+      if (!workId || taskStatusByWorkId.has(workId)) {
+        continue;
       }
+      taskStatusByWorkId.set(workId, task.status ?? "");
     }
 
-    const latestTaskStatus =
-      sortWorkTasksByLatest(runtimeSnapshot.tasks ?? [], sortedEvents)[0]?.status?.trim() ?? "";
+    const latestTaskStatus = sortedTasksByLatest[0]?.status?.trim() ?? "";
     const resolvedActiveStatus = activeWorkId
       ? taskStatusByWorkId.get(activeWorkId)?.trim() || activeStatus
       : activeStatus || latestTaskStatus;
@@ -3023,10 +3026,11 @@ export function DashboardPage() {
       typeof latestStageEvent?.stage === "string"
         ? latestStageEvent.stage.trim().toUpperCase()
         : "";
+    const hasResolvedActiveStatus = resolvedActiveStatus.length > 0;
     const isCycleCompleted =
       isCompletedTaskStatus(resolvedActiveStatus) ||
       latestStageRaw === "CYCLE_END" ||
-      (!activeWorkId && isCompletedTaskStatus(latestTaskStatus));
+      (!hasResolvedActiveStatus && isCompletedTaskStatus(latestTaskStatus));
 
     const latestByWork = new Map<string, RuntimeEvent>();
     for (const event of sortedEvents) {
