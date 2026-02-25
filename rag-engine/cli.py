@@ -30,6 +30,12 @@ def ingest(
     dry_run: bool = typer.Option(
         False, "--dry-run", help="파일 탐색만 (실제 인덱싱 없음)"
     ),
+    mode: str = typer.Option(
+        "hybrid",
+        "--mode",
+        "-m",
+        help="인덱싱 모드 (hybrid | sparse)",
+    ),
 ) -> None:
     """knowledge-base/ 전체 또는 특정 도메인을 인덱싱합니다."""
     from src.config import get_config
@@ -44,6 +50,10 @@ def ingest(
 
     config = get_config()
     domains = [domain] if domain else list(config.domains.keys())
+    normalized_mode = mode.strip().lower()
+    if normalized_mode not in {"hybrid", "sparse"}:
+        console.print("[red]mode는 hybrid|sparse 중 하나여야 합니다.[/red]")
+        raise typer.Exit(2)
 
     try:
         embed_provider = detect_embed_provider()
@@ -55,7 +65,10 @@ def ingest(
     console.print(f"\n[bold]RAG Engine — 인덱싱 시작[/bold]")
     console.print(f"  임베딩 프로바이더: [cyan]{embed_provider.value}[/cyan]")
     console.print(f"  컨텍스트 헤더: [cyan]{llm_provider.value}[/cyan]")
+    console.print(f"  인덱싱 모드: [cyan]{normalized_mode}[/cyan]")
     console.print(f"  대상 도메인: [cyan]{', '.join(domains)}[/cyan]")
+    if normalized_mode == "sparse":
+        console.print("  [dim]sparse 모드: BM25 인덱스만 재생성하고 dense 임베딩은 생략합니다.[/dim]")
     if llm_provider.value == "none" and not llm_cli_fallback_enabled():
         console.print(
             "  [dim]컨텍스트 헤더 CLI fallback 비활성(기본값) — PATH 비의존 결정성 모드[/dim]"
@@ -65,11 +78,12 @@ def ingest(
             "  [yellow]CLI fallback 활성화 상태입니다. 재현성 확보를 위해 "
             "RAG_ENGINE_CONTEXT_HEADER_PROVIDER 또는 API 키 기반 고정을 권장합니다.[/yellow]"
         )
-    if hf_error := local_embedder_hf_error(embed_provider):
-        console.print(f"  [red]{hf_error}[/red]")
-        raise typer.Exit(2)
-    if warning := local_embedder_hf_warning(embed_provider):
-        console.print(f"  [yellow]{warning}[/yellow]")
+    if normalized_mode == "hybrid":
+        if hf_error := local_embedder_hf_error(embed_provider):
+            console.print(f"  [red]{hf_error}[/red]")
+            raise typer.Exit(2)
+        if warning := local_embedder_hf_warning(embed_provider):
+            console.print(f"  [yellow]{warning}[/yellow]")
     if dry_run:
         console.print("  [yellow]DRY RUN 모드 — 실제 인덱싱 없음[/yellow]")
     console.print()
@@ -88,7 +102,12 @@ def ingest(
             console.print(f" → 임베딩 {count}개...", end="")
 
     try:
-        stats_list = run_ingest(domains=domains, dry_run=dry_run, progress_cb=progress_cb)
+        stats_list = run_ingest(
+            domains=domains,
+            dry_run=dry_run,
+            mode=normalized_mode,
+            progress_cb=progress_cb,
+        )
     except Exception as e:
         console.print(f"\n[red]오류: {e}[/red]")
         raise typer.Exit(1)

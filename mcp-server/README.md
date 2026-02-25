@@ -124,6 +124,7 @@ cargo run -- --with-web
 - `AGENT_COMPANY_WEB_DIST_DIR` (선택, 정적 웹 번들 경로. 기본 탐색: `web/dist` 또는 `../web/dist`)
 - `AGENT_COMPANY_RAG_ENGINE_ROOT` (선택, 자동 RAG 재인덱싱용 `rag-engine` 루트)
 - `AGENT_COMPANY_RAG_REINDEX_ON_INIT` (기본: `true`, `POST /api/runtime/init` 시 workdir별 RAG 인덱스 백그라운드 실행)
+- `AGENT_COMPANY_RAG_REINDEX_MODE` (기본: `sparse`, `sparse|hybrid`. `sparse`는 BM25만 재인덱싱해 메모리 사용을 낮추고, `hybrid`는 Dense+BM25를 재인덱싱)
 - `AGENT_COMPANY_RAG_BM25_FIRST` (기본: `true`, runtime RAG 검색 시 `sparse(BM25)` 우선, 결과 없을 때만 `hybrid(Dense+BM25)` 폴백)
 - `AGENT_COMPANY_LOOP_INTERVAL_MS` (기본: `1500`)
 - `AGENT_COMPANY_RUNTIME_AUTO_EXECUTE` (기본: `true`, `false`면 stage 자동 CLI 실행 비활성화)

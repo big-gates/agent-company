@@ -49,6 +49,7 @@ def _flush_embedding_batch(
 def run_ingest(
     domains: list[str] | None = None,
     dry_run: bool = False,
+    mode: str = "hybrid",
     progress_cb: Callable[[str, str, int], None] | None = None,
 ) -> list[IngestStats]:
     """
@@ -57,8 +58,14 @@ def run_ingest(
     Args:
         domains: 인덱싱할 도메인 목록. None이면 전체 도메인.
         dry_run: True면 파일 탐색만 하고 실제 인덱싱 없음.
+        mode: 인덱싱 모드. hybrid면 dense+bm25, sparse면 bm25만 수행.
         progress_cb: (domain, step, count) 콜백.
     """
+    normalized_mode = mode.strip().lower()
+    if normalized_mode not in {"hybrid", "sparse"}:
+        raise ValueError("mode는 hybrid|sparse 중 하나여야 합니다.")
+    use_dense = normalized_mode == "hybrid"
+
     config = get_config()
     target_domains = domains or list(config.domains.keys())
 
@@ -72,9 +79,12 @@ def run_ingest(
             stats_list.append(stats)
         return stats_list
 
-    # 임베더 초기화
-    embedder = build_embedder()
-    vector_store = VectorStore(embedder.dimension)
+    # Dense 인덱싱이 필요한 경우에만 임베더/벡터스토어를 초기화한다.
+    embedder = None
+    vector_store = None
+    if use_dense:
+        embedder = build_embedder()
+        vector_store = VectorStore(embedder.dimension)
     bm25_store = BM25Store()
     ctx_gen = build_context_header_generator()
 
@@ -88,7 +98,8 @@ def run_ingest(
             progress_cb(domain, "chunking", 0)
 
         # 기존 도메인 청크 삭제 (재인덱싱)
-        vector_store.delete_by_domain(domain)
+        if use_dense:
+            vector_store.delete_by_domain(domain)
 
         stats = stats_map[domain]
         source_paths: set[str] = set()
@@ -120,7 +131,7 @@ def run_ingest(
             if progress_cb and domain_chunk_count % 10 == 0:
                 progress_cb(domain, "headers", domain_chunk_count)
 
-            if len(batch_chunks) >= _BATCH_SIZE:
+            if use_dense and len(batch_chunks) >= _BATCH_SIZE:
                 embedded_count += _flush_embedding_batch(
                     embedder,
                     vector_store,
@@ -130,7 +141,7 @@ def run_ingest(
                 if progress_cb:
                     progress_cb(domain, "embedding", embedded_count)
 
-        if batch_chunks:
+        if use_dense and batch_chunks:
             embedded_count += _flush_embedding_batch(
                 embedder,
                 vector_store,

@@ -51,6 +51,12 @@ uv run --project rag-engine rag-engine/cli.py ingest
 # 특정 도메인만 재인덱싱
 uv run --project rag-engine rag-engine/cli.py ingest --domain agents
 
+# 저메모리 재인덱싱 (BM25 전용)
+uv run --project rag-engine rag-engine/cli.py ingest --mode sparse
+
+# hybrid 재인덱싱 (기본값, Dense + BM25)
+uv run --project rag-engine rag-engine/cli.py ingest --mode hybrid
+
 # 파일 탐색만 (실제 인덱싱 없음)
 uv run --project rag-engine rag-engine/cli.py ingest --dry-run
 

@@ -184,16 +184,22 @@ pub(super) async fn reindex_rag_history_domain(
     let uv_binary = super::runtime_environment::resolve_uv_binary_runtime().ok_or_else(|| {
         "uv binary unresolved (set AGENT_COMPANY_UV_BIN or install uv in PATH)".to_string()
     })?;
-    let output = Command::new(uv_binary)
+    let reindex_mode = super::runtime_environment::resolve_rag_reindex_mode_runtime();
+    let mut command = Command::new(uv_binary);
+    command
         .arg("run")
         .arg("--project")
-        .arg(resolved_root.to_string_lossy().to_string())
-        .arg("--extra")
-        .arg("local")
+        .arg(resolved_root.to_string_lossy().to_string());
+    if reindex_mode.requires_local_extra() {
+        command.arg("--extra").arg("local");
+    }
+    let output = command
         .arg(cli_path.to_string_lossy().to_string())
         .arg("ingest")
         .arg("--domain")
         .arg("history")
+        .arg("--mode")
+        .arg(reindex_mode.as_str())
         .env(
             "RAG_ENGINE_DATA_DIR",
             rag_data_dir.to_string_lossy().to_string(),
@@ -207,7 +213,13 @@ pub(super) async fn reindex_rag_history_domain(
         .stderr(Stdio::piped())
         .output()
         .await
-        .map_err(|err| format!("uv run ingest failed: {}", err))?;
+        .map_err(|err| {
+            format!(
+                "uv run ingest failed (mode={}): {}",
+                reindex_mode.as_str(),
+                err
+            )
+        })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let status = super::runtime_environment::format_exit_status_detail(&output.status);
@@ -219,7 +231,7 @@ pub(super) async fn reindex_rag_history_domain(
                 truncate_with_ellipsis(stderr.as_str(), 400)
             )
         };
-        return Err(detail);
+        return Err(format!("mode={}, {}", reindex_mode.as_str(), detail));
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);

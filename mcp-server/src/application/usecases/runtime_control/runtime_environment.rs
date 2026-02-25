@@ -5,6 +5,34 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RagReindexMode {
+    Sparse,
+    Hybrid,
+}
+
+impl RagReindexMode {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Sparse => "sparse",
+            Self::Hybrid => "hybrid",
+        }
+    }
+
+    pub(super) fn requires_local_extra(self) -> bool {
+        matches!(self, Self::Hybrid)
+    }
+}
+
+pub(super) fn resolve_rag_reindex_mode_runtime() -> RagReindexMode {
+    let raw = env::var("AGENT_COMPANY_RAG_REINDEX_MODE").unwrap_or_default();
+    if raw.trim().eq_ignore_ascii_case("hybrid") {
+        RagReindexMode::Hybrid
+    } else {
+        RagReindexMode::Sparse
+    }
+}
+
 pub(super) fn is_executable_file(path: &Path) -> bool {
     if !path.is_file() {
         return false;

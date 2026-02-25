@@ -63,7 +63,7 @@ use self::rag_context::{
 use self::reporting::{summarize_stage_input_token_calibration, summarize_stage_input_tokens};
 use self::runtime_environment::{
     discover_rag_engine_root_runtime, format_exit_status_detail, is_binary_installed,
-    resolve_uv_binary_runtime, should_emit_rag_progress_line,
+    resolve_rag_reindex_mode_runtime, resolve_uv_binary_runtime, should_emit_rag_progress_line,
 };
 use self::stage_prompting::build_auto_stage_command;
 
@@ -5026,34 +5026,46 @@ async fn run_rag_reindex_job(args: RagReindexDispatchArgs) {
     let rag_data_arg = rag_data_dir.to_string_lossy().to_string();
     let rag_docs_arg = rag_docs_root.to_string_lossy().to_string();
     let domain_label = domain.as_deref().unwrap_or("all");
+    let reindex_mode = resolve_rag_reindex_mode_runtime();
+    let mode_label = reindex_mode.as_str();
 
     push_log_message(
         &push_tx,
         &workdir_display,
         "stdout",
-        &format!("[rag-reindex] 시작: domain={domain_label}"),
+        &format!("[rag-reindex] 시작: domain={domain_label}, mode={mode_label}"),
     );
 
-    // .venv가 없으면 sentence-transformers 최초 설치 구간이므로 사용자에게 알린다.
-    let needs_install = !rag_engine_root.join(".venv").exists();
-    if needs_install {
-        push_log_message(
-            &push_tx,
-            &workdir_display,
-            "stdout",
-            "RAG 로컬 임베딩(sentence-transformers) 설치 중... 처음 실행 시 수분이 걸릴 수 있습니다.",
-        );
+    // .venv가 없으면 uv 의존성 설치 구간이므로 사용자에게 알린다.
+    let needs_bootstrap = !rag_engine_root.join(".venv").exists();
+    if needs_bootstrap {
+        if reindex_mode.requires_local_extra() {
+            push_log_message(
+                &push_tx,
+                &workdir_display,
+                "stdout",
+                "RAG 로컬 임베딩(sentence-transformers) 설치 중... 처음 실행 시 수분이 걸릴 수 있습니다.",
+            );
+        } else {
+            push_log_message(
+                &push_tx,
+                &workdir_display,
+                "stdout",
+                "RAG 기본 의존성 설치 중... 잠시 후 sparse(BM25) 재인덱싱을 시작합니다.",
+            );
+        }
     }
 
     let mut command = Command::new(&uv_binary_arg);
+    command.arg("run").arg("--project").arg(&project_arg);
+    if reindex_mode.requires_local_extra() {
+        command.arg("--extra").arg("local");
+    }
     command
-        .arg("run")
-        .arg("--project")
-        .arg(&project_arg)
-        .arg("--extra")
-        .arg("local")
         .arg(&cli_arg)
-        .arg("ingest");
+        .arg("ingest")
+        .arg("--mode")
+        .arg(mode_label);
     if let Some(domain_name) = domain.as_ref() {
         command.arg("--domain").arg(domain_name);
     }
@@ -5077,13 +5089,22 @@ async fn run_rag_reindex_job(args: RagReindexDispatchArgs) {
                 "stderr",
                 &format!("[rag-reindex] 실행 실패: {}", error),
             );
-            if needs_install {
-                push_log_message(
-                    &push_tx,
-                    &workdir_display,
-                    "stderr",
-                    "RAG 로컬 임베딩 설치 실패. GEMINI_API_KEY 또는 OPENAI_API_KEY를 설정하면 클라우드 임베딩을 사용할 수 있습니다.",
-                );
+            if needs_bootstrap {
+                if reindex_mode.requires_local_extra() {
+                    push_log_message(
+                        &push_tx,
+                        &workdir_display,
+                        "stderr",
+                        "RAG 로컬 임베딩 설치 실패. GEMINI_API_KEY 또는 OPENAI_API_KEY를 설정하면 클라우드 임베딩을 사용할 수 있습니다.",
+                    );
+                } else {
+                    push_log_message(
+                        &push_tx,
+                        &workdir_display,
+                        "stderr",
+                        "RAG 기본 의존성 설치 실패. uv 환경을 확인해 주세요.",
+                    );
+                }
             }
             return;
         }
@@ -5183,13 +5204,22 @@ async fn run_rag_reindex_job(args: RagReindexDispatchArgs) {
                 "stderr",
                 &format!("[rag-reindex] 실행 대기 실패: {}", error),
             );
-            if needs_install {
-                push_log_message(
-                    &push_tx,
-                    &workdir_display,
-                    "stderr",
-                    "RAG 로컬 임베딩 설치 실패. GEMINI_API_KEY 또는 OPENAI_API_KEY를 설정하면 클라우드 임베딩을 사용할 수 있습니다.",
-                );
+            if needs_bootstrap {
+                if reindex_mode.requires_local_extra() {
+                    push_log_message(
+                        &push_tx,
+                        &workdir_display,
+                        "stderr",
+                        "RAG 로컬 임베딩 설치 실패. GEMINI_API_KEY 또는 OPENAI_API_KEY를 설정하면 클라우드 임베딩을 사용할 수 있습니다.",
+                    );
+                } else {
+                    push_log_message(
+                        &push_tx,
+                        &workdir_display,
+                        "stderr",
+                        "RAG 기본 의존성 설치 실패. uv 환경을 확인해 주세요.",
+                    );
+                }
             }
             return;
         }
@@ -5205,22 +5235,31 @@ async fn run_rag_reindex_job(args: RagReindexDispatchArgs) {
 
     if status.success() {
         info!(
-            "rag reindex completed: workdir={}, dataDir={}, kbRoot={}, domain={}",
-            workdir_display, rag_data_arg, rag_docs_arg, domain_label
+            "rag reindex completed: workdir={}, dataDir={}, kbRoot={}, domain={}, mode={}",
+            workdir_display, rag_data_arg, rag_docs_arg, domain_label, mode_label
         );
         push_log_message(
             &push_tx,
             &workdir_display,
             "stdout",
-            &format!("[rag-reindex] 완료: domain={domain_label}"),
+            &format!("[rag-reindex] 완료: domain={domain_label}, mode={mode_label}"),
         );
-        if needs_install {
-            push_log_message(
-                &push_tx,
-                &workdir_display,
-                "stdout",
-                "RAG 로컬 임베딩 설치 완료. RAG 검색이 활성화되었습니다.",
-            );
+        if needs_bootstrap {
+            if reindex_mode.requires_local_extra() {
+                push_log_message(
+                    &push_tx,
+                    &workdir_display,
+                    "stdout",
+                    "RAG 로컬 임베딩 설치 완료. RAG 검색이 활성화되었습니다.",
+                );
+            } else {
+                push_log_message(
+                    &push_tx,
+                    &workdir_display,
+                    "stdout",
+                    "RAG 기본 의존성 설치 완료. sparse(BM25) 재인덱싱이 활성화되었습니다.",
+                );
+            }
         }
         return;
     }
@@ -5233,25 +5272,34 @@ async fn run_rag_reindex_job(args: RagReindexDispatchArgs) {
         .map(|line| truncate_with_ellipsis(line, 240))
         .unwrap_or_else(|| status_detail.clone());
     warn!(
-        "rag reindex failed: workdir={}, domain={}, status={}, stderr={}",
-        workdir_display, domain_label, status, stderr_summary
+        "rag reindex failed: workdir={}, domain={}, mode={}, status={}, stderr={}",
+        workdir_display, domain_label, mode_label, status, stderr_summary
     );
     push_log_message(
         &push_tx,
         &workdir_display,
         "stderr",
         &format!(
-            "[rag-reindex] 실패: status={}, detail={}",
-            status_detail, stderr_summary
+            "[rag-reindex] 실패: mode={}, status={}, detail={}",
+            mode_label, status_detail, stderr_summary
         ),
     );
-    if needs_install {
-        push_log_message(
-            &push_tx,
-            &workdir_display,
-            "stderr",
-            "RAG 로컬 임베딩 설치 실패. GEMINI_API_KEY 또는 OPENAI_API_KEY를 설정하면 클라우드 임베딩을 사용할 수 있습니다.",
-        );
+    if needs_bootstrap {
+        if reindex_mode.requires_local_extra() {
+            push_log_message(
+                &push_tx,
+                &workdir_display,
+                "stderr",
+                "RAG 로컬 임베딩 설치 실패. GEMINI_API_KEY 또는 OPENAI_API_KEY를 설정하면 클라우드 임베딩을 사용할 수 있습니다.",
+            );
+        } else {
+            push_log_message(
+                &push_tx,
+                &workdir_display,
+                "stderr",
+                "RAG 기본 의존성 설치 실패. uv 환경을 확인해 주세요.",
+            );
+        }
     }
 }
 
