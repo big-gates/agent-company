@@ -175,6 +175,11 @@ pub(super) async fn execute_auto_stage_command(
     } else {
         None
     };
+    let pre_head_commit = if stage == "WORK" && enforce_work_change {
+        read_git_head_commit(&workdir_path).await
+    } else {
+        None
+    };
 
     {
         let mut state = execution_state.lock().await;
@@ -370,14 +375,36 @@ pub(super) async fn execute_auto_stage_command(
             &active_task.work_id,
         )
         .await;
+    let post_head_commit = read_git_head_commit(&workdir_path).await;
+    let (committed_source_paths, committed_artifact_paths, committed_runtime_internal_paths) =
+        classify_committed_work_changes(
+            &workdir_path,
+            pre_head_commit.as_deref(),
+            post_head_commit.as_deref(),
+            &active_task.work_id,
+        )
+        .await;
+    let mut all_source_paths = new_source_paths.into_iter().collect::<HashSet<_>>();
+    all_source_paths.extend(committed_source_paths);
+    let mut all_source_paths = all_source_paths.into_iter().collect::<Vec<_>>();
+    all_source_paths.sort();
     let mut all_artifact_paths = new_artifact_paths.into_iter().collect::<HashSet<_>>();
+    all_artifact_paths.extend(committed_artifact_paths);
     all_artifact_paths.extend(output_artifact_changes);
     let mut all_artifact_paths = all_artifact_paths.into_iter().collect::<Vec<_>>();
     all_artifact_paths.sort();
+    let mut all_runtime_internal_paths = new_runtime_internal_paths
+        .into_iter()
+        .collect::<HashSet<_>>();
+    all_runtime_internal_paths.extend(committed_runtime_internal_paths);
+    let mut all_runtime_internal_paths = all_runtime_internal_paths.into_iter().collect::<Vec<_>>();
+    all_runtime_internal_paths.sort();
 
-    if new_source_paths.is_empty() {
-        let runtime_summary = summarize_paths(&new_runtime_internal_paths, 6);
+    if all_source_paths.is_empty() {
+        let runtime_summary = summarize_paths(&all_runtime_internal_paths, 6);
         let artifact_summary = summarize_paths(&all_artifact_paths, 8);
+        let committed_summary =
+            summarize_head_range(pre_head_commit.as_deref(), post_head_commit.as_deref(), 12);
         super::push_agent_stream_message(
             push_tx,
             &workdir_string,
@@ -386,14 +413,34 @@ pub(super) async fn execute_auto_stage_command(
             "stderr",
             format!(
                 "WORK 결과 반려: 프로젝트 소스 변경(.agentCompany/ 밖) 1개 이상이 필수입니다. \
-output artifact changes={}, 신규 내부 상태 변경={}",
-                artifact_summary, runtime_summary
+	output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
+                artifact_summary, runtime_summary, committed_summary
             ),
         );
         return super::CommandExecutionOutcome::failed(
             "유효한 WORK 소스 변경이 감지되지 않았습니다. 프로젝트 소스 파일 1개 이상을 수정하세요."
                 .to_string(),
         );
+    }
+
+    let forbidden_template_paths = collect_forbidden_template_source_paths(&all_source_paths);
+    if !forbidden_template_paths.is_empty() {
+        let forbidden_summary = summarize_paths(&forbidden_template_paths, 8);
+        super::push_agent_stream_message(
+            push_tx,
+            &workdir_string,
+            &selected_agent.id,
+            "work-change-verifier",
+            "stderr",
+            format!(
+                "WORK 결과 반려: 루트 템플릿 경로(knowledge-base/, rag-agent-core/)는 런타임 개발 대상이 아닙니다. 감지된 변경={}",
+                forbidden_summary
+            ),
+        );
+        return super::CommandExecutionOutcome::failed(format!(
+            "루트 템플릿 경로는 수정할 수 없습니다. outputDir 또는 .agentCompany/knowledge-base를 사용하세요. 감지된 변경={}",
+            forbidden_summary
+        ));
     }
 
     super::push_agent_stream_message(
@@ -404,7 +451,7 @@ output artifact changes={}, 신규 내부 상태 변경={}",
         "system",
         format!(
             "WORK 소스 변경 확인: {}",
-            summarize_paths(&new_source_paths, 8)
+            summarize_paths(&all_source_paths, 8)
         ),
     );
 
@@ -512,6 +559,102 @@ pub(super) async fn read_git_changed_paths(workdir: &Path) -> Option<HashSet<Str
     }
 
     Some(paths)
+}
+
+pub(super) async fn read_git_head_commit(workdir: &Path) -> Option<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(workdir)
+        .arg("rev-parse")
+        .arg("HEAD")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .await
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+
+    let head = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if head.is_empty() { None } else { Some(head) }
+}
+
+pub(super) async fn classify_committed_work_changes(
+    workdir: &Path,
+    before_head: Option<&str>,
+    after_head: Option<&str>,
+    work_id: &str,
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let Some(before_head) = before_head.map(str::trim).filter(|value| !value.is_empty()) else {
+        return (Vec::new(), Vec::new(), Vec::new());
+    };
+    let Some(after_head) = after_head.map(str::trim).filter(|value| !value.is_empty()) else {
+        return (Vec::new(), Vec::new(), Vec::new());
+    };
+    if before_head == after_head {
+        return (Vec::new(), Vec::new(), Vec::new());
+    }
+
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(workdir)
+        .arg("diff")
+        .arg("--name-only")
+        .arg("--find-renames")
+        .arg("--diff-filter=ACDMRTUXB")
+        .arg(before_head)
+        .arg(after_head)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .await;
+
+    let Ok(output) = output else {
+        return (Vec::new(), Vec::new(), Vec::new());
+    };
+    if !output.status.success() {
+        return (Vec::new(), Vec::new(), Vec::new());
+    }
+
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let mut source_paths = HashSet::new();
+    let mut artifact_paths = HashSet::new();
+    let mut runtime_internal_paths = HashSet::new();
+    for raw_line in raw.lines() {
+        let path = raw_line.trim();
+        if path.is_empty() {
+            continue;
+        }
+        classify_work_change_path(
+            path,
+            work_id,
+            &mut source_paths,
+            &mut artifact_paths,
+            &mut runtime_internal_paths,
+        );
+    }
+
+    finalize_classified_paths(source_paths, artifact_paths, runtime_internal_paths)
+}
+
+fn summarize_head_range(
+    before_head: Option<&str>,
+    after_head: Option<&str>,
+    short_len: usize,
+) -> String {
+    let Some(before_head) = before_head.map(str::trim).filter(|value| !value.is_empty()) else {
+        return "-".to_string();
+    };
+    let Some(after_head) = after_head.map(str::trim).filter(|value| !value.is_empty()) else {
+        return "-".to_string();
+    };
+    if before_head == after_head {
+        return "unchanged".to_string();
+    }
+
+    let short = |value: &str| value.chars().take(short_len.max(4)).collect::<String>();
+    format!("{}..{}", short(before_head), short(after_head))
 }
 
 pub(super) async fn read_git_changed_path_fingerprints(

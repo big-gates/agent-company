@@ -126,6 +126,7 @@ cargo run -- --with-web
 - `AGENT_COMPANY_RAG_REINDEX_ON_INIT` (기본: `true`, `POST /api/runtime/init` 시 workdir별 RAG 인덱스 백그라운드 실행)
 - `AGENT_COMPANY_RAG_REINDEX_MODE` (기본: `sparse`, `sparse|hybrid`. `sparse`는 BM25만 재인덱싱해 메모리 사용을 낮추고, `hybrid`는 Dense+BM25를 재인덱싱)
 - `AGENT_COMPANY_RAG_BM25_FIRST` (기본: `true`, runtime RAG 검색 시 `sparse(BM25)` 우선, 결과 없을 때만 `hybrid(Dense+BM25)` 폴백)
+- `AGENT_COMPANY_MAX_READJUST_DEPTH` (기본: `3`, `WORK` 실패 시 자동 readjust 연쇄 생성 최대 깊이. `0`이면 자동 readjust 비활성)
 - `AGENT_COMPANY_LOOP_INTERVAL_MS` (기본: `1500`)
 - `AGENT_COMPANY_RUNTIME_AUTO_EXECUTE` (기본: `true`, `false`면 stage 자동 CLI 실행 비활성화)
 - `AGENT_COMPANY_RUNTIME_AUTO_EXECUTE_STAGES` (선택, 쉼표 구분 stage 목록. 예: `WORK,REVIEW`. 미지정 시 `PLAN,WORK,REVIEW,COMPOUND`)

@@ -3839,6 +3839,22 @@ fn has_open_readjustment_task(tasks: &[WorkTask], source_work_id: &str) -> bool 
         .any(|task| task.title.contains(&marker) && !is_done_task_status(&task.status))
 }
 
+fn work_readjust_depth(work_id: &str) -> usize {
+    work_id.matches("-readjust-").count()
+}
+
+fn resolve_max_readjust_depth() -> usize {
+    env::var("AGENT_COMPANY_MAX_READJUST_DEPTH")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .map(|value| value.min(32))
+        .unwrap_or(3)
+}
+
+fn is_readjust_depth_within_limit(source_work_id: &str, max_depth: usize) -> bool {
+    work_readjust_depth(source_work_id) < max_depth
+}
+
 fn work_id_timestamp_suffix() -> String {
     Utc::now().format("%Y%m%d-%H%M%S%3f").to_string()
 }
@@ -4688,6 +4704,10 @@ async fn read_git_changed_path_fingerprints(
     auto_stage_executor::read_git_changed_path_fingerprints(workdir, paths).await
 }
 
+async fn read_git_head_commit(workdir: &Path) -> Option<String> {
+    auto_stage_executor::read_git_head_commit(workdir).await
+}
+
 async fn read_work_output_artifact_fingerprints(
     workdir: &Path,
     work_id: &str,
@@ -4717,6 +4737,16 @@ async fn classify_new_work_changes_with_fingerprints(
         work_id,
     )
     .await
+}
+
+async fn classify_committed_work_changes(
+    workdir: &Path,
+    before_head: Option<&str>,
+    after_head: Option<&str>,
+    work_id: &str,
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    auto_stage_executor::classify_committed_work_changes(workdir, before_head, after_head, work_id)
+        .await
 }
 
 fn summarize_paths(paths: &[String], max_items: usize) -> String {
@@ -7278,6 +7308,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             } else {
                                 None
                             };
+                        let pre_head_commit_snapshot = read_git_head_commit(&args.workdir).await;
                         let pre_output_artifact_snapshot = read_work_output_artifact_fingerprints(
                             &args.workdir,
                             &task_snapshot.work_id,
@@ -7423,6 +7454,18 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 &task_snapshot.work_id,
                             )
                             .await;
+                            let post_head_commit_snapshot = read_git_head_commit(&args.workdir).await;
+                            let (
+                                committed_source_paths,
+                                committed_artifact_paths,
+                                committed_runtime_internal_paths,
+                            ) = classify_committed_work_changes(
+                                &args.workdir,
+                                pre_head_commit_snapshot.as_deref(),
+                                post_head_commit_snapshot.as_deref(),
+                                &active_task.work_id,
+                            )
+                            .await;
                             let output_artifact_changes = classify_changed_paths_by_fingerprints(
                                 &pre_output_artifact_snapshot,
                                 &post_output_artifact_snapshot,
@@ -7443,17 +7486,33 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                     &active_task.work_id,
                                 )
                                 .await;
+                                let mut merged_source_paths =
+                                    new_source_paths.into_iter().collect::<HashSet<_>>();
+                                merged_source_paths.extend(committed_source_paths.iter().cloned());
+                                let mut merged_source_paths =
+                                    merged_source_paths.into_iter().collect::<Vec<_>>();
+                                merged_source_paths.sort();
                                 let mut merged_artifact_paths =
                                     new_artifact_paths.into_iter().collect::<HashSet<_>>();
+                                merged_artifact_paths
+                                    .extend(committed_artifact_paths.iter().cloned());
                                 merged_artifact_paths
                                     .extend(output_artifact_changes.iter().cloned());
                                 let mut merged_artifact_paths =
                                     merged_artifact_paths.into_iter().collect::<Vec<_>>();
                                 merged_artifact_paths.sort();
+                                let mut merged_runtime_internal_paths =
+                                    new_runtime_internal_paths.into_iter().collect::<HashSet<_>>();
+                                merged_runtime_internal_paths
+                                    .extend(committed_runtime_internal_paths.iter().cloned());
+                                let mut merged_runtime_internal_paths = merged_runtime_internal_paths
+                                    .into_iter()
+                                    .collect::<Vec<_>>();
+                                merged_runtime_internal_paths.sort();
 
-                                if new_source_paths.is_empty() {
+                                if merged_source_paths.is_empty() {
                                     let runtime_summary =
-                                        summarize_paths(&new_runtime_internal_paths, 6);
+                                        summarize_paths(&merged_runtime_internal_paths, 6);
                                     let artifact_summary =
                                         summarize_paths(&merged_artifact_paths, 8);
                                     for agent in &selected_agents_snapshot {
@@ -7478,7 +7537,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                     ));
                                 } else {
                                     let forbidden_template_paths =
-                                        collect_forbidden_template_source_paths(&new_source_paths);
+                                        collect_forbidden_template_source_paths(&merged_source_paths);
                                     if !forbidden_template_paths.is_empty() {
                                         let forbidden_summary =
                                             summarize_paths(&forbidden_template_paths, 8);
@@ -7503,7 +7562,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                             forbidden_summary
                                         ));
                                     } else {
-                                        let summary = summarize_paths(&new_source_paths, 8);
+                                        let summary = summarize_paths(&merged_source_paths, 8);
                                         for agent in &selected_agents_snapshot {
                                             push_agent_stream_message(
                                                 &args.push_tx,
@@ -7517,25 +7576,75 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                     }
                                 }
                             } else {
-                                let summary = summarize_paths(&output_artifact_changes, 8);
-                                failed_agent_id =
-                                    selected_agents_snapshot.first().map(|agent| agent.id.clone());
-                                failed_reason = Some(format!(
-                                    "WORK는 프로젝트 소스 파일 변경이 필수지만 git 상태를 읽지 못했습니다. output artifact changes={}",
-                                    summary
-                                ));
-                                for agent in &selected_agents_snapshot {
-                                    push_agent_stream_message(
-                                        &args.push_tx,
-                                        &workdir_string,
-                                        &agent.id,
-                                        "work-change-verifier",
-                                        "stderr",
-                                        format!(
-                                            "WORK 결과 반려(오케스트레이션): 소스 변경 검증에 필요한 git 상태를 읽지 못했습니다. output artifact changes={}",
-                                            summary
-                                        ),
-                                    );
+                                let merged_source_paths =
+                                    committed_source_paths.into_iter().collect::<HashSet<_>>();
+                                let mut merged_source_paths =
+                                    merged_source_paths.into_iter().collect::<Vec<_>>();
+                                merged_source_paths.sort();
+                                if merged_source_paths.is_empty() {
+                                    let summary = summarize_paths(&output_artifact_changes, 8);
+                                    failed_agent_id = selected_agents_snapshot
+                                        .first()
+                                        .map(|agent| agent.id.clone());
+                                    failed_reason = Some(format!(
+                                        "WORK는 프로젝트 소스 파일 변경이 필수지만 git 상태를 읽지 못했습니다. output artifact changes={}",
+                                        summary
+                                    ));
+                                    for agent in &selected_agents_snapshot {
+                                        push_agent_stream_message(
+                                            &args.push_tx,
+                                            &workdir_string,
+                                            &agent.id,
+                                            "work-change-verifier",
+                                            "stderr",
+                                            format!(
+                                                "WORK 결과 반려(오케스트레이션): 소스 변경 검증에 필요한 git 상태를 읽지 못했습니다. output artifact changes={}",
+                                                summary
+                                            ),
+                                        );
+                                    }
+                                } else {
+                                    let forbidden_template_paths =
+                                        collect_forbidden_template_source_paths(&merged_source_paths);
+                                    if !forbidden_template_paths.is_empty() {
+                                        let forbidden_summary =
+                                            summarize_paths(&forbidden_template_paths, 8);
+                                        failed_agent_id = selected_agents_snapshot
+                                            .first()
+                                            .map(|agent| agent.id.clone());
+                                        failed_reason = Some(format!(
+                                            "루트 템플릿 경로는 수정할 수 없습니다. outputDir 또는 .agentCompany/knowledge-base를 사용하세요. 감지된 변경={}",
+                                            forbidden_summary
+                                        ));
+                                        for agent in &selected_agents_snapshot {
+                                            push_agent_stream_message(
+                                                &args.push_tx,
+                                                &workdir_string,
+                                                &agent.id,
+                                                "work-change-verifier",
+                                                "stderr",
+                                                format!(
+                                                    "WORK 결과 반려(오케스트레이션): 루트 템플릿 경로(knowledge-base/, rag-agent-core/)는 런타임 개발 대상이 아닙니다. 감지된 변경={}",
+                                                    forbidden_summary
+                                                ),
+                                            );
+                                        }
+                                    } else {
+                                        let summary = summarize_paths(&merged_source_paths, 8);
+                                        for agent in &selected_agents_snapshot {
+                                            push_agent_stream_message(
+                                                &args.push_tx,
+                                                &workdir_string,
+                                                &agent.id,
+                                                "work-change-verifier",
+                                                "system",
+                                                format!(
+                                                    "WORK 소스 변경 확인(오케스트레이션, commit fallback): {}",
+                                                    summary
+                                                ),
+                                            );
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -7748,130 +7857,147 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             if stage_execution_key == "WORK"
                                 && !has_open_readjustment_task(&tasks, &active_work_id)
                             {
-                                let new_work_id =
-                                    next_readjustment_work_id(&tasks, &active_work_id);
-                                let readjust = build_readjustment_task(
-                                    &active_task_snapshot,
-                                    new_work_id.clone(),
-                                    reason,
-                                );
-                                tasks.push(readjust.clone());
-                                readjust_task = Some(readjust.clone());
+                                let max_readjust_depth = resolve_max_readjust_depth();
+                                if is_readjust_depth_within_limit(&active_work_id, max_readjust_depth) {
+                                    let new_work_id =
+                                        next_readjustment_work_id(&tasks, &active_work_id);
+                                    let readjust = build_readjustment_task(
+                                        &active_task_snapshot,
+                                        new_work_id.clone(),
+                                        reason,
+                                    );
+                                    tasks.push(readjust.clone());
+                                    readjust_task = Some(readjust.clone());
 
-                                if execution_settings.directive_auto_approve {
-                                    let readjust_directive_id = readjust
-                                        .directive_id
-                                        .as_deref()
-                                        .unwrap_or("directive-unknown");
-                                    let auto_approval_actor = read_directive_records_for_paths(&args.paths)
+                                    if execution_settings.directive_auto_approve {
+                                        let readjust_directive_id = readjust
+                                            .directive_id
+                                            .as_deref()
+                                            .unwrap_or("directive-unknown");
+                                        let auto_approval_actor = read_directive_records_for_paths(&args.paths)
+                                            .await
+                                            .ok()
+                                            .and_then(|directives| {
+                                                directives
+                                                    .iter()
+                                                    .find(|item| item.directive_id == readjust_directive_id)
+                                                    .map(|item| item.issued_by.clone())
+                                            })
+                                            .filter(|value| !value.trim().is_empty())
+                                            .unwrap_or_else(|| "ceo-user".to_string());
+                                        if let Err(err) = append_auto_approval_events(
+                                            &args.paths,
+                                            &workdir_string,
+                                            readjust_directive_id,
+                                            &readjust.work_id,
+                                            &operating_mode_snapshot,
+                                            &normalize_task_risk(&readjust),
+                                            &policy_hash_snapshot,
+                                            &readjust.assignee,
+                                            &auto_approval_actor,
+                                            args.config.metrics_max_entries,
+                                        )
                                         .await
-                                        .ok()
-                                        .and_then(|directives| {
-                                            directives
-                                                .iter()
-                                                .find(|item| item.directive_id == readjust_directive_id)
-                                                .map(|item| item.issued_by.clone())
-                                        })
-                                        .filter(|value| !value.trim().is_empty())
-                                        .unwrap_or_else(|| "ceo-user".to_string());
-                                    if let Err(err) = append_auto_approval_events(
+                                        {
+                                            let error_line = format!(
+                                                "readjust auto-approval append failed ({}): {}",
+                                                readjust.work_id, err
+                                            );
+                                            push_stderr(&args.logs, error_line.clone()).await;
+                                            push_log_message(
+                                                &args.push_tx,
+                                                &workdir_string,
+                                                "stderr",
+                                                &error_line,
+                                            );
+                                        }
+                                    }
+
+                                    let readjust_event = RuntimeEvent {
+                                        timestamp: Utc::now().to_rfc3339(),
+                                        level: "info".to_string(),
+                                        stage: "PLAN".to_string(),
+                                        agent: "chief-integration".to_string(),
+                                        workdir: workdir_string.clone(),
+                                        work_id: readjust.work_id.clone(),
+                                        operating_mode: operating_mode_snapshot.clone(),
+                                        risk_level: normalize_task_risk(&readjust),
+                                        policy_hash: policy_hash_snapshot.clone(),
+                                        title: Some(readjust.title.clone()),
+                                        message: format!(
+                                            "기존 work {} 직접 보정 금지. 재조정을 위한 새 task {} 생성",
+                                            active_work_id, readjust.work_id
+                                        ),
+                                        source: Some("readjustment-task".to_string()),
+                                    };
+
+                                    if let Some(processed) = runtime_state.processed_events.as_mut() {
+                                        *processed += 1;
+                                    }
+                                    runtime_state.updated_at = readjust_event.timestamp.clone();
+
+                                    recent_events.insert(0, readjust_event.clone());
+                                    recent_events.truncate(20);
+
+                                    let readjust_live_state = LiveStateFile {
+                                        active_task: Some(readjust.clone()),
+                                        last_event: Some(readjust_event.clone()),
+                                        recent_events: recent_events.clone(),
+                                    };
+
+                                    let _ = args.repository.append_event(&args.paths, &readjust_event).await;
+                                    let _ = args
+                                        .repository
+                                        .write_runtime_state(&args.paths, &runtime_state)
+                                        .await;
+                                    let _ = args
+                                        .repository
+                                        .write_live_state(&args.paths, &readjust_live_state)
+                                        .await;
+                                    let _ = append_metrics_event(
                                         &args.paths,
-                                        &workdir_string,
-                                        readjust_directive_id,
-                                        &readjust.work_id,
-                                        &operating_mode_snapshot,
-                                        &normalize_task_risk(&readjust),
-                                        &policy_hash_snapshot,
-                                        &readjust.assignee,
-                                        &auto_approval_actor,
+                                        json!({
+                                            "eventType": "task.readjustment.created",
+                                            "timestamp": readjust_event.timestamp,
+                                            "workdir": readjust_event.workdir,
+                                            "fromWorkId": active_work_id,
+                                            "workId": readjust_event.work_id,
+                                            "directiveId": readjust.directive_id,
+                                            "operatingMode": readjust_event.operating_mode,
+                                            "riskLevel": readjust_event.risk_level,
+                                            "policyHash": readjust_event.policy_hash,
+                                            "reason": reason,
+                                        }),
                                         args.config.metrics_max_entries,
                                     )
-                                    .await
-                                    {
-                                        let error_line = format!(
-                                            "readjust auto-approval append failed ({}): {}",
-                                            readjust.work_id, err
-                                        );
-                                        push_stderr(&args.logs, error_line.clone()).await;
-                                        push_log_message(
-                                            &args.push_tx,
-                                            &workdir_string,
-                                            "stderr",
-                                            &error_line,
-                                        );
-                                    }
-                                }
-
-                                let readjust_event = RuntimeEvent {
-                                    timestamp: Utc::now().to_rfc3339(),
-                                    level: "info".to_string(),
-                                    stage: "PLAN".to_string(),
-                                    agent: "chief-integration".to_string(),
-                                    workdir: workdir_string.clone(),
-                                    work_id: readjust.work_id.clone(),
-                                    operating_mode: operating_mode_snapshot.clone(),
-                                    risk_level: normalize_task_risk(&readjust),
-                                    policy_hash: policy_hash_snapshot.clone(),
-                                    title: Some(readjust.title.clone()),
-                                    message: format!(
-                                        "기존 work {} 직접 보정 금지. 재조정을 위한 새 task {} 생성",
-                                        active_work_id, readjust.work_id
-                                    ),
-                                    source: Some("readjustment-task".to_string()),
-                                };
-
-                                if let Some(processed) = runtime_state.processed_events.as_mut() {
-                                    *processed += 1;
-                                }
-                                runtime_state.updated_at = readjust_event.timestamp.clone();
-
-                                recent_events.insert(0, readjust_event.clone());
-                                recent_events.truncate(20);
-
-                                let readjust_live_state = LiveStateFile {
-                                    active_task: Some(readjust.clone()),
-                                    last_event: Some(readjust_event.clone()),
-                                    recent_events: recent_events.clone(),
-                                };
-
-                                let _ = args.repository.append_event(&args.paths, &readjust_event).await;
-                                let _ = args
-                                    .repository
-                                    .write_runtime_state(&args.paths, &runtime_state)
                                     .await;
-                                let _ = args
-                                    .repository
-                                    .write_live_state(&args.paths, &readjust_live_state)
-                                    .await;
-                                let _ = append_metrics_event(
-                                    &args.paths,
-                                    json!({
-                                        "eventType": "task.readjustment.created",
-                                        "timestamp": readjust_event.timestamp,
-                                        "workdir": readjust_event.workdir,
-                                        "fromWorkId": active_work_id,
-                                        "workId": readjust_event.work_id,
-                                        "directiveId": readjust.directive_id,
-                                        "operatingMode": readjust_event.operating_mode,
-                                        "riskLevel": readjust_event.risk_level,
-                                        "policyHash": readjust_event.policy_hash,
-                                        "reason": reason,
-                                    }),
-                                    args.config.metrics_max_entries,
-                                )
-                                .await;
 
-                                let readjust_line = format!(
-                                    "[{}] [{}] {}",
-                                    readjust_event.timestamp, readjust_event.agent, readjust_event.message
-                                );
-                                push_stdout(&args.logs, readjust_line.clone()).await;
-                                push_log_message(
-                                    &args.push_tx,
-                                    &workdir_string,
-                                    "stdout",
-                                    &readjust_line,
-                                );
+                                    let readjust_line = format!(
+                                        "[{}] [{}] {}",
+                                        readjust_event.timestamp, readjust_event.agent, readjust_event.message
+                                    );
+                                    push_stdout(&args.logs, readjust_line.clone()).await;
+                                    push_log_message(
+                                        &args.push_tx,
+                                        &workdir_string,
+                                        "stdout",
+                                        &readjust_line,
+                                    );
+                                } else {
+                                    let skipped_line = format!(
+                                        "readjust 생성 생략: maxDepth={} 도달 (workId={}, depth={})",
+                                        max_readjust_depth,
+                                        active_work_id,
+                                        work_readjust_depth(&active_work_id)
+                                    );
+                                    push_stderr(&args.logs, skipped_line.clone()).await;
+                                    push_log_message(
+                                        &args.push_tx,
+                                        &workdir_string,
+                                        "stderr",
+                                        &skipped_line,
+                                    );
+                                }
                             }
                             push_snapshot(
                                 &args.push_tx,
@@ -8103,7 +8229,7 @@ fn new_request_id() -> String {
 mod tests {
     use super::{
         DirectiveRecord, build_readjustment_task, has_follow_up_directive_record,
-        is_runtime_stop_cancellation_reason,
+        is_readjust_depth_within_limit, is_runtime_stop_cancellation_reason, work_readjust_depth,
     };
     use crate::domain::runtime::entities::WorkTask;
 
@@ -8244,6 +8370,32 @@ mod tests {
         ));
         assert!(!is_runtime_stop_cancellation_reason(
             "실행 종료: non-zero exit (exit_code=2)"
+        ));
+    }
+
+    #[test]
+    fn work_readjust_depth_counts_nested_suffixes() {
+        assert_eq!(work_readjust_depth("work-123"), 0);
+        assert_eq!(
+            work_readjust_depth("work-123-readjust-20260225-010000000"),
+            1
+        );
+        assert_eq!(
+            work_readjust_depth("work-123-readjust-20260225-010000000-readjust-20260225-020000000"),
+            2
+        );
+    }
+
+    #[test]
+    fn readjust_depth_limit_blocks_infinite_chain() {
+        assert!(is_readjust_depth_within_limit("work-123", 3));
+        assert!(is_readjust_depth_within_limit(
+            "work-123-readjust-20260225-010000000-readjust-20260225-020000000",
+            3
+        ));
+        assert!(!is_readjust_depth_within_limit(
+            "work-123-readjust-20260225-010000000-readjust-20260225-020000000-readjust-20260225-030000000",
+            3
         ));
     }
 }

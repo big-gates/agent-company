@@ -14,7 +14,7 @@ resolve_script_dir() {
 
 usage() {
   cat <<'USAGE'
-usage: verify-plan-handoff.sh --work-id <id> --origin-work-id <id> --output-dir <path> [--lead-id <id>] [--policy-hash <hash>] [--skip-typecheck]
+usage: verify-plan-handoff.sh --work-id <id> --origin-work-id <id> --output-dir <path> [--lead-id <id>] [--policy-hash <hash>] [--compound-id <id>] [--require-origin-compound] [--skip-typecheck]
 USAGE
 }
 
@@ -26,6 +26,8 @@ ORIGIN_WORK_ID=""
 OUTPUT_DIR=""
 LEAD_ID="a070da46-086c-4259-9274-f7671d48efdd"
 POLICY_HASH=""
+COMPOUND_ID="edb25086-ac9a-4638-8ab8-6108098c3998"
+REQUIRE_ORIGIN_COMPOUND="false"
 SKIP_TYPECHECK="false"
 
 while [[ $# -gt 0 ]]; do
@@ -49,6 +51,14 @@ while [[ $# -gt 0 ]]; do
     --policy-hash)
       POLICY_HASH="${2:-}"
       shift 2
+      ;;
+    --compound-id)
+      COMPOUND_ID="${2:-}"
+      shift 2
+      ;;
+    --require-origin-compound)
+      REQUIRE_ORIGIN_COMPOUND="true"
+      shift
       ;;
     --skip-typecheck)
       SKIP_TYPECHECK="true"
@@ -98,6 +108,9 @@ EXEC_PLAN="$OUTPUT_DIR/execution-plan.md"
 ORIGIN_REVIEW="$ROOT_DIR/.agentCompany/work/$ORIGIN_WORK_ID/review/$LEAD_ID/review-report.md"
 ORIGIN_WORK_REVIEW="$ROOT_DIR/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/lead-member-review.md"
 ORIGIN_DASHBOARD="$ROOT_DIR/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/dashboard-status-update.md"
+ORIGIN_COMPOUND_DIR="$ROOT_DIR/.agentCompany/work/$ORIGIN_WORK_ID/compound/$COMPOUND_ID"
+ORIGIN_COMPOUND_FINAL="$ORIGIN_COMPOUND_DIR/final-integration.md"
+ORIGIN_COMPOUND_OUTPUT="$ORIGIN_COMPOUND_DIR/output.md"
 RUNTIME_STAGE_MODEL="$ROOT_DIR/web/src/features/runtime-control/model/runtime-stage.ts"
 DASHBOARD_ROUTE="$ROOT_DIR/web/src/app/routes/dashboard.tsx"
 
@@ -111,6 +124,7 @@ require_file "$DASHBOARD_ROUTE" "dashboard route exists"
 
 require_match "$WORK_ID" "$CHIEF_BRIEF" "chief brief references current work id"
 require_match "$ORIGIN_WORK_ID" "$CHIEF_BRIEF" "chief brief references origin work id"
+require_match '\| Stage \| `PLAN` \|' "$CHIEF_BRIEF" "chief brief stage is plan"
 require_match '\| Status \| `approved` \|' "$CHIEF_BRIEF" "chief brief approved status"
 require_match 'Delegation Chain \(Chief -> Lead -> Member\)' "$CHIEF_BRIEF" "chief brief delegation chain"
 require_match '\| Workstream \| Owner \| Delegated by \| Accountable \| Delegation Rationale \|' "$CHIEF_BRIEF" "chief brief delegation accountability header"
@@ -125,11 +139,13 @@ require_match 'Chief Sign-off' "$CHIEF_BRIEF" "chief brief sign-off section"
 
 require_match "$WORK_ID" "$EXEC_PLAN" "execution plan references current work id"
 require_match "$ORIGIN_WORK_ID" "$EXEC_PLAN" "execution plan references origin work id"
+require_match '\| Stage \| `PLAN` \|' "$EXEC_PLAN" "execution plan stage is plan"
 require_match 'Workstream Assignment' "$EXEC_PLAN" "execution plan workstream section"
 require_match '\| Workstream \| Owner \| Delegated by \| Deliverable \| Due Date \| Reviewer \|' "$EXEC_PLAN" "execution plan assignment accountability header"
 require_match 'WS-FU1' "$EXEC_PLAN" "execution plan includes WS-FU1"
 require_match 'WS-FU2' "$EXEC_PLAN" "execution plan includes WS-FU2"
 require_match 'WS-FU3' "$EXEC_PLAN" "execution plan includes WS-FU3"
+require_match 'chief -> lead -> member' "$EXEC_PLAN" "execution plan chain-of-command trace"
 require_match 'Handoff Notes' "$EXEC_PLAN" "execution plan handoff notes section"
 require_match 'verify-plan-handoff\.sh' "$EXEC_PLAN" "execution plan includes plan verifier"
 require_match 'verify-followup-dod\.sh' "$EXEC_PLAN" "execution plan includes follow-up verifier"
@@ -142,6 +158,14 @@ fi
 require_match 'DoD 판정' "$ORIGIN_REVIEW" "origin review DoD section"
 require_match 'DoD 판정' "$ORIGIN_WORK_REVIEW" "origin work review DoD section"
 require_match '\| status \| `completed` \|' "$ORIGIN_DASHBOARD" "origin dashboard completed status"
+if [[ "$REQUIRE_ORIGIN_COMPOUND" == "true" ]]; then
+  require_file "$ORIGIN_COMPOUND_FINAL" "origin compound final integration exists"
+  require_file "$ORIGIN_COMPOUND_OUTPUT" "origin compound output exists"
+  require_match '결론: `승인' "$ORIGIN_COMPOUND_FINAL" "origin compound approved verdict"
+  require_match '\[x\] Chief brief가 작성/확정되었다\.' "$ORIGIN_COMPOUND_FINAL" "origin compound DoD chief brief"
+  require_match '\[x\] Lead/Member 실행 결과가 리뷰 완료되었다\.' "$ORIGIN_COMPOUND_FINAL" "origin compound DoD lead/member review"
+  require_match '\[x\] CEO 대시보드에 완료 상태가 반영되었다\.' "$ORIGIN_COMPOUND_FINAL" "origin compound DoD dashboard"
+fi
 require_match 'isCompletedTaskStatus' "$RUNTIME_STAGE_MODEL" "runtime completed status helper"
 require_match 'isCycleCompleted' "$DASHBOARD_ROUTE" "dashboard cycle completion helper"
 
