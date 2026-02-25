@@ -14,7 +14,7 @@ resolve_script_dir() {
 
 usage() {
   cat <<'USAGE'
-usage: verify-cycle-end-request-packet.sh (--file <path> | --output-dir <path>) --work-id <id> --origin-work-id <id> [--plan-dir <path>] [--shared-work-dir <path>]
+usage: verify-cycle-end-request-packet.sh (--file <path> | --output-dir <path>) --work-id <id> --origin-work-id <id> [--plan-dir <path>] [--shared-work-dir <path>] [--require-kpi-risk-sections]
 USAGE
 }
 
@@ -27,6 +27,7 @@ WORK_ID=""
 ORIGIN_WORK_ID=""
 PLAN_DIR=""
 SHARED_WORK_DIR=""
+REQUIRE_KPI_RISK_SECTIONS="false"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -53,6 +54,10 @@ while [[ $# -gt 0 ]]; do
     --shared-work-dir)
       SHARED_WORK_DIR="${2:-}"
       shift 2
+      ;;
+    --require-kpi-risk-sections)
+      REQUIRE_KPI_RISK_SECTIONS="true"
+      shift
       ;;
     -h|--help)
       usage
@@ -184,6 +189,13 @@ require_order "$FILE" "packet section order" \
   '^## 증빙 링크 체인' \
   '^## 사용자 승인 SLA' \
   '^## 대체 채널'
+
+if [[ "$REQUIRE_KPI_RISK_SECTIONS" == "true" ]]; then
+  require_match '제품 집중 모드 KPI' "$FILE" "packet includes product-focus KPI section"
+  require_literal '| KPI | 기준선 | 목표 | 측정 방식 |' "$FILE" "packet includes KPI table header"
+  require_match '적극 기능개발 리스크' "$FILE" "packet includes aggressive feature risk section"
+  require_literal '| Risk ID | Trigger | Impact | Mitigation | Owner |' "$FILE" "packet includes risk table header"
+fi
 
 if [[ -n "$PLAN_DIR" ]]; then
   require_file "$PLAN_DIR/chief-brief.md" "chief brief exists in plan dir"
