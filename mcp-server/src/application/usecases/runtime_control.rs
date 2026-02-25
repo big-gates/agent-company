@@ -4958,6 +4958,10 @@ fn summarize_paths(paths: &[String], max_items: usize) -> String {
     auto_stage_executor::summarize_paths(paths, max_items)
 }
 
+fn collect_forbidden_template_source_paths(paths: &[String]) -> Vec<String> {
+    auto_stage_executor::collect_forbidden_template_source_paths(paths)
+}
+
 fn is_active_directive_status_for_follow_up(status: &str) -> bool {
     let normalized = status.trim().to_lowercase();
     normalized == DIRECTIVE_STATUS_SUBMITTED || normalized == DIRECTIVE_STATUS_ROUTED
@@ -7349,16 +7353,43 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                         artifact_summary, runtime_summary
                                     ));
                                 } else {
-                                    let summary = summarize_paths(&new_source_paths, 8);
-                                    for agent in &selected_agents_snapshot {
-                                        push_agent_stream_message(
-                                            &args.push_tx,
-                                            &workdir_string,
-                                            &agent.id,
-                                            "work-change-verifier",
-                                            "system",
-                                            format!("WORK 소스 변경 확인(오케스트레이션): {}", summary),
-                                        );
+                                    let forbidden_template_paths =
+                                        collect_forbidden_template_source_paths(&new_source_paths);
+                                    if !forbidden_template_paths.is_empty() {
+                                        let forbidden_summary =
+                                            summarize_paths(&forbidden_template_paths, 8);
+                                        for agent in &selected_agents_snapshot {
+                                            push_agent_stream_message(
+                                                &args.push_tx,
+                                                &workdir_string,
+                                                &agent.id,
+                                                "work-change-verifier",
+                                                "stderr",
+                                                format!(
+                                                    "WORK 결과 반려(오케스트레이션): 루트 템플릿 경로(knowledge-base/, rag-agent-core/)는 런타임 개발 대상이 아닙니다. 감지된 변경={}",
+                                                    forbidden_summary
+                                                ),
+                                            );
+                                        }
+                                        failed_agent_id = selected_agents_snapshot
+                                            .first()
+                                            .map(|agent| agent.id.clone());
+                                        failed_reason = Some(format!(
+                                            "루트 템플릿 경로는 수정할 수 없습니다. outputDir 또는 .agentCompany/knowledge-base를 사용하세요. 감지된 변경={}",
+                                            forbidden_summary
+                                        ));
+                                    } else {
+                                        let summary = summarize_paths(&new_source_paths, 8);
+                                        for agent in &selected_agents_snapshot {
+                                            push_agent_stream_message(
+                                                &args.push_tx,
+                                                &workdir_string,
+                                                &agent.id,
+                                                "work-change-verifier",
+                                                "system",
+                                                format!("WORK 소스 변경 확인(오케스트레이션): {}", summary),
+                                            );
+                                        }
                                     }
                                 }
                             } else {

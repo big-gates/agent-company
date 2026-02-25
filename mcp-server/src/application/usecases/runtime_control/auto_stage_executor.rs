@@ -23,6 +23,7 @@ use crate::{
 };
 
 const RUNTIME_STDOUT_CAPTURE_FILE: &str = "_runtime-stream.log";
+const FORBIDDEN_TEMPLATE_SOURCE_PREFIXES: [&str; 2] = ["knowledge-base/", "rag-agent-core/"];
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn execute_auto_stage_command(
@@ -161,15 +162,13 @@ pub(super) async fn execute_auto_stage_command(
 
     let timeout_ms = super::resolve_cli_timeout_ms(execution_settings);
     let (cancel_tx, cancel_rx) = oneshot::channel::<String>();
-    let pre_worktree_snapshot = if stage == "WORK" && enforce_work_change {
+    let pre_worktree_snapshot = {
         if let Some(paths) = read_git_changed_paths(&workdir_path).await {
             let fingerprints = read_git_changed_path_fingerprints(&workdir_path, &paths).await;
             Some((paths, fingerprints))
         } else {
             None
         }
-    } else {
-        None
     };
     let pre_output_artifact_snapshot = if stage == "WORK" && enforce_work_change {
         Some(read_work_output_artifact_fingerprints(&workdir_path, &active_task.work_id).await)
@@ -271,7 +270,44 @@ pub(super) async fn execute_auto_stage_command(
         ),
     );
 
-    if stage != "WORK" || !outcome.is_success() || !enforce_work_change {
+    if !outcome.is_success() {
+        return outcome;
+    }
+
+    let post_worktree_paths = read_git_changed_paths(&workdir_path).await;
+    if let (Some((before_paths, before_fingerprints)), Some(after_paths)) =
+        (pre_worktree_snapshot.as_ref(), post_worktree_paths.as_ref())
+    {
+        let (new_source_paths, _, _) = classify_new_work_changes_with_fingerprints(
+            &workdir_path,
+            before_paths,
+            after_paths,
+            before_fingerprints,
+            &active_task.work_id,
+        )
+        .await;
+        let forbidden_template_paths = collect_forbidden_template_source_paths(&new_source_paths);
+        if !forbidden_template_paths.is_empty() {
+            let forbidden_summary = summarize_paths(&forbidden_template_paths, 8);
+            super::push_agent_stream_message(
+                push_tx,
+                &workdir_string,
+                &selected_agent.id,
+                "work-change-verifier",
+                "stderr",
+                format!(
+                    "자동 실행 결과 반려: 루트 템플릿 경로(knowledge-base/, rag-agent-core/)는 런타임 개발 대상이 아닙니다. 감지된 변경={}",
+                    forbidden_summary
+                ),
+            );
+            return super::CommandExecutionOutcome::failed(format!(
+                "루트 템플릿 경로는 수정할 수 없습니다. outputDir 또는 .agentCompany/knowledge-base를 사용하세요. 감지된 변경={}",
+                forbidden_summary
+            ));
+        }
+    }
+
+    if stage != "WORK" || !enforce_work_change {
         return outcome;
     }
 
@@ -287,7 +323,7 @@ pub(super) async fn execute_auto_stage_command(
             Vec::new()
         };
 
-    let Some((before_paths, before_fingerprints)) = pre_worktree_snapshot else {
+    let Some((before_paths, before_fingerprints)) = pre_worktree_snapshot.as_ref() else {
         let artifact_summary = summarize_paths(&output_artifact_changes, 8);
         super::push_agent_stream_message(
             push_tx,
@@ -306,7 +342,7 @@ pub(super) async fn execute_auto_stage_command(
         );
     };
 
-    let Some(after_paths) = read_git_changed_paths(&workdir_path).await else {
+    let Some(after_paths) = post_worktree_paths.as_ref() else {
         let artifact_summary = summarize_paths(&output_artifact_changes, 8);
         super::push_agent_stream_message(
             push_tx,
@@ -328,9 +364,9 @@ pub(super) async fn execute_auto_stage_command(
     let (new_source_paths, new_artifact_paths, new_runtime_internal_paths) =
         classify_new_work_changes_with_fingerprints(
             &workdir_path,
-            &before_paths,
-            &after_paths,
-            &before_fingerprints,
+            before_paths,
+            after_paths,
+            before_fingerprints,
             &active_task.work_id,
         )
         .await;
@@ -565,6 +601,17 @@ pub(super) fn summarize_paths(paths: &[String], max_items: usize) -> String {
     format!("{shown} ... (+{} more)", paths.len() - max_items)
 }
 
+pub(super) fn collect_forbidden_template_source_paths(paths: &[String]) -> Vec<String> {
+    let mut forbidden_paths = paths
+        .iter()
+        .filter(|path| is_forbidden_template_source_path(path))
+        .cloned()
+        .collect::<Vec<_>>();
+    forbidden_paths.sort();
+    forbidden_paths.dedup();
+    forbidden_paths
+}
+
 fn normalize_git_status_path(line: &str) -> Option<String> {
     let trimmed = line.trim_end();
     if trimmed.len() < 4 {
@@ -682,9 +729,19 @@ fn is_runtime_internal_output_capture_path(path: &str, work_id: &str) -> bool {
         && path.ends_with(&format!("/{}", RUNTIME_STDOUT_CAPTURE_FILE))
 }
 
+fn is_forbidden_template_source_path(path: &str) -> bool {
+    FORBIDDEN_TEMPLATE_SOURCE_PREFIXES.iter().any(|prefix| {
+        if let Some(root) = prefix.strip_suffix('/') {
+            path == root || path.starts_with(prefix)
+        } else {
+            path == *prefix || path.starts_with(prefix)
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::classify_changed_paths_by_fingerprints;
+    use super::{classify_changed_paths_by_fingerprints, collect_forbidden_template_source_paths};
     use std::collections::HashMap;
 
     #[test]
@@ -718,5 +775,28 @@ mod tests {
 
         let changed = classify_changed_paths_by_fingerprints(&before, &after);
         assert!(changed.is_empty());
+    }
+
+    #[test]
+    fn collect_forbidden_template_source_paths_detects_root_templates_only() {
+        let paths = vec![
+            "src/main.rs".to_string(),
+            ".agentCompany/knowledge-base/history/plans/a.md".to_string(),
+            "knowledge-base".to_string(),
+            "knowledge-base/history/plans/work-a.md".to_string(),
+            "rag-agent-core/context-model/query-patterns.md".to_string(),
+            "knowledge-base/technical/ops.md".to_string(),
+        ];
+
+        let forbidden = collect_forbidden_template_source_paths(&paths);
+        assert_eq!(
+            forbidden,
+            vec![
+                "knowledge-base".to_string(),
+                "knowledge-base/history/plans/work-a.md".to_string(),
+                "knowledge-base/technical/ops.md".to_string(),
+                "rag-agent-core/context-model/query-patterns.md".to_string()
+            ]
+        );
     }
 }

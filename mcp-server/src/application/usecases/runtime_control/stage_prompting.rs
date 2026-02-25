@@ -79,9 +79,11 @@ DoD:\n\
 3) 산출물 문서(계획서·리뷰 보고서·통합 결과 등)는 outputDir에 저장하세요.\n\
 {cycle_end_commit_instruction}\
 4) .agentCompany/state, .agentCompany/logs, .agentCompany/tasks 파일을 직접 보정하지 마세요.\n\
-5) WORK 완료 근거는 반드시 아래를 충족하세요.\n\
+5) 루트 템플릿 경로(knowledge-base/, rag-agent-core/)는 런타임 자동 실행에서 수정하지 마세요.\n\
+   - 정책/지식 문서는 outputDir에 기록하고, 런타임 반영 경로는 .agentCompany/knowledge-base만 사용하세요.\n\
+6) WORK 완료 근거는 반드시 아래를 충족하세요.\n\
    - 프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경(artifact-only 금지)\n\
-6) 마지막 응답은 반드시 아래 형식으로 작성하세요.\n\
+7) 마지막 응답은 반드시 아래 형식으로 작성하세요.\n\
 - 변경 요약\n\
 - 변경 파일 목록(파일 경로 명시 필수)\n\
 - 실행/검증 명령과 결과(성공/실패 포함)\n\
