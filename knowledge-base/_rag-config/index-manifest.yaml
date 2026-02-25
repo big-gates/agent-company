@@ -145,6 +145,12 @@ index_entries:
     path: "knowledge-base/governance/approval-rules/role-capacity-scaling.md"
     tags: ["capacity", "scaling", "elastic", "role", "spawn"]
 
+  - id: "governance-policy-doc-guideline-processing"
+    domain: "governance"
+    subdomain: "approval_rules"
+    path: "knowledge-base/governance/approval-rules/policy-document-guideline-processing.md"
+    tags: ["governance", "policy", "guideline", "processing", "knowledge-base", "history"]
+
   # governance/chiefs 디렉토리 README 파일들
   - id: "chiefs-overview"
     domain: "governance"
@@ -220,6 +226,21 @@ index_entries:
     path: "knowledge-base/operations/kpi-pipeline-connection-schedule.md"
     tags: ["operations", "kpi", "pipeline", "milestone", "approval", "dashboard"]
 
+  - id: "ops-cycle-end-request-packet"
+    domain: "operations"
+    path: "knowledge-base/operations/cycle-end-request-packet.md"
+    tags: ["operations", "cycle-end", "approval", "packet", "governed", "compound"]
+
+  - id: "ops-risk-checkpoint-calendar"
+    domain: "operations"
+    path: "knowledge-base/operations/risk-checkpoint-calendar.md"
+    tags: ["operations", "risk", "checkpoint", "calendar", "escalation", "owner"]
+
+  - id: "ops-f2-f3-rehearsal-plan"
+    domain: "operations"
+    path: "knowledge-base/operations/f2-f3-rehearsal-restart-plan.md"
+    tags: ["operations", "rehearsal", "recovery", "f2", "f3", "approval-blocked"]
+
   # ── technical 도메인 ──────────────────────────────
   - id: "tech-architecture"
     domain: "technical"
@@ -278,6 +299,11 @@ index_entries:
     domain: "technical"
     path: "knowledge-base/technical/advanced-option-entry-ux-copy.md"
     tags: ["ux", "frontend", "advanced-option", "copy", "governed", "approval"]
+
+  - id: "tech-advanced-option-ux-sync"
+    domain: "technical"
+    path: "knowledge-base/technical/advanced-option-ux-sync.md"
+    tags: ["ux", "frontend", "advanced-option", "sync", "faq", "review-checklist"]
 
   - id: "tech-design-system"
     domain: "technical"
@@ -394,12 +420,12 @@ index_entries:
 # 통계 요약
 # ──────────────────────────────────────────────────────
 stats:
-  total_documents: 51
+  total_documents: 56
   by_domain:
     agents: 13
-    governance: 12
-    operations: 5
-    technical: 18
+    governance: 13
+    operations: 8
+    technical: 19
     rag_pipeline: 3
     history: 6
   last_built: null    # 인덱스 빌드 시 자동 업데이트
