@@ -356,6 +356,27 @@ const CODE_CHANGE_STRONG_SCOPE_HINTS: [&str; 19] = [
     "patch",
     "fix",
 ];
+const CODE_CHANGE_CONCRETE_SCOPE_HINTS: [&str; 19] = [
+    "src/",
+    "mcp-server/",
+    "web/src/",
+    ".rs",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx",
+    ".py",
+    ".go",
+    ".java",
+    "함수",
+    "클래스",
+    "api",
+    "backend",
+    "frontend",
+    "server",
+    "feature",
+    "bug",
+];
 const CODE_CHANGE_CONTEXT_HINTS: [&str; 10] = [
     "코드",
     "소스",
@@ -4969,6 +4990,8 @@ fn validate_code_change_only_directive(instruction: &str) -> Result<(), Applicat
     let has_actionable_code_scope =
         contains_any_hint(&normalized, &CODE_CHANGE_ACTIONABLE_SCOPE_HINTS);
     let has_strong_code_scope = contains_any_hint(&normalized, &CODE_CHANGE_STRONG_SCOPE_HINTS);
+    let has_concrete_code_scope =
+        contains_any_hint(&normalized, &CODE_CHANGE_CONCRETE_SCOPE_HINTS);
     let has_code_context =
         has_explicit_code_scope || contains_any_hint(&normalized, &CODE_CHANGE_CONTEXT_HINTS);
     let has_code_change_action = contains_any_hint(&normalized, &CODE_CHANGE_ACTION_HINTS);
@@ -4976,7 +4999,7 @@ fn validate_code_change_only_directive(instruction: &str) -> Result<(), Applicat
     let has_artifact_focused_language = contains_any_hint(&normalized, &ARTIFACT_FOCUSED_HINTS);
     let has_artifact_only_override = contains_any_hint(&normalized, &ARTIFACT_ONLY_OVERRIDE_HINTS);
     let policy_only_without_concrete_code_scope = has_policy_only_language
-        && (!has_actionable_code_scope || !has_code_change_action || !has_strong_code_scope);
+        && (!has_concrete_code_scope || !has_code_change_action);
     if policy_only_without_concrete_code_scope {
         return Err(ApplicationError::Validation(
             "이번 사이클부터 코드 변경형 작업만 허용됩니다. instruction에 코드 변경 범위(예: 파일/모듈 수정, 구현, 테스트)를 명시해 주세요."
@@ -9970,6 +9993,28 @@ mod tests {
             }
             other => panic!("expected validation error, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_rejects_policy_guidance_without_implementable_scope()
+    {
+        let result = validate_code_change_only_directive(
+            "이번 사이클부터 코드 변경형 작업만 허용한다. instruction에 코드 변경 범위(예: 파일/모듈 수정, 구현, 테스트)를 명시해 주세요.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_policy_instruction_with_backend_bug_scope() {
+        let result = validate_code_change_only_directive(
+            "이번 사이클부터 코드 변경형 작업만 허용한다. 백엔드 API 버그를 수정해 주세요.",
+        );
+        assert!(result.is_ok());
     }
 
     #[test]
