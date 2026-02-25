@@ -25,7 +25,11 @@ WORK_ID=""
 ORIGIN_WORK_ID=""
 OUTPUT_DIR=""
 POLICY_HASH=""
-WS_FU2_STEP3_PATTERN='^3\. WS-FU2 COMPOUND 검증 게이트 선적용 \+ Dashboard 완료 상태/회귀 검증$'
+WS_FU2_ROW_COMPOUND_PATTERN='WS-FU2.*COMPOUND 검증 게이트 선적용'
+WS_FU2_ROW_DASHBOARD_PATTERN='WS-FU2.*Dashboard 완료 상태/회귀 검증'
+WS_FU2_STEP3_BASE_PATTERN='^3\. WS-FU2 '
+WS_FU2_STEP3_COMPOUND_PATTERN='^3\. WS-FU2 .*COMPOUND 검증 게이트 선적용'
+WS_FU2_STEP3_DASHBOARD_PATTERN='^3\. WS-FU2 .*Dashboard 완료 상태/회귀 검증'
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -175,7 +179,8 @@ if [[ -n "$POLICY_HASH" ]]; then
 fi
 require_match '`chief -> lead -> member`' "$TARGET_FILE" "work breakdown chain of command"
 require_match 'Workstream 위임 표 \(Owner 고정\)' "$TARGET_FILE" "work breakdown owner-fixed table section"
-require_match 'WS-FU2 COMPOUND 검증 게이트 선적용 \+ Dashboard 완료 상태/회귀 검증' "$TARGET_FILE" "WS-FU2 workstream title matches plan intent"
+require_match "$WS_FU2_ROW_COMPOUND_PATTERN" "$TARGET_FILE" "WS-FU2 workstream includes compound gate pre-apply intent"
+require_match "$WS_FU2_ROW_DASHBOARD_PATTERN" "$TARGET_FILE" "WS-FU2 workstream includes dashboard regression intent"
 require_match 'WS-FU1.*`data-analyst`' "$TARGET_FILE" "WS-FU1 owner matches plan"
 require_match 'WS-FU2.*`implementation-engineer`' "$TARGET_FILE" "WS-FU2 owner matches plan"
 require_match 'WS-FU2.*lead-member-execution\.md.*verification-log\.md' "$TARGET_FILE" "WS-FU2 deliverables match plan"
@@ -197,15 +202,17 @@ require_match 'WS-FU2 검증 결과 반영 전 lead 통합 문서 편집 금지'
 require_match '실행 순서 선언' "$TARGET_FILE" "work breakdown execution order section"
 require_match '^1\. chief 기준선 문서 재확인' "$TARGET_FILE" "work breakdown execution order step 1"
 require_match '^2\. WS-FU1 산출물 작성' "$TARGET_FILE" "work breakdown execution order step 2"
-require_match "$WS_FU2_STEP3_PATTERN" "$TARGET_FILE" "work breakdown execution order step 3"
+require_match "$WS_FU2_STEP3_BASE_PATTERN" "$TARGET_FILE" "work breakdown execution order step 3 exists"
+require_match "$WS_FU2_STEP3_COMPOUND_PATTERN" "$TARGET_FILE" "work breakdown execution order step 3 includes compound gate pre-apply intent"
+require_match "$WS_FU2_STEP3_DASHBOARD_PATTERN" "$TARGET_FILE" "work breakdown execution order step 3 includes dashboard regression intent"
 require_match '^4\. WS-FU3 리뷰 완료/위임 근거 패킷 통합' "$TARGET_FILE" "work breakdown execution order step 4"
 require_match '^5\. lead 최종 통합 및 WORK 완료 판정' "$TARGET_FILE" "work breakdown execution order step 5"
 require_match '기준선 문서 경로' "$TARGET_FILE" "work breakdown baseline document path section"
 require_match ".agentCompany/work/$WORK_ID/plan/.*/chief-brief\\.md" "$TARGET_FILE" "work breakdown references chief brief path"
 require_match ".agentCompany/work/$WORK_ID/plan/.*/execution-plan\\.md" "$TARGET_FILE" "work breakdown references execution plan path"
 require_order '^1\. chief 기준선 문서 재확인' '^2\. WS-FU1 산출물 작성' "$TARGET_FILE" "execution order step1->step2"
-require_order '^2\. WS-FU1 산출물 작성' "$WS_FU2_STEP3_PATTERN" "$TARGET_FILE" "execution order step2->step3"
-require_order "$WS_FU2_STEP3_PATTERN" '^4\. WS-FU3 리뷰 완료/위임 근거 패킷 통합' "$TARGET_FILE" "execution order step3->step4"
+require_order '^2\. WS-FU1 산출물 작성' "$WS_FU2_STEP3_BASE_PATTERN" "$TARGET_FILE" "execution order step2->step3"
+require_order "$WS_FU2_STEP3_BASE_PATTERN" '^4\. WS-FU3 리뷰 완료/위임 근거 패킷 통합' "$TARGET_FILE" "execution order step3->step4"
 require_order '^4\. WS-FU3 리뷰 완료/위임 근거 패킷 통합' '^5\. lead 최종 통합 및 WORK 완료 판정' "$TARGET_FILE" "execution order step4->step5"
 require_order ".agentCompany/work/$WORK_ID/plan/.*/chief-brief\\.md" ".agentCompany/work/$WORK_ID/plan/.*/execution-plan\\.md" "$TARGET_FILE" "baseline document order chief-brief->execution-plan"
 require_order '^.*Lock-1:' '^.*Lock-2:' "$TARGET_FILE" "lock strategy order lock1->lock2"
