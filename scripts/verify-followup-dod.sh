@@ -122,6 +122,8 @@ WORK_SHARED_DASHBOARD="$WORK_SHARED_DIR/dashboard-status-update.md"
 WORK_EXECUTION_REPORT="$WORK_OWNER_DIR/lead-member-execution.md"
 WORK_VERIFICATION_LOG="$WORK_OWNER_DIR/verification-log.md"
 WORK_BREAKDOWN="$WORK_OWNER_DIR/work-breakdown.md"
+WORK_MEMBER_HANDOFF="$WORK_OWNER_DIR/member-handoff.md"
+WORK_VERIFICATION_PLAN="$WORK_OWNER_DIR/verification-plan.md"
 REVIEW_REPORT="$ROOT_DIR/.agentCompany/work/$WORK_ID/review/$LEAD_ID/review-report.md"
 RISK_REGISTER="$ROOT_DIR/.agentCompany/work/$WORK_ID/review/$LEAD_ID/risk-register.md"
 COMPOUND_DIR="$ROOT_DIR/.agentCompany/work/$WORK_ID/compound/$COMPOUND_ID"
@@ -144,6 +146,8 @@ if [[ "$STAGE" != "plan" ]]; then
   require_file "$WORK_EXECUTION_REPORT" "work execution report exists"
   require_file "$WORK_VERIFICATION_LOG" "work verification log exists"
   require_file "$WORK_BREAKDOWN" "work breakdown exists"
+  require_file "$WORK_MEMBER_HANDOFF" "work member handoff exists"
+  require_file "$WORK_VERIFICATION_PLAN" "work verification plan exists"
 fi
 if [[ "$STAGE" == "review" || "$STAGE" == "compound" ]]; then
   require_file "$REVIEW_REPORT" "current review report exists"
@@ -186,6 +190,14 @@ if [[ "$STAGE" != "plan" ]]; then
   require_match 'Lock-3' "$WORK_BREAKDOWN" "work breakdown includes lock-3"
   require_match 'Lock-4' "$WORK_BREAKDOWN" "work breakdown includes lock-4"
   require_match '실행 순서 선언' "$WORK_BREAKDOWN" "work breakdown includes execution order"
+  require_match 'chief -> lead -> member' "$WORK_MEMBER_HANDOFF" "work member handoff includes chain of command"
+  require_match 'WS-FU1' "$WORK_MEMBER_HANDOFF" "work member handoff includes WS-FU1 scope"
+  require_match 'WS-FU2' "$WORK_MEMBER_HANDOFF" "work member handoff includes WS-FU2 scope"
+  require_match 'WS-FU3' "$WORK_MEMBER_HANDOFF" "work member handoff includes WS-FU3 scope"
+  require_match '검증 명령' "$WORK_VERIFICATION_PLAN" "work verification plan includes verification command section"
+  require_match 'verify-work-breakdown\.sh' "$WORK_VERIFICATION_PLAN" "work verification plan includes work-breakdown verifier"
+  require_match 'verify-work-member-evidence\.sh' "$WORK_VERIFICATION_PLAN" "work verification plan includes member-evidence verifier"
+  require_match 'verify-followup-dod\.sh' "$WORK_VERIFICATION_PLAN" "work verification plan includes follow-up verifier"
   if ! rg -n 'WS-FU1|WS-FU2' "$WORK_EXECUTION_REPORT" >/dev/null; then
     echo "[FAIL] work execution report includes FU1 or FU2 scope not matched in $WORK_EXECUTION_REPORT" >&2
     exit 1

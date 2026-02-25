@@ -33,6 +33,12 @@
   - 운영 헌장: `AGENTS.md`
   - 프로젝트 공통 정책: `knowledge-base/technical/`
 
+## 현재 운영 방향 (2026-02-25)
+
+- PLAN 단계에서 Chief는 목표/DoD/전결 근거를 먼저 확정하고, Lead에게 위임 근거를 명시해 전달한다.
+- WORK/REVIEW 증빙은 `chief -> lead -> member` 체계로 추적 가능해야 하며, 결정 근거와 위임 포인트를 산출물에 남긴다.
+- CEO Dashboard에는 `completed` 상태와 단계 전환 증빙이 일관되게 반영되어야 한다.
+
 ## 시스템 구성
 
 - `web/`: React/Vite 기반 운영 UI
