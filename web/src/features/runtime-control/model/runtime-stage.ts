@@ -97,12 +97,30 @@ const TRANSITION_STAGE_ALIASES: Record<string, string> = {
 };
 const CODE_CHANGE_ONLY_POLICY_HINTS = [
   "코드 변경형 작업만 허용",
+  "코드 변경형 작업만 허용한다",
+  "코드 변경형 작업만 허용한다.",
+  "코드 변경형 작업만 허용됩니다",
+  "코드 변경형 작업만 수행",
+  "코드 변경형만 허용",
+  "코드-변경형 작업만 허용",
   "코드 변경형 작업만 진행",
+  "코드 변경형 작업만 진행한다",
   "코드 변경 작업만 허용",
   "코드 변경만 허용",
+  "코드 수정형 작업만 허용",
+  "이번 사이클부터 코드 변경형 작업만 허용",
   "code-change-only",
+  "code-change-only policy",
   "code change-only",
+  "code-change only",
   "code change only",
+  "code_change_only",
+  "code changes-only",
+  "code changes only",
+  "only code change",
+  "only code changes",
+  "only code changes are allowed",
+  "code modifications only",
 ] as const;
 const CODE_CHANGE_SCOPE_HINTS = [
   "mcp-server/",
@@ -529,7 +547,13 @@ function normalizeInstructionText(value: unknown): string | null {
     return null;
   }
 
-  const normalized = value.trim().toLowerCase().replace(/\s+/g, " ");
+  const normalized = value
+    .normalize("NFKC")
+    .replace(/[\u200b-\u200d\ufeff]/g, "")
+    .replace(/[\u2010-\u2015\u2212\u30fc\u2043\ufe58\ufe63\uff0d]+/g, "-")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
   return normalized || null;
 }
 
@@ -537,18 +561,38 @@ function compactInstructionText(value: string): string {
   return value.replace(/\s+/g, "");
 }
 
+function canonicalInstructionText(value: string): string {
+  return value.normalize("NFKC").replace(/[^a-z0-9가-힣]+/gi, "");
+}
+
 function containsInstructionHint(texts: string[], hints: readonly string[]): boolean {
-  for (const text of texts) {
-    const compactText = compactInstructionText(text);
-    for (const hint of hints) {
-      const normalizedHint = hint.toLowerCase();
-      if (!normalizedHint) {
-        continue;
-      }
-      if (text.includes(normalizedHint)) {
+  const textVariants = texts.map((text) => ({
+    normalized: text,
+    compact: compactInstructionText(text),
+    canonical: canonicalInstructionText(text),
+  }));
+
+  if (textVariants.length === 0) {
+    return false;
+  }
+
+  for (const hint of hints) {
+    const normalizedHint = normalizeInstructionText(hint);
+    if (!normalizedHint) {
+      continue;
+    }
+
+    const compactHint = compactInstructionText(normalizedHint);
+    const canonicalHint = canonicalInstructionText(normalizedHint);
+
+    for (const variant of textVariants) {
+      if (variant.normalized.includes(normalizedHint)) {
         return true;
       }
-      if (compactText.includes(compactInstructionText(normalizedHint))) {
+      if (variant.compact.includes(compactHint)) {
+        return true;
+      }
+      if (canonicalHint && variant.canonical.includes(canonicalHint)) {
         return true;
       }
     }
@@ -557,24 +601,56 @@ function containsInstructionHint(texts: string[], hints: readonly string[]): boo
   return false;
 }
 
+function collectInstructionTextFragments(
+  value: unknown,
+  texts: string[],
+  depth = 0,
+  visited = new Set<object>(),
+): void {
+  if (value === null || value === undefined) {
+    return;
+  }
+
+  if (typeof value === "string") {
+    const normalized = normalizeInstructionText(value);
+    if (normalized) {
+      texts.push(normalized);
+    }
+    return;
+  }
+
+  if (depth >= 4) {
+    return;
+  }
+
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectInstructionTextFragments(item, texts, depth + 1, visited);
+    }
+    return;
+  }
+
+  if (typeof value !== "object") {
+    return;
+  }
+
+  if (visited.has(value)) {
+    return;
+  }
+  visited.add(value);
+
+  for (const nested of Object.values(value as Record<string, unknown>)) {
+    collectInstructionTextFragments(nested, texts, depth + 1, visited);
+  }
+}
+
 function collectTaskInstructionTexts(input: CodeChangeOnlyTaskInput): string[] {
   const texts: string[] = [];
 
-  const title = normalizeInstructionText(input.title);
-  if (title) {
-    texts.push(title);
-  }
+  collectInstructionTextFragments(input.title, texts);
+  collectInstructionTextFragments(input.dod, texts);
 
-  if (Array.isArray(input.dod)) {
-    for (const line of input.dod) {
-      const normalizedLine = normalizeInstructionText(line);
-      if (normalizedLine) {
-        texts.push(normalizedLine);
-      }
-    }
-  }
-
-  return texts;
+  return Array.from(new Set(texts));
 }
 
 export function assessCodeChangeOnlyTask(
