@@ -1591,6 +1591,59 @@ function toFriendlyTaskTitle(task: WorkTask): string {
   return normalized || base;
 }
 
+type CodeChangeDodEvidenceItem = {
+  key: "chiefBriefConfirmed" | "leadMemberReviewed" | "dashboardReflected";
+  label: string;
+  pattern: RegExp;
+};
+
+const CODE_CHANGE_DOD_EVIDENCE_ITEMS: CodeChangeDodEvidenceItem[] = [
+  {
+    key: "chiefBriefConfirmed",
+    label: "Chief brief 확정",
+    pattern: /chief\s*brief.*(?:작성|확정)|chief\s*brief.*confirmed/i,
+  },
+  {
+    key: "leadMemberReviewed",
+    label: "Lead/Member 리뷰 완료",
+    pattern: /lead\s*\/?\s*member.*리뷰|lead\s*\/?\s*member.*reviewed/i,
+  },
+  {
+    key: "dashboardReflected",
+    label: "CEO Dashboard 반영",
+    pattern: /ceo.*dashboard.*반영|dashboard.*reflected/i,
+  },
+];
+
+function buildCodeChangeDodEvidence(task: WorkTask) {
+  const dodLines = (task.dod ?? [])
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (dodLines.length === 0) {
+    return null;
+  }
+
+  const matchedKeys = new Set<CodeChangeDodEvidenceItem["key"]>();
+  for (const line of dodLines) {
+    for (const item of CODE_CHANGE_DOD_EVIDENCE_ITEMS) {
+      if (item.pattern.test(line)) {
+        matchedKeys.add(item.key);
+      }
+    }
+  }
+
+  if (matchedKeys.size !== CODE_CHANGE_DOD_EVIDENCE_ITEMS.length) {
+    return null;
+  }
+
+  const passed = isCompletedTaskStatus(task.status);
+  return CODE_CHANGE_DOD_EVIDENCE_ITEMS.map((item) => ({
+    key: item.key,
+    label: item.label,
+    passed,
+  }));
+}
+
 function sortWorkTasksByLatest(tasks: WorkTask[], events: RuntimeEvent[]): WorkTask[] {
   if (tasks.length <= 1) {
     return tasks;
@@ -4089,6 +4142,7 @@ export function DashboardPage() {
                             : { label: task.status.toUpperCase(), color: "#94a3b8", icon: "◎" };
                 const relatedWorkId = extractRelatedWorkId(task);
                 const taskTitle = toFriendlyTaskTitle(task);
+                const codeChangeDodEvidence = buildCodeChangeDodEvidence(task);
 
                 return (
                   <article
@@ -4115,6 +4169,46 @@ export function DashboardPage() {
                       <p className="ceo-task-related" title={relatedWorkId}>
                         related: {relatedWorkId}
                       </p>
+                    )}
+                    {codeChangeDodEvidence && (
+                      <section
+                        style={{
+                          marginTop: "8px",
+                          padding: "8px",
+                          borderRadius: "8px",
+                          border: "1px solid rgba(148, 163, 184, 0.24)",
+                          background: "rgba(15, 23, 42, 0.38)",
+                        }}
+                      >
+                        <p
+                          style={{
+                            margin: 0,
+                            fontSize: "11px",
+                            color: "#cbd5e1",
+                            fontWeight: 600,
+                          }}
+                        >
+                          코드 변경형 DoD 상태
+                        </p>
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "6px" }}>
+                          {codeChangeDodEvidence.map((item) => (
+                            <span
+                              key={`${task.workId}-${item.key}`}
+                              style={{
+                                fontSize: "10px",
+                                fontWeight: 700,
+                                padding: "2px 6px",
+                                borderRadius: "999px",
+                                border: `1px solid ${item.passed ? "rgba(74, 222, 128, 0.45)" : "rgba(148, 163, 184, 0.35)"}`,
+                                background: item.passed ? "rgba(34, 197, 94, 0.15)" : "rgba(148, 163, 184, 0.12)",
+                                color: item.passed ? "#86efac" : "#cbd5e1",
+                              }}
+                            >
+                              {item.passed ? "PASS" : "대기"} · {item.label}
+                            </span>
+                          ))}
+                        </div>
+                      </section>
                     )}
                     {!isDone && (
                       <div className="ceo-task-actions">
