@@ -5000,12 +5000,51 @@ fn tokenize_alnum(value: &str) -> Vec<String> {
         .collect()
 }
 
+fn compact_alnum_chars(value: &str) -> Vec<char> {
+    value.chars().filter(|ch| ch.is_alphanumeric()).collect()
+}
+
+fn compact_alnum_chars_with_indices(value: &str) -> (Vec<char>, Vec<usize>) {
+    let chars = value.chars().collect::<Vec<_>>();
+    let mut compact_chars = Vec::new();
+    let mut compact_indices = Vec::new();
+
+    for (index, ch) in chars.into_iter().enumerate() {
+        if ch.is_alphanumeric() {
+            compact_chars.push(ch);
+            compact_indices.push(index);
+        }
+    }
+
+    (compact_chars, compact_indices)
+}
+
+fn contains_compact_hint(normalized: &str, hints: &[&str]) -> bool {
+    let compact_normalized = compact_alnum_chars(normalized);
+    if compact_normalized.is_empty() {
+        return false;
+    }
+
+    hints.iter().any(|hint| {
+        let compact_hint = compact_alnum_chars(&hint.to_lowercase());
+        if compact_hint.is_empty() || compact_hint.len() > compact_normalized.len() {
+            return false;
+        }
+
+        compact_normalized
+            .windows(compact_hint.len())
+            .any(|window| window == compact_hint.as_slice())
+    })
+}
+
 fn policy_token_matches(token: &str, hint_token: &str) -> bool {
     token == hint_token || token.starts_with(hint_token)
 }
 
 fn contains_policy_only_hint(normalized: &str) -> bool {
-    if contains_any_hint(normalized, &CODE_CHANGE_POLICY_ONLY_HINTS) {
+    if contains_any_hint(normalized, &CODE_CHANGE_POLICY_ONLY_HINTS)
+        || contains_compact_hint(normalized, &CODE_CHANGE_POLICY_ONLY_HINTS)
+    {
         return true;
     }
 
@@ -5061,6 +5100,29 @@ fn strip_policy_only_hints(normalized: &str) -> String {
             let end = window.last().map(|token| token.end).unwrap_or(start);
             for ch in sanitized_chars[start..end].iter_mut() {
                 *ch = ' ';
+            }
+        }
+    }
+
+    let (compact_chars, compact_index_map) = compact_alnum_chars_with_indices(&direct_replaced);
+    if !compact_chars.is_empty() {
+        for hint in CODE_CHANGE_POLICY_ONLY_HINTS {
+            let compact_hint = compact_alnum_chars(&hint.to_lowercase());
+            if compact_hint.is_empty() || compact_hint.len() > compact_chars.len() {
+                continue;
+            }
+
+            for window_start in 0..=compact_chars.len() - compact_hint.len() {
+                let window_end = window_start + compact_hint.len();
+                if &compact_chars[window_start..window_end] != compact_hint.as_slice() {
+                    continue;
+                }
+
+                let start = compact_index_map[window_start];
+                let end = compact_index_map[window_end - 1] + 1;
+                for ch in sanitized_chars[start..end].iter_mut() {
+                    *ch = ' ';
+                }
             }
         }
     }
@@ -10141,6 +10203,34 @@ mod tests {
     }
 
     #[test]
+    fn code_change_only_directive_validation_rejects_compact_policy_only_instruction_without_concrete_scope()
+     {
+        let result = validate_code_change_only_directive(
+            "후속작업진행요청:이번사이클부터코드변경형작업만허용한다.(related:work-47059e85-1-20260225-183154048)",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_rejects_compact_policy_with_artifact_scope_without_change_action()
+     {
+        let result = validate_code_change_only_directive(
+            "후속작업진행요청:이번사이클부터코드변경형작업만허용한다.mcp-server/src/application/usecases/runtime_control.rs관련문서를정리해주세요.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
     fn code_change_only_directive_validation_allows_code_scope_with_artifact_reporting() {
         let result = validate_code_change_only_directive(
             "mcp-server/src/application/usecases/runtime_control.rs 코드를 수정하고 검증 보고서를 outputDir에 정리해 주세요.",
@@ -10169,6 +10259,14 @@ mod tests {
     fn code_change_only_directive_validation_allows_hyphenated_policy_with_concrete_scope() {
         let result = validate_code_change_only_directive(
             "후속 작업 진행 요청: 이번 사이클부터 코드-변경형 작업만 허용한다. mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 테스트를 추가해 주세요.",
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_compact_policy_with_concrete_scope() {
+        let result = validate_code_change_only_directive(
+            "후속작업진행요청:이번사이클부터코드변경형작업만허용한다.mcp-server/src/application/usecases/runtime_control.rs파일을수정하고테스트를추가해주세요.",
         );
         assert!(result.is_ok());
     }
