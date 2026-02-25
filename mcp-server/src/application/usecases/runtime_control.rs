@@ -4959,49 +4959,63 @@ fn contains_any_hint(normalized: &str, hints: &[&str]) -> bool {
     hints.iter().any(|hint| normalized.contains(hint))
 }
 
-#[derive(Debug, Clone)]
-struct AlnumTokenSpan {
-    token: String,
-    start: usize,
-    end: usize,
+fn extract_alnum_chars(value: &str) -> Vec<char> {
+    value.chars().filter(|ch| ch.is_alphanumeric()).collect()
 }
 
-fn tokenize_alnum_with_spans(value: &str) -> Vec<AlnumTokenSpan> {
-    let chars = value.chars().collect::<Vec<_>>();
-    let mut tokens = Vec::new();
-    let mut index = 0usize;
+fn alnum_index_projection(value: &[char]) -> (Vec<char>, Vec<usize>) {
+    let mut projected = Vec::new();
+    let mut projection_index = Vec::new();
 
-    while index < chars.len() {
-        if chars[index].is_alphanumeric() {
-            let start = index;
-            while index < chars.len() && chars[index].is_alphanumeric() {
-                index += 1;
-            }
-            let token = chars[start..index].iter().collect::<String>();
-            if !token.is_empty() {
-                tokens.push(AlnumTokenSpan {
-                    token,
-                    start,
-                    end: index,
-                });
-            }
-            continue;
+    for (index, ch) in value.iter().enumerate() {
+        if ch.is_alphanumeric() {
+            projected.push(*ch);
+            projection_index.push(index);
         }
-        index += 1;
     }
 
-    tokens
+    (projected, projection_index)
 }
 
-fn tokenize_alnum(value: &str) -> Vec<String> {
-    tokenize_alnum_with_spans(value)
-        .into_iter()
-        .map(|span| span.token)
-        .collect()
+fn contains_char_window(haystack: &[char], needle: &[char]) -> bool {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return false;
+    }
+    haystack.windows(needle.len()).any(|window| window == needle)
 }
 
-fn policy_token_matches(token: &str, hint_token: &str) -> bool {
-    token == hint_token || token.starts_with(hint_token)
+fn strip_policy_hint_occurrences(chars: &mut [char], hint: &str) {
+    let hint_chars = extract_alnum_chars(hint);
+    if hint_chars.is_empty() {
+        return;
+    }
+
+    loop {
+        let (projected_chars, projection_index) = alnum_index_projection(chars);
+        if hint_chars.len() > projected_chars.len() {
+            break;
+        }
+
+        let mut found_range: Option<(usize, usize)> = None;
+        for start in 0..=projected_chars.len() - hint_chars.len() {
+            if projected_chars[start..start + hint_chars.len()] != hint_chars[..] {
+                continue;
+            }
+
+            let start_index = projection_index[start];
+            let end_index = projection_index[start + hint_chars.len() - 1];
+            found_range = Some((start_index, end_index));
+            break;
+        }
+
+        let Some((start_index, end_index)) = found_range else {
+            break;
+        };
+
+        for ch in chars[start_index..=end_index].iter_mut() {
+            *ch = ' ';
+        }
+    }
 }
 
 fn contains_policy_only_hint(normalized: &str) -> bool {
@@ -5009,60 +5023,30 @@ fn contains_policy_only_hint(normalized: &str) -> bool {
         return true;
     }
 
-    let normalized_tokens = tokenize_alnum_with_spans(normalized);
-    if normalized_tokens.is_empty() {
+    let normalized_chars = extract_alnum_chars(normalized);
+    if normalized_chars.is_empty() {
         return false;
     }
 
     CODE_CHANGE_POLICY_ONLY_HINTS.iter().any(|hint| {
-        let hint_tokens = tokenize_alnum(&hint.to_lowercase());
-        if hint_tokens.is_empty() || hint_tokens.len() > normalized_tokens.len() {
+        let hint_chars = extract_alnum_chars(hint);
+        if hint_chars.is_empty() || hint_chars.len() > normalized_chars.len() {
             return false;
         }
 
-        normalized_tokens.windows(hint_tokens.len()).any(|window| {
-            window
-                .iter()
-                .zip(hint_tokens.iter())
-                .all(|(token, hint_token)| policy_token_matches(&token.token, hint_token))
-        })
+        contains_char_window(&normalized_chars, &hint_chars)
     })
 }
 
 fn strip_policy_only_hints(normalized: &str) -> String {
-    let direct_replaced = CODE_CHANGE_POLICY_ONLY_HINTS
+    let mut sanitized_chars = CODE_CHANGE_POLICY_ONLY_HINTS
         .iter()
-        .fold(normalized.to_string(), |acc, hint| acc.replace(hint, " "));
+        .fold(normalized.to_string(), |acc, hint| acc.replace(hint, " "))
+        .chars()
+        .collect::<Vec<_>>();
 
-    let spans = tokenize_alnum_with_spans(&direct_replaced);
-    if spans.is_empty() {
-        return direct_replaced;
-    }
-
-    let mut sanitized_chars = direct_replaced.chars().collect::<Vec<_>>();
     for hint in CODE_CHANGE_POLICY_ONLY_HINTS {
-        let hint_tokens = tokenize_alnum(&hint.to_lowercase());
-        if hint_tokens.is_empty() || hint_tokens.len() > spans.len() {
-            continue;
-        }
-
-        for window_start in 0..=spans.len() - hint_tokens.len() {
-            let window = &spans[window_start..window_start + hint_tokens.len()];
-            let matched = window
-                .iter()
-                .zip(hint_tokens.iter())
-                .all(|(token, hint_token)| policy_token_matches(&token.token, hint_token));
-
-            if !matched {
-                continue;
-            }
-
-            let start = window.first().map(|token| token.start).unwrap_or(0);
-            let end = window.last().map(|token| token.end).unwrap_or(start);
-            for ch in sanitized_chars[start..end].iter_mut() {
-                *ch = ' ';
-            }
-        }
+        strip_policy_hint_occurrences(&mut sanitized_chars, hint);
     }
 
     sanitized_chars.into_iter().collect()
@@ -10141,6 +10125,20 @@ mod tests {
     }
 
     #[test]
+    fn code_change_only_directive_validation_rejects_split_hyphenated_policy_without_concrete_scope()
+    {
+        let result = validate_code_change_only_directive(
+            "후속 작업 진행 요청: 이번 사이클부터 코드-변경 형 작업만 허용한다. 관련 산출물을 정리해 주세요.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
     fn code_change_only_directive_validation_allows_code_scope_with_artifact_reporting() {
         let result = validate_code_change_only_directive(
             "mcp-server/src/application/usecases/runtime_control.rs 코드를 수정하고 검증 보고서를 outputDir에 정리해 주세요.",
@@ -10169,6 +10167,14 @@ mod tests {
     fn code_change_only_directive_validation_allows_hyphenated_policy_with_concrete_scope() {
         let result = validate_code_change_only_directive(
             "후속 작업 진행 요청: 이번 사이클부터 코드-변경형 작업만 허용한다. mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 테스트를 추가해 주세요.",
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_split_hyphenated_policy_with_concrete_scope() {
+        let result = validate_code_change_only_directive(
+            "후속 작업 진행 요청: 이번 사이클부터 코드-변경 형 작업만 허용한다. mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 테스트를 추가해 주세요.",
         );
         assert!(result.is_ok());
     }
