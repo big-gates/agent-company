@@ -95,6 +95,71 @@ const TRANSITION_STAGE_ALIASES: Record<string, string> = {
   additionalwork: "ADDITIONAL_WORK",
   blocked: "BLOCKED",
 };
+const CODE_CHANGE_ONLY_POLICY_HINTS = [
+  "코드 변경형 작업만 허용",
+  "코드 변경형 작업만 진행",
+  "코드 변경 작업만 허용",
+  "코드 변경만 허용",
+  "code-change-only",
+  "code change-only",
+  "code change only",
+] as const;
+const CODE_CHANGE_SCOPE_HINTS = [
+  "mcp-server/",
+  "web/src/",
+  "src/",
+  ".rs",
+  ".ts",
+  ".tsx",
+  ".js",
+  ".py",
+  "파일",
+  "모듈",
+  "함수",
+  "테스트",
+  "구현",
+] as const;
+const CODE_CHANGE_ACTION_HINTS = [
+  "수정",
+  "변경",
+  "구현",
+  "추가",
+  "리팩토링",
+  "보강",
+  "patch",
+  "fix",
+  "update",
+  "test",
+] as const;
+const CODE_CHANGE_SOURCE_FILE_DOD_HINTS = [
+  "프로젝트 소스 파일",
+  "artifact-only 금지",
+  "artifact only 금지",
+  "source file",
+] as const;
+const CODE_CHANGE_ARTIFACT_ONLY_RISK_HINTS = [
+  "코드 변경 없이",
+  "소스 변경 없이",
+  "문서만",
+  "보고서만",
+  "artifact-only",
+  "artifact only",
+  "no code change",
+  "without code change",
+] as const;
+
+type CodeChangeOnlyTaskInput = {
+  title?: unknown;
+  dod?: unknown;
+};
+
+export type CodeChangeOnlyTaskAssessment = {
+  policyOnlyRequested: boolean;
+  hasConcreteCodeScope: boolean;
+  hasSourceFileDod: boolean;
+  hasArtifactOnlyRisk: boolean;
+  isCompliant: boolean;
+};
 
 function normalizeTaskStatusKey(value: unknown): string | null {
   if (typeof value !== "string") {
@@ -448,6 +513,90 @@ export function resolveStageFromTaskStatus(value: unknown): ExecutionStage | nul
 export function isCompletedTaskStatus(value: unknown): boolean {
   const normalized = normalizeTaskStatusKey(value);
   return normalized ? COMPLETED_TASK_STATUSES.has(normalized) : false;
+}
+
+function normalizeInstructionText(value: unknown): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+
+  const normalized = value.trim().toLowerCase().replace(/\s+/g, " ");
+  return normalized || null;
+}
+
+function compactInstructionText(value: string): string {
+  return value.replace(/\s+/g, "");
+}
+
+function containsInstructionHint(texts: string[], hints: readonly string[]): boolean {
+  for (const text of texts) {
+    const compactText = compactInstructionText(text);
+    for (const hint of hints) {
+      const normalizedHint = hint.toLowerCase();
+      if (!normalizedHint) {
+        continue;
+      }
+      if (text.includes(normalizedHint)) {
+        return true;
+      }
+      if (compactText.includes(compactInstructionText(normalizedHint))) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+function collectTaskInstructionTexts(input: CodeChangeOnlyTaskInput): string[] {
+  const texts: string[] = [];
+
+  const title = normalizeInstructionText(input.title);
+  if (title) {
+    texts.push(title);
+  }
+
+  if (Array.isArray(input.dod)) {
+    for (const line of input.dod) {
+      const normalizedLine = normalizeInstructionText(line);
+      if (normalizedLine) {
+        texts.push(normalizedLine);
+      }
+    }
+  }
+
+  return texts;
+}
+
+export function assessCodeChangeOnlyTask(
+  input: CodeChangeOnlyTaskInput,
+): CodeChangeOnlyTaskAssessment {
+  const texts = collectTaskInstructionTexts(input);
+  const policyOnlyRequested = containsInstructionHint(
+    texts,
+    CODE_CHANGE_ONLY_POLICY_HINTS,
+  );
+  const hasConcreteCodeScope =
+    containsInstructionHint(texts, CODE_CHANGE_SCOPE_HINTS) &&
+    containsInstructionHint(texts, CODE_CHANGE_ACTION_HINTS);
+  const hasSourceFileDod = containsInstructionHint(
+    texts,
+    CODE_CHANGE_SOURCE_FILE_DOD_HINTS,
+  );
+  const hasArtifactOnlyRisk = containsInstructionHint(
+    texts,
+    CODE_CHANGE_ARTIFACT_ONLY_RISK_HINTS,
+  );
+  const isCompliant =
+    !policyOnlyRequested || ((hasConcreteCodeScope || hasSourceFileDod) && !hasArtifactOnlyRisk);
+
+  return {
+    policyOnlyRequested,
+    hasConcreteCodeScope,
+    hasSourceFileDod,
+    hasArtifactOnlyRisk,
+    isCompliant,
+  };
 }
 
 export function buildStageProgress(

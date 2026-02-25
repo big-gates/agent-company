@@ -73,6 +73,7 @@ import {
   EXECUTION_STAGES,
   type ExecutionStage,
   type StageTransition,
+  assessCodeChangeOnlyTask,
   buildStageProgress,
   extractTransitionKeyFromReason,
   hasRequiredTransitionEventFields,
@@ -4142,6 +4143,14 @@ export function DashboardPage() {
                 const relatedWorkId = extractRelatedWorkId(task);
                 const taskTitle = toFriendlyTaskTitle(task);
                 const codeChangeDodEvidence = buildCodeChangeDodEvidence(task);
+                const codeChangePolicyAssessment = assessCodeChangeOnlyTask({
+                  title: task.title,
+                  dod: task.dod,
+                });
+                const showCodeChangePanel =
+                  codeChangeDodEvidence !== null ||
+                  codeChangePolicyAssessment.policyOnlyRequested ||
+                  codeChangePolicyAssessment.hasSourceFileDod;
 
                 return (
                   <article
@@ -4169,7 +4178,7 @@ export function DashboardPage() {
                         related: {relatedWorkId}
                       </p>
                     )}
-                    {codeChangeDodEvidence && (
+                    {showCodeChangePanel && (
                       <section
                         style={{
                           marginTop: "8px",
@@ -4190,7 +4199,56 @@ export function DashboardPage() {
                           코드 변경형 DoD 상태
                         </p>
                         <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "6px" }}>
-                          {codeChangeDodEvidence.map((item) => (
+                          {codeChangePolicyAssessment.policyOnlyRequested && (
+                            <span
+                              style={{
+                                fontSize: "10px",
+                                fontWeight: 700,
+                                padding: "2px 6px",
+                                borderRadius: "999px",
+                                border: "1px solid rgba(148, 163, 184, 0.35)",
+                                background: "rgba(30, 41, 59, 0.45)",
+                                color: "#cbd5e1",
+                              }}
+                            >
+                              POLICY · code-change-only
+                            </span>
+                          )}
+                          {codeChangePolicyAssessment.policyOnlyRequested && (
+                            <span
+                              style={{
+                                fontSize: "10px",
+                                fontWeight: 700,
+                                padding: "2px 6px",
+                                borderRadius: "999px",
+                                border: `1px solid ${codeChangePolicyAssessment.isCompliant ? "rgba(74, 222, 128, 0.45)" : "rgba(248, 113, 113, 0.5)"}`,
+                                background: codeChangePolicyAssessment.isCompliant
+                                  ? "rgba(34, 197, 94, 0.15)"
+                                  : "rgba(239, 68, 68, 0.15)",
+                                color: codeChangePolicyAssessment.isCompliant ? "#86efac" : "#fca5a5",
+                              }}
+                            >
+                              {codeChangePolicyAssessment.isCompliant
+                                ? "COMPLIANT"
+                                : "범위 보강 필요"}
+                            </span>
+                          )}
+                          {codeChangePolicyAssessment.hasArtifactOnlyRisk && (
+                            <span
+                              style={{
+                                fontSize: "10px",
+                                fontWeight: 700,
+                                padding: "2px 6px",
+                                borderRadius: "999px",
+                                border: "1px solid rgba(248, 113, 113, 0.5)",
+                                background: "rgba(239, 68, 68, 0.15)",
+                                color: "#fca5a5",
+                              }}
+                            >
+                              artifact-only 위험
+                            </span>
+                          )}
+                          {codeChangeDodEvidence?.map((item) => (
                             <span
                               key={`${task.workId}-${item.key}`}
                               style={{
@@ -4207,6 +4265,18 @@ export function DashboardPage() {
                             </span>
                           ))}
                         </div>
+                        {codeChangePolicyAssessment.policyOnlyRequested &&
+                          !codeChangePolicyAssessment.isCompliant && (
+                            <p
+                              style={{
+                                margin: "6px 0 0",
+                                fontSize: "10px",
+                                color: "#fca5a5",
+                              }}
+                            >
+                              코드 변경 범위(파일/모듈/테스트) 또는 프로젝트 소스 파일 변경 DoD가 필요합니다.
+                            </p>
+                          )}
                       </section>
                     )}
                     {!isDone && (
