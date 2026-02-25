@@ -1352,6 +1352,65 @@ body {
   border: 1px solid rgba(251,191,36,0.22);
   display: inline-block;
 }
+.ceo-blocked-guide {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(15,23,42,0.44);
+  border: 1px solid rgba(239,68,68,0.22);
+}
+.ceo-blocked-guide-title {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fca5a5;
+}
+.ceo-blocked-cause {
+  margin: 0;
+  font-size: 11px;
+  color: #cbd5e1;
+  line-height: 1.45;
+}
+.ceo-blocked-reason {
+  margin: 0;
+  font-size: 10px;
+  color: #94a3b8;
+  line-height: 1.4;
+}
+.ceo-blocked-reason span {
+  color: #cbd5e1;
+}
+.ceo-blocked-guide-subtitle {
+  margin: 2px 0 0;
+  font-size: 10px;
+  font-weight: 700;
+  color: #fda4af;
+}
+.ceo-blocked-steps {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 10px;
+  color: #cbd5e1;
+  line-height: 1.45;
+}
+.ceo-blocked-steps li {
+  margin: 0;
+}
+.ceo-blocked-template {
+  margin: 0;
+  padding: 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(148,163,184,0.2);
+  background: rgba(2,6,23,0.62);
+  color: #cbd5e1;
+  font-size: 10px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 180px;
+  overflow: auto;
+}
 .ceo-approval-actions { display: flex; gap: 7px; }
 
 /* ── 버튼 시스템 ── */
