@@ -4147,16 +4147,9 @@ export function DashboardPage() {
                   title: task.title,
                   dod: task.dod,
                 });
-                const isCompoundProgressStatus =
-                  normalizedTaskStatus === "compound" ||
-                  normalizedTaskStatus === "compounding" ||
-                  isDone;
-                const compoundGateRequired = codeChangePolicyAssessment.policyOnlyRequested;
-                const compoundGateReady =
-                  !compoundGateRequired || codeChangePolicyAssessment.isCompliant;
                 const showCodeChangePanel =
                   codeChangeDodEvidence !== null ||
-                  compoundGateRequired ||
+                  codeChangePolicyAssessment.policyOnlyRequested ||
                   codeChangePolicyAssessment.hasSourceFileDod;
 
                 return (
@@ -4240,25 +4233,6 @@ export function DashboardPage() {
                                 : "범위 보강 필요"}
                             </span>
                           )}
-                          {compoundGateRequired && (
-                            <span
-                              style={{
-                                fontSize: "10px",
-                                fontWeight: 700,
-                                padding: "2px 6px",
-                                borderRadius: "999px",
-                                border: `1px solid ${compoundGateReady ? "rgba(74, 222, 128, 0.45)" : "rgba(248, 113, 113, 0.5)"}`,
-                                background: compoundGateReady
-                                  ? "rgba(34, 197, 94, 0.15)"
-                                  : "rgba(239, 68, 68, 0.15)",
-                                color: compoundGateReady ? "#86efac" : "#fca5a5",
-                              }}
-                            >
-                              {compoundGateReady
-                                ? "COMPOUND gate · READY"
-                                : "COMPOUND gate · BLOCKED"}
-                            </span>
-                          )}
                           {codeChangePolicyAssessment.hasArtifactOnlyRisk && (
                             <span
                               style={{
@@ -4274,19 +4248,19 @@ export function DashboardPage() {
                               artifact-only 위험
                             </span>
                           )}
-                          {codeChangePolicyAssessment.hasNegatedCodeChangeAction && (
+                          {codeChangePolicyAssessment.hasArtifactOnlyGuard && (
                             <span
                               style={{
                                 fontSize: "10px",
                                 fontWeight: 700,
                                 padding: "2px 6px",
                                 borderRadius: "999px",
-                                border: "1px solid rgba(248, 113, 113, 0.5)",
-                                background: "rgba(239, 68, 68, 0.15)",
-                                color: "#fca5a5",
+                                border: "1px solid rgba(125, 211, 252, 0.4)",
+                                background: "rgba(14, 165, 233, 0.14)",
+                                color: "#bae6fd",
                               }}
                             >
-                              코드 변경 금지 문구 위험
+                              artifact-only 금지 명시
                             </span>
                           )}
                           {codeChangeDodEvidence?.map((item) => (
@@ -4315,22 +4289,7 @@ export function DashboardPage() {
                                 color: "#fca5a5",
                               }}
                             >
-                              {codeChangePolicyAssessment.hasNegatedCodeChangeAction
-                                ? "코드 변경 금지/무변경 지시가 포함되어 정책을 위반합니다. 코드 수정/구현/테스트 범위를 명시하세요."
-                                : "코드 변경 범위(파일/모듈/테스트) 또는 프로젝트 소스 파일 변경 DoD가 필요합니다."}
-                            </p>
-                          )}
-                        {compoundGateRequired &&
-                          isCompoundProgressStatus &&
-                          !compoundGateReady && (
-                            <p
-                              style={{
-                                margin: "4px 0 0",
-                                fontSize: "10px",
-                                color: "#fbbf24",
-                              }}
-                            >
-                              COMPOUND 검증 게이트가 닫혀 있어 완료 판정 전에 정책 보강이 필요합니다.
+                              코드 변경 범위(파일/모듈/테스트) 또는 프로젝트 소스 파일 변경 DoD가 필요합니다.
                             </p>
                           )}
                       </section>

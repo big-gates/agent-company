@@ -124,8 +124,6 @@ const CODE_CHANGE_ACTION_HINTS = [
   "변경",
   "구현",
   "추가",
-  "삭제",
-  "개선",
   "리팩토링",
   "보강",
   "patch",
@@ -133,36 +131,29 @@ const CODE_CHANGE_ACTION_HINTS = [
   "update",
   "test",
 ] as const;
-const CODE_CHANGE_NEGATION_HINTS = [
-  "코드 변경 없이",
-  "코드 수정 없이",
-  "수정 없이",
-  "변경 없이",
-  "수정하지 말",
-  "변경하지 말",
-  "no code change",
-  "no code changes",
-  "without code change",
-  "without code changes",
-  "do not modify",
-  "don't modify",
-  "readonly",
-] as const;
 const CODE_CHANGE_SOURCE_FILE_DOD_HINTS = [
   "프로젝트 소스 파일",
   "artifact-only 금지",
   "artifact only 금지",
   "source file",
 ] as const;
-const CODE_CHANGE_ARTIFACT_ONLY_RISK_HINTS = [
+const CODE_CHANGE_EXPLICIT_ARTIFACT_ONLY_RISK_HINTS = [
   "코드 변경 없이",
   "소스 변경 없이",
   "문서만",
   "보고서만",
-  "artifact-only",
-  "artifact only",
   "no code change",
   "without code change",
+] as const;
+const CODE_CHANGE_ARTIFACT_ONLY_HINTS = ["artifact-only", "artifact only"] as const;
+const CODE_CHANGE_ARTIFACT_ONLY_GUARD_HINTS = [
+  "artifact-only 금지",
+  "artifact only 금지",
+  "artifact-only 불가",
+  "artifact only 불가",
+  "artifact-only not allowed",
+  "artifact only not allowed",
+  "no artifact-only",
 ] as const;
 
 type CodeChangeOnlyTaskInput = {
@@ -174,7 +165,7 @@ export type CodeChangeOnlyTaskAssessment = {
   policyOnlyRequested: boolean;
   hasConcreteCodeScope: boolean;
   hasSourceFileDod: boolean;
-  hasNegatedCodeChangeAction: boolean;
+  hasArtifactOnlyGuard: boolean;
   hasArtifactOnlyRisk: boolean;
   isCompliant: boolean;
 };
@@ -586,24 +577,6 @@ function collectTaskInstructionTexts(input: CodeChangeOnlyTaskInput): string[] {
   return texts;
 }
 
-function hasArtifactOnlyRiskInstruction(texts: string[]): boolean {
-  for (const text of texts) {
-    if (!containsInstructionHint([text], CODE_CHANGE_ARTIFACT_ONLY_RISK_HINTS)) {
-      continue;
-    }
-
-    const hasProhibitionQualifier =
-      /artifact[- ]only\s*(?:금지|불가|금지됨|prohibit|prohibited|not allowed)/.test(text) ||
-      /(?:코드|소스)\s*변경\s*없이\s*(?:금지|불가|하지\s*말)/.test(text) ||
-      /(?:without|no)\s+code\s+changes?\s*(?:are|is)?\s*(?:not allowed|prohibited)/.test(text);
-    if (!hasProhibitionQualifier) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
 export function assessCodeChangeOnlyTask(
   input: CodeChangeOnlyTaskInput,
 ): CodeChangeOnlyTaskAssessment {
@@ -619,22 +592,21 @@ export function assessCodeChangeOnlyTask(
     texts,
     CODE_CHANGE_SOURCE_FILE_DOD_HINTS,
   );
-  const hasNegatedCodeChangeAction = containsInstructionHint(
+  const hasArtifactOnlyGuard = containsInstructionHint(
     texts,
-    CODE_CHANGE_NEGATION_HINTS,
+    CODE_CHANGE_ARTIFACT_ONLY_GUARD_HINTS,
   );
-  const hasArtifactOnlyRisk = hasArtifactOnlyRiskInstruction(texts);
-  const isCompliantByPolicy =
-    (hasConcreteCodeScope || hasSourceFileDod) &&
-    !hasNegatedCodeChangeAction &&
-    !hasArtifactOnlyRisk;
-  const isCompliant = !policyOnlyRequested || isCompliantByPolicy;
+  const hasArtifactOnlyRisk =
+    containsInstructionHint(texts, CODE_CHANGE_EXPLICIT_ARTIFACT_ONLY_RISK_HINTS) ||
+    (containsInstructionHint(texts, CODE_CHANGE_ARTIFACT_ONLY_HINTS) && !hasArtifactOnlyGuard);
+  const isCompliant =
+    !policyOnlyRequested || ((hasConcreteCodeScope || hasSourceFileDod) && !hasArtifactOnlyRisk);
 
   return {
     policyOnlyRequested,
     hasConcreteCodeScope,
     hasSourceFileDod,
-    hasNegatedCodeChangeAction,
+    hasArtifactOnlyGuard,
     hasArtifactOnlyRisk,
     isCompliant,
   };
