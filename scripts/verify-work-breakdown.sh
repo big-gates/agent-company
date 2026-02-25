@@ -26,6 +26,9 @@ ORIGIN_WORK_ID=""
 OUTPUT_DIR=""
 POLICY_HASH=""
 WS_FU2_STEP3_PATTERN='^3\. WS-FU2 COMPOUND 검증 게이트 선적용 \+ Dashboard 완료 상태/회귀 검증$'
+WS_FU1_ROW_PATTERN='^\| WS-FU1 CYCLE_END 승인 요청 패킷 정합성 재검증 \| `data-analyst` \| `delivery-lead` \| `cycle-end-request-packet\.md` \| `delivery-lead` \|$'
+WS_FU2_ROW_PATTERN='^\| WS-FU2 COMPOUND 검증 게이트 선적용 \+ Dashboard 완료 상태/회귀 검증 \| `implementation-engineer` \| `delivery-lead` \| `lead-member-execution\.md`, `verification-log\.md` \| `delivery-lead` \|$'
+WS_FU3_ROW_PATTERN='^\| WS-FU3 리뷰 완료/위임 근거 패킷 고정 \| `implementation-engineer`, `data-analyst` \| `delivery-lead` \| `lead-member-review\.md`, `dashboard-status-update\.md` \| `strategy-chief` \|$'
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -175,14 +178,11 @@ if [[ -n "$POLICY_HASH" ]]; then
 fi
 require_match '`chief -> lead -> member`' "$TARGET_FILE" "work breakdown chain of command"
 require_match 'Workstream 위임 표 \(Owner 고정\)' "$TARGET_FILE" "work breakdown owner-fixed table section"
+require_match '^\| Workstream \| Owner \| Delegated by \| Deliverable \| Reviewer \|$' "$TARGET_FILE" "work breakdown owner-fixed table header"
 require_match 'WS-FU2 COMPOUND 검증 게이트 선적용 \+ Dashboard 완료 상태/회귀 검증' "$TARGET_FILE" "WS-FU2 workstream title matches plan intent"
-require_match 'WS-FU1.*`data-analyst`' "$TARGET_FILE" "WS-FU1 owner matches plan"
-require_match 'WS-FU2.*`implementation-engineer`' "$TARGET_FILE" "WS-FU2 owner matches plan"
-require_match 'WS-FU2.*lead-member-execution\.md.*verification-log\.md' "$TARGET_FILE" "WS-FU2 deliverables match plan"
-require_match 'WS-FU2.*`delivery-lead`' "$TARGET_FILE" "WS-FU2 reviewer matches plan"
-require_match 'WS-FU3.*`implementation-engineer`, `data-analyst`' "$TARGET_FILE" "WS-FU3 owner matches plan"
-require_match 'WS-FU3.*lead-member-review\.md.*dashboard-status-update\.md' "$TARGET_FILE" "WS-FU3 deliverables match plan"
-require_match 'WS-FU3.*`strategy-chief`' "$TARGET_FILE" "WS-FU3 reviewer matches plan"
+require_match "$WS_FU1_ROW_PATTERN" "$TARGET_FILE" "WS-FU1 row matches plan assignment"
+require_match "$WS_FU2_ROW_PATTERN" "$TARGET_FILE" "WS-FU2 row matches plan assignment"
+require_match "$WS_FU3_ROW_PATTERN" "$TARGET_FILE" "WS-FU3 row matches plan assignment"
 require_match '파일 잠금 전략 \(동일 파일 동시 수정 금지\)' "$TARGET_FILE" "work breakdown lock strategy section"
 require_match 'Lock-1' "$TARGET_FILE" "work breakdown lock strategy item 1"
 require_match 'Lock-2' "$TARGET_FILE" "work breakdown lock strategy item 2"
@@ -211,7 +211,7 @@ require_order ".agentCompany/work/$WORK_ID/plan/.*/chief-brief\\.md" ".agentComp
 require_order '^.*Lock-1:' '^.*Lock-2:' "$TARGET_FILE" "lock strategy order lock1->lock2"
 require_order '^.*Lock-2:' '^.*Lock-3:' "$TARGET_FILE" "lock strategy order lock2->lock3"
 require_order '^.*Lock-3:' '^.*Lock-4:' "$TARGET_FILE" "lock strategy order lock3->lock4"
-require_order 'WS-FU1' 'WS-FU2' "$TARGET_FILE" "workstream order WS-FU1->WS-FU2"
-require_order 'WS-FU2' 'WS-FU3' "$TARGET_FILE" "workstream order WS-FU2->WS-FU3"
+require_order "$WS_FU1_ROW_PATTERN" "$WS_FU2_ROW_PATTERN" "$TARGET_FILE" "workstream row order WS-FU1->WS-FU2"
+require_order "$WS_FU2_ROW_PATTERN" "$WS_FU3_ROW_PATTERN" "$TARGET_FILE" "workstream row order WS-FU2->WS-FU3"
 
 echo "[DONE] work breakdown verification passed"
