@@ -241,15 +241,20 @@ if [[ "$STAGE" == "review" || "$STAGE" == "compound" ]]; then
   require_match 'dashboard\.tsx' "$REVIEW_REPORT" "review links dashboard source evidence"
   require_match '실행/검증 명령' "$REVIEW_REPORT" "review includes execution/verification commands"
   require_match '승인 판단' "$REVIEW_REPORT" "review includes approval decision section"
+  require_match 'WORK -> REVIEW' "$REVIEW_REPORT" "review includes work to review gate decision"
   require_match '회귀' "$REVIEW_REPORT" "review includes regression assessment"
   require_match '리스크' "$REVIEW_REPORT" "review includes risk assessment"
+  require_match '교차 검토' "$REVIEW_REPORT" "review includes cross-review evidence"
+  require_match 'Lead 리뷰 결론' "$REVIEW_REPORT" "review includes lead verdict"
   require_match 'governed 전결 기준' "$REVIEW_REPORT" "review includes governed approval policy reference"
   require_match 'REVIEW -> COMPOUND' "$REVIEW_REPORT" "review includes review to compound gate decision"
   require_match "$WORK_ID" "$RISK_REGISTER" "risk register references current work id"
   require_match "$ORIGIN_WORK_ID" "$RISK_REGISTER" "risk register references origin work id"
   require_match 'stage: `REVIEW`' "$RISK_REGISTER" "risk register stage metadata"
   require_match '\| Risk ID \|' "$RISK_REGISTER" "risk register includes table header"
+  require_match '\| Risk ID \| 수준 \| 설명 \| 근거 \| 대응 계획 \| Owner \| 상태 \|' "$RISK_REGISTER" "risk register includes governance columns"
   require_match '리스크 목록' "$RISK_REGISTER" "risk register includes risk list section"
+  require_match '총평' "$RISK_REGISTER" "risk register includes summary section"
   if ! rg -n 'open|monitoring|closed|mitigated' "$RISK_REGISTER" >/dev/null; then
     echo "[FAIL] risk register includes actionable risk state not matched in $RISK_REGISTER" >&2
     exit 1
