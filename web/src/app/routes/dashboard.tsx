@@ -1580,6 +1580,10 @@ function toFriendlyTaskTitle(task: WorkTask): string {
   const normalized = base
     .replace(/^\[follow-up:[^\]]+\]\s*/i, "")
     .replace(/COMPOUND\s+후속\s+작업\s+착수/gi, "후속 작업 진행")
+    .replace(
+      /\s*[-|]\s*(?:originWorkId|relatedWorkId|originTitle|relatedTitle|internalMarker)\s*:\s*.*$/i,
+      "",
+    )
     .replace(/\s+/g, " ")
     .trim();
 

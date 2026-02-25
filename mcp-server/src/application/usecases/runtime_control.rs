@@ -4458,6 +4458,41 @@ fn extract_related_work_id_from_instruction(instruction: &str) -> Option<String>
     None
 }
 
+fn strip_follow_up_metadata_tail(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    let lowered = trimmed.to_lowercase();
+    let metadata_tokens = [
+        " - originworkid:",
+        " - relatedworkid:",
+        " - origintitle:",
+        " - relatedtitle:",
+        " - internalmarker:",
+        " | originworkid:",
+        " | relatedworkid:",
+        " | origintitle:",
+        " | relatedtitle:",
+        " | internalmarker:",
+    ];
+
+    let mut cut_index = trimmed.len();
+    for token in metadata_tokens {
+        if let Some(index) = lowered.find(token) {
+            cut_index = cut_index.min(index);
+        }
+    }
+
+    let candidate = trimmed[..cut_index].trim();
+    if candidate.is_empty() {
+        trimmed.to_string()
+    } else {
+        candidate.to_string()
+    }
+}
+
 fn build_task_title_from_instruction(instruction: &str) -> String {
     let mut headline = instruction
         .lines()
@@ -4473,6 +4508,7 @@ fn build_task_title_from_instruction(instruction: &str) -> String {
     {
         headline = headline[end + 1..].trim().to_string();
     }
+    headline = strip_follow_up_metadata_tail(&headline);
 
     headline = headline.replace("COMPOUND 후속 작업 착수", "후속 작업 진행");
     if headline.is_empty() {
@@ -8747,6 +8783,13 @@ mod tests {
     #[test]
     fn build_task_title_from_instruction_handles_legacy_marker_prefix() {
         let instruction = "[FOLLOW-UP:work-123] COMPOUND 후속 작업 착수\n- originWorkId: work-123";
+        let title = build_task_title_from_instruction(instruction);
+        assert_eq!(title, "후속 작업 진행 (related: work-123)");
+    }
+
+    #[test]
+    fn build_task_title_from_instruction_strips_inline_follow_up_metadata_suffix() {
+        let instruction = "[FOLLOW-UP:work-123] COMPOUND 후속 작업 착수 - originWorkId: work-123 - originTitle: 결제 이탈 개선";
         let title = build_task_title_from_instruction(instruction);
         assert_eq!(title, "후속 작업 진행 (related: work-123)");
     }
