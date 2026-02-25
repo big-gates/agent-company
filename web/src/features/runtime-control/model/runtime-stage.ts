@@ -557,15 +557,28 @@ function canonicalInstructionText(value: string): string {
   return value.normalize("NFKC").replace(/[^a-z0-9가-힣]+/gi, "");
 }
 
+function normalizeInstructionHints(hints: readonly string[]): string[] {
+  const normalizedHints = new Set<string>();
+  for (const hint of hints) {
+    const normalizedHint = normalizeInstructionText(hint);
+    if (normalizedHint) {
+      normalizedHints.add(normalizedHint);
+    }
+  }
+
+  return [...normalizedHints];
+}
+
 function containsInstructionHint(texts: string[], hints: readonly string[]): boolean {
+  const normalizedHints = normalizeInstructionHints(hints);
+  if (!normalizedHints.length) {
+    return false;
+  }
+
   for (const text of texts) {
     const compactText = compactInstructionText(text);
     const canonicalText = canonicalInstructionText(text);
-    for (const hint of hints) {
-      const normalizedHint = hint.toLowerCase();
-      if (!normalizedHint) {
-        continue;
-      }
+    for (const normalizedHint of normalizedHints) {
       const canonicalHint = canonicalInstructionText(normalizedHint);
       if (text.includes(normalizedHint)) {
         return true;
