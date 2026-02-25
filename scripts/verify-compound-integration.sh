@@ -147,5 +147,16 @@ require_match "^실행/검증 명령과 결과$" "$OUTPUT_MD" "output has verifi
 require_match "^커밋 해시$" "$OUTPUT_MD" "output has commit hash section"
 require_match "^[0-9a-f]{7,40}$" "$OUTPUT_MD" "output includes commit hash value"
 require_match "^남은 리스크$" "$OUTPUT_MD" "output has risk section"
+require_match "$WORK_ID" "$OUTPUT_MD" "output references current work id"
+require_match "$ORIGIN_WORK_ID" "$OUTPUT_MD" "output references origin work id"
+require_match "Chief brief가 작성/확정되었다" "$OUTPUT_MD" "output summarizes dod chief brief"
+require_match "Lead/Member 실행 결과가 리뷰 완료되었다" "$OUTPUT_MD" "output summarizes dod execution review"
+require_match "CEO 대시보드에 완료 상태가 반영되었다" "$OUTPUT_MD" "output summarizes dod dashboard"
+require_match "COMPOUND -> CYCLE_END" "$OUTPUT_MD" "output includes final approval gate action"
+if ! rg -n '^- /Users/foodtech/agentCompany/(?!\\.agentCompany/).+' "$OUTPUT_MD" -P >/dev/null; then
+  echo "[FAIL] output changed files section does not include non-artifact source path" >&2
+  exit 1
+fi
+echo "[PASS] output includes non-artifact source change"
 
 echo "[DONE] compound integration verification passed"
