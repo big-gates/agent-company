@@ -9801,6 +9801,43 @@ mod tests {
     }
 
     #[test]
+    fn code_change_only_directive_validation_rejects_context_action_when_artifact_demands_document_only()
+     {
+        let result = validate_code_change_only_directive(
+            "API 오류를 수정하고 dashboard 보고서만 정리해 주세요.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_rejects_scope_without_change_action_when_execution_plan_is_requested()
+     {
+        let result = validate_code_change_only_directive(
+            "mcp-server/src/application/usecases/runtime_control.rs 범위를 점검하고 execution plan만 갱신해 주세요.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_explicit_scope_action_with_execution_plan_reporting()
+     {
+        let result = validate_code_change_only_directive(
+            "mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 execution plan 보고를 outputDir에 남겨 주세요.",
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
     fn extract_related_work_id_from_instruction_reads_marker_and_fields() {
         let marker_instruction = "[FOLLOW-UP:work-abc] COMPOUND 후속 작업 착수";
         assert_eq!(
