@@ -144,7 +144,7 @@ require_file "$MEMBER_VERIFICATION_LOG" "member verification log exists"
 
 case "$ROLE" in
   data-analyst)
-    require_file "$MEMBER_PACKET" "data-analyst WS-FU1 packet exists"
+    require_file "$MEMBER_DASHBOARD" "data-analyst dashboard update exists"
     ;;
   implementation-engineer)
     require_file "$MEMBER_DASHBOARD" "implementation-engineer dashboard update exists"
@@ -164,26 +164,21 @@ require_match 'requiresUserApproval' "$MEMBER_REVIEW" "member review includes ap
 
 case "$ROLE" in
   data-analyst)
-    require_match '승인 요청 체크리스트' "$MEMBER_PACKET" "data-analyst packet includes approval checklist"
-    require_match '증빙 링크 체인' "$MEMBER_PACKET" "data-analyst packet includes evidence chain"
-    require_match "$WORK_ID" "$MEMBER_PACKET" "data-analyst packet references current work id"
-    require_match "$ORIGIN_WORK_ID" "$MEMBER_PACKET" "data-analyst packet references origin work id"
-    require_match 'REVIEW -> COMPOUND' "$MEMBER_PACKET" "data-analyst packet includes governed review gate"
-    require_match 'COMPOUND -> CYCLE_END' "$MEMBER_PACKET" "data-analyst packet includes governed cycle-end gate"
-    require_match 'chief -> lead -> member' "$MEMBER_PACKET" "data-analyst packet includes chain-of-command trace"
-    require_match 'chief-brief\.md' "$MEMBER_PACKET" "data-analyst packet links chief brief"
-    require_match 'execution-plan\.md' "$MEMBER_PACKET" "data-analyst packet links execution plan"
-    require_match '사용자 승인 SLA' "$MEMBER_PACKET" "data-analyst packet includes user approval SLA"
-    require_match '대체 채널' "$MEMBER_PACKET" "data-analyst packet includes fallback channel"
-    require_match 'P1' "$MEMBER_PACKET" "data-analyst packet includes P1 SLA target"
-    require_match 'P2' "$MEMBER_PACKET" "data-analyst packet includes P2 SLA target"
-    require_match 'WS-FU1' "$MEMBER_EXECUTION" "data-analyst execution report includes WS-FU1 scope"
+    require_match '\| status \| `completed` \|' "$MEMBER_DASHBOARD" "data-analyst dashboard completed status"
+    require_match "$WORK_ID" "$MEMBER_DASHBOARD" "data-analyst dashboard references current work id"
+    require_match "$ORIGIN_WORK_ID" "$MEMBER_DASHBOARD" "data-analyst dashboard references origin work id"
+    require_match '증빙 링크 체인' "$MEMBER_DASHBOARD" "data-analyst dashboard includes evidence chain"
+    require_match 'chief-brief\.md' "$MEMBER_DASHBOARD" "data-analyst dashboard links chief brief"
+    require_match 'execution-plan\.md' "$MEMBER_DASHBOARD" "data-analyst dashboard links execution plan"
+    require_match 'review-report\.md' "$MEMBER_DASHBOARD" "data-analyst dashboard links origin review"
+    require_match 'isCompletedTaskStatus' "$MEMBER_DASHBOARD" "data-analyst dashboard references completed helper"
+    require_match 'isCycleCompleted' "$MEMBER_DASHBOARD" "data-analyst dashboard references cycle completion helper"
     require_match 'WS-FU3' "$MEMBER_EXECUTION" "data-analyst execution report includes WS-FU3 scope"
-    if rg -n 'WS-FU2' "$MEMBER_EXECUTION" >/dev/null; then
-      echo "[FAIL] data-analyst execution report must not include WS-FU2 scope in $MEMBER_EXECUTION" >&2
+    if rg -n 'WS-FU1|WS-FU2' "$MEMBER_EXECUTION" >/dev/null; then
+      echo "[FAIL] data-analyst execution report must only include WS-FU3 scope in $MEMBER_EXECUTION" >&2
       exit 1
     fi
-    echo "[PASS] data-analyst execution report excludes WS-FU2 scope"
+    echo "[PASS] data-analyst execution report is limited to WS-FU3 scope"
     ;;
   implementation-engineer)
     require_match '\| status \| `completed` \|' "$MEMBER_DASHBOARD" "implementation-engineer dashboard completed status"

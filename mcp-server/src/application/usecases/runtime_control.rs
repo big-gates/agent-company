@@ -308,7 +308,7 @@ const CODE_CHANGE_SCOPE_HINTS: [&str; 22] = [
     ".go",
     ".java",
 ];
-const CODE_CHANGE_ACTIONABLE_SCOPE_HINTS: [&str; 15] = [
+const CODE_CHANGE_ACTIONABLE_SCOPE_HINTS: [&str; 25] = [
     "코드 변경",
     "코드 수정",
     "소스 수정",
@@ -324,6 +324,37 @@ const CODE_CHANGE_ACTIONABLE_SCOPE_HINTS: [&str; 15] = [
     ".py",
     ".go",
     ".java",
+    "함수",
+    "클래스",
+    "테스트",
+    "test",
+    "api",
+    "backend",
+    "frontend",
+    "server",
+    "feature",
+    "bug",
+];
+const CODE_CHANGE_STRONG_SCOPE_HINTS: [&str; 19] = [
+    "src/",
+    "mcp-server/",
+    "web/src/",
+    ".rs",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx",
+    ".py",
+    ".go",
+    ".java",
+    "함수",
+    "클래스",
+    "테스트",
+    "test",
+    "구현",
+    "리팩토링",
+    "patch",
+    "fix",
 ];
 const CODE_CHANGE_CONTEXT_HINTS: [&str; 10] = [
     "코드",
@@ -358,7 +389,7 @@ const CODE_CHANGE_ACTION_HINTS: [&str; 19] = [
     "업데이트",
     "update",
 ];
-const ARTIFACT_FOCUSED_HINTS: [&str; 14] = [
+const ARTIFACT_FOCUSED_HINTS: [&str; 22] = [
     "문서",
     "보고서",
     "회의록",
@@ -373,7 +404,16 @@ const ARTIFACT_FOCUSED_HINTS: [&str; 14] = [
     "dashboard",
     "산출물",
     "outputdir",
+    "document",
+    "documentation",
+    "docs",
+    "readme",
+    "report",
+    "summary",
+    "minutes",
+    "meeting notes",
 ];
+const ARTIFACT_ONLY_OVERRIDE_HINTS: [&str; 2] = ["테스트 계획", "test plan"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -4920,14 +4960,20 @@ fn validate_code_change_only_directive(instruction: &str) -> Result<(), Applicat
     let has_explicit_code_scope = contains_any_hint(&normalized, &CODE_CHANGE_SCOPE_HINTS);
     let has_actionable_code_scope =
         contains_any_hint(&normalized, &CODE_CHANGE_ACTIONABLE_SCOPE_HINTS);
+    let has_strong_code_scope = contains_any_hint(&normalized, &CODE_CHANGE_STRONG_SCOPE_HINTS);
     let has_code_context =
         has_explicit_code_scope || contains_any_hint(&normalized, &CODE_CHANGE_CONTEXT_HINTS);
     let has_code_change_action = contains_any_hint(&normalized, &CODE_CHANGE_ACTION_HINTS);
     let has_artifact_focused_language = contains_any_hint(&normalized, &ARTIFACT_FOCUSED_HINTS);
+    let has_artifact_only_override = contains_any_hint(&normalized, &ARTIFACT_ONLY_OVERRIDE_HINTS);
+    // "코드 경로/키워드만 있고 실제 변경 동작이 없는" 읽기/조사형 지시를 차단한다.
     let has_code_change_intent =
-        has_explicit_code_scope || (has_code_context && has_code_change_action);
-    let artifact_focused_without_actionable_code_scope =
-        has_artifact_focused_language && (!has_actionable_code_scope || !has_code_change_action);
+        has_code_change_action && (has_explicit_code_scope || has_code_context);
+    let artifact_focused_without_actionable_code_scope = has_artifact_focused_language
+        && (has_artifact_only_override
+            || !has_actionable_code_scope
+            || !has_code_change_action
+            || !has_strong_code_scope);
 
     if has_code_change_intent && !artifact_focused_without_actionable_code_scope {
         return Ok(());
@@ -9832,6 +9878,57 @@ mod tests {
     }
 
     #[test]
+    fn code_change_only_directive_validation_rejects_artifact_update_with_keyword_only_scope() {
+        let result = validate_code_change_only_directive(
+            "코드 변경 보고서를 수정하고 chief brief를 업데이트해 주세요.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_rejects_scope_only_instruction_without_change_action()
+    {
+        let result = validate_code_change_only_directive(
+            "mcp-server/src/application/usecases/runtime_control.rs 파일 상태를 확인해 주세요.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_rejects_code_context_without_change_action() {
+        let result = validate_code_change_only_directive("백엔드 API 버그 원인을 분석해 주세요.");
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_rejects_artifact_docs_with_backend_api_context() {
+        let result = validate_code_change_only_directive(
+            "백엔드 API 문서를 업데이트하고 dashboard 보고서를 정리해 주세요.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
     fn code_change_only_directive_validation_allows_code_scope_with_artifact_reporting() {
         let result = validate_code_change_only_directive(
             "mcp-server/src/application/usecases/runtime_control.rs 코드를 수정하고 검증 보고서를 outputDir에 정리해 주세요.",
@@ -9859,6 +9956,14 @@ mod tests {
     fn code_change_only_directive_validation_allows_context_with_change_action() {
         let result =
             validate_code_change_only_directive("백엔드 버그를 수정해서 API 오류를 해결해 주세요.");
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_strong_scope_context_with_artifact_reporting() {
+        let result = validate_code_change_only_directive(
+            "백엔드 API 함수를 수정하고 검증 보고서를 outputDir에 정리해 주세요.",
+        );
         assert!(result.is_ok());
     }
 
