@@ -205,7 +205,8 @@ pub(super) async fn execute_auto_stage_command(
         state.active_commands.insert(
             request_id.clone(),
             super::ActiveCommand {
-                workdir: workdir_path.clone(),
+                runtime_workdir: workdir.to_path_buf(),
+                work_id: Some(active_task.work_id.clone()),
                 agent: selected_agent.id.clone(),
                 cancel_tx: Some(cancel_tx),
             },
@@ -610,9 +611,10 @@ fn normalize_runtime_worktree_key(raw: &str) -> Option<String> {
         return None;
     }
 
-    if trimmed.chars().all(|ch| {
-        ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '.'
-    }) {
+    if trimmed
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '.')
+    {
         Some(trimmed.to_string())
     } else {
         None
@@ -645,7 +647,11 @@ async fn run_git_checked(workdir: &Path, args: &[String]) -> Result<(), String> 
         "git {} 실패(code={}): {}",
         args.join(" "),
         output.status.code().unwrap_or(-1),
-        if preview.is_empty() { "원인 미상".to_string() } else { preview }
+        if preview.is_empty() {
+            "원인 미상".to_string()
+        } else {
+            preview
+        }
     ))
 }
 
@@ -766,6 +772,18 @@ async fn ensure_local_base_branch(workdir: &Path, base_branch: &str) -> Result<(
     .await
 }
 
+async fn ensure_merge_ready_worktree(workdir: &Path, base_branch: &str) -> Result<(), String> {
+    let current_branch = read_git_current_branch(workdir).await;
+    if current_branch.as_deref() != Some(base_branch) {
+        return Err(format!(
+            "현재 워킹디렉터리가 기준 브랜치 `{}`에 있지 않습니다 (current={})",
+            base_branch,
+            current_branch.unwrap_or_else(|| "(detached-or-unknown)".to_string())
+        ));
+    }
+    Ok(())
+}
+
 async fn read_git_conflict_paths(workdir: &Path) -> Vec<String> {
     let output = Command::new("git")
         .arg("-C")
@@ -866,17 +884,17 @@ pub(super) async fn remove_runtime_worktree_by_key(
         {
             let _ = run_git_checked(
                 workdir,
-                &[
-                    "branch".to_string(),
-                    "-D".to_string(),
-                    trimmed.to_string(),
-                ],
+                &["branch".to_string(), "-D".to_string(), trimmed.to_string()],
             )
             .await;
         }
     }
 
-    Ok(format!("key={} path={}", normalized_key, path.to_string_lossy()))
+    Ok(format!(
+        "key={} path={}",
+        normalized_key,
+        path.to_string_lossy()
+    ))
 }
 
 pub(super) async fn prepare_runtime_worktree(
@@ -886,10 +904,7 @@ pub(super) async fn prepare_runtime_worktree(
 ) -> Result<RuntimeWorktreeSession, String> {
     run_git_checked(
         workdir,
-        &[
-            "rev-parse".to_string(),
-            "--is-inside-work-tree".to_string(),
-        ],
+        &["rev-parse".to_string(), "--is-inside-work-tree".to_string()],
     )
     .await?;
 
@@ -941,6 +956,59 @@ pub(super) async fn prepare_runtime_worktree(
     })
 }
 
+pub(super) async fn recover_runtime_worktree_session(
+    workdir: &Path,
+    base_branch: &str,
+    work_id: &str,
+) -> Result<Option<RuntimeWorktreeSession>, String> {
+    let slug = sanitize_git_segment(work_id);
+    let expected_branch = format!("agent/work/{slug}");
+    let worktree_path = build_runtime_worktree_path(workdir, &slug);
+    if fs::metadata(&worktree_path).await.is_err() {
+        return Ok(None);
+    }
+
+    run_git_checked(
+        &worktree_path,
+        &["rev-parse".to_string(), "--is-inside-work-tree".to_string()],
+    )
+    .await?;
+
+    let mut branch = read_git_current_branch(&worktree_path)
+        .await
+        .unwrap_or_else(|| expected_branch.clone());
+    if branch.trim().is_empty() {
+        branch = expected_branch.clone();
+    }
+
+    if !git_ref_exists(workdir, format!("refs/heads/{branch}").as_str()).await {
+        if git_ref_exists(workdir, format!("refs/heads/{expected_branch}").as_str()).await {
+            branch = expected_branch.clone();
+        } else {
+            return Err(format!(
+                "복구 가능한 task worktree branch를 찾지 못했습니다: {}",
+                branch
+            ));
+        }
+    }
+
+    let normalized_base = if base_branch.trim().is_empty() {
+        "main".to_string()
+    } else {
+        base_branch.trim().to_string()
+    };
+    let base_ref = resolve_base_ref(workdir, &normalized_base)
+        .await
+        .unwrap_or_else(|_| normalized_base.clone());
+
+    Ok(Some(RuntimeWorktreeSession {
+        path: worktree_path,
+        branch,
+        base_branch: normalized_base,
+        base_ref,
+    }))
+}
+
 pub(super) async fn cleanup_runtime_worktree(
     workdir: &Path,
     session: &RuntimeWorktreeSession,
@@ -971,84 +1039,67 @@ pub(super) async fn cleanup_runtime_worktree(
     }
 }
 
-pub(super) async fn finalize_runtime_worktree_merge(
-    workdir: &Path,
-    session: &RuntimeWorktreeSession,
-    work_id: &str,
-) -> Result<String, String> {
-    run_git_checked(
-        &session.path,
-        &["add".to_string(), "-A".to_string()],
-    )
-    .await?;
+pub(super) async fn checkpoint_runtime_worktree_commit(
+    worktree_path: &Path,
+    message: &str,
+) -> Result<Option<String>, String> {
+    run_git_checked(worktree_path, &["add".to_string(), "-A".to_string()]).await?;
 
     let staged_paths = run_git_capture(
-        &session.path,
-        &["diff".to_string(), "--cached".to_string(), "--name-only".to_string()],
+        worktree_path,
+        &[
+            "diff".to_string(),
+            "--cached".to_string(),
+            "--name-only".to_string(),
+        ],
     )
     .await?;
     if staged_paths.trim().is_empty() {
-        return Err("worktree에 커밋할 변경사항이 없습니다.".to_string());
+        return Ok(None);
     }
 
-    let commit_message = format!("work({}): stage execution result", sanitize_git_segment(work_id));
     run_git_checked(
-        &session.path,
-        &[
-            "commit".to_string(),
-            "-m".to_string(),
-            commit_message,
-        ],
+        worktree_path,
+        &["commit".to_string(), "-m".to_string(), message.to_string()],
     )
     .await?;
-    let task_commit = run_git_capture(
-        &session.path,
+
+    let commit = run_git_capture(
+        worktree_path,
         &["rev-parse".to_string(), "HEAD".to_string()],
     )
     .await?;
+    Ok(Some(commit))
+}
 
-    ensure_local_base_branch(workdir, &session.base_branch).await?;
-
-    let merge_key = format!("merge-{}", sanitize_git_segment(work_id));
-    let merge_path = build_runtime_worktree_path(workdir, &merge_key);
-    if let Some(parent) = merge_path.parent() {
-        fs::create_dir_all(parent)
-            .await
-            .map_err(|error| format!("merge worktree 상위 디렉터리 생성 실패: {}", error))?;
+pub(super) async fn merge_runtime_branch_into_worktree(
+    target_worktree_path: &Path,
+    source_branch: &str,
+) -> Result<String, String> {
+    let branch = source_branch.trim();
+    if branch.is_empty() {
+        return Err("병합 대상 branch가 비어 있습니다.".to_string());
     }
-    remove_worktree_if_exists(workdir, &merge_path).await?;
-
-    run_git_checked(
-        workdir,
-        &[
-            "worktree".to_string(),
-            "add".to_string(),
-            merge_path.to_string_lossy().to_string(),
-            session.base_branch.clone(),
-        ],
-    )
-    .await?;
 
     let merge_result = run_git_checked(
-        &merge_path,
+        target_worktree_path,
         &[
             "merge".to_string(),
+            "--autostash".to_string(),
             "--no-ff".to_string(),
             "--no-edit".to_string(),
-            session.branch.clone(),
+            branch.to_string(),
         ],
     )
     .await;
 
     if let Err(error) = merge_result {
-        let conflicts = read_git_conflict_paths(&merge_path).await;
+        let conflicts = read_git_conflict_paths(target_worktree_path).await;
         let _ = run_git_checked(
-            &merge_path,
+            target_worktree_path,
             &["merge".to_string(), "--abort".to_string()],
         )
         .await;
-        let _ = remove_worktree_if_exists(workdir, &merge_path).await;
-        let _ = cleanup_runtime_worktree(workdir, session).await;
 
         let conflict_summary = if conflicts.is_empty() {
             "conflict 파일을 판독하지 못했습니다.".to_string()
@@ -1056,26 +1107,110 @@ pub(super) async fn finalize_runtime_worktree_merge(
             format!("충돌 파일={}", summarize_paths(&conflicts, 8))
         };
         return Err(format!(
-            "worktree 병합 실패(base={} branch={} baseRef={}): {} ({})",
-            session.base_branch, session.branch, session.base_ref, error, conflict_summary
+            "branch 병합 실패({}): {} ({})",
+            branch, error, conflict_summary
         ));
     }
 
-    let merged_commit = run_git_capture(
-        &merge_path,
+    run_git_capture(
+        target_worktree_path,
         &["rev-parse".to_string(), "HEAD".to_string()],
     )
-    .await?;
-    remove_worktree_if_exists(workdir, &merge_path).await?;
-    cleanup_runtime_worktree(workdir, session).await?;
+    .await
+}
+
+pub(super) async fn finalize_runtime_worktree_merge(
+    workdir: &Path,
+    session: &RuntimeWorktreeSession,
+    work_id: &str,
+) -> Result<String, String> {
+    let commit_message = format!(
+        "work({}): stage execution result",
+        sanitize_git_segment(work_id)
+    );
+    let task_commit =
+        match checkpoint_runtime_worktree_commit(&session.path, &commit_message).await? {
+            Some(commit) => commit,
+            None => {
+                run_git_capture(
+                    &session.path,
+                    &["rev-parse".to_string(), "HEAD".to_string()],
+                )
+                .await?
+            }
+        };
+
+    ensure_local_base_branch(workdir, &session.base_branch).await?;
+
+    let root_on_base_branch =
+        read_git_current_branch(workdir).await.as_deref() == Some(session.base_branch.as_str());
+    let (merged_commit, merge_mode) = if root_on_base_branch {
+        if let Err(error) = ensure_merge_ready_worktree(workdir, &session.base_branch).await {
+            let _ = cleanup_runtime_worktree(workdir, session).await;
+            return Err(format!(
+                "기준 브랜치 직접 병합 준비 실패(base={}): {}",
+                session.base_branch, error
+            ));
+        }
+        let merged_commit = match merge_runtime_branch_into_worktree(workdir, &session.branch).await
+        {
+            Ok(commit) => commit,
+            Err(error) => {
+                let _ = cleanup_runtime_worktree(workdir, session).await;
+                return Err(format!(
+                    "기준 브랜치 직접 병합 실패(base={} branch={}): {}",
+                    session.base_branch, session.branch, error
+                ));
+            }
+        };
+        cleanup_runtime_worktree(workdir, session).await?;
+        (merged_commit, "direct-root-branch")
+    } else {
+        let merge_key = format!("merge-{}", sanitize_git_segment(work_id));
+        let merge_path = build_runtime_worktree_path(workdir, &merge_key);
+        if let Some(parent) = merge_path.parent() {
+            fs::create_dir_all(parent)
+                .await
+                .map_err(|error| format!("merge worktree 상위 디렉터리 생성 실패: {}", error))?;
+        }
+        remove_worktree_if_exists(workdir, &merge_path).await?;
+
+        run_git_checked(
+            workdir,
+            &[
+                "worktree".to_string(),
+                "add".to_string(),
+                merge_path.to_string_lossy().to_string(),
+                session.base_branch.clone(),
+            ],
+        )
+        .await?;
+
+        let merged_commit =
+            match merge_runtime_branch_into_worktree(&merge_path, &session.branch).await {
+                Ok(commit) => commit,
+                Err(error) => {
+                    let _ = remove_worktree_if_exists(workdir, &merge_path).await;
+                    let _ = cleanup_runtime_worktree(workdir, session).await;
+                    return Err(format!(
+                        "worktree 병합 실패(base={} branch={} baseRef={}): {}",
+                        session.base_branch, session.branch, session.base_ref, error
+                    ));
+                }
+            };
+        remove_worktree_if_exists(workdir, &merge_path).await?;
+        cleanup_runtime_worktree(workdir, session).await?;
+        (merged_commit, "merge-worktree")
+    };
 
     Ok(format!(
-        "baseBranch={} baseRef={} workBranch={} taskCommit={} mergedCommit={}",
+        "baseBranch={} baseRef={} workBranch={} taskCommit={} mergedCommit={} mergeMode={}",
         session.base_branch,
         session.base_ref,
         session.branch,
         task_commit,
-        merged_commit
+        merged_commit,
+        merge_mode
     ))
 }
 

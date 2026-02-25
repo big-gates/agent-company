@@ -8,6 +8,7 @@ use std::{
 };
 
 use chrono::Utc;
+use futures::future::join_all;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
@@ -182,7 +183,8 @@ struct ActiveRuntime {
 
 #[derive(Debug)]
 struct ActiveCommand {
-    workdir: PathBuf,
+    runtime_workdir: PathBuf,
+    work_id: Option<String>,
     agent: String,
     cancel_tx: Option<oneshot::Sender<String>>,
 }
@@ -2465,6 +2467,7 @@ impl RuntimeControlService {
         work_id: String,
     ) -> Result<RuntimeSnapshot, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
+        let workdir_key = runtime_workdir_key(&normalized);
         let paths = self.repository.resolve_paths(normalized.clone());
         let mut tasks = self.repository.read_tasks(&paths).await?;
 
@@ -2488,8 +2491,77 @@ impl RuntimeControlService {
             )));
         }
 
+        let paused_from_status = task.status.clone();
+        let resume_status = normalize_resume_target_status(paused_from_status.as_str())
+            .unwrap_or("pending")
+            .to_string();
+        let pause_title = task.title.clone();
+        let pause_risk_level = normalize_task_risk(task);
         task.status = "paused".to_string();
         self.repository.write_tasks(&paths, &tasks).await?;
+
+        let pause_event = RuntimeEvent {
+            timestamp: Utc::now().to_rfc3339(),
+            level: "info".to_string(),
+            stage: "PAUSED".to_string(),
+            agent: "ceo-user".to_string(),
+            workdir: workdir_key.clone(),
+            work_id: work_id.clone(),
+            operating_mode: read_operating_mode_from_config(&paths).await?,
+            risk_level: pause_risk_level,
+            policy_hash: read_policy_hash_for_paths(&paths).await?,
+            title: Some(pause_title),
+            message: format!(
+                "task 일시정지 요청 수신: fromStatus={} resumeStatus={}",
+                paused_from_status, resume_status
+            ),
+            source: Some("task-pause".to_string()),
+        };
+        self.repository.append_event(&paths, &pause_event).await?;
+
+        let command_cancels = {
+            let mut state = self.state.lock().await;
+            let mut command_cancels = Vec::<(String, oneshot::Sender<String>)>::new();
+            let mut remove_ids = Vec::<String>::new();
+            for (request_id, command) in state.active_commands.iter_mut() {
+                if runtime_workdir_key(&command.runtime_workdir) != workdir_key {
+                    continue;
+                }
+                if command.work_id.as_deref() != Some(work_id.as_str()) {
+                    continue;
+                }
+                if let Some(cancel_tx) = command.cancel_tx.take() {
+                    command_cancels.push((request_id.clone(), cancel_tx));
+                }
+                remove_ids.push(request_id.clone());
+            }
+            for request_id in remove_ids {
+                state.active_commands.remove(&request_id);
+            }
+            command_cancels
+        };
+        let cancelled_count = command_cancels.len();
+        for (request_id, cancel_tx) in command_cancels {
+            let _ = cancel_tx.send(format!(
+                "TASK_PAUSE_REQUEST(workId={}, requestId={})",
+                work_id, request_id
+            ));
+        }
+
+        if cancelled_count > 0 {
+            push_log_message(
+                &self.push_tx,
+                &workdir_key,
+                "stdout",
+                &format!(
+                    "task 일시정지 요청으로 실행 중 명령 {}건을 취소했습니다. (workId={})",
+                    cancelled_count, work_id
+                ),
+            );
+        }
+        if let Some(wakeup) = self.loop_wakeups.lock().await.get(&workdir_key) {
+            wakeup.notify_one();
+        }
 
         let (is_running, log_ref) = self.runtime_status_and_logs(&normalized).await;
         self.snapshot_for_workdir(normalized, &paths, log_ref, None, is_running)
@@ -2502,6 +2574,7 @@ impl RuntimeControlService {
         work_id: String,
     ) -> Result<RuntimeSnapshot, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
+        let workdir_key = runtime_workdir_key(&normalized);
         let paths = self.repository.resolve_paths(normalized.clone());
         let mut tasks = self.repository.read_tasks(&paths).await?;
 
@@ -2519,13 +2592,128 @@ impl RuntimeControlService {
             )));
         }
 
-        // PLAN부터 재시작 — 정지 전 단계에 관계없이 안전하게 처음부터
-        task.status = "pending".to_string();
+        let resume_status = self
+            .repository
+            .read_events_tail(&paths, 2_000)
+            .await?
+            .into_iter()
+            .rev()
+            .find_map(|event| {
+                if event.work_id != work_id || !event.stage.trim().eq_ignore_ascii_case("PAUSED") {
+                    return None;
+                }
+                infer_resume_status_from_paused_event(&event)
+            })
+            .unwrap_or("pending")
+            .to_string();
+        let resume_title = task.title.clone();
+        let resume_risk_level = normalize_task_risk(task);
+        task.status = resume_status.clone();
         self.repository.write_tasks(&paths, &tasks).await?;
 
-        let (is_running, log_ref) = self.runtime_status_and_logs(&normalized).await;
-        self.snapshot_for_workdir(normalized, &paths, log_ref, None, is_running)
-            .await
+        let resume_event = RuntimeEvent {
+            timestamp: Utc::now().to_rfc3339(),
+            level: "info".to_string(),
+            stage: "RESUME".to_string(),
+            agent: "ceo-user".to_string(),
+            workdir: workdir_key.clone(),
+            work_id: work_id.clone(),
+            operating_mode: read_operating_mode_from_config(&paths).await?,
+            risk_level: resume_risk_level,
+            policy_hash: read_policy_hash_for_paths(&paths).await?,
+            title: Some(resume_title),
+            message: format!(
+                "task 재개 요청 수신: 이전 중단 지점에서 재개(status={})",
+                resume_status
+            ),
+            source: Some("task-resume".to_string()),
+        };
+        self.repository.append_event(&paths, &resume_event).await?;
+
+        if let Some(wakeup) = self.loop_wakeups.lock().await.get(&workdir_key) {
+            wakeup.notify_one();
+        }
+
+        self.start(workdir_key).await
+    }
+
+    pub async fn retry_task(
+        &self,
+        workdir: String,
+        work_id: String,
+    ) -> Result<RuntimeSnapshot, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let workdir_key = normalized.to_string_lossy().to_string();
+        let paths = self.repository.resolve_paths(normalized.clone());
+        let mut tasks = self.repository.read_tasks(&paths).await?;
+
+        let task = tasks
+            .iter_mut()
+            .find(|t| t.work_id == work_id)
+            .ok_or_else(|| {
+                ApplicationError::NotFound(format!("task를 찾을 수 없습니다: {}", work_id))
+            })?;
+
+        if task.status.trim().to_lowercase() != "blocked" {
+            return Err(ApplicationError::Validation(format!(
+                "blocked 상태 task만 재시도할 수 있습니다: {} (현재 상태: {})",
+                work_id, task.status
+            )));
+        }
+
+        let blocked_event = self
+            .repository
+            .read_events_tail(&paths, 2_000)
+            .await?
+            .into_iter()
+            .rev()
+            .find(|event| {
+                event.work_id == work_id && event.stage.trim().eq_ignore_ascii_case("BLOCKED")
+            });
+        let retry_stage = blocked_event
+            .as_ref()
+            .and_then(infer_failed_stage_from_blocked_event);
+        let retry_status = retry_stage
+            .map(retry_status_from_stage)
+            .unwrap_or("pending")
+            .to_string();
+
+        task.status = retry_status.clone();
+        let retry_title = task.title.clone();
+        let retry_risk_level = normalize_task_risk(task);
+
+        self.repository.write_tasks(&paths, &tasks).await?;
+
+        let runtime_event = RuntimeEvent {
+            timestamp: Utc::now().to_rfc3339(),
+            level: "info".to_string(),
+            stage: "RETRY".to_string(),
+            agent: "ceo-user".to_string(),
+            workdir: workdir_key.clone(),
+            work_id: work_id.clone(),
+            operating_mode: read_operating_mode_from_config(&paths).await?,
+            risk_level: retry_risk_level,
+            policy_hash: read_policy_hash_for_paths(&paths).await?,
+            title: Some(retry_title),
+            message: match retry_stage {
+                Some(stage) => format!(
+                    "blocked 재시도 요청 수신: {} 단계부터 재개(status={})",
+                    stage, retry_status
+                ),
+                None => format!(
+                    "blocked 재시도 요청 수신: 실패 stage를 특정하지 못해 PLAN부터 재개(status={})",
+                    retry_status
+                ),
+            },
+            source: Some("task-retry".to_string()),
+        };
+        self.repository.append_event(&paths, &runtime_event).await?;
+
+        if let Some(wakeup) = self.loop_wakeups.lock().await.get(&workdir_key) {
+            wakeup.notify_one();
+        }
+
+        self.start(workdir_key).await
     }
 
     pub async fn delete_task(
@@ -2865,7 +3053,7 @@ impl RuntimeControlService {
                 if active.is_some() {
                     let mut remove_ids = Vec::<String>::new();
                     for (request_id, command) in state.active_commands.iter_mut() {
-                        if runtime_workdir_key(&command.workdir) != requested_key {
+                        if runtime_workdir_key(&command.runtime_workdir) != requested_key {
                             continue;
                         }
 
@@ -2946,7 +3134,7 @@ impl RuntimeControlService {
             let mut command_cancels = Vec::<(String, oneshot::Sender<String>)>::new();
             let mut remove_ids = Vec::<String>::new();
             for (request_id, command) in state.active_commands.iter_mut() {
-                let command_workdir_key = runtime_workdir_key(&command.workdir);
+                let command_workdir_key = runtime_workdir_key(&command.runtime_workdir);
                 if !target_set.contains(&command_workdir_key) {
                     continue;
                 }
@@ -3098,6 +3286,7 @@ impl RuntimeControlService {
             .as_ref()
             .map(|task| task.work_id.clone())
             .unwrap_or_else(|| "manual-command".to_string());
+        let active_work_id_for_command = active_task.as_ref().map(|task| task.work_id.clone());
         let risk_level_for_telemetry = active_task
             .as_ref()
             .map(normalize_task_risk)
@@ -3163,7 +3352,8 @@ impl RuntimeControlService {
             state.active_commands.insert(
                 request_id.clone(),
                 ActiveCommand {
-                    workdir: workdir_for_task.clone(),
+                    runtime_workdir: workdir_for_task.clone(),
+                    work_id: active_work_id_for_command.clone(),
                     agent: stream_agent_for_task.clone(),
                     cancel_tx: Some(cancel_tx),
                 },
@@ -3232,7 +3422,7 @@ impl RuntimeControlService {
                 )));
             };
 
-            if active_command.workdir != normalized_workdir
+            if runtime_workdir_key(&active_command.runtime_workdir) != workdir_key
                 || active_command.agent != resolved_agent_id
             {
                 return Err(ApplicationError::NotFound(format!(
@@ -3859,6 +4049,76 @@ fn normalize_priority(value: &str) -> Result<String, ApplicationError> {
     }
 }
 
+fn retry_status_from_stage(stage: &str) -> &'static str {
+    match stage.trim().to_uppercase().as_str() {
+        "PLAN" => "planning",
+        "WORK" => "working",
+        "REVIEW" => "reviewing",
+        "COMPOUND" => "compounding",
+        _ => "pending",
+    }
+}
+
+fn infer_failed_stage_from_blocked_reason(reason: &str) -> Option<&'static str> {
+    let normalized = reason.trim().to_uppercase();
+    if normalized.is_empty() {
+        return None;
+    }
+
+    if normalized.contains("PLAN 자동 실행 실패") {
+        return Some("PLAN");
+    }
+    if normalized.contains("WORK 자동 실행 실패") {
+        return Some("WORK");
+    }
+    if normalized.contains("REVIEW 자동 실행 실패") {
+        return Some("REVIEW");
+    }
+    if normalized.contains("COMPOUND 자동 실행 실패") {
+        return Some("COMPOUND");
+    }
+
+    None
+}
+
+fn infer_failed_stage_from_blocked_event(event: &RuntimeEvent) -> Option<&'static str> {
+    if !event.stage.trim().eq_ignore_ascii_case("BLOCKED") {
+        return None;
+    }
+    infer_failed_stage_from_blocked_reason(event.message.as_str())
+}
+
+fn normalize_resume_target_status(status: &str) -> Option<&'static str> {
+    match status.trim().to_lowercase().as_str() {
+        "pending" | "planning" | "draft" | "planned" => Some("planning"),
+        "working" | "work" | "in-progress" => Some("working"),
+        "reviewing" | "review" => Some("reviewing"),
+        "compounding" | "compound" => Some("compounding"),
+        _ => None,
+    }
+}
+
+fn infer_resume_status_from_pause_message(message: &str) -> Option<&'static str> {
+    let marker = "resumeStatus=";
+    let start = message.find(marker)?;
+    let tail = &message[start + marker.len()..];
+    let raw = tail
+        .split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ')' | '(' | '"' | '\''))
+        .next()
+        .unwrap_or("");
+    if raw.is_empty() {
+        return None;
+    }
+    normalize_resume_target_status(raw)
+}
+
+fn infer_resume_status_from_paused_event(event: &RuntimeEvent) -> Option<&'static str> {
+    if !event.stage.trim().eq_ignore_ascii_case("PAUSED") {
+        return None;
+    }
+    infer_resume_status_from_pause_message(event.message.as_str())
+}
+
 fn task_state_bucket(status: &str) -> &'static str {
     match status.trim().to_lowercase().as_str() {
         "pending" | "planning" | "draft" | "planned" => "queue",
@@ -3900,6 +4160,12 @@ fn is_runtime_stop_cancellation_reason(reason: &str) -> bool {
     let reason = reason.trim();
     !reason.is_empty()
         && (reason.contains("RUNTIME_STOP_REQUESTED(") || reason.contains("RUNTIME_STOP_ALL("))
+}
+
+fn is_task_pause_cancellation_reason(reason: &str) -> bool {
+    let reason = reason.trim();
+    !reason.is_empty()
+        && (reason.contains("TASK_PAUSE_REQUEST(") || reason.contains("TASK_PAUSE_ALL("))
 }
 
 fn find_next_runnable_task_index(tasks: &[WorkTask], start_index: usize) -> Option<usize> {
@@ -4444,9 +4710,8 @@ fn extract_related_work_id_from_instruction(instruction: &str) -> Option<String>
             .split_whitespace()
             .next()
             .map(|token| {
-                token.trim_matches(|ch: char| {
-                    matches!(ch, '`' | ',' | '.' | ')' | '(' | '"' | '\'')
-                })
+                token
+                    .trim_matches(|ch: char| matches!(ch, '`' | ',' | '.' | ')' | '(' | '"' | '\''))
             })
             .unwrap_or("")
             .trim();
@@ -4960,6 +5225,29 @@ async fn finalize_runtime_worktree_merge(
     work_id: &str,
 ) -> Result<String, String> {
     auto_stage_executor::finalize_runtime_worktree_merge(workdir, session, work_id).await
+}
+
+async fn recover_runtime_worktree_session(
+    workdir: &Path,
+    base_branch: &str,
+    work_id: &str,
+) -> Result<Option<auto_stage_executor::RuntimeWorktreeSession>, String> {
+    auto_stage_executor::recover_runtime_worktree_session(workdir, base_branch, work_id).await
+}
+
+async fn checkpoint_runtime_worktree_commit(
+    worktree_path: &Path,
+    message: &str,
+) -> Result<Option<String>, String> {
+    auto_stage_executor::checkpoint_runtime_worktree_commit(worktree_path, message).await
+}
+
+async fn merge_runtime_branch_into_worktree(
+    target_worktree_path: &Path,
+    source_branch: &str,
+) -> Result<String, String> {
+    auto_stage_executor::merge_runtime_branch_into_worktree(target_worktree_path, source_branch)
+        .await
 }
 
 async fn list_runtime_worktrees(
@@ -6533,12 +6821,12 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                 };
 
                 if stage_index == 0
-                    && active_task
-                        .status
-                        .trim()
-                        .eq_ignore_ascii_case("compounding")
+                    && let Ok(stage_from_status) =
+                        normalize_runtime_stage_from_status(active_task.status.as_str())
+                    && let Some(mapped_stage_index) =
+                        STAGES.iter().position(|candidate| *candidate == stage_from_status)
                 {
-                    stage_index = STAGES.len() - 1;
+                    stage_index = mapped_stage_index;
                 }
 
                 if let Some(reapproval_work_id) = policy_reapproval_work_id.clone() {
@@ -7589,41 +7877,81 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     } else {
                         None
                     };
-                    if stage_execution_key == "WORK" && active_worktree_session.is_none() {
-                        match prepare_runtime_worktree(
+                    if failed_reason.is_none() && active_worktree_session.is_none() {
+                        match recover_runtime_worktree_session(
                             &args.workdir,
                             &execution_settings.base_branch,
                             &task_snapshot.work_id,
                         )
                         .await
                         {
-                            Ok(session) => {
-                                let prepared_line = format!(
-                                    "[{}] [worktree] prepared workId={} baseBranch={} branch={} path={}",
+                            Ok(Some(session)) => {
+                                let recovered_line = format!(
+                                    "[{}] [worktree] recovered workId={} baseBranch={} branch={} path={}",
                                     Utc::now().to_rfc3339(),
                                     task_snapshot.work_id,
                                     session.base_branch,
                                     session.branch,
                                     session.path.to_string_lossy()
                                 );
-                                push_stdout(&args.logs, prepared_line.clone()).await;
+                                push_stdout(&args.logs, recovered_line.clone()).await;
                                 push_log_message(
                                     &args.push_tx,
                                     &workdir_string,
                                     "stdout",
-                                    &prepared_line,
+                                    &recovered_line,
                                 );
                                 pending_worktree_sessions
                                     .insert(task_snapshot.work_id.clone(), session.clone());
                                 active_worktree_session = Some(session);
+                            }
+                            Ok(None) => {
+                                match prepare_runtime_worktree(
+                                    &args.workdir,
+                                    &execution_settings.base_branch,
+                                    &task_snapshot.work_id,
+                                )
+                                .await
+                                {
+                                    Ok(session) => {
+                                        let prepared_line = format!(
+                                            "[{}] [worktree] prepared workId={} baseBranch={} branch={} path={} stage={}",
+                                            Utc::now().to_rfc3339(),
+                                            task_snapshot.work_id,
+                                            session.base_branch,
+                                            session.branch,
+                                            session.path.to_string_lossy(),
+                                            stage_execution_key
+                                        );
+                                        push_stdout(&args.logs, prepared_line.clone()).await;
+                                        push_log_message(
+                                            &args.push_tx,
+                                            &workdir_string,
+                                            "stdout",
+                                            &prepared_line,
+                                        );
+                                        pending_worktree_sessions
+                                            .insert(task_snapshot.work_id.clone(), session.clone());
+                                        active_worktree_session = Some(session);
+                                    }
+                                    Err(error) => {
+                                        failed_agent_id = selected_agents_snapshot
+                                            .first()
+                                            .map(|agent| agent.id.clone());
+                                        failed_reason = Some(format!(
+                                            "{} 단계 task worktree 준비 실패(baseBranch={}): {}",
+                                            stage_execution_key, execution_settings.base_branch, error
+                                        ));
+                                    }
+                                }
                             }
                             Err(error) => {
                                 failed_agent_id = selected_agents_snapshot
                                     .first()
                                     .map(|agent| agent.id.clone());
                                 failed_reason = Some(format!(
-                                    "WORK 전용 worktree 준비 실패(baseBranch={}): {}",
-                                    execution_settings.base_branch, error
+                                    "{} 단계 task worktree 복구 실패(workId={}): {}",
+                                    stage_execution_key, task_snapshot.work_id, error
                                 ));
                             }
                         }
@@ -7708,49 +8036,282 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             }
                         }
 
-                        if failed_reason.is_none() {
-                            let member_total = work_plan.members.len();
-                            for (member_index, member_agent) in work_plan.members.iter().enumerate() {
-                                push_agent_stream_message(
-                                    &args.push_tx,
-                                    &workdir_string,
-                                    &member_agent.id,
-                                    "work-orchestrator",
-                                    "system",
-                                    format!(
-                                        "WORK 배치 실행 {}/{}: member={}({})",
-                                        member_index + 1,
-                                        member_total,
-                                        member_agent.display_name,
-                                        member_agent.role_name
-                                    ),
+                        if failed_reason.is_none() && !work_plan.members.is_empty() {
+                            let mut member_sessions: Vec<(
+                                RuntimeUserAgent,
+                                auto_stage_executor::RuntimeWorktreeSession,
+                            )> = Vec::new();
+                            if let Some(integration_session) = active_worktree_session.clone() {
+                                let integration_worktree_path = integration_session.path.clone();
+                                let integration_branch = integration_session.branch.clone();
+
+                                let lead_checkpoint_message = format!(
+                                    "work({}): lead orchestration checkpoint",
+                                    task_snapshot.work_id
                                 );
-                                let member_outcome = auto_stage_executor::execute_auto_stage_command(
-                                    &args.push_tx,
-                                    &args.execution_state,
-                                    &args.paths,
-                                    &args.workdir,
-                                    execution_workdir_path,
-                                    &task_snapshot,
-                                    &stage_snapshot,
-                                    member_agent,
-                                    &operating_mode_snapshot,
-                                    &policy_hash_snapshot,
-                                    &execution_settings,
-                                    args.config.metrics_max_entries,
-                                    false,
-                                    log_tail.clone(),
+                                match checkpoint_runtime_worktree_commit(
+                                    integration_worktree_path.as_path(),
+                                    &lead_checkpoint_message,
                                 )
-                                .await;
-                                if !member_outcome.is_success() {
-                                    failed_agent_id = Some(member_agent.id.clone());
-                                    failed_reason = Some(
-                                        member_outcome
-                                            .message()
-                                            .unwrap_or("원인을 확인할 수 없습니다.")
-                                            .to_string(),
+                                .await
+                                {
+                                    Ok(Some(commit)) => {
+                                        let checkpoint_line = format!(
+                                            "[{}] [work-orchestrator] lead checkpoint committed workId={} commit={}",
+                                            Utc::now().to_rfc3339(),
+                                            task_snapshot.work_id,
+                                            commit
+                                        );
+                                        push_stdout(&args.logs, checkpoint_line.clone()).await;
+                                        push_log_message(
+                                            &args.push_tx,
+                                            &workdir_string,
+                                            "stdout",
+                                            &checkpoint_line,
+                                        );
+                                    }
+                                    Ok(None) => {}
+                                    Err(error) => {
+                                        failed_agent_id = work_plan
+                                            .lead
+                                            .as_ref()
+                                            .map(|agent| agent.id.clone())
+                                            .or_else(|| {
+                                                work_plan.members.first().map(|agent| agent.id.clone())
+                                            });
+                                        failed_reason = Some(format!(
+                                            "WORK 리드 체크포인트 커밋 실패: {}",
+                                            error
+                                        ));
+                                    }
+                                }
+
+                                if failed_reason.is_none() {
+                                    let member_total = work_plan.members.len();
+                                    for (member_index, member_agent) in
+                                        work_plan.members.iter().enumerate()
+                                    {
+                                        let member_worktree_key = format!(
+                                            "{}-member-{:02}-{}",
+                                            task_snapshot.work_id,
+                                            member_index + 1,
+                                            member_agent.id
+                                        );
+                                        match prepare_runtime_worktree(
+                                            &args.workdir,
+                                            &integration_branch,
+                                            &member_worktree_key,
+                                        )
+                                        .await
+                                        {
+                                            Ok(member_session) => {
+                                                let prepared_line = format!(
+                                                    "[{}] [work-orchestrator] member worktree prepared workId={} member={} index={}/{} branch={} path={}",
+                                                    Utc::now().to_rfc3339(),
+                                                    task_snapshot.work_id,
+                                                    member_agent.id,
+                                                    member_index + 1,
+                                                    member_total,
+                                                    member_session.branch,
+                                                    member_session.path.to_string_lossy()
+                                                );
+                                                push_stdout(&args.logs, prepared_line.clone()).await;
+                                                push_log_message(
+                                                    &args.push_tx,
+                                                    &workdir_string,
+                                                    "stdout",
+                                                    &prepared_line,
+                                                );
+                                                member_sessions
+                                                    .push((member_agent.clone(), member_session));
+                                            }
+                                            Err(error) => {
+                                                failed_agent_id = Some(member_agent.id.clone());
+                                                failed_reason = Some(format!(
+                                                    "WORK 멤버 worktree 준비 실패(member={}): {}",
+                                                    member_agent.id, error
+                                                ));
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if failed_reason.is_none() && !member_sessions.is_empty() {
+                                    let parallel_line = format!(
+                                        "[{}] [work-orchestrator] {} member 병렬 실행 시작: {}명",
+                                        Utc::now().to_rfc3339(),
+                                        task_snapshot.work_id,
+                                        member_sessions.len()
                                     );
-                                    break;
+                                    push_stdout(&args.logs, parallel_line.clone()).await;
+                                    push_log_message(
+                                        &args.push_tx,
+                                        &workdir_string,
+                                        "stdout",
+                                        &parallel_line,
+                                    );
+
+                                    let member_results = join_all(
+                                        member_sessions
+                                            .iter()
+                                            .map(|(member_agent, member_session)| async {
+                                                push_agent_stream_message(
+                                                    &args.push_tx,
+                                                    &workdir_string,
+                                                    &member_agent.id,
+                                                    "work-orchestrator",
+                                                    "system",
+                                                    format!(
+                                                        "WORK 병렬 실행 시작: member={}({})",
+                                                        member_agent.display_name,
+                                                        member_agent.role_name
+                                                    ),
+                                                );
+                                                let member_outcome =
+                                                    auto_stage_executor::execute_auto_stage_command(
+                                                        &args.push_tx,
+                                                        &args.execution_state,
+                                                        &args.paths,
+                                                        &args.workdir,
+                                                        Some(member_session.path.as_path()),
+                                                        &task_snapshot,
+                                                        &stage_snapshot,
+                                                        member_agent,
+                                                        &operating_mode_snapshot,
+                                                        &policy_hash_snapshot,
+                                                        &execution_settings,
+                                                        args.config.metrics_max_entries,
+                                                        false,
+                                                        log_tail.clone(),
+                                                    )
+                                                    .await;
+                                                (
+                                                    member_agent.clone(),
+                                                    member_session.clone(),
+                                                    member_outcome,
+                                                )
+                                            }),
+                                    )
+                                    .await;
+
+                                    for (member_agent, member_session, member_outcome) in
+                                        member_results
+                                    {
+                                        if failed_reason.is_some() {
+                                            break;
+                                        }
+
+                                        if !member_outcome.is_success() {
+                                            failed_agent_id = Some(member_agent.id.clone());
+                                            failed_reason = Some(
+                                                member_outcome
+                                                    .message()
+                                                    .unwrap_or("원인을 확인할 수 없습니다.")
+                                                    .to_string(),
+                                            );
+                                            break;
+                                        }
+
+                                        let member_checkpoint_message = format!(
+                                            "work({}): member {} checkpoint",
+                                            task_snapshot.work_id, member_agent.id
+                                        );
+                                        let member_commit = match checkpoint_runtime_worktree_commit(
+                                            member_session.path.as_path(),
+                                            &member_checkpoint_message,
+                                        )
+                                        .await
+                                        {
+                                            Ok(commit) => commit,
+                                            Err(error) => {
+                                                failed_agent_id = Some(member_agent.id.clone());
+                                                failed_reason = Some(format!(
+                                                    "WORK 멤버 체크포인트 커밋 실패(member={}): {}",
+                                                    member_agent.id, error
+                                                ));
+                                                break;
+                                            }
+                                        };
+
+                                        let Some(member_commit) = member_commit else {
+                                            let no_change_line = format!(
+                                                "[{}] [work-orchestrator] member 결과 skip(변경 없음) workId={} member={}",
+                                                Utc::now().to_rfc3339(),
+                                                task_snapshot.work_id,
+                                                member_agent.id
+                                            );
+                                            push_stdout(&args.logs, no_change_line.clone()).await;
+                                            push_log_message(
+                                                &args.push_tx,
+                                                &workdir_string,
+                                                "stdout",
+                                                &no_change_line,
+                                            );
+                                            continue;
+                                        };
+
+                                        match merge_runtime_branch_into_worktree(
+                                            integration_worktree_path.as_path(),
+                                            &member_session.branch,
+                                        )
+                                        .await
+                                        {
+                                            Ok(merged_commit) => {
+                                                let merged_line = format!(
+                                                    "[{}] [work-orchestrator] member 결과 병합 완료 workId={} member={} memberCommit={} mergedHead={}",
+                                                    Utc::now().to_rfc3339(),
+                                                    task_snapshot.work_id,
+                                                    member_agent.id,
+                                                    member_commit,
+                                                    merged_commit
+                                                );
+                                                push_stdout(&args.logs, merged_line.clone()).await;
+                                                push_log_message(
+                                                    &args.push_tx,
+                                                    &workdir_string,
+                                                    "stdout",
+                                                    &merged_line,
+                                                );
+                                            }
+                                            Err(error) => {
+                                                failed_agent_id = Some(member_agent.id.clone());
+                                                failed_reason = Some(format!(
+                                                    "WORK 멤버 결과 병합 실패(member={}): {}",
+                                                    member_agent.id, error
+                                                ));
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                failed_agent_id = work_plan
+                                    .lead
+                                    .as_ref()
+                                    .map(|agent| agent.id.clone())
+                                    .or_else(|| work_plan.members.first().map(|agent| agent.id.clone()));
+                                failed_reason = Some(
+                                    "WORK 병렬 실행에 필요한 통합 worktree 세션을 찾지 못했습니다."
+                                        .to_string(),
+                                );
+                            }
+
+                            for (member_agent, member_session) in member_sessions {
+                                if let Err(cleanup_error) =
+                                    cleanup_runtime_worktree(&args.workdir, &member_session).await
+                                {
+                                    let cleanup_line = format!(
+                                        "member worktree 정리 경고(workId={} member={}): {}",
+                                        task_snapshot.work_id, member_agent.id, cleanup_error
+                                    );
+                                    push_stderr(&args.logs, cleanup_line.clone()).await;
+                                    push_log_message(
+                                        &args.push_tx,
+                                        &workdir_string,
+                                        "stderr",
+                                        &cleanup_line,
+                                    );
                                 }
                             }
                         }
@@ -8060,33 +8621,203 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         }
                     }
 
-                    if failed_reason.is_some() {
-                        if let Some(session) =
-                            pending_worktree_sessions.remove(&task_snapshot.work_id)
-                            && let Err(cleanup_error) =
-                                cleanup_runtime_worktree(&args.workdir, &session).await
-                        {
-                            let cleanup_line = format!(
-                                "worktree 정리 경고(workId={}): {}",
-                                task_snapshot.work_id, cleanup_error
-                            );
-                            push_stderr(&args.logs, cleanup_line.clone()).await;
-                            push_log_message(
-                                &args.push_tx,
-                                &workdir_string,
-                                "stderr",
-                                &cleanup_line,
-                            );
-                        }
-                    }
-
                     if let Some(reason) = failed_reason.as_deref() {
                         let failed_agent = failed_agent_id
                             .clone()
                             .or_else(|| selected_agents_snapshot.first().map(|agent| agent.id.clone()))
                             .unwrap_or_else(|| "unknown-agent".to_string());
 
+                        if is_task_pause_cancellation_reason(reason) {
+                            if let Some(session) = active_worktree_session.clone() {
+                                let checkpoint_message = format!(
+                                    "work({}): pause checkpoint stage={}",
+                                    task_snapshot.work_id, stage_execution_key
+                                );
+                                match checkpoint_runtime_worktree_commit(
+                                    session.path.as_path(),
+                                    &checkpoint_message,
+                                )
+                                .await
+                                {
+                                    Ok(Some(commit)) => {
+                                        let checkpoint_line = format!(
+                                            "[{}] [worktree] pause checkpoint committed workId={} stage={} commit={}",
+                                            Utc::now().to_rfc3339(),
+                                            task_snapshot.work_id,
+                                            stage_execution_key,
+                                            commit
+                                        );
+                                        push_stdout(&args.logs, checkpoint_line.clone()).await;
+                                        push_log_message(
+                                            &args.push_tx,
+                                            &workdir_string,
+                                            "stdout",
+                                            &checkpoint_line,
+                                        );
+                                    }
+                                    Ok(None) => {}
+                                    Err(error) => {
+                                        let checkpoint_line = format!(
+                                            "pause checkpoint 커밋 실패(workId={}, stage={}): {}",
+                                            task_snapshot.work_id, stage_execution_key, error
+                                        );
+                                        push_stderr(&args.logs, checkpoint_line.clone()).await;
+                                        push_log_message(
+                                            &args.push_tx,
+                                            &workdir_string,
+                                            "stderr",
+                                            &checkpoint_line,
+                                        );
+                                    }
+                                }
+                                pending_worktree_sessions
+                                    .insert(task_snapshot.work_id.clone(), session);
+                            }
+
+                            active_task.status = "paused".to_string();
+                            let active_task_snapshot = active_task.clone();
+                            let interrupted_event = RuntimeEvent {
+                                timestamp: Utc::now().to_rfc3339(),
+                                level: "info".to_string(),
+                                stage: "PAUSED".to_string(),
+                                agent: failed_agent.clone(),
+                                workdir: workdir_string.clone(),
+                                work_id: active_task_snapshot.work_id.clone(),
+                                operating_mode: operating_mode_snapshot.clone(),
+                                risk_level: normalize_task_risk(&active_task_snapshot),
+                                policy_hash: policy_hash_snapshot.clone(),
+                                title: Some(active_task_snapshot.title.clone()),
+                                message: format!(
+                                    "{} 자동 실행 중단(일시정지 요청): {}. task를 paused로 유지합니다.",
+                                    stage_execution_key, reason
+                                ),
+                                source: Some("auto-cli".to_string()),
+                            };
+
+                            if let Some(processed) = runtime_state.processed_events.as_mut() {
+                                *processed += 1;
+                            }
+                            runtime_state.updated_at = interrupted_event.timestamp.clone();
+
+                            recent_events.insert(0, interrupted_event.clone());
+                            recent_events.truncate(20);
+
+                            let interrupted_live_state = LiveStateFile {
+                                active_task: Some(active_task_snapshot.clone()),
+                                last_event: Some(interrupted_event.clone()),
+                                recent_events: recent_events.clone(),
+                            };
+
+                            let _ = args
+                                .repository
+                                .append_event(&args.paths, &interrupted_event)
+                                .await;
+                            let _ = args
+                                .repository
+                                .write_runtime_state(&args.paths, &runtime_state)
+                                .await;
+                            let _ = args
+                                .repository
+                                .write_live_state(&args.paths, &interrupted_live_state)
+                                .await;
+                            let _ = append_metrics_event(
+                                &args.paths,
+                                json!({
+                                    "eventType": "stage.execution.interrupted",
+                                    "timestamp": interrupted_event.timestamp,
+                                    "workdir": interrupted_event.workdir,
+                                    "workId": interrupted_event.work_id,
+                                    "operatingMode": interrupted_event.operating_mode,
+                                    "riskLevel": interrupted_event.risk_level,
+                                    "policyHash": interrupted_event.policy_hash,
+                                    "reason": interrupted_event.message,
+                                    "interruptedType": "task-pause-signal",
+                                    "stage": stage_execution_key.clone(),
+                                    "agent": failed_agent,
+                                }),
+                                args.config.metrics_max_entries,
+                            )
+                            .await;
+
+                            let interrupted_line = format!(
+                                "[{}] [{}] {}",
+                                interrupted_event.timestamp,
+                                interrupted_event.agent,
+                                interrupted_event.message
+                            );
+                            push_stdout(&args.logs, interrupted_line.clone()).await;
+                            push_log_message(
+                                &args.push_tx,
+                                &workdir_string,
+                                "stdout",
+                                &interrupted_line,
+                            );
+                            push_snapshot(
+                                &args.push_tx,
+                                &workdir_string,
+                                &args.repository,
+                                &args.paths,
+                                &args.logs,
+                                true,
+                            )
+                            .await;
+
+                            last_blocked_transition = None;
+                            stage_index = 0;
+                            task_index = find_next_runnable_task_index(&tasks, task_index)
+                                .unwrap_or(tasks.len());
+                            let _ =
+                                write_tasks_with_merge(&args.repository, &args.paths, &tasks).await;
+                            continue;
+                        }
+
                         if is_runtime_stop_cancellation_reason(reason) {
+                            if let Some(session) = active_worktree_session.clone() {
+                                let checkpoint_message = format!(
+                                    "work({}): runtime-stop checkpoint stage={}",
+                                    task_snapshot.work_id, stage_execution_key
+                                );
+                                match checkpoint_runtime_worktree_commit(
+                                    session.path.as_path(),
+                                    &checkpoint_message,
+                                )
+                                .await
+                                {
+                                    Ok(Some(commit)) => {
+                                        let checkpoint_line = format!(
+                                            "[{}] [worktree] runtime-stop checkpoint committed workId={} stage={} commit={}",
+                                            Utc::now().to_rfc3339(),
+                                            task_snapshot.work_id,
+                                            stage_execution_key,
+                                            commit
+                                        );
+                                        push_stdout(&args.logs, checkpoint_line.clone()).await;
+                                        push_log_message(
+                                            &args.push_tx,
+                                            &workdir_string,
+                                            "stdout",
+                                            &checkpoint_line,
+                                        );
+                                    }
+                                    Ok(None) => {}
+                                    Err(error) => {
+                                        let checkpoint_line = format!(
+                                            "runtime-stop checkpoint 커밋 실패(workId={}, stage={}): {}",
+                                            task_snapshot.work_id, stage_execution_key, error
+                                        );
+                                        push_stderr(&args.logs, checkpoint_line.clone()).await;
+                                        push_log_message(
+                                            &args.push_tx,
+                                            &workdir_string,
+                                            "stderr",
+                                            &checkpoint_line,
+                                        );
+                                    }
+                                }
+                                pending_worktree_sessions
+                                    .insert(task_snapshot.work_id.clone(), session);
+                            }
+
                             active_task.status = "pending".to_string();
                             let active_task_snapshot = active_task.clone();
                             let interrupted_event = RuntimeEvent {
@@ -8182,6 +8913,23 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             let _ =
                                 write_tasks_with_merge(&args.repository, &args.paths, &tasks).await;
                             continue;
+                        }
+
+                        if let Some(session) = pending_worktree_sessions.remove(&task_snapshot.work_id)
+                            && let Err(cleanup_error) =
+                                cleanup_runtime_worktree(&args.workdir, &session).await
+                        {
+                            let cleanup_line = format!(
+                                "worktree 정리 경고(workId={}): {}",
+                                task_snapshot.work_id, cleanup_error
+                            );
+                            push_stderr(&args.logs, cleanup_line.clone()).await;
+                            push_log_message(
+                                &args.push_tx,
+                                &workdir_string,
+                                "stderr",
+                                &cleanup_line,
+                            );
                         }
 
                         active_task.status = "blocked".to_string();
@@ -8670,7 +9418,10 @@ mod tests {
     use super::{
         DirectiveRecord, build_readjustment_task, build_task_title_from_instruction,
         extract_related_work_id_from_instruction, has_follow_up_directive_record,
-        is_readjust_depth_within_limit, is_runtime_stop_cancellation_reason, work_readjust_depth,
+        infer_failed_stage_from_blocked_reason, infer_resume_status_from_pause_message,
+        is_readjust_depth_within_limit,
+        is_runtime_stop_cancellation_reason, is_task_pause_cancellation_reason,
+        normalize_resume_target_status, retry_status_from_stage, work_readjust_depth,
     };
     use crate::domain::runtime::entities::WorkTask;
 
@@ -8777,7 +9528,10 @@ mod tests {
     fn build_task_title_from_instruction_formats_follow_up_title_for_users() {
         let instruction = "후속 작업 진행 요청: 결제 이탈 개선\n- relatedWorkId: work-123\n- internalMarker: [FOLLOW-UP:work-123]";
         let title = build_task_title_from_instruction(instruction);
-        assert_eq!(title, "후속 작업 진행 요청: 결제 이탈 개선 (related: work-123)");
+        assert_eq!(
+            title,
+            "후속 작업 진행 요청: 결제 이탈 개선 (related: work-123)"
+        );
     }
 
     #[test]
@@ -8785,6 +9539,30 @@ mod tests {
         let instruction = "[FOLLOW-UP:work-123] COMPOUND 후속 작업 착수\n- originWorkId: work-123";
         let title = build_task_title_from_instruction(instruction);
         assert_eq!(title, "후속 작업 진행 (related: work-123)");
+    }
+
+    #[test]
+    fn infer_failed_stage_from_blocked_reason_extracts_execution_stage() {
+        assert_eq!(
+            infer_failed_stage_from_blocked_reason("COMPOUND 자동 실행 실패: merge error"),
+            Some("COMPOUND")
+        );
+        assert_eq!(
+            infer_failed_stage_from_blocked_reason("WORK 자동 실행 실패: timeout"),
+            Some("WORK")
+        );
+        assert_eq!(
+            infer_failed_stage_from_blocked_reason("승인 대기: PLAN -> WORK"),
+            None
+        );
+    }
+
+    #[test]
+    fn retry_status_from_stage_maps_runtime_status() {
+        assert_eq!(retry_status_from_stage("PLAN"), "planning");
+        assert_eq!(retry_status_from_stage("WORK"), "working");
+        assert_eq!(retry_status_from_stage("REVIEW"), "reviewing");
+        assert_eq!(retry_status_from_stage("COMPOUND"), "compounding");
     }
 
     #[test]
@@ -8848,6 +9626,46 @@ mod tests {
         assert!(!is_runtime_stop_cancellation_reason(
             "실행 종료: non-zero exit (exit_code=2)"
         ));
+    }
+
+    #[test]
+    fn task_pause_cancellation_reason_detects_pause_request_marker() {
+        assert!(is_task_pause_cancellation_reason(
+            "실행 취소: TASK_PAUSE_REQUEST(workId=work-123, requestId=req-1)"
+        ));
+    }
+
+    #[test]
+    fn task_pause_cancellation_reason_ignores_non_pause_markers() {
+        assert!(!is_task_pause_cancellation_reason(
+            "실행 취소: RUNTIME_STOP_ALL(requestId=req-1)"
+        ));
+        assert!(!is_task_pause_cancellation_reason(
+            "실행 종료: non-zero exit (exit_code=2)"
+        ));
+    }
+
+    #[test]
+    fn normalize_resume_target_status_maps_runtime_statuses() {
+        assert_eq!(normalize_resume_target_status("planning"), Some("planning"));
+        assert_eq!(normalize_resume_target_status("work"), Some("working"));
+        assert_eq!(normalize_resume_target_status("reviewing"), Some("reviewing"));
+        assert_eq!(normalize_resume_target_status("compounding"), Some("compounding"));
+        assert_eq!(normalize_resume_target_status("blocked"), None);
+    }
+
+    #[test]
+    fn infer_resume_status_from_pause_message_extracts_resume_status_token() {
+        assert_eq!(
+            infer_resume_status_from_pause_message(
+                "task 일시정지 요청 수신: fromStatus=working resumeStatus=working"
+            ),
+            Some("working")
+        );
+        assert_eq!(
+            infer_resume_status_from_pause_message("task 일시정지 요청 수신"),
+            None
+        );
     }
 
     #[test]
