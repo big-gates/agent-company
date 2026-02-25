@@ -24,7 +24,7 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 WORK_ID=""
 ORIGIN_WORK_ID=""
 OUTPUT_DIR=""
-WS_FU2_STEP3_PATTERN='^3\. WS-FU2 (Dashboard 완료 상태/회귀 검증|COMPOUND 검증 게이트 선적용|COMPOUND 검증 게이트 선적용 \+ Dashboard 완료 상태/회귀 검증)$'
+WS_FU2_STEP3_PATTERN='^3\. WS-FU2 COMPOUND 검증 게이트 선적용 \+ Dashboard 완료 상태/회귀 검증$'
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -165,7 +165,7 @@ require_match "$WORK_ID" "$TARGET_FILE" "work breakdown references current work 
 require_match "$ORIGIN_WORK_ID" "$TARGET_FILE" "work breakdown references origin work id"
 require_match '`chief -> lead -> member`' "$TARGET_FILE" "work breakdown chain of command"
 require_match 'Workstream 위임 표 \(Owner 고정\)' "$TARGET_FILE" "work breakdown owner-fixed table section"
-require_match 'WS-FU2 COMPOUND 검증 게이트 선적용' "$TARGET_FILE" "WS-FU2 workstream title matches plan intent"
+require_match 'WS-FU2 COMPOUND 검증 게이트 선적용 \+ Dashboard 완료 상태/회귀 검증' "$TARGET_FILE" "WS-FU2 workstream title matches plan intent"
 require_match 'WS-FU1.*`data-analyst`' "$TARGET_FILE" "WS-FU1 owner matches plan"
 require_match 'WS-FU2.*`implementation-engineer`' "$TARGET_FILE" "WS-FU2 owner matches plan"
 require_match 'WS-FU2.*lead-member-execution\.md.*verification-log\.md' "$TARGET_FILE" "WS-FU2 deliverables match plan"
