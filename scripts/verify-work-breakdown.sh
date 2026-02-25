@@ -14,7 +14,7 @@ resolve_script_dir() {
 
 usage() {
   cat <<'USAGE'
-usage: verify-work-breakdown.sh --work-id <id> --origin-work-id <id> --output-dir <path>
+usage: verify-work-breakdown.sh --work-id <id> --origin-work-id <id> --output-dir <path> [--policy-hash <hash>]
 USAGE
 }
 
@@ -24,6 +24,7 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 WORK_ID=""
 ORIGIN_WORK_ID=""
 OUTPUT_DIR=""
+POLICY_HASH=""
 WS_FU2_STEP3_PATTERN='^3\. WS-FU2 COMPOUND 검증 게이트 선적용 \+ Dashboard 완료 상태/회귀 검증$'
 
 while [[ $# -gt 0 ]]; do
@@ -38,6 +39,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --output-dir)
       OUTPUT_DIR="${2:-}"
+      shift 2
+      ;;
+    --policy-hash)
+      POLICY_HASH="${2:-}"
       shift 2
       ;;
     -h|--help)
@@ -78,7 +83,7 @@ require_match() {
   local pattern="$1"
   local target="$2"
   local label="$3"
-  if ! rg -n "$pattern" "$target" >/dev/null; then
+  if ! rg -n -- "$pattern" "$target" >/dev/null; then
     echo "[FAIL] $label not matched in $target" >&2
     exit 1
   fi
@@ -163,6 +168,11 @@ require_file "$TARGET_FILE" "work breakdown exists"
 
 require_match "$WORK_ID" "$TARGET_FILE" "work breakdown references current work id"
 require_match "$ORIGIN_WORK_ID" "$TARGET_FILE" "work breakdown references origin work id"
+require_match '- stage: `WORK`' "$TARGET_FILE" "work breakdown stage metadata"
+require_match '- operatingMode: `governed`' "$TARGET_FILE" "work breakdown governed mode metadata"
+if [[ -n "$POLICY_HASH" ]]; then
+  require_match "- policyHash: \`$POLICY_HASH\`" "$TARGET_FILE" "work breakdown policy hash metadata"
+fi
 require_match '`chief -> lead -> member`' "$TARGET_FILE" "work breakdown chain of command"
 require_match 'Workstream 위임 표 \(Owner 고정\)' "$TARGET_FILE" "work breakdown owner-fixed table section"
 require_match 'WS-FU2 COMPOUND 검증 게이트 선적용 \+ Dashboard 완료 상태/회귀 검증' "$TARGET_FILE" "WS-FU2 workstream title matches plan intent"
@@ -182,6 +192,8 @@ require_lock_spec '1' 'Lock-1: `scripts/verify-work-breakdown\.sh`' 'owner: `imp
 require_lock_spec '2' 'Lock-2: `cycle-end-request-packet\.md`' 'owner: `data-analyst`' "lock-2 target/owner"
 require_lock_spec '3' 'Lock-3: `dashboard-status-update\.md`, `verification-log\.md`' 'owner: `implementation-engineer`' "lock-3 target/owner"
 require_lock_spec '4' 'Lock-4: `lead-member-review\.md`, `lead-member-execution\.md`' 'owner: `delivery-lead`' "lock-4 target/owner"
+require_match 'Lock-1 해제 전 `verification-log\.md` 최종 확정 금지' "$TARGET_FILE" "lock-1 release guard"
+require_match 'WS-FU2 검증 결과 반영 전 lead 통합 문서 편집 금지' "$TARGET_FILE" "lock-3 release guard"
 require_match '실행 순서 선언' "$TARGET_FILE" "work breakdown execution order section"
 require_match '^1\. chief 기준선 문서 재확인' "$TARGET_FILE" "work breakdown execution order step 1"
 require_match '^2\. WS-FU1 산출물 작성' "$TARGET_FILE" "work breakdown execution order step 2"

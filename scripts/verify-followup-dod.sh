@@ -223,6 +223,7 @@ if [[ "$STAGE" != "plan" ]]; then
 fi
 if [[ "$STAGE" == "review" || "$STAGE" == "compound" ]]; then
   require_match 'DoD 판정' "$REVIEW_REPORT" "current review includes dod verdict"
+  require_match '^- title: `.+`$' "$REVIEW_REPORT" "review title metadata"
   require_match "$WORK_ID" "$REVIEW_REPORT" "review references current work id"
   require_match "$ORIGIN_WORK_ID" "$REVIEW_REPORT" "review references origin work id"
   require_match 'stage: `REVIEW`' "$REVIEW_REPORT" "review stage metadata"
@@ -255,6 +256,12 @@ if [[ "$STAGE" == "review" || "$STAGE" == "compound" ]]; then
   require_match '\| Risk ID \| 수준 \| 설명 \| 근거 \| 대응 계획 \| Owner \| 상태 \|' "$RISK_REGISTER" "risk register includes governance columns"
   require_match '리스크 목록' "$RISK_REGISTER" "risk register includes risk list section"
   require_match '총평' "$RISK_REGISTER" "risk register includes summary section"
+  risk_row_count="$(rg -c '^\| R-' "$RISK_REGISTER" || true)"
+  if [[ "${risk_row_count:-0}" -lt 1 ]]; then
+    echo "[FAIL] risk register must include at least one risk row in $RISK_REGISTER" >&2
+    exit 1
+  fi
+  echo "[PASS] risk register includes at least one risk row"
   if ! rg -n 'open|monitoring|closed|mitigated' "$RISK_REGISTER" >/dev/null; then
     echo "[FAIL] risk register includes actionable risk state not matched in $RISK_REGISTER" >&2
     exit 1

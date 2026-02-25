@@ -18,6 +18,10 @@ type TransitionEventFields = {
   from_stage?: unknown;
   to_stage?: unknown;
   requires_user_approval?: unknown;
+  "transition-key"?: unknown;
+  "from-stage"?: unknown;
+  "to-stage"?: unknown;
+  "requires-user-approval"?: unknown;
 };
 
 type TransitionEventFieldPolicy = {
@@ -127,9 +131,14 @@ function readTransitionEventField(
   const record = fields as Record<string, unknown>;
   for (const key of keys) {
     const value = record[key];
-    if (value !== undefined && value !== null) {
-      return value;
+    if (value === undefined || value === null) {
+      continue;
     }
+    if (typeof value === "string" && !value.trim()) {
+      // Skip empty placeholders so alternate key variants can still be resolved.
+      continue;
+    }
+    return value;
   }
 
   return null;
@@ -243,9 +252,18 @@ export function resolveTransitionFromEventFields(
   const transitionKeyField = readTransitionEventField(fields, [
     "transitionKey",
     "transition_key",
+    "transition-key",
   ]);
-  const fromStageField = readTransitionEventField(fields, ["fromStage", "from_stage"]);
-  const toStageField = readTransitionEventField(fields, ["toStage", "to_stage"]);
+  const fromStageField = readTransitionEventField(fields, [
+    "fromStage",
+    "from_stage",
+    "from-stage",
+  ]);
+  const toStageField = readTransitionEventField(fields, [
+    "toStage",
+    "to_stage",
+    "to-stage",
+  ]);
 
   const transitionFromStages =
     fromStageField && toStageField
@@ -276,9 +294,18 @@ export function hasRequiredTransitionEventFields(
   const transitionKeyField = readTransitionEventField(fields, [
     "transitionKey",
     "transition_key",
+    "transition-key",
   ]);
-  const fromStageField = readTransitionEventField(fields, ["fromStage", "from_stage"]);
-  const toStageField = readTransitionEventField(fields, ["toStage", "to_stage"]);
+  const fromStageField = readTransitionEventField(fields, [
+    "fromStage",
+    "from_stage",
+    "from-stage",
+  ]);
+  const toStageField = readTransitionEventField(fields, [
+    "toStage",
+    "to_stage",
+    "to-stage",
+  ]);
 
   if (!transitionKeyField || !fromStageField || !toStageField) {
     return false;
@@ -296,6 +323,7 @@ export function hasRequiredTransitionEventFields(
     const requiresUserApprovalField = readTransitionEventField(fields, [
       "requiresUserApproval",
       "requires_user_approval",
+      "requires-user-approval",
     ]);
     const normalizedRequiresUserApproval =
       parseTransitionApprovalFlag(requiresUserApprovalField);
