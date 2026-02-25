@@ -4776,6 +4776,60 @@ fn strip_follow_up_metadata_tail(value: &str) -> String {
     }
 }
 
+fn strip_follow_up_request_prefix(value: &str) -> Option<&str> {
+    let trimmed = value.trim_start();
+    let rest = trimmed.strip_prefix("후속 작업 진행 요청")?;
+    let rest = rest.trim_start();
+    if rest.is_empty() {
+        return Some(rest);
+    }
+
+    if let Some(rest) = rest
+        .strip_prefix(':')
+        .or_else(|| rest.strip_prefix('：'))
+        .or_else(|| rest.strip_prefix('-'))
+        .or_else(|| rest.strip_prefix('–'))
+        .or_else(|| rest.strip_prefix('—'))
+    {
+        return Some(rest.trim_start());
+    }
+
+    if rest.starts_with("후속 작업 진행 요청") {
+        return Some(rest);
+    }
+
+    if let Some(ch) = rest.chars().next()
+        && matches!(ch, '[' | '(' | '{' | '<' | '"' | '\'')
+    {
+        return Some(rest);
+    }
+
+    None
+}
+
+fn normalize_follow_up_request_headline(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    let mut body = trimmed;
+    let mut stripped = false;
+    while let Some(rest) = strip_follow_up_request_prefix(body) {
+        body = rest;
+        stripped = true;
+    }
+
+    if !stripped {
+        return trimmed.to_string();
+    }
+    if body.is_empty() {
+        return "후속 작업 진행 요청".to_string();
+    }
+
+    format!("후속 작업 진행 요청: {}", body.trim())
+}
+
 fn build_task_title_from_instruction(instruction: &str) -> String {
     let mut headline = instruction
         .lines()
@@ -4794,6 +4848,7 @@ fn build_task_title_from_instruction(instruction: &str) -> String {
     headline = strip_follow_up_metadata_tail(&headline);
 
     headline = headline.replace("COMPOUND 후속 작업 착수", "후속 작업 진행");
+    headline = normalize_follow_up_request_headline(&headline);
     if headline.is_empty() {
         headline = "새 작업".to_string();
     }
@@ -9612,6 +9667,36 @@ mod tests {
         let instruction = "[FOLLOW-UP:work-123] COMPOUND 후속 작업 착수 - originWorkId: work-123 - originTitle: 결제 이탈 개선";
         let title = build_task_title_from_instruction(instruction);
         assert_eq!(title, "후속 작업 진행 (related: work-123)");
+    }
+
+    #[test]
+    fn build_task_title_from_instruction_deduplicates_follow_up_request_prefix() {
+        let instruction = "후속 작업 진행 요청: 후속 작업 진행 요청： [1인 창업가 제품 집중 모드 / 적극 기능개발]\n- relatedWorkId: work-123";
+        let title = build_task_title_from_instruction(instruction);
+        assert_eq!(
+            title,
+            "후속 작업 진행 요청: [1인 창업가 제품 집중 모드 / 적극 기능개발] (related: work-123)"
+        );
+    }
+
+    #[test]
+    fn build_task_title_from_instruction_deduplicates_prefix_without_second_colon() {
+        let instruction = "후속 작업 진행 요청: 후속 작업 진행 요청 [1인 창업가 제품 집중 모드 / 적극 기능개발]\n- relatedWorkId: work-123";
+        let title = build_task_title_from_instruction(instruction);
+        assert_eq!(
+            title,
+            "후속 작업 진행 요청: [1인 창업가 제품 집중 모드 / 적극 기능개발] (related: work-123)"
+        );
+    }
+
+    #[test]
+    fn build_task_title_from_instruction_normalizes_prefix_with_dash_separator() {
+        let instruction = "후속 작업 진행 요청 - [1인 창업가 제품 집중 모드 / 적극 기능개발]\n- relatedWorkId: work-123";
+        let title = build_task_title_from_instruction(instruction);
+        assert_eq!(
+            title,
+            "후속 작업 진행 요청: [1인 창업가 제품 집중 모드 / 적극 기능개발] (related: work-123)"
+        );
     }
 
     #[test]
