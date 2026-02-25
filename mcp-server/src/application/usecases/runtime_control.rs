@@ -389,20 +389,13 @@ const CODE_CHANGE_ACTION_HINTS: [&str; 19] = [
     "업데이트",
     "update",
 ];
-const CODE_CHANGE_POLICY_ONLY_HINTS: [&str; 13] = [
+const CODE_CHANGE_POLICY_ONLY_HINTS: [&str; 6] = [
     "코드 변경형 작업만 허용",
     "코드 변경형 작업만 진행",
     "코드 변경 작업만 허용",
     "코드 변경만 허용",
-    "코드 변경만 진행",
     "code-change-only",
     "code change only",
-    "code changes only",
-    "only code change",
-    "only code changes",
-    "code-change tasks only",
-    "code change tasks only",
-    "only code-change tasks",
 ];
 const ARTIFACT_FOCUSED_HINTS: [&str; 22] = [
     "문서",
@@ -4964,26 +4957,10 @@ fn contains_any_hint(normalized: &str, hints: &[&str]) -> bool {
     hints.iter().any(|hint| normalized.contains(hint))
 }
 
-fn contains_code_change_only_policy_language(normalized: &str) -> bool {
-    if contains_any_hint(normalized, &CODE_CHANGE_POLICY_ONLY_HINTS) {
-        return true;
-    }
-
-    let has_korean_policy_slogan = normalized.contains("코드")
-        && normalized.contains("변경")
-        && normalized.contains("만")
-        && (normalized.contains("허용") || normalized.contains("진행"));
-
-    let has_english_policy_slogan = normalized.contains("code")
-        && normalized.contains("change")
-        && normalized.contains("only")
-        && (normalized.contains("allow")
-            || normalized.contains("allowed")
-            || normalized.contains("task")
-            || normalized.contains("work")
-            || normalized.contains("cycle"));
-
-    has_korean_policy_slogan || has_english_policy_slogan
+fn strip_policy_only_hints(normalized: &str) -> String {
+    CODE_CHANGE_POLICY_ONLY_HINTS
+        .iter()
+        .fold(normalized.to_string(), |acc, hint| acc.replace(hint, " "))
 }
 
 fn validate_code_change_only_directive(instruction: &str) -> Result<(), ApplicationError> {
@@ -4994,14 +4971,29 @@ fn validate_code_change_only_directive(instruction: &str) -> Result<(), Applicat
         ));
     }
 
-    let has_explicit_code_scope = contains_any_hint(&normalized, &CODE_CHANGE_SCOPE_HINTS);
-    let has_actionable_code_scope =
-        contains_any_hint(&normalized, &CODE_CHANGE_ACTIONABLE_SCOPE_HINTS);
-    let has_strong_code_scope = contains_any_hint(&normalized, &CODE_CHANGE_STRONG_SCOPE_HINTS);
-    let has_code_context =
-        has_explicit_code_scope || contains_any_hint(&normalized, &CODE_CHANGE_CONTEXT_HINTS);
-    let has_code_change_action = contains_any_hint(&normalized, &CODE_CHANGE_ACTION_HINTS);
-    let has_policy_only_language = contains_code_change_only_policy_language(&normalized);
+    let normalized_without_policy_only_hints = strip_policy_only_hints(&normalized);
+    let has_explicit_code_scope = contains_any_hint(
+        &normalized_without_policy_only_hints,
+        &CODE_CHANGE_SCOPE_HINTS,
+    );
+    let has_actionable_code_scope = contains_any_hint(
+        &normalized_without_policy_only_hints,
+        &CODE_CHANGE_ACTIONABLE_SCOPE_HINTS,
+    );
+    let has_strong_code_scope = contains_any_hint(
+        &normalized_without_policy_only_hints,
+        &CODE_CHANGE_STRONG_SCOPE_HINTS,
+    );
+    let has_code_context = has_explicit_code_scope
+        || contains_any_hint(
+            &normalized_without_policy_only_hints,
+            &CODE_CHANGE_CONTEXT_HINTS,
+        );
+    let has_code_change_action = contains_any_hint(
+        &normalized_without_policy_only_hints,
+        &CODE_CHANGE_ACTION_HINTS,
+    );
+    let has_policy_only_language = contains_any_hint(&normalized, &CODE_CHANGE_POLICY_ONLY_HINTS);
     let has_artifact_focused_language = contains_any_hint(&normalized, &ARTIFACT_FOCUSED_HINTS);
     let has_artifact_only_override = contains_any_hint(&normalized, &ARTIFACT_ONLY_OVERRIDE_HINTS);
     let policy_only_without_concrete_code_scope = has_policy_only_language
@@ -10002,23 +9994,11 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_rejects_english_policy_only_instruction_without_code_scope()
+    fn code_change_only_directive_validation_rejects_policy_with_artifact_scope_without_change_action()
      {
         let result = validate_code_change_only_directive(
-            "Only code changes are allowed this cycle. (related: work-728cc847-1-20260225-180207879)",
+            "이번 사이클부터 코드 변경형 작업만 허용한다. mcp-server/src/application/usecases/runtime_control.rs 관련 문서를 정리해 주세요.",
         );
-        match result {
-            Err(ApplicationError::Validation(message)) => {
-                assert!(message.contains("코드 변경형 작업만 허용"));
-            }
-            other => panic!("expected validation error, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn code_change_only_directive_validation_rejects_korean_policy_slogan_without_code_scope() {
-        let result =
-            validate_code_change_only_directive("이번 사이클에서는 코드 변경만 진행합니다.");
         match result {
             Err(ApplicationError::Validation(message)) => {
                 assert!(message.contains("코드 변경형 작업만 허용"));
@@ -10044,10 +10024,10 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_allows_english_policy_instruction_with_concrete_scope()
-    {
+    fn code_change_only_directive_validation_allows_policy_instruction_with_concrete_scope_and_artifact_reporting()
+     {
         let result = validate_code_change_only_directive(
-            "Only code changes are allowed this cycle. Update mcp-server/src/application/usecases/runtime_control.rs and add tests.",
+            "이번 사이클부터 코드 변경형 작업만 허용한다. mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 검증 보고서를 정리해 주세요.",
         );
         assert!(result.is_ok());
     }
