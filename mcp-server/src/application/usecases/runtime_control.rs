@@ -10325,6 +10325,30 @@ mod tests {
     }
 
     #[test]
+    fn code_change_only_directive_validation_rejects_title_with_dod_source_change_evidence_without_concrete_scope(
+    ) {
+        let result = validate_code_change_only_directive(
+            "title=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b2552a91-1-20260225-190438202)\nDoD:\n- 프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경(artifact-only 금지)\n- review-report.md와 risk-register.md를 작성한다.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+                assert!(message.contains("instruction에 코드 변경 범위"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_title_with_scope_and_dod_source_change_evidence()
+    {
+        let result = validate_code_change_only_directive(
+            "title=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b2552a91-1-20260225-190438202)\nscope=mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 테스트를 추가해 주세요.\nDoD:\n- 프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경(artifact-only 금지)\n- review-report.md와 risk-register.md를 작성한다.",
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
     fn code_change_only_directive_validation_allows_explicit_scope_with_patch_and_artifact_terms() {
         let result = validate_code_change_only_directive(
             "web/src/app/routes/dashboard.tsx 파일을 patch하고 outputDir 보고서를 정리해 주세요.",
