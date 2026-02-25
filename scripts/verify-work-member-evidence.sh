@@ -182,6 +182,20 @@ require_source_change_evidence() {
   echo "[PASS] source-change evidence includes $count file path(s)"
 }
 
+require_member_packet_evidence() {
+  local packet_file="$1"
+  local label_prefix="$2"
+
+  require_match '승인 요청 체크리스트' "$packet_file" "$label_prefix packet includes approval checklist"
+  require_match '증빙 링크 체인' "$packet_file" "$label_prefix packet includes evidence chain"
+  require_match "$WORK_ID" "$packet_file" "$label_prefix packet references current work id"
+  require_match "$ORIGIN_WORK_ID" "$packet_file" "$label_prefix packet references origin work id"
+  require_match 'REVIEW -> COMPOUND' "$packet_file" "$label_prefix packet includes governed review gate"
+  require_match 'COMPOUND -> CYCLE_END' "$packet_file" "$label_prefix packet includes governed cycle-end gate"
+  require_match '사용자 승인 SLA' "$packet_file" "$label_prefix packet includes user approval SLA"
+  require_match '대체 채널' "$packet_file" "$label_prefix packet includes fallback channel"
+}
+
 PLAN_DIR="$WORKSPACE_HOST_ROOT/.agentCompany/work/$WORK_ID/plan/$PLAN_ID"
 ORIGIN_REVIEW="$WORKSPACE_HOST_ROOT/.agentCompany/work/$ORIGIN_WORK_ID/review/$LEAD_ID/review-report.md"
 ORIGIN_MEMBER_REVIEW="$WORKSPACE_HOST_ROOT/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/lead-member-review.md"
@@ -204,6 +218,7 @@ require_file "$MEMBER_VERIFICATION_LOG" "member verification log exists"
 
 case "$ROLE" in
   data-analyst)
+    require_file "$MEMBER_PACKET" "data-analyst WS-FU1 packet exists"
     require_file "$MEMBER_DASHBOARD" "data-analyst dashboard update exists"
     ;;
   implementation-engineer)
@@ -224,6 +239,7 @@ require_match 'requiresUserApproval' "$MEMBER_REVIEW" "member review includes ap
 
 case "$ROLE" in
   data-analyst)
+    require_member_packet_evidence "$MEMBER_PACKET" "data-analyst"
     require_match '\| status \| `completed` \|' "$MEMBER_DASHBOARD" "data-analyst dashboard completed status"
     require_match "$WORK_ID" "$MEMBER_DASHBOARD" "data-analyst dashboard references current work id"
     require_match "$ORIGIN_WORK_ID" "$MEMBER_DASHBOARD" "data-analyst dashboard references origin work id"
@@ -250,12 +266,7 @@ case "$ROLE" in
     require_match 'WS-FU3' "$MEMBER_EXECUTION" "implementation-engineer execution report includes WS-FU3 scope"
     ;;
   *)
-    require_match '승인 요청 체크리스트' "$MEMBER_PACKET" "member packet includes approval checklist"
-    require_match '증빙 링크 체인' "$MEMBER_PACKET" "member packet includes evidence chain"
-    require_match "$WORK_ID" "$MEMBER_PACKET" "member packet references current work id"
-    require_match "$ORIGIN_WORK_ID" "$MEMBER_PACKET" "member packet references origin work id"
-    require_match 'REVIEW -> COMPOUND' "$MEMBER_PACKET" "member packet includes governed review gate"
-    require_match 'COMPOUND -> CYCLE_END' "$MEMBER_PACKET" "member packet includes governed cycle-end gate"
+    require_member_packet_evidence "$MEMBER_PACKET" "member"
     require_match '\| status \| `completed` \|' "$MEMBER_DASHBOARD" "member dashboard completed status"
     require_match "$WORK_ID" "$MEMBER_DASHBOARD" "member dashboard references current work id"
     require_match "$ORIGIN_WORK_ID" "$MEMBER_DASHBOARD" "member dashboard references origin work id"
