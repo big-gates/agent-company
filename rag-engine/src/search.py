@@ -73,9 +73,15 @@ def _fuse(
 
 class HybridSearcher:
     def __init__(self) -> None:
-        self._embedder = build_embedder()
-        self._vector_store = VectorStore(self._embedder.dimension)
+        self._embedder = None
+        self._vector_store = None
         self._bm25_store = BM25Store()
+
+    def _ensure_dense_components(self) -> None:
+        if self._embedder is None:
+            self._embedder = build_embedder()
+        if self._vector_store is None:
+            self._vector_store = VectorStore(self._embedder.dimension)
 
     def search(
         self,
@@ -84,9 +90,14 @@ class HybridSearcher:
         role: str | None = None,
         stage: str | None = None,
         domain: str | None = None,
+        mode: str = "hybrid",
         dense_weight: float = 0.7,
         sparse_weight: float = 0.3,
     ) -> list[SearchResult]:
+        normalized_mode = mode.strip().lower()
+        if normalized_mode not in {"hybrid", "sparse", "dense"}:
+            raise ValueError("mode는 hybrid|sparse|dense 중 하나여야 합니다.")
+
         # 역할+단계 기반 도메인 힌트
         hint_domains: list[str] = []
         if role and stage:
@@ -96,32 +107,47 @@ class HybridSearcher:
         effective_domain = domain  # 명시적 도메인 필터 우선
 
         # Dense 검색
-        [query_embedding] = self._embedder.embed([query])
-        chroma_where: dict | None = None
-        if effective_domain:
-            chroma_where = {"domain": effective_domain}
-        dense_raw = self._vector_store.query(
-            query_embedding,
-            n_results=min(top_k * 3, 50),
-            where=chroma_where,
-        )
+        dense_raw: list[dict[str, Any]] = []
+        if normalized_mode in {"hybrid", "dense"}:
+            self._ensure_dense_components()
+            [query_embedding] = self._embedder.embed([query])
+            chroma_where: dict | None = None
+            if effective_domain:
+                chroma_where = {"domain": effective_domain}
+            dense_raw = self._vector_store.query(
+                query_embedding,
+                n_results=min(top_k * 3, 50),
+                where=chroma_where,
+            )
 
         # Sparse 검색
-        sparse_raw = self._bm25_store.query(
-            query,
-            n_results=min(top_k * 3, 50),
-            domain=effective_domain,
-        )
+        sparse_raw: list[dict[str, Any]] = []
+        if normalized_mode in {"hybrid", "sparse"}:
+            sparse_raw = self._bm25_store.query(
+                query,
+                n_results=min(top_k * 3, 50),
+                domain=effective_domain,
+            )
 
         # 힌트 도메인 기반 추가 필터링 (도메인 미지정 시 힌트 적용)
         if hint_domains and not effective_domain:
-            dense_raw = [r for r in dense_raw if r["metadata"].get("domain") in hint_domains] + \
-                        [r for r in dense_raw if r["metadata"].get("domain") not in hint_domains]
-            sparse_raw = [r for r in sparse_raw if r["metadata"].get("domain") in hint_domains] + \
-                         [r for r in sparse_raw if r["metadata"].get("domain") not in hint_domains]
+            dense_raw = [r for r in dense_raw if r["metadata"].get("domain") in hint_domains] + [
+                r for r in dense_raw if r["metadata"].get("domain") not in hint_domains
+            ]
+            sparse_raw = [
+                r for r in sparse_raw if r["metadata"].get("domain") in hint_domains
+            ] + [r for r in sparse_raw if r["metadata"].get("domain") not in hint_domains]
 
         # RRF 융합
-        fused = _fuse(dense_raw, sparse_raw, dense_weight, sparse_weight)
+        effective_dense_weight = dense_weight
+        effective_sparse_weight = sparse_weight
+        if normalized_mode == "dense":
+            effective_dense_weight = 1.0
+            effective_sparse_weight = 0.0
+        elif normalized_mode == "sparse":
+            effective_dense_weight = 0.0
+            effective_sparse_weight = 1.0
+        fused = _fuse(dense_raw, sparse_raw, effective_dense_weight, effective_sparse_weight)
 
         # 문서 내용 조합
         dense_by_id = {r["id"]: r for r in dense_raw}

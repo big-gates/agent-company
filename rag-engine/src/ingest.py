@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Callable
 
 from .chunker import Chunk, chunk_domain
-from .config import KB_ROOT, get_config
+from .config import get_config
 from .context_header import build_context_header_generator
 from .embedder import build_embedder
 from .store import BM25Store, VectorStore
@@ -23,17 +22,28 @@ class IngestStats:
     errors: list[str] = field(default_factory=list)
 
 
-def _collect_all_chunks(
-    domains: list[str],
-    progress_cb: Callable[[str, int], None] | None = None,
-) -> list[Chunk]:
-    all_chunks: list[Chunk] = []
-    for domain in domains:
-        domain_chunks = list(chunk_domain(domain))
-        all_chunks.extend(domain_chunks)
-        if progress_cb:
-            progress_cb(domain, len(domain_chunks))
-    return all_chunks
+def _bm25_metadata(chunk: Chunk) -> dict[str, str]:
+    return {
+        "domain": chunk.domain,
+        "source_path": chunk.source_path,
+        "section_path": chunk.section_path,
+    }
+
+
+def _flush_embedding_batch(
+    embedder: object,
+    vector_store: VectorStore,
+    batch_chunks: list[Chunk],
+    batch_texts: list[str],
+) -> int:
+    if not batch_chunks:
+        return 0
+    embeddings = embedder.embed(batch_texts)
+    vector_store.upsert(batch_chunks, embeddings, batch_texts)
+    flushed = len(batch_chunks)
+    batch_chunks.clear()
+    batch_texts.clear()
+    return flushed
 
 
 def run_ingest(
@@ -68,9 +78,10 @@ def run_ingest(
     bm25_store = BM25Store()
     ctx_gen = build_context_header_generator()
 
-    all_chunks: list[Chunk] = []
-    all_indexed_texts: list[str] = []
     stats_map: dict[str, IngestStats] = {d: IngestStats(domain=d) for d in target_domains}
+    bm25_indexed_texts: list[str] = []
+    bm25_chunk_ids: list[str] = []
+    bm25_metadatas: list[dict[str, str]] = []
 
     for domain in target_domains:
         if progress_cb:
@@ -79,17 +90,17 @@ def run_ingest(
         # 기존 도메인 청크 삭제 (재인덱싱)
         vector_store.delete_by_domain(domain)
 
-        domain_chunks = list(chunk_domain(domain))
         stats = stats_map[domain]
-        stats.files_processed = len({c.source_path for c in domain_chunks})
-        stats.chunks_created = len(domain_chunks)
+        source_paths: set[str] = set()
+        domain_chunk_count = 0
+        embedded_count = 0
+        batch_chunks: list[Chunk] = []
+        batch_texts: list[str] = []
 
-        if progress_cb:
-            progress_cb(domain, "chunking", len(domain_chunks))
-
-        # 컨텍스트 헤더 생성
-        indexed_texts: list[str] = []
-        for i, chunk in enumerate(domain_chunks):
+        # 청킹 → 헤더 생성 → 임베딩을 한 번에 스트리밍 처리한다.
+        for chunk in chunk_domain(domain):
+            domain_chunk_count += 1
+            source_paths.add(chunk.source_path)
             if ctx_gen:
                 try:
                     text = ctx_gen.prepend_header(chunk)
@@ -98,25 +109,50 @@ def run_ingest(
                     text = chunk.text
             else:
                 text = chunk.text
-            indexed_texts.append(text)
 
-            if progress_cb and i % 10 == 0:
-                progress_cb(domain, "headers", i)
+            batch_chunks.append(chunk)
+            batch_texts.append(text)
 
-        all_chunks.extend(domain_chunks)
-        all_indexed_texts.extend(indexed_texts)
+            bm25_indexed_texts.append(text)
+            bm25_chunk_ids.append(chunk.chunk_id)
+            bm25_metadatas.append(_bm25_metadata(chunk))
 
-    # 배치 임베딩 + 벡터 DB upsert
-    for i in range(0, len(all_chunks), _BATCH_SIZE):
-        batch_chunks = all_chunks[i : i + _BATCH_SIZE]
-        batch_texts = all_indexed_texts[i : i + _BATCH_SIZE]
-        embeddings = embedder.embed(batch_texts)
-        vector_store.upsert(batch_chunks, embeddings, batch_texts)
+            if progress_cb and domain_chunk_count % 10 == 0:
+                progress_cb(domain, "headers", domain_chunk_count)
+
+            if len(batch_chunks) >= _BATCH_SIZE:
+                embedded_count += _flush_embedding_batch(
+                    embedder,
+                    vector_store,
+                    batch_chunks,
+                    batch_texts,
+                )
+                if progress_cb:
+                    progress_cb(domain, "embedding", embedded_count)
+
+        if batch_chunks:
+            embedded_count += _flush_embedding_batch(
+                embedder,
+                vector_store,
+                batch_chunks,
+                batch_texts,
+            )
+            if progress_cb:
+                progress_cb(domain, "embedding", embedded_count)
+
+        stats.files_processed = len(source_paths)
+        stats.chunks_created = domain_chunk_count
+
         if progress_cb:
-            domain = batch_chunks[0].domain
-            progress_cb(domain, "embedding", i + len(batch_chunks))
+            if domain_chunk_count > 0 and domain_chunk_count % 10 != 0:
+                progress_cb(domain, "headers", domain_chunk_count)
+            progress_cb(domain, "chunking", domain_chunk_count)
 
     # BM25 전체 재빌드
-    bm25_store.build(all_chunks, all_indexed_texts)
+    bm25_store.build_from_texts(
+        indexed_texts=bm25_indexed_texts,
+        chunk_ids=bm25_chunk_ids,
+        metadatas=bm25_metadatas,
+    )
 
     return list(stats_map.values())

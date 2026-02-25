@@ -57,6 +57,9 @@ uv run --project rag-engine rag-engine/cli.py ingest --dry-run
 # 일반 검색
 uv run --project rag-engine rag-engine/cli.py search "쿼리"
 
+# BM25(sparse) 전용 검색
+uv run --project rag-engine rag-engine/cli.py search --mode sparse "쿼리"
+
 # 역할+단계 기반 검색
 uv run --project rag-engine rag-engine/cli.py search --role chief --stage plan "권한 위임"
 

@@ -15,6 +15,83 @@ use crate::domain::runtime::{
     },
 };
 
+const RAG_SEARCH_MODE_HYBRID: &str = "hybrid";
+const RAG_SEARCH_MODE_SPARSE: &str = "sparse";
+
+fn env_flag(name: &str, default: bool) -> bool {
+    std::env::var(name)
+        .ok()
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(default)
+}
+
+fn rag_bm25_first_enabled() -> bool {
+    env_flag("AGENT_COMPANY_RAG_BM25_FIRST", true)
+}
+
+fn compact_search_output(raw: &str, max_lines: usize, max_line_chars: usize) -> Option<String> {
+    let compacted = compact_multiline_context(raw, max_lines, max_line_chars);
+    if compacted.is_empty() || compacted.contains("결과 없음") {
+        return None;
+    }
+    Some(compacted)
+}
+
+struct RagSearchRequest<'a> {
+    uv_binary: &'a Path,
+    rag_engine_root: &'a Path,
+    cli_path: &'a Path,
+    query: &'a str,
+    role: &'a str,
+    rag_stage: &'a str,
+    top_k: usize,
+    rag_data_dir: &'a Path,
+    rag_docs_root: &'a Path,
+}
+
+async fn run_rag_search(request: &RagSearchRequest<'_>, mode: &str) -> Option<String> {
+    let output = Command::new(request.uv_binary)
+        .arg("run")
+        .arg("--project")
+        .arg(request.rag_engine_root.to_string_lossy().to_string())
+        .arg("--extra")
+        .arg("local")
+        .arg(request.cli_path.to_string_lossy().to_string())
+        .arg("search")
+        .arg(request.query)
+        .arg("--role")
+        .arg(request.role)
+        .arg("--stage")
+        .arg(request.rag_stage)
+        .arg("--mode")
+        .arg(mode)
+        .arg("--top-k")
+        .arg(request.top_k.to_string())
+        .env(
+            "RAG_ENGINE_DATA_DIR",
+            request.rag_data_dir.to_string_lossy().to_string(),
+        )
+        .env(
+            "RAG_ENGINE_KB_ROOT",
+            request.rag_docs_root.to_string_lossy().to_string(),
+        )
+        .env("NO_COLOR", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .await
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
 pub(super) async fn search_rag_context_excerpt(
     rag_engine_root: Option<&PathBuf>,
     workdir: &Path,
@@ -39,49 +116,37 @@ pub(super) async fn search_rag_context_excerpt(
 
     let rag_data_dir = workdir.join(".agentCompany").join("rag-engine-data");
     let rag_docs_root = company_dir.join("knowledge-base");
-    let output = Command::new(uv_binary)
-        .arg("run")
-        .arg("--project")
-        .arg(rag_engine_root.to_string_lossy().to_string())
-        .arg("--extra")
-        .arg("local")
-        .arg(cli_path.to_string_lossy().to_string())
-        .arg("search")
-        .arg(query)
-        .arg("--role")
-        .arg(role)
-        .arg("--stage")
-        .arg(rag_stage)
-        .arg("--top-k")
-        .arg(budget.rag_top_k.to_string())
-        .env(
-            "RAG_ENGINE_DATA_DIR",
-            rag_data_dir.to_string_lossy().to_string(),
+    let request = RagSearchRequest {
+        uv_binary: &uv_binary,
+        rag_engine_root,
+        cli_path: &cli_path,
+        query: &query,
+        role,
+        rag_stage,
+        top_k: budget.rag_top_k,
+        rag_data_dir: &rag_data_dir,
+        rag_docs_root: &rag_docs_root,
+    };
+    if rag_bm25_first_enabled()
+        && let Some(raw_sparse) = run_rag_search(&request, RAG_SEARCH_MODE_SPARSE).await
+        && let Some(compacted) = compact_search_output(
+            &raw_sparse,
+            budget.rag_context_max_lines,
+            budget.rag_context_line_max_chars,
         )
-        .env(
-            "RAG_ENGINE_KB_ROOT",
-            rag_docs_root.to_string_lossy().to_string(),
-        )
-        .env("NO_COLOR", "1")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .await
-        .ok()?;
-    if !output.status.success() {
-        return None;
+    {
+        return Some(truncate_with_ellipsis(
+            &compacted,
+            budget.rag_context_max_chars,
+        ));
     }
 
-    let raw = String::from_utf8_lossy(&output.stdout);
-    let compacted = compact_multiline_context(
-        &raw,
+    let raw_hybrid = run_rag_search(&request, RAG_SEARCH_MODE_HYBRID).await?;
+    let compacted = compact_search_output(
+        &raw_hybrid,
         budget.rag_context_max_lines,
         budget.rag_context_line_max_chars,
-    );
-    if compacted.is_empty() || compacted.contains("결과 없음") {
-        return None;
-    }
-
+    )?;
     Some(truncate_with_ellipsis(
         &compacted,
         budget.rag_context_max_chars,

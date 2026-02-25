@@ -52,7 +52,7 @@ use crate::{
     },
 };
 
-const RUNTIME_VERSION: &str = "1.0.0";
+const RUNTIME_VERSION: &str = "1.0.1";
 const DEFAULT_OPERATING_MODE: &str = "governed";
 const COMPANY_GITIGNORE_CONTENT: &str = "# Runtime artifacts\n*\n!.gitignore\n";
 const FNV1A64_OFFSET_BASIS: u64 = 0xcbf29ce484222325;

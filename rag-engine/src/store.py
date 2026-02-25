@@ -102,6 +102,7 @@ class BM25Store:
         self._index: BM25Okapi | None = None
         self._chunk_ids: list[str] = []
         self._metadatas: list[dict] = []
+        self._documents: list[str] = []
         self._load()
 
     def _load(self) -> None:
@@ -111,6 +112,12 @@ class BM25Store:
             self._index = data["index"]
             self._chunk_ids = data["chunk_ids"]
             self._metadatas = data["metadatas"]
+            documents = data.get("documents")
+            if isinstance(documents, list):
+                self._documents = documents
+            else:
+                # 이전 포맷 호환: 문서 본문이 없으면 빈 문자열로 채운다.
+                self._documents = [""] * len(self._chunk_ids)
 
     def save(self) -> None:
         _DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -120,6 +127,7 @@ class BM25Store:
                     "index": self._index,
                     "chunk_ids": self._chunk_ids,
                     "metadatas": self._metadatas,
+                    "documents": self._documents,
                 },
                 f,
             )
@@ -130,13 +138,45 @@ class BM25Store:
         indexed_texts: list[str],
     ) -> None:
         """전체 재빌드 (도메인 필터 없이 전체)."""
-        tokenized = [t.lower().split() for t in indexed_texts]
-        self._index = BM25Okapi(tokenized)
-        self._chunk_ids = [c.chunk_id for c in chunks]
-        self._metadatas = [
+        chunk_ids = [c.chunk_id for c in chunks]
+        metadatas = [
             {"domain": c.domain, "source_path": c.source_path, "section_path": c.section_path}
             for c in chunks
         ]
+        self.build_from_texts(indexed_texts, chunk_ids, metadatas)
+
+    def build_from_texts(
+        self,
+        indexed_texts: list[str],
+        chunk_ids: list[str],
+        metadatas: list[dict[str, Any]],
+    ) -> None:
+        """원문 텍스트를 받아 BM25 인덱스를 재빌드한다."""
+        tokenized_corpus = [text.lower().split() for text in indexed_texts]
+        self.build_from_tokenized(tokenized_corpus, chunk_ids, metadatas, indexed_texts)
+
+    def build_from_tokenized(
+        self,
+        tokenized_corpus: list[list[str]],
+        chunk_ids: list[str],
+        metadatas: list[dict[str, Any]],
+        documents: list[str] | None = None,
+    ) -> None:
+        """토큰화된 코퍼스를 직접 받아 BM25 인덱스를 재빌드한다."""
+        if not tokenized_corpus:
+            self._index = None
+            self._chunk_ids = []
+            self._metadatas = []
+            self._documents = []
+            self.save()
+            return
+        self._index = BM25Okapi(tokenized_corpus)
+        self._chunk_ids = chunk_ids
+        self._metadatas = metadatas
+        if documents is None:
+            self._documents = [""] * len(chunk_ids)
+        else:
+            self._documents = documents
         self.save()
 
     def query(
@@ -150,16 +190,22 @@ class BM25Store:
         tokens = query.lower().split()
         scores = self._index.get_scores(tokens)
 
-        ranked = sorted(
-            zip(scores, self._chunk_ids, self._metadatas),
-            key=lambda x: x[0],
+        ranked_indices = sorted(
+            range(len(self._chunk_ids)),
+            key=lambda idx: scores[idx],
             reverse=True,
         )
         results = []
-        for score, cid, meta in ranked:
+        for idx in ranked_indices:
+            score = scores[idx]
+            cid = self._chunk_ids[idx]
+            meta = self._metadatas[idx]
             if domain and meta.get("domain") != domain:
                 continue
-            results.append({"id": cid, "score": float(score), "metadata": meta})
+            doc = self._documents[idx] if idx < len(self._documents) else ""
+            results.append(
+                {"id": cid, "score": float(score), "metadata": meta, "document": doc}
+            )
             if len(results) >= n_results:
                 break
         return results

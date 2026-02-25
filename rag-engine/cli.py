@@ -136,6 +136,12 @@ def search(
     domain: Optional[str] = typer.Option(
         None, "--domain", "-d", help="도메인 필터 (agents | governance | ...)"
     ),
+    mode: str = typer.Option(
+        "hybrid",
+        "--mode",
+        "-m",
+        help="검색 모드 (hybrid | sparse | dense)",
+    ),
     top_k: int = typer.Option(5, "--top-k", "-k", help="반환 결과 수"),
 ) -> None:
     """knowledge-base/ 하이브리드 검색 (Dense + BM25 RRF)."""
@@ -148,6 +154,7 @@ def search(
         console.print(f"  단계: [cyan]{stage}[/cyan]")
     if domain:
         console.print(f"  도메인: [cyan]{domain}[/cyan]")
+    console.print(f"  모드: [cyan]{mode}[/cyan]")
     console.print()
 
     try:
@@ -158,6 +165,7 @@ def search(
             role=role,
             stage=stage,
             domain=domain,
+            mode=mode,
         )
     except Exception as e:
         console.print(f"[red]검색 오류: {e}[/red]")
