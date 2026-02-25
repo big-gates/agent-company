@@ -1,3 +1,10 @@
+export type RuntimeTransitionEventSchema = {
+  fromStage: string;
+  toStage: string;
+  transitionKey: string;
+  requiresUserApproval: boolean;
+};
+
 export type RuntimeEvent = {
   timestamp: string;
   level: string;
@@ -11,6 +18,16 @@ export type RuntimeEvent = {
   title?: string;
   message: string;
   source?: string;
+  // Backward compatibility: runtime snapshot events can omit structured transition fields.
+  fromStage?: string;
+  toStage?: string;
+  transitionKey?: string;
+  requiresUserApproval?: boolean;
+  // Some runtime emitters still use snake_case keys.
+  from_stage?: string;
+  to_stage?: string;
+  transition_key?: string;
+  requires_user_approval?: boolean;
 };
 
 export type WorkTask = {

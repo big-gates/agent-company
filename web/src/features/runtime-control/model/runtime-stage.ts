@@ -9,8 +9,24 @@ export type StageTransition = {
   transitionKey: string;
 };
 
+type TransitionEventFields = {
+  transitionKey?: unknown;
+  fromStage?: unknown;
+  toStage?: unknown;
+  transition_key?: unknown;
+  from_stage?: unknown;
+  to_stage?: unknown;
+};
+
 const PLAN_TASK_STATUSES = new Set(["pending", "planning", "draft", "planned"]);
-const WORK_TASK_STATUSES = new Set(["working", "work", "in_progress", "inprogress"]);
+const WORK_TASK_STATUSES = new Set([
+  "working",
+  "work",
+  "in_progress",
+  "inprogress",
+  "additional_work",
+  "additionalwork",
+]);
 const REVIEW_TASK_STATUSES = new Set(["review", "reviewing"]);
 const COMPOUND_TASK_STATUSES = new Set(["compound", "compounding"]);
 const COMPLETED_TASK_STATUSES = new Set([
@@ -27,6 +43,18 @@ const COMPLETED_TASK_STATUSES = new Set([
   "success",
   "succeeded",
 ]);
+const TRANSITION_STAGE_ALIASES: Record<string, string> = {
+  plan: "PLAN",
+  work: "WORK",
+  review: "REVIEW",
+  compound: "COMPOUND",
+  cycle_end: "CYCLE_END",
+  cycle_ended: "CYCLE_END",
+  cycleend: "CYCLE_END",
+  additional_work: "ADDITIONAL_WORK",
+  additionalwork: "ADDITIONAL_WORK",
+  blocked: "BLOCKED",
+};
 
 function normalizeTaskStatusKey(value: unknown): string | null {
   if (typeof value !== "string") {
@@ -47,12 +75,73 @@ function normalizeTaskStatusKey(value: unknown): string | null {
   return normalizedKey || null;
 }
 
+function normalizeTransitionStageName(value: unknown): string | null {
+  const normalized = normalizeTaskStatusKey(value);
+  if (!normalized) {
+    return null;
+  }
+
+  return TRANSITION_STAGE_ALIASES[normalized] ?? null;
+}
+
+function readTransitionEventField(
+  fields: TransitionEventFields,
+  keys: string[],
+): unknown {
+  const record = fields as Record<string, unknown>;
+  for (const key of keys) {
+    const value = record[key];
+    if (value !== undefined && value !== null) {
+      return value;
+    }
+  }
+
+  return null;
+}
+
 export function buildTransitionKey(fromStage: string, toStage: string) {
+  const normalizedFromStage = normalizeTransitionStageName(fromStage);
+  const normalizedToStage = normalizeTransitionStageName(toStage);
+  if (!normalizedFromStage || !normalizedToStage) {
+    return `${fromStage}->${toStage}`;
+  }
+  return `${normalizedFromStage}->${normalizedToStage}`;
+}
+
+export function normalizeTransitionKey(value: unknown): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+
+  const compact = value
+    .replace(/`/g, "")
+    .replace(/\s*(?:->|=>|→)\s*/g, "->")
+    .trim();
+  if (!compact) {
+    return null;
+  }
+
+  const parts = compact.split("->");
+  if (parts.length !== 2) {
+    return null;
+  }
+
+  const fromStage = normalizeTransitionStageName(parts[0]);
+  const toStage = normalizeTransitionStageName(parts[1]);
+  if (!fromStage || !toStage) {
+    return null;
+  }
+
   return `${fromStage}->${toStage}`;
 }
 
 export function parseTransitionKey(transitionKey: string): StageTransition | null {
-  const [fromStage, toStage] = transitionKey.split("->");
+  const normalizedTransitionKey = normalizeTransitionKey(transitionKey);
+  if (!normalizedTransitionKey) {
+    return null;
+  }
+
+  const [fromStage, toStage] = normalizedTransitionKey.split("->");
   if (!fromStage || !toStage) {
     return null;
   }
@@ -60,8 +149,40 @@ export function parseTransitionKey(transitionKey: string): StageTransition | nul
   return {
     fromStage,
     toStage,
-    transitionKey: buildTransitionKey(fromStage, toStage),
+    transitionKey: normalizedTransitionKey,
   };
+}
+
+export function resolveTransitionFromEventFields(
+  fields: TransitionEventFields,
+): StageTransition | null {
+  const transitionKeyField = readTransitionEventField(fields, [
+    "transitionKey",
+    "transition_key",
+  ]);
+  const fromStageField = readTransitionEventField(fields, ["fromStage", "from_stage"]);
+  const toStageField = readTransitionEventField(fields, ["toStage", "to_stage"]);
+
+  const transitionFromStages =
+    fromStageField && toStageField
+      ? parseTransitionKey(
+          buildTransitionKey(String(fromStageField), String(toStageField)),
+        )
+      : null;
+
+  if (transitionKeyField) {
+    const parsedTransition = parseTransitionKey(String(transitionKeyField));
+    if (parsedTransition && transitionFromStages) {
+      return parsedTransition.transitionKey === transitionFromStages.transitionKey
+        ? parsedTransition
+        : transitionFromStages;
+    }
+    if (parsedTransition) {
+      return parsedTransition;
+    }
+  }
+
+  return transitionFromStages;
 }
 
 export function inferDefaultTransition(stage: ExecutionStage): StageTransition | null {
@@ -97,30 +218,51 @@ export function inferDefaultTransition(stage: ExecutionStage): StageTransition |
   return null;
 }
 
+const TRANSITION_REASON_PATTERNS = [
+  /`[^`]+(?:->|=>|→)[^`]+`/g,
+  /\b[A-Za-z][A-Za-z0-9_-]*(?:\s+[A-Za-z0-9_-]+){0,2}\s*(?:->|=>|→)\s*[A-Za-z][A-Za-z0-9_-]*(?:\s+[A-Za-z0-9_-]+){0,2}\b/g,
+];
+
 export function extractTransitionKeyFromReason(reason: string) {
-  const matched = reason.toUpperCase().match(/([A-Z_]+->[A-Z_]+)/);
-  return matched?.[1] ?? null;
+  for (const pattern of TRANSITION_REASON_PATTERNS) {
+    const matches = reason.match(pattern);
+    if (!matches) {
+      continue;
+    }
+    for (const candidate of matches) {
+      const normalized = normalizeTransitionKey(candidate);
+      if (normalized) {
+        return normalized;
+      }
+    }
+  }
+
+  return null;
 }
 
 export function normalizeExecutionStage(value: unknown): ExecutionStage | null {
-  if (typeof value !== "string") {
+  const normalized = normalizeTaskStatusKey(value);
+  if (!normalized) {
     return null;
   }
 
-  const normalized = value.trim().toUpperCase();
-  if (normalized === "ADDITIONAL_WORK") {
+  if (normalized === "additional_work" || normalized === "additionalwork") {
     return "WORK";
   }
-  if (normalized === "CYCLE_END") {
+  if (normalized === "cycle_end" || normalized === "cycleend") {
     return "COMPOUND";
   }
-  if (
-    normalized === "PLAN" ||
-    normalized === "WORK" ||
-    normalized === "REVIEW" ||
-    normalized === "COMPOUND"
-  ) {
-    return normalized;
+  if (normalized === "plan") {
+    return "PLAN";
+  }
+  if (normalized === "work") {
+    return "WORK";
+  }
+  if (normalized === "review") {
+    return "REVIEW";
+  }
+  if (normalized === "compound") {
+    return "COMPOUND";
   }
 
   return null;

@@ -71,12 +71,12 @@ import {
   type ExecutionStage,
   type StageTransition,
   buildStageProgress,
-  buildTransitionKey,
   extractTransitionKeyFromReason,
   inferDefaultTransition,
   isCompletedTaskStatus,
   normalizeExecutionStage,
   parseTransitionKey,
+  resolveTransitionFromEventFields,
   resolveStageFromTaskStatus,
 } from "@/features/runtime-control/model/runtime-stage";
 import { RuntimeLogTerminal } from "@/features/runtime-control/ui/runtime-log-terminal";
@@ -226,17 +226,67 @@ type StageInboxItem = {
   requiresUserApproval?: boolean;
 };
 
-function resolveInboxTransition(item: StageInboxItem): StageTransition | null {
-  if (item.transitionKey) {
-    return parseTransitionKey(item.transitionKey);
+function normalizeBlockedEventSource(source?: string): string | null {
+  if (!source) {
+    return null;
   }
 
-  if (item.fromStage && item.toStage) {
-    return {
-      fromStage: item.fromStage,
-      toStage: item.toStage,
-      transitionKey: buildTransitionKey(item.fromStage, item.toStage),
-    };
+  const normalized = source
+    .trim()
+    .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return normalized || null;
+}
+
+function parseApprovalFlag(value: unknown): boolean | null {
+  if (typeof value === "boolean") {
+    return value;
+  }
+
+  if (typeof value !== "string") {
+    return null;
+  }
+
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) {
+    return null;
+  }
+
+  if (normalized === "true" || normalized === "1" || normalized === "yes") {
+    return true;
+  }
+  if (normalized === "false" || normalized === "0" || normalized === "no") {
+    return false;
+  }
+
+  return null;
+}
+
+function isUserApprovalBlockedSource(source?: string): boolean {
+  const normalizedSource = normalizeBlockedEventSource(source);
+  if (!normalizedSource) {
+    return false;
+  }
+
+  return /^approval-gate-user(?:-final(?:-approval)?)?$/.test(normalizedSource);
+}
+
+function readRequiresUserApprovalRaw(event: RuntimeEvent): unknown {
+  if (event.requiresUserApproval !== undefined) {
+    return event.requiresUserApproval;
+  }
+
+  return (event as RuntimeEvent & { requires_user_approval?: unknown })
+    .requires_user_approval;
+}
+
+function resolveInboxTransition(item: StageInboxItem): StageTransition | null {
+  const structuredTransition = resolveTransitionFromEventFields(item);
+  if (structuredTransition) {
+    return structuredTransition;
   }
 
   if (item.stage !== "BLOCKED") {
@@ -244,6 +294,58 @@ function resolveInboxTransition(item: StageInboxItem): StageTransition | null {
   }
 
   return null;
+}
+
+function inferBlockedTransitionFromSource(source?: string): StageTransition | null {
+  const normalizedSource = normalizeBlockedEventSource(source);
+  if (!normalizedSource) {
+    return null;
+  }
+
+  if (/^approval-gate-(user|follow-?up)$/.test(normalizedSource)) {
+    return parseTransitionKey("COMPOUND->CYCLE_END");
+  }
+
+  if (/^policy-re-?approval$/.test(normalizedSource)) {
+    return parseTransitionKey("PLAN->WORK");
+  }
+
+  return null;
+}
+
+function resolveBlockedTransition(event: RuntimeEvent): StageTransition | null {
+  const structuredTransition = resolveTransitionFromEventFields(event);
+  if (structuredTransition) {
+    return structuredTransition;
+  }
+
+  const reasonTransitionKey = extractTransitionKeyFromReason(event.message);
+  if (reasonTransitionKey) {
+    const parsed = parseTransitionKey(reasonTransitionKey);
+    if (parsed) {
+      return parsed;
+    }
+  }
+
+  return inferBlockedTransitionFromSource(event.source);
+}
+
+function resolveBlockedRequiresUserApproval(
+  event: RuntimeEvent,
+  blockedTransition: StageTransition | null,
+): boolean {
+  const explicitFlag = parseApprovalFlag(readRequiresUserApprovalRaw(event));
+  if (explicitFlag === true) {
+    return true;
+  }
+  if (blockedTransition?.transitionKey === "COMPOUND->CYCLE_END") {
+    return true;
+  }
+  if (isUserApprovalBlockedSource(event.source)) {
+    return true;
+  }
+  const normalizedMessage = event.message.toLowerCase();
+  return normalizedMessage.includes("user final approval") || normalizedMessage.includes("사용자 최종 승인");
 }
 
 function isApprovalGateBlockedItem(item: StageInboxItem): boolean {
@@ -2284,13 +2386,11 @@ export function DashboardPage() {
 
         // Task status not resolvable → treat as truly BLOCKED
         const rawReason = event.message || "승인 대기 상태입니다.";
-        const blockedTransitionKey = extractTransitionKeyFromReason(rawReason);
-        const blockedTransition = blockedTransitionKey
-          ? parseTransitionKey(blockedTransitionKey)
-          : null;
-        const requiresUserApproval =
-          blockedTransitionKey === "COMPOUND->CYCLE_END" ||
-          rawReason.toLowerCase().includes("user final approval");
+        const blockedTransition = resolveBlockedTransition(event);
+        const requiresUserApproval = resolveBlockedRequiresUserApproval(
+          event,
+          blockedTransition,
+        );
 
         inbox.push({
           id: `blocked-${workId}-${event.timestamp}`,

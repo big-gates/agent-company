@@ -200,12 +200,30 @@ struct HistoryReindexQueueState {
 }
 
 #[derive(Debug, Clone)]
+struct RagReindexDispatchArgs {
+    rag_engine_root: PathBuf,
+    uv_binary_arg: String,
+    workdir: PathBuf,
+    workdir_display: String,
+    domain: Option<String>,
+    push_tx: broadcast::Sender<WsPushEvent>,
+}
+
+#[derive(Debug, Default)]
+struct RagReindexQueueState {
+    running: bool,
+    queued_keys: VecDeque<String>,
+    queued_jobs: HashMap<String, RagReindexDispatchArgs>,
+}
+
+#[derive(Debug, Clone)]
 struct CycleReportProgress {
     phase: String,
     message: String,
     updated_at: String,
 }
 
+static RAG_REINDEX_QUEUE: OnceLock<Mutex<RagReindexQueueState>> = OnceLock::new();
 static HISTORY_REINDEX_QUEUE: OnceLock<Mutex<HashMap<String, HistoryReindexQueueState>>> =
     OnceLock::new();
 static CYCLE_REPORT_PROGRESS: OnceLock<Mutex<HashMap<String, CycleReportProgress>>> =
@@ -2335,268 +2353,16 @@ impl RuntimeControlService {
             );
             return;
         };
-        let domain = domain.map(str::to_string);
-        let uv_binary_arg = uv_binary.to_string_lossy().to_string();
-        let reindex_push_tx = self.push_tx.clone();
-
+        let dispatch_args = RagReindexDispatchArgs {
+            rag_engine_root,
+            uv_binary_arg: uv_binary.to_string_lossy().to_string(),
+            workdir,
+            workdir_display,
+            domain: domain.map(str::to_string),
+            push_tx: self.push_tx.clone(),
+        };
         tokio::spawn(async move {
-            let rag_data_dir = workdir.join(".agentCompany").join("rag-engine-data");
-            let rag_docs_root = workdir.join(".agentCompany").join("knowledge-base");
-            if let Err(error) = fs::create_dir_all(&rag_data_dir).await {
-                warn!(
-                    "rag reindex skipped (mkdir failed): workdir={}, error={}",
-                    workdir_display, error
-                );
-                return;
-            }
-            if !rag_docs_root.exists() {
-                warn!(
-                    "rag reindex skipped (kb root missing): workdir={}, kbRoot={}",
-                    workdir_display,
-                    rag_docs_root.to_string_lossy()
-                );
-                return;
-            }
-
-            let project_arg = rag_engine_root.to_string_lossy().to_string();
-            let cli_path = rag_engine_root.join("cli.py");
-            let cli_arg = cli_path.to_string_lossy().to_string();
-            let rag_data_arg = rag_data_dir.to_string_lossy().to_string();
-            let rag_docs_arg = rag_docs_root.to_string_lossy().to_string();
-            let domain_label = domain.as_deref().unwrap_or("all");
-
-            push_log_message(
-                &reindex_push_tx,
-                &workdir_display,
-                "stdout",
-                &format!("[rag-reindex] 시작: domain={domain_label}"),
-            );
-
-            // .venv가 없으면 sentence-transformers 최초 설치 구간이므로 사용자에게 알린다.
-            let needs_install = !rag_engine_root.join(".venv").exists();
-            if needs_install {
-                push_log_message(
-                    &reindex_push_tx,
-                    &workdir_display,
-                    "stdout",
-                    "RAG 로컬 임베딩(sentence-transformers) 설치 중... 처음 실행 시 수분이 걸릴 수 있습니다.",
-                );
-            }
-
-            let mut command = Command::new(&uv_binary_arg);
-            command
-                .arg("run")
-                .arg("--project")
-                .arg(&project_arg)
-                .arg("--extra")
-                .arg("local")
-                .arg(&cli_arg)
-                .arg("ingest");
-            if let Some(domain_name) = domain.as_ref() {
-                command.arg("--domain").arg(domain_name);
-            }
-
-            let mut child = match command
-                .env("RAG_ENGINE_DATA_DIR", &rag_data_arg)
-                .env("RAG_ENGINE_KB_ROOT", &rag_docs_arg)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-            {
-                Ok(child) => child,
-                Err(error) => {
-                    warn!(
-                        "rag reindex failed (uv spawn): workdir={}, domain={}, error={}",
-                        workdir_display, domain_label, error
-                    );
-                    push_log_message(
-                        &reindex_push_tx,
-                        &workdir_display,
-                        "stderr",
-                        &format!("[rag-reindex] 실행 실패: {}", error),
-                    );
-                    if needs_install {
-                        push_log_message(
-                            &reindex_push_tx,
-                            &workdir_display,
-                            "stderr",
-                            "RAG 로컬 임베딩 설치 실패. GEMINI_API_KEY 또는 OPENAI_API_KEY를 설정하면 클라우드 임베딩을 사용할 수 있습니다.",
-                        );
-                    }
-                    return;
-                }
-            };
-
-            let stdout_task = child.stdout.take().map(|stdout| {
-                let push_tx = reindex_push_tx.clone();
-                let workdir = workdir_display.clone();
-                tokio::spawn(async move {
-                    let mut lines = BufReader::new(stdout).lines();
-                    loop {
-                        match lines.next_line().await {
-                            Ok(Some(line)) => {
-                                let trimmed = line.trim();
-                                if trimmed.is_empty() || !should_emit_rag_progress_line(trimmed) {
-                                    continue;
-                                }
-                                push_log_message(
-                                    &push_tx,
-                                    &workdir,
-                                    "stdout",
-                                    &format!(
-                                        "[rag-reindex] {}",
-                                        truncate_with_ellipsis(trimmed, 240)
-                                    ),
-                                );
-                            }
-                            Ok(None) => break,
-                            Err(error) => {
-                                push_log_message(
-                                    &push_tx,
-                                    &workdir,
-                                    "stderr",
-                                    &format!("[rag-reindex] stdout 읽기 실패: {}", error),
-                                );
-                                break;
-                            }
-                        }
-                    }
-                })
-            });
-
-            let stderr_task = child.stderr.take().map(|stderr| {
-                let push_tx = reindex_push_tx.clone();
-                let workdir = workdir_display.clone();
-                tokio::spawn(async move {
-                    let mut lines = BufReader::new(stderr).lines();
-                    let mut tail = Vec::<String>::new();
-
-                    loop {
-                        match lines.next_line().await {
-                            Ok(Some(line)) => {
-                                let trimmed = line.trim();
-                                if trimmed.is_empty() {
-                                    continue;
-                                }
-
-                                if tail.len() >= 30 {
-                                    let _ = tail.remove(0);
-                                }
-                                tail.push(trimmed.to_string());
-
-                                if !should_emit_rag_progress_line(trimmed) {
-                                    continue;
-                                }
-                                push_log_message(
-                                    &push_tx,
-                                    &workdir,
-                                    "stderr",
-                                    &format!(
-                                        "[rag-reindex] {}",
-                                        truncate_with_ellipsis(trimmed, 240)
-                                    ),
-                                );
-                            }
-                            Ok(None) => break,
-                            Err(error) => {
-                                push_log_message(
-                                    &push_tx,
-                                    &workdir,
-                                    "stderr",
-                                    &format!("[rag-reindex] stderr 읽기 실패: {}", error),
-                                );
-                                break;
-                            }
-                        }
-                    }
-
-                    tail
-                })
-            });
-
-            let status = match child.wait().await {
-                Ok(value) => value,
-                Err(error) => {
-                    warn!(
-                        "rag reindex failed (wait): workdir={}, domain={}, error={}",
-                        workdir_display, domain_label, error
-                    );
-                    push_log_message(
-                        &reindex_push_tx,
-                        &workdir_display,
-                        "stderr",
-                        &format!("[rag-reindex] 실행 대기 실패: {}", error),
-                    );
-                    if needs_install {
-                        push_log_message(
-                            &reindex_push_tx,
-                            &workdir_display,
-                            "stderr",
-                            "RAG 로컬 임베딩 설치 실패. GEMINI_API_KEY 또는 OPENAI_API_KEY를 설정하면 클라우드 임베딩을 사용할 수 있습니다.",
-                        );
-                    }
-                    return;
-                }
-            };
-
-            if let Some(task) = stdout_task {
-                let _ = task.await;
-            }
-            let stderr_tail = match stderr_task {
-                Some(task) => task.await.unwrap_or_default(),
-                None => vec![],
-            };
-
-            if status.success() {
-                info!(
-                    "rag reindex completed: workdir={}, dataDir={}, kbRoot={}, domain={}",
-                    workdir_display, rag_data_arg, rag_docs_arg, domain_label
-                );
-                push_log_message(
-                    &reindex_push_tx,
-                    &workdir_display,
-                    "stdout",
-                    &format!("[rag-reindex] 완료: domain={domain_label}"),
-                );
-                if needs_install {
-                    push_log_message(
-                        &reindex_push_tx,
-                        &workdir_display,
-                        "stdout",
-                        "RAG 로컬 임베딩 설치 완료. RAG 검색이 활성화되었습니다.",
-                    );
-                }
-                return;
-            }
-
-            let status_detail = format_exit_status_detail(&status);
-            let stderr_summary = stderr_tail
-                .iter()
-                .rev()
-                .find(|line| !line.trim().is_empty())
-                .map(|line| truncate_with_ellipsis(line, 240))
-                .unwrap_or_else(|| status_detail.clone());
-            warn!(
-                "rag reindex failed: workdir={}, domain={}, status={}, stderr={}",
-                workdir_display, domain_label, status, stderr_summary
-            );
-            push_log_message(
-                &reindex_push_tx,
-                &workdir_display,
-                "stderr",
-                &format!(
-                    "[rag-reindex] 실패: status={}, detail={}",
-                    status_detail, stderr_summary
-                ),
-            );
-            if needs_install {
-                push_log_message(
-                    &reindex_push_tx,
-                    &workdir_display,
-                    "stderr",
-                    "RAG 로컬 임베딩 설치 실패. GEMINI_API_KEY 또는 OPENAI_API_KEY를 설정하면 클라우드 임베딩을 사용할 수 있습니다.",
-                );
-            }
+            dispatch_rag_reindex(dispatch_args).await;
         });
     }
 
@@ -5165,6 +4931,328 @@ async fn summarize_with_claude_cli(
 
 fn history_reindex_queue_store() -> &'static Mutex<HashMap<String, HistoryReindexQueueState>> {
     HISTORY_REINDEX_QUEUE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn rag_reindex_queue_store() -> &'static Mutex<RagReindexQueueState> {
+    RAG_REINDEX_QUEUE.get_or_init(|| Mutex::new(RagReindexQueueState::default()))
+}
+
+fn rag_reindex_queue_key(workdir: &str, domain: Option<&str>) -> String {
+    format!("{workdir}::{}", domain.unwrap_or("all"))
+}
+
+async fn dispatch_rag_reindex(args: RagReindexDispatchArgs) {
+    let queue_key = rag_reindex_queue_key(&args.workdir_display, args.domain.as_deref());
+    let (start_worker, pending_count) = {
+        let mut queue = rag_reindex_queue_store().lock().await;
+        let already_queued = queue.queued_jobs.contains_key(&queue_key);
+        queue.queued_jobs.insert(queue_key.clone(), args.clone());
+        if !already_queued {
+            queue.queued_keys.push_back(queue_key);
+        }
+        let pending = queue.queued_keys.len();
+        if queue.running {
+            (false, pending)
+        } else {
+            queue.running = true;
+            (true, pending)
+        }
+    };
+
+    if !start_worker {
+        let domain_label = args.domain.as_deref().unwrap_or("all");
+        push_log_message(
+            &args.push_tx,
+            &args.workdir_display,
+            "stdout",
+            &format!("[rag-reindex] 큐 등록: domain={domain_label}, pending={pending_count}"),
+        );
+        return;
+    }
+
+    tokio::spawn(async move {
+        loop {
+            let next_job = {
+                let mut queue = rag_reindex_queue_store().lock().await;
+                match queue.queued_keys.pop_front() {
+                    Some(key) => queue.queued_jobs.remove(&key),
+                    None => {
+                        queue.running = false;
+                        None
+                    }
+                }
+            };
+
+            let Some(job) = next_job else {
+                break;
+            };
+
+            run_rag_reindex_job(job).await;
+        }
+    });
+}
+
+async fn run_rag_reindex_job(args: RagReindexDispatchArgs) {
+    let RagReindexDispatchArgs {
+        rag_engine_root,
+        uv_binary_arg,
+        workdir,
+        workdir_display,
+        domain,
+        push_tx,
+    } = args;
+
+    let rag_data_dir = workdir.join(".agentCompany").join("rag-engine-data");
+    let rag_docs_root = workdir.join(".agentCompany").join("knowledge-base");
+    if let Err(error) = fs::create_dir_all(&rag_data_dir).await {
+        warn!(
+            "rag reindex skipped (mkdir failed): workdir={}, error={}",
+            workdir_display, error
+        );
+        return;
+    }
+    if !rag_docs_root.exists() {
+        warn!(
+            "rag reindex skipped (kb root missing): workdir={}, kbRoot={}",
+            workdir_display,
+            rag_docs_root.to_string_lossy()
+        );
+        return;
+    }
+
+    let project_arg = rag_engine_root.to_string_lossy().to_string();
+    let cli_path = rag_engine_root.join("cli.py");
+    let cli_arg = cli_path.to_string_lossy().to_string();
+    let rag_data_arg = rag_data_dir.to_string_lossy().to_string();
+    let rag_docs_arg = rag_docs_root.to_string_lossy().to_string();
+    let domain_label = domain.as_deref().unwrap_or("all");
+
+    push_log_message(
+        &push_tx,
+        &workdir_display,
+        "stdout",
+        &format!("[rag-reindex] 시작: domain={domain_label}"),
+    );
+
+    // .venv가 없으면 sentence-transformers 최초 설치 구간이므로 사용자에게 알린다.
+    let needs_install = !rag_engine_root.join(".venv").exists();
+    if needs_install {
+        push_log_message(
+            &push_tx,
+            &workdir_display,
+            "stdout",
+            "RAG 로컬 임베딩(sentence-transformers) 설치 중... 처음 실행 시 수분이 걸릴 수 있습니다.",
+        );
+    }
+
+    let mut command = Command::new(&uv_binary_arg);
+    command
+        .arg("run")
+        .arg("--project")
+        .arg(&project_arg)
+        .arg("--extra")
+        .arg("local")
+        .arg(&cli_arg)
+        .arg("ingest");
+    if let Some(domain_name) = domain.as_ref() {
+        command.arg("--domain").arg(domain_name);
+    }
+
+    let mut child = match command
+        .env("RAG_ENGINE_DATA_DIR", &rag_data_arg)
+        .env("RAG_ENGINE_KB_ROOT", &rag_docs_arg)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => {
+            warn!(
+                "rag reindex failed (uv spawn): workdir={}, domain={}, error={}",
+                workdir_display, domain_label, error
+            );
+            push_log_message(
+                &push_tx,
+                &workdir_display,
+                "stderr",
+                &format!("[rag-reindex] 실행 실패: {}", error),
+            );
+            if needs_install {
+                push_log_message(
+                    &push_tx,
+                    &workdir_display,
+                    "stderr",
+                    "RAG 로컬 임베딩 설치 실패. GEMINI_API_KEY 또는 OPENAI_API_KEY를 설정하면 클라우드 임베딩을 사용할 수 있습니다.",
+                );
+            }
+            return;
+        }
+    };
+
+    let stdout_task = child.stdout.take().map(|stdout| {
+        let push_tx = push_tx.clone();
+        let workdir = workdir_display.clone();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stdout).lines();
+            loop {
+                match lines.next_line().await {
+                    Ok(Some(line)) => {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() || !should_emit_rag_progress_line(trimmed) {
+                            continue;
+                        }
+                        push_log_message(
+                            &push_tx,
+                            &workdir,
+                            "stdout",
+                            &format!("[rag-reindex] {}", truncate_with_ellipsis(trimmed, 240)),
+                        );
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        push_log_message(
+                            &push_tx,
+                            &workdir,
+                            "stderr",
+                            &format!("[rag-reindex] stdout 읽기 실패: {}", error),
+                        );
+                        break;
+                    }
+                }
+            }
+        })
+    });
+
+    let stderr_task = child.stderr.take().map(|stderr| {
+        let push_tx = push_tx.clone();
+        let workdir = workdir_display.clone();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            let mut tail = Vec::<String>::new();
+
+            loop {
+                match lines.next_line().await {
+                    Ok(Some(line)) => {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+
+                        if tail.len() >= 30 {
+                            let _ = tail.remove(0);
+                        }
+                        tail.push(trimmed.to_string());
+
+                        if !should_emit_rag_progress_line(trimmed) {
+                            continue;
+                        }
+                        push_log_message(
+                            &push_tx,
+                            &workdir,
+                            "stderr",
+                            &format!("[rag-reindex] {}", truncate_with_ellipsis(trimmed, 240)),
+                        );
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        push_log_message(
+                            &push_tx,
+                            &workdir,
+                            "stderr",
+                            &format!("[rag-reindex] stderr 읽기 실패: {}", error),
+                        );
+                        break;
+                    }
+                }
+            }
+
+            tail
+        })
+    });
+
+    let status = match child.wait().await {
+        Ok(value) => value,
+        Err(error) => {
+            warn!(
+                "rag reindex failed (wait): workdir={}, domain={}, error={}",
+                workdir_display, domain_label, error
+            );
+            push_log_message(
+                &push_tx,
+                &workdir_display,
+                "stderr",
+                &format!("[rag-reindex] 실행 대기 실패: {}", error),
+            );
+            if needs_install {
+                push_log_message(
+                    &push_tx,
+                    &workdir_display,
+                    "stderr",
+                    "RAG 로컬 임베딩 설치 실패. GEMINI_API_KEY 또는 OPENAI_API_KEY를 설정하면 클라우드 임베딩을 사용할 수 있습니다.",
+                );
+            }
+            return;
+        }
+    };
+
+    if let Some(task) = stdout_task {
+        let _ = task.await;
+    }
+    let stderr_tail = match stderr_task {
+        Some(task) => task.await.unwrap_or_default(),
+        None => vec![],
+    };
+
+    if status.success() {
+        info!(
+            "rag reindex completed: workdir={}, dataDir={}, kbRoot={}, domain={}",
+            workdir_display, rag_data_arg, rag_docs_arg, domain_label
+        );
+        push_log_message(
+            &push_tx,
+            &workdir_display,
+            "stdout",
+            &format!("[rag-reindex] 완료: domain={domain_label}"),
+        );
+        if needs_install {
+            push_log_message(
+                &push_tx,
+                &workdir_display,
+                "stdout",
+                "RAG 로컬 임베딩 설치 완료. RAG 검색이 활성화되었습니다.",
+            );
+        }
+        return;
+    }
+
+    let status_detail = format_exit_status_detail(&status);
+    let stderr_summary = stderr_tail
+        .iter()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .map(|line| truncate_with_ellipsis(line, 240))
+        .unwrap_or_else(|| status_detail.clone());
+    warn!(
+        "rag reindex failed: workdir={}, domain={}, status={}, stderr={}",
+        workdir_display, domain_label, status, stderr_summary
+    );
+    push_log_message(
+        &push_tx,
+        &workdir_display,
+        "stderr",
+        &format!(
+            "[rag-reindex] 실패: status={}, detail={}",
+            status_detail, stderr_summary
+        ),
+    );
+    if needs_install {
+        push_log_message(
+            &push_tx,
+            &workdir_display,
+            "stderr",
+            "RAG 로컬 임베딩 설치 실패. GEMINI_API_KEY 또는 OPENAI_API_KEY를 설정하면 클라우드 임베딩을 사용할 수 있습니다.",
+        );
+    }
 }
 
 fn cycle_report_progress_store() -> &'static Mutex<HashMap<String, CycleReportProgress>> {

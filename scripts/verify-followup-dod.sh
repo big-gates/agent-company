@@ -14,7 +14,7 @@ resolve_script_dir() {
 
 usage() {
   cat <<'USAGE'
-usage: verify-followup-dod.sh --work-id <id> --origin-work-id <id> [--stage <review|compound>] [--lead-id <id>] [--plan-id <id>] [--compound-id <id>] [--skip-typecheck]
+usage: verify-followup-dod.sh --work-id <id> --origin-work-id <id> [--stage <plan|work|review|compound>] [--lead-id <id>] [--work-owner-id <id>] [--plan-id <id>] [--compound-id <id>] [--skip-typecheck]
 USAGE
 }
 
@@ -24,6 +24,7 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 WORK_ID=""
 ORIGIN_WORK_ID=""
 LEAD_ID="a070da46-086c-4259-9274-f7671d48efdd"
+WORK_OWNER_ID=""
 PLAN_ID="edb25086-ac9a-4638-8ab8-6108098c3998"
 COMPOUND_ID="edb25086-ac9a-4638-8ab8-6108098c3998"
 STAGE="compound"
@@ -41,6 +42,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --lead-id)
       LEAD_ID="${2:-}"
+      shift 2
+      ;;
+    --work-owner-id)
+      WORK_OWNER_ID="${2:-}"
       shift 2
       ;;
     --plan-id)
@@ -77,10 +82,14 @@ if [[ -z "$WORK_ID" || -z "$ORIGIN_WORK_ID" ]]; then
   exit 1
 fi
 
-if [[ "$STAGE" != "review" && "$STAGE" != "compound" ]]; then
-  echo "[error] --stage must be one of: review, compound" >&2
+if [[ "$STAGE" != "plan" && "$STAGE" != "work" && "$STAGE" != "review" && "$STAGE" != "compound" ]]; then
+  echo "[error] --stage must be one of: plan, work, review, compound" >&2
   usage >&2
   exit 1
+fi
+
+if [[ -z "$WORK_OWNER_ID" ]]; then
+  WORK_OWNER_ID="$LEAD_ID"
 fi
 
 require_file() {
@@ -105,42 +114,104 @@ require_match() {
 }
 
 PLAN_DIR="$ROOT_DIR/.agentCompany/work/$WORK_ID/plan/$PLAN_ID"
-WORK_DIR="$ROOT_DIR/.agentCompany/work/$WORK_ID/work/$LEAD_ID"
+WORK_SHARED_DIR="$ROOT_DIR/.agentCompany/work/$WORK_ID/work/$LEAD_ID"
+WORK_OWNER_DIR="$ROOT_DIR/.agentCompany/work/$WORK_ID/work/$WORK_OWNER_ID"
+WORK_FU1_PACKET="$WORK_SHARED_DIR/cycle-end-request-packet.md"
+WORK_SHARED_REVIEW="$WORK_SHARED_DIR/lead-member-review.md"
+WORK_SHARED_DASHBOARD="$WORK_SHARED_DIR/dashboard-status-update.md"
+WORK_EXECUTION_REPORT="$WORK_OWNER_DIR/lead-member-execution.md"
+WORK_VERIFICATION_LOG="$WORK_OWNER_DIR/verification-log.md"
 REVIEW_REPORT="$ROOT_DIR/.agentCompany/work/$WORK_ID/review/$LEAD_ID/review-report.md"
 RISK_REGISTER="$ROOT_DIR/.agentCompany/work/$WORK_ID/review/$LEAD_ID/risk-register.md"
 COMPOUND_DIR="$ROOT_DIR/.agentCompany/work/$WORK_ID/compound/$COMPOUND_ID"
 ORIGIN_REVIEW="$ROOT_DIR/.agentCompany/work/$ORIGIN_WORK_ID/review/$LEAD_ID/review-report.md"
+ORIGIN_LEAD_MEMBER_REVIEW="$ROOT_DIR/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/lead-member-review.md"
+ORIGIN_LEAD_MEMBER_EXECUTION="$ROOT_DIR/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/lead-member-execution.md"
 ORIGIN_DASHBOARD="$ROOT_DIR/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/dashboard-status-update.md"
 
 require_file "$PLAN_DIR/chief-brief.md" "plan chief-brief exists"
 require_file "$PLAN_DIR/execution-plan.md" "plan execution-plan exists"
-require_file "$WORK_DIR/cycle-end-request-packet.md" "work WS-F1 packet exists"
-require_file "$WORK_DIR/lead-member-review.md" "work WS-F2 review exists"
-require_file "$WORK_DIR/dashboard-status-update.md" "work dashboard status exists"
-require_file "$REVIEW_REPORT" "current review report exists"
-require_file "$RISK_REGISTER" "current risk register exists"
+require_file "$ORIGIN_REVIEW" "origin review report exists"
+require_file "$ORIGIN_LEAD_MEMBER_REVIEW" "origin lead-member review exists"
+require_file "$ORIGIN_LEAD_MEMBER_EXECUTION" "origin lead-member execution exists"
+require_file "$ORIGIN_DASHBOARD" "origin dashboard status exists"
+
+if [[ "$STAGE" != "plan" ]]; then
+  require_file "$WORK_FU1_PACKET" "work WS-FU1 packet exists"
+  require_file "$WORK_SHARED_REVIEW" "work WS-FU2 review exists"
+  require_file "$WORK_SHARED_DASHBOARD" "work dashboard status exists"
+  require_file "$WORK_EXECUTION_REPORT" "work execution report exists"
+  require_file "$WORK_VERIFICATION_LOG" "work verification log exists"
+fi
+if [[ "$STAGE" == "review" || "$STAGE" == "compound" ]]; then
+  require_file "$REVIEW_REPORT" "current review report exists"
+  require_file "$RISK_REGISTER" "current risk register exists"
+fi
 if [[ "$STAGE" == "compound" ]]; then
   require_file "$COMPOUND_DIR/final-integration.md" "compound final integration exists"
   require_file "$COMPOUND_DIR/output.md" "compound output exists"
 fi
-require_file "$ORIGIN_REVIEW" "origin review report exists"
-require_file "$ORIGIN_DASHBOARD" "origin dashboard status exists"
 
 require_match '\| Status \| `approved` \|' "$PLAN_DIR/chief-brief.md" "chief approved status"
-require_match '\| status \| `completed` \|' "$WORK_DIR/dashboard-status-update.md" "current dashboard completed status"
-require_match 'DoD 판정' "$REVIEW_REPORT" "current review includes dod verdict"
-require_match '\[x\] Chief brief가 작성/확정되었다\.' "$REVIEW_REPORT" "review dod chief brief"
-require_match '\[x\] Lead/Member 실행 결과가 리뷰 완료되었다\.' "$REVIEW_REPORT" "review dod execution completion"
-require_match '\[x\] CEO 대시보드에 완료 상태가 반영되었다\.' "$REVIEW_REPORT" "review dod dashboard completion"
+if [[ "$STAGE" != "plan" ]]; then
+  require_match '승인 요청 체크리스트' "$WORK_FU1_PACKET" "work WS-FU1 includes approval checklist"
+  require_match '증빙 링크 체인' "$WORK_FU1_PACKET" "work WS-FU1 includes evidence chain"
+  require_match "$WORK_ID" "$WORK_FU1_PACKET" "work WS-FU1 references current work id"
+  require_match "$ORIGIN_WORK_ID" "$WORK_FU1_PACKET" "work WS-FU1 references origin work id"
+  require_match 'chief-brief\.md' "$WORK_FU1_PACKET" "work WS-FU1 links chief brief"
+  require_match 'execution-plan\.md' "$WORK_FU1_PACKET" "work WS-FU1 links execution plan"
+  require_match 'dashboard-status-update\.md' "$WORK_FU1_PACKET" "work WS-FU1 links dashboard evidence"
+  require_match '\| status \| `completed` \|' "$WORK_SHARED_DASHBOARD" "current dashboard completed status"
+  require_match 'DoD 판정' "$WORK_SHARED_REVIEW" "work review packet includes dod verdict"
+  require_match '승인/반려 분기' "$WORK_SHARED_REVIEW" "work review packet includes approval/reject branch"
+  require_match '역할별 실행 근거' "$WORK_SHARED_REVIEW" "work review packet includes owner evidence"
+  require_match 'transitionKey' "$WORK_SHARED_REVIEW" "work review packet includes transitionKey trace"
+  require_match 'isCompletedTaskStatus' "$WORK_SHARED_DASHBOARD" "work dashboard status maps completed helper"
+  require_match 'isCycleCompleted' "$WORK_SHARED_DASHBOARD" "work dashboard status maps cycle completion"
+  if ! rg -n 'WS-FU1|WS-FU2' "$WORK_EXECUTION_REPORT" >/dev/null; then
+    echo "[FAIL] work execution report includes FU1 or FU2 scope not matched in $WORK_EXECUTION_REPORT" >&2
+    exit 1
+  fi
+  echo "[PASS] work execution report includes FU1 or FU2 scope"
+  require_match 'WS-FU3' "$WORK_EXECUTION_REPORT" "work execution report includes WS-FU3 scope"
+  require_match 'verify-followup-dod\.sh' "$WORK_VERIFICATION_LOG" "work verification log includes follow-up verifier"
+fi
+if [[ "$STAGE" == "review" || "$STAGE" == "compound" ]]; then
+  require_match 'DoD 판정' "$REVIEW_REPORT" "current review includes dod verdict"
+  require_match '\[x\] Chief brief가 작성/확정되었다\.' "$REVIEW_REPORT" "review dod chief brief"
+  require_match '\[x\] Lead/Member 실행 결과가 리뷰 완료되었다\.' "$REVIEW_REPORT" "review dod execution completion"
+  require_match '\[x\] CEO 대시보드에 완료 상태가 반영되었다\.' "$REVIEW_REPORT" "review dod dashboard completion"
+  require_match 'chief -> lead -> member' "$REVIEW_REPORT" "review chain of command trace"
+  require_match '실행/검증 명령' "$REVIEW_REPORT" "review includes execution/verification commands"
+  require_match '승인 판단' "$REVIEW_REPORT" "review includes approval decision section"
+  require_match '회귀' "$REVIEW_REPORT" "review includes regression assessment"
+  require_match '리스크' "$REVIEW_REPORT" "review includes risk assessment"
+fi
 if [[ "$STAGE" == "compound" ]]; then
   require_match '결론: `승인' "$COMPOUND_DIR/final-integration.md" "compound approval verdict"
   require_match '\[x\] Chief brief가 작성/확정되었다\.' "$COMPOUND_DIR/final-integration.md" "compound dod chief brief"
   require_match '\[x\] Lead/Member 실행 결과가 리뷰 완료되었다\.' "$COMPOUND_DIR/final-integration.md" "compound dod review completion"
   require_match '\[x\] CEO 대시보드에 완료 상태가 반영되었다\.' "$COMPOUND_DIR/final-integration.md" "compound dod dashboard completion"
 fi
+require_match 'DoD 판정' "$ORIGIN_REVIEW" "origin review includes dod verdict"
+require_match 'DoD 판정' "$ORIGIN_LEAD_MEMBER_REVIEW" "origin lead-member review includes dod verdict"
 require_match '\| status \| `completed` \|' "$ORIGIN_DASHBOARD" "origin dashboard completed status"
 require_match 'isCompletedTaskStatus' "$ROOT_DIR/web/src/features/runtime-control/model/runtime-stage.ts" "runtime completed status helper"
+require_match 'normalizeTransitionKey' "$ROOT_DIR/web/src/features/runtime-control/model/runtime-stage.ts" "runtime transition key normalizer"
+require_match 'parseTransitionKey' "$ROOT_DIR/web/src/features/runtime-control/model/runtime-stage.ts" "runtime transition key parser"
+require_match 'extractTransitionKeyFromReason' "$ROOT_DIR/web/src/features/runtime-control/model/runtime-stage.ts" "runtime transition extractor"
+require_match 'resolveTransitionFromEventFields' "$ROOT_DIR/web/src/features/runtime-control/model/runtime-stage.ts" "runtime structured transition resolver"
+require_match 'fromStage\?: string' "$ROOT_DIR/web/src/features/runtime-control/model/runtime-types.ts" "runtime event fromStage field"
+require_match 'toStage\?: string' "$ROOT_DIR/web/src/features/runtime-control/model/runtime-types.ts" "runtime event toStage field"
+require_match 'transitionKey\?: string' "$ROOT_DIR/web/src/features/runtime-control/model/runtime-types.ts" "runtime event transitionKey field"
+require_match 'requiresUserApproval\?: boolean' "$ROOT_DIR/web/src/features/runtime-control/model/runtime-types.ts" "runtime event requiresUserApproval field"
+require_match 'from_stage\?: string' "$ROOT_DIR/web/src/features/runtime-control/model/runtime-types.ts" "runtime event from_stage field"
+require_match 'to_stage\?: string' "$ROOT_DIR/web/src/features/runtime-control/model/runtime-types.ts" "runtime event to_stage field"
+require_match 'transition_key\?: string' "$ROOT_DIR/web/src/features/runtime-control/model/runtime-types.ts" "runtime event transition_key field"
+require_match 'requires_user_approval\?: boolean' "$ROOT_DIR/web/src/features/runtime-control/model/runtime-types.ts" "runtime event requires_user_approval field"
 require_match 'isCycleCompleted' "$ROOT_DIR/web/src/app/routes/dashboard.tsx" "dashboard completion predicate"
+require_match 'resolveBlockedTransition' "$ROOT_DIR/web/src/app/routes/dashboard.tsx" "dashboard blocked transition resolver"
+require_match 'resolveBlockedRequiresUserApproval' "$ROOT_DIR/web/src/app/routes/dashboard.tsx" "dashboard blocked approval resolver"
 require_match 'activeWorkIdForLock' "$ROOT_DIR/web/src/app/routes/dashboard.tsx" "active work scoped lock gate"
 require_match 'disabled=\{isAdvancedOptionLocked\}' "$ROOT_DIR/web/src/app/routes/dashboard.tsx" "advanced option fieldset lock"
 require_match 'ceo-adv-gated-area:disabled' "$ROOT_DIR/web/src/app/styles/globals.css" "advanced option disabled style"
