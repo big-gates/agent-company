@@ -97,12 +97,22 @@ const TRANSITION_STAGE_ALIASES: Record<string, string> = {
 };
 const CODE_CHANGE_ONLY_POLICY_HINTS = [
   "코드 변경형 작업만 허용",
+  "코드 변경형 작업만 허용한다",
+  "코드 변경형 작업만 허용됩니다",
   "코드 변경형 작업만 진행",
+  "코드 변경형 작업만 진행한다",
   "코드 변경 작업만 허용",
   "코드 변경만 허용",
+  "코드 수정형 작업만 허용",
+  "이번 사이클부터 코드 변경형 작업만 허용",
   "code-change-only",
   "code change-only",
+  "code-change only",
   "code change only",
+  "code changes-only",
+  "code changes only",
+  "only code change",
+  "only code changes",
 ] as const;
 const CODE_CHANGE_SCOPE_HINTS = [
   "mcp-server/",
@@ -529,7 +539,13 @@ function normalizeInstructionText(value: unknown): string | null {
     return null;
   }
 
-  const normalized = value.trim().toLowerCase().replace(/\s+/g, " ");
+  const normalized = value
+    .normalize("NFKC")
+    .replace(/[\u200b-\u200d\ufeff]/g, "")
+    .replace(/[\u2010-\u2015\u2212\u30fc\u2043\ufe58\ufe63\uff0d]+/g, "-")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
   return normalized || null;
 }
 
@@ -537,18 +553,27 @@ function compactInstructionText(value: string): string {
   return value.replace(/\s+/g, "");
 }
 
+function canonicalInstructionText(value: string): string {
+  return value.normalize("NFKC").replace(/[^a-z0-9가-힣]+/gi, "");
+}
+
 function containsInstructionHint(texts: string[], hints: readonly string[]): boolean {
   for (const text of texts) {
     const compactText = compactInstructionText(text);
+    const canonicalText = canonicalInstructionText(text);
     for (const hint of hints) {
       const normalizedHint = hint.toLowerCase();
       if (!normalizedHint) {
         continue;
       }
+      const canonicalHint = canonicalInstructionText(normalizedHint);
       if (text.includes(normalizedHint)) {
         return true;
       }
       if (compactText.includes(compactInstructionText(normalizedHint))) {
+        return true;
+      }
+      if (canonicalHint && canonicalText.includes(canonicalHint)) {
         return true;
       }
     }
