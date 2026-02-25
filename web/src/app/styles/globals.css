@@ -1643,6 +1643,37 @@ body {
 .ceo-adv-actions { display: flex; gap: 7px; margin-top: 2px; }
 .ceo-adv-actions > * { flex: 1; }
 .ceo-adv-hint { margin: 0; font-size: 10px; color: #475569; }
+.ceo-worktree-list {
+  display: grid;
+  gap: 6px;
+}
+.ceo-worktree-item {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  align-items: center;
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(148,163,184,0.14);
+  background: rgba(2,6,23,0.45);
+}
+.ceo-worktree-meta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.ceo-worktree-meta code {
+  font-size: 11px;
+  color: #e2e8f0;
+}
+.ceo-worktree-meta span {
+  font-size: 10px;
+  color: #94a3b8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 
 @media (max-width: 1280px) {

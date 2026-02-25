@@ -20,11 +20,17 @@ fn default_cli_timeout_ms() -> u64 {
     3_600_000
 }
 
+fn default_base_branch() -> String {
+    "main".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeExecutionSettings {
     #[serde(default = "default_cli_timeout_ms")]
     pub cli_timeout_ms: u64,
+    #[serde(default = "default_base_branch")]
+    pub base_branch: String,
     #[serde(default)]
     pub directive_auto_approve: bool,
     #[serde(default)]
@@ -39,6 +45,7 @@ impl Default for RuntimeExecutionSettings {
     fn default() -> Self {
         Self {
             cli_timeout_ms: default_cli_timeout_ms(),
+            base_branch: default_base_branch(),
             // PLAN→WORK→REVIEW→COMPOUND 전 스테이지 승인 이벤트를 자동 생성해
             // 수동 개입 없이 한 사이클이 완주되도록 한다.
             directive_auto_approve: true,

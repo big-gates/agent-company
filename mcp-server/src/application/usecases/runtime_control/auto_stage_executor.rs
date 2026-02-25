@@ -24,6 +24,23 @@ use crate::{
 
 const RUNTIME_STDOUT_CAPTURE_FILE: &str = "_runtime-stream.log";
 const FORBIDDEN_TEMPLATE_SOURCE_PREFIXES: [&str; 2] = ["knowledge-base/", "rag-agent-core/"];
+const WORKTREE_ROOT_DIR: &str = ".agentCompany/worktrees";
+
+#[derive(Debug, Clone)]
+pub(super) struct RuntimeWorktreeSession {
+    pub path: PathBuf,
+    pub branch: String,
+    pub base_branch: String,
+    pub base_ref: String,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct RuntimeWorktreeInfo {
+    pub key: String,
+    pub path: PathBuf,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn execute_auto_stage_command(
@@ -31,6 +48,7 @@ pub(super) async fn execute_auto_stage_command(
     execution_state: &Arc<Mutex<super::RuntimeExecutionState>>,
     paths: &RuntimePaths,
     workdir: &Path,
+    execution_workdir: Option<&Path>,
     active_task: &WorkTask,
     stage: &str,
     selected_agent: &RuntimeUserAgent,
@@ -41,8 +59,8 @@ pub(super) async fn execute_auto_stage_command(
     enforce_work_change: bool,
     log_tail_path: Option<PathBuf>,
 ) -> super::CommandExecutionOutcome {
-    let workdir_path = workdir.to_path_buf();
-    let workdir_string = workdir_path.to_string_lossy().to_string();
+    let workdir_path = execution_workdir.unwrap_or(workdir).to_path_buf();
+    let workdir_string = workdir.to_string_lossy().to_string();
     let request_id = format!("auto-{}", uuid::Uuid::new_v4());
     let stage_started_at = std::time::Instant::now();
 
@@ -175,6 +193,7 @@ pub(super) async fn execute_auto_stage_command(
     } else {
         None
     };
+    let pre_git_branch = read_git_current_branch(&workdir_path).await;
     let pre_head_commit = if stage == "WORK" && enforce_work_change {
         read_git_head_commit(&workdir_path).await
     } else {
@@ -277,6 +296,31 @@ pub(super) async fn execute_auto_stage_command(
 
     if !outcome.is_success() {
         return outcome;
+    }
+
+    if let Some(before_branch) = pre_git_branch.as_deref() {
+        let after_git_branch = read_git_current_branch(&workdir_path).await;
+        if after_git_branch.as_deref() != Some(before_branch) {
+            let after_branch_label = after_git_branch
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or("(detached-or-unknown)");
+            super::push_agent_stream_message(
+                push_tx,
+                &workdir_string,
+                &selected_agent.id,
+                "git-branch-guard",
+                "stderr",
+                format!(
+                    "자동 실행 결과 반려: 브랜치 변경이 감지되었습니다 ({} -> {}). 현재 브랜치 고정 원칙을 지키고 재실행하세요.",
+                    before_branch, after_branch_label
+                ),
+            );
+            return super::CommandExecutionOutcome::failed(format!(
+                "자동 실행 중 git 브랜치 변경이 감지되었습니다 ({} -> {}). git switch/checkout/worktree 조작 없이 현재 브랜치에서만 작업하세요.",
+                before_branch, after_branch_label
+            ));
+        }
     }
 
     let post_worktree_paths = read_git_changed_paths(&workdir_path).await;
@@ -533,6 +577,508 @@ pub(super) fn classify_changed_paths_by_fingerprints(
     changed_paths
 }
 
+fn sanitize_git_segment(raw: &str) -> String {
+    let mut value = raw
+        .trim()
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '.' {
+                ch.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>();
+    while value.contains("--") {
+        value = value.replace("--", "-");
+    }
+    value = value.trim_matches('-').to_string();
+    if value.is_empty() {
+        "work".to_string()
+    } else {
+        value
+    }
+}
+
+fn build_runtime_worktree_path(workdir: &Path, key: &str) -> PathBuf {
+    workdir.join(WORKTREE_ROOT_DIR).join(key)
+}
+
+fn normalize_runtime_worktree_key(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if trimmed.chars().all(|ch| {
+        ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '.'
+    }) {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+async fn run_git_output(workdir: &Path, args: &[String]) -> Result<std::process::Output, String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(workdir)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .await
+        .map_err(|error| format!("git {} 실행 실패: {}", args.join(" "), error))?;
+
+    Ok(output)
+}
+
+async fn run_git_checked(workdir: &Path, args: &[String]) -> Result<(), String> {
+    let output = run_git_output(workdir, args).await?;
+    if output.status.success() {
+        return Ok(());
+    }
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let preview = truncate_with_ellipsis(stderr.trim(), 240);
+    Err(format!(
+        "git {} 실패(code={}): {}",
+        args.join(" "),
+        output.status.code().unwrap_or(-1),
+        if preview.is_empty() { "원인 미상".to_string() } else { preview }
+    ))
+}
+
+async fn run_git_capture(workdir: &Path, args: &[String]) -> Result<String, String> {
+    let output = run_git_output(workdir, args).await?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let preview = truncate_with_ellipsis(stderr.trim(), 240);
+        return Err(format!(
+            "git {} 실패(code={}): {}",
+            args.join(" "),
+            output.status.code().unwrap_or(-1),
+            if preview.is_empty() {
+                "원인 미상".to_string()
+            } else {
+                preview
+            }
+        ));
+    }
+
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+async fn git_ref_exists(workdir: &Path, ref_name: &str) -> bool {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(workdir)
+        .args(["show-ref", "--verify", "--quiet", ref_name])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .await;
+    matches!(output, Ok(result) if result.status.success())
+}
+
+async fn remove_worktree_if_exists(workdir: &Path, worktree_path: &Path) -> Result<(), String> {
+    if fs::metadata(worktree_path).await.is_err() {
+        return Ok(());
+    }
+
+    let path_str = worktree_path.to_string_lossy().to_string();
+    let _ = run_git_checked(
+        workdir,
+        &[
+            "worktree".to_string(),
+            "remove".to_string(),
+            "--force".to_string(),
+            path_str.clone(),
+        ],
+    )
+    .await;
+
+    if let Err(error) = fs::remove_dir_all(worktree_path).await
+        && fs::metadata(worktree_path).await.is_ok()
+    {
+        return Err(format!(
+            "기존 worktree 디렉터리 정리 실패({}): {}",
+            path_str, error
+        ));
+    }
+
+    Ok(())
+}
+
+async fn resolve_base_ref(workdir: &Path, base_branch: &str) -> Result<String, String> {
+    let normalized = if base_branch.trim().is_empty() {
+        "main".to_string()
+    } else {
+        base_branch.trim().to_string()
+    };
+
+    let _ = run_git_checked(
+        workdir,
+        &[
+            "fetch".to_string(),
+            "origin".to_string(),
+            normalized.clone(),
+        ],
+    )
+    .await;
+
+    if git_ref_exists(workdir, format!("refs/heads/{normalized}").as_str()).await {
+        return Ok(normalized);
+    }
+
+    let remote_ref = format!("refs/remotes/origin/{normalized}");
+    if git_ref_exists(workdir, remote_ref.as_str()).await {
+        return Ok(format!("origin/{normalized}"));
+    }
+
+    Err(format!(
+        "기준 브랜치 `{}`를 찾지 못했습니다. (local/origin 모두 없음)",
+        normalized
+    ))
+}
+
+async fn ensure_local_base_branch(workdir: &Path, base_branch: &str) -> Result<(), String> {
+    if git_ref_exists(workdir, format!("refs/heads/{base_branch}").as_str()).await {
+        return Ok(());
+    }
+
+    let remote_ref = format!("refs/remotes/origin/{base_branch}");
+    if !git_ref_exists(workdir, remote_ref.as_str()).await {
+        return Err(format!(
+            "기준 브랜치 `{}`를 찾지 못했습니다. (local/origin 모두 없음)",
+            base_branch
+        ));
+    }
+
+    run_git_checked(
+        workdir,
+        &[
+            "branch".to_string(),
+            base_branch.to_string(),
+            format!("origin/{base_branch}"),
+        ],
+    )
+    .await
+}
+
+async fn read_git_conflict_paths(workdir: &Path) -> Vec<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(workdir)
+        .args(["diff", "--name-only", "--diff-filter=U"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .await;
+
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+
+    let mut values = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.replace('\\', "/"))
+        .collect::<Vec<_>>();
+    values.sort();
+    values
+}
+
+pub(super) async fn list_runtime_worktrees(
+    workdir: &Path,
+) -> Result<Vec<RuntimeWorktreeInfo>, String> {
+    let root = workdir.join(WORKTREE_ROOT_DIR);
+    if fs::metadata(&root).await.is_err() {
+        return Ok(Vec::new());
+    }
+
+    let mut entries = fs::read_dir(&root)
+        .await
+        .map_err(|error| format!("worktree 루트 조회 실패({}): {}", root.display(), error))?;
+    let mut items = Vec::new();
+
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        let metadata = match entry.metadata().await {
+            Ok(value) => value,
+            Err(_) => continue,
+        };
+        if !metadata.is_dir() {
+            continue;
+        }
+
+        let key = entry.file_name().to_string_lossy().to_string();
+        let branch = read_git_current_branch(&path).await;
+        let head = run_git_capture(
+            &path,
+            &[
+                "rev-parse".to_string(),
+                "--short".to_string(),
+                "HEAD".to_string(),
+            ],
+        )
+        .await
+        .ok()
+        .filter(|value| !value.trim().is_empty());
+
+        items.push(RuntimeWorktreeInfo {
+            key,
+            path,
+            branch,
+            head,
+        });
+    }
+
+    items.sort_by(|left, right| left.key.cmp(&right.key));
+    Ok(items)
+}
+
+pub(super) async fn remove_runtime_worktree_by_key(
+    workdir: &Path,
+    key: &str,
+) -> Result<String, String> {
+    let normalized_key = normalize_runtime_worktree_key(key)
+        .ok_or_else(|| format!("유효하지 않은 worktree key입니다: {}", key))?;
+    let path = build_runtime_worktree_path(workdir, &normalized_key);
+    if fs::metadata(&path).await.is_err() {
+        return Err(format!(
+            "요청한 worktree가 존재하지 않습니다: {}",
+            path.display()
+        ));
+    }
+
+    let branch = read_git_current_branch(&path).await;
+    remove_worktree_if_exists(workdir, &path).await?;
+
+    if let Some(branch) = branch {
+        let trimmed = branch.trim();
+        if !trimmed.is_empty()
+            && git_ref_exists(workdir, format!("refs/heads/{trimmed}").as_str()).await
+        {
+            let _ = run_git_checked(
+                workdir,
+                &[
+                    "branch".to_string(),
+                    "-D".to_string(),
+                    trimmed.to_string(),
+                ],
+            )
+            .await;
+        }
+    }
+
+    Ok(format!("key={} path={}", normalized_key, path.to_string_lossy()))
+}
+
+pub(super) async fn prepare_runtime_worktree(
+    workdir: &Path,
+    base_branch: &str,
+    work_id: &str,
+) -> Result<RuntimeWorktreeSession, String> {
+    run_git_checked(
+        workdir,
+        &[
+            "rev-parse".to_string(),
+            "--is-inside-work-tree".to_string(),
+        ],
+    )
+    .await?;
+
+    let normalized_base = if base_branch.trim().is_empty() {
+        "main".to_string()
+    } else {
+        base_branch.trim().to_string()
+    };
+    let base_ref = resolve_base_ref(workdir, &normalized_base).await?;
+
+    let slug = sanitize_git_segment(work_id);
+    let branch = format!("agent/work/{slug}");
+    let worktree_path = build_runtime_worktree_path(workdir, &slug);
+    if let Some(parent) = worktree_path.parent() {
+        fs::create_dir_all(parent)
+            .await
+            .map_err(|error| format!("worktree 상위 디렉터리 생성 실패: {}", error))?;
+    }
+
+    let _ = run_git_checked(workdir, &["worktree".to_string(), "prune".to_string()]).await;
+    remove_worktree_if_exists(workdir, &worktree_path).await?;
+
+    if git_ref_exists(workdir, format!("refs/heads/{branch}").as_str()).await {
+        run_git_checked(
+            workdir,
+            &["branch".to_string(), "-D".to_string(), branch.clone()],
+        )
+        .await?;
+    }
+
+    run_git_checked(
+        workdir,
+        &[
+            "worktree".to_string(),
+            "add".to_string(),
+            "-b".to_string(),
+            branch.clone(),
+            worktree_path.to_string_lossy().to_string(),
+            base_ref.clone(),
+        ],
+    )
+    .await?;
+
+    Ok(RuntimeWorktreeSession {
+        path: worktree_path,
+        branch,
+        base_branch: normalized_base,
+        base_ref,
+    })
+}
+
+pub(super) async fn cleanup_runtime_worktree(
+    workdir: &Path,
+    session: &RuntimeWorktreeSession,
+) -> Result<(), String> {
+    let mut issues = Vec::new();
+    if let Err(error) = remove_worktree_if_exists(workdir, &session.path).await {
+        issues.push(error);
+    }
+
+    if git_ref_exists(workdir, format!("refs/heads/{}", session.branch).as_str()).await
+        && let Err(error) = run_git_checked(
+            workdir,
+            &[
+                "branch".to_string(),
+                "-D".to_string(),
+                session.branch.clone(),
+            ],
+        )
+        .await
+    {
+        issues.push(error);
+    }
+
+    if issues.is_empty() {
+        Ok(())
+    } else {
+        Err(issues.join(" | "))
+    }
+}
+
+pub(super) async fn finalize_runtime_worktree_merge(
+    workdir: &Path,
+    session: &RuntimeWorktreeSession,
+    work_id: &str,
+) -> Result<String, String> {
+    run_git_checked(
+        &session.path,
+        &["add".to_string(), "-A".to_string()],
+    )
+    .await?;
+
+    let staged_paths = run_git_capture(
+        &session.path,
+        &["diff".to_string(), "--cached".to_string(), "--name-only".to_string()],
+    )
+    .await?;
+    if staged_paths.trim().is_empty() {
+        return Err("worktree에 커밋할 변경사항이 없습니다.".to_string());
+    }
+
+    let commit_message = format!("work({}): stage execution result", sanitize_git_segment(work_id));
+    run_git_checked(
+        &session.path,
+        &[
+            "commit".to_string(),
+            "-m".to_string(),
+            commit_message,
+        ],
+    )
+    .await?;
+    let task_commit = run_git_capture(
+        &session.path,
+        &["rev-parse".to_string(), "HEAD".to_string()],
+    )
+    .await?;
+
+    ensure_local_base_branch(workdir, &session.base_branch).await?;
+
+    let merge_key = format!("merge-{}", sanitize_git_segment(work_id));
+    let merge_path = build_runtime_worktree_path(workdir, &merge_key);
+    if let Some(parent) = merge_path.parent() {
+        fs::create_dir_all(parent)
+            .await
+            .map_err(|error| format!("merge worktree 상위 디렉터리 생성 실패: {}", error))?;
+    }
+    remove_worktree_if_exists(workdir, &merge_path).await?;
+
+    run_git_checked(
+        workdir,
+        &[
+            "worktree".to_string(),
+            "add".to_string(),
+            merge_path.to_string_lossy().to_string(),
+            session.base_branch.clone(),
+        ],
+    )
+    .await?;
+
+    let merge_result = run_git_checked(
+        &merge_path,
+        &[
+            "merge".to_string(),
+            "--no-ff".to_string(),
+            "--no-edit".to_string(),
+            session.branch.clone(),
+        ],
+    )
+    .await;
+
+    if let Err(error) = merge_result {
+        let conflicts = read_git_conflict_paths(&merge_path).await;
+        let _ = run_git_checked(
+            &merge_path,
+            &["merge".to_string(), "--abort".to_string()],
+        )
+        .await;
+        let _ = remove_worktree_if_exists(workdir, &merge_path).await;
+        let _ = cleanup_runtime_worktree(workdir, session).await;
+
+        let conflict_summary = if conflicts.is_empty() {
+            "conflict 파일을 판독하지 못했습니다.".to_string()
+        } else {
+            format!("충돌 파일={}", summarize_paths(&conflicts, 8))
+        };
+        return Err(format!(
+            "worktree 병합 실패(base={} branch={} baseRef={}): {} ({})",
+            session.base_branch, session.branch, session.base_ref, error, conflict_summary
+        ));
+    }
+
+    let merged_commit = run_git_capture(
+        &merge_path,
+        &["rev-parse".to_string(), "HEAD".to_string()],
+    )
+    .await?;
+    remove_worktree_if_exists(workdir, &merge_path).await?;
+    cleanup_runtime_worktree(workdir, session).await?;
+
+    Ok(format!(
+        "baseBranch={} baseRef={} workBranch={} taskCommit={} mergedCommit={}",
+        session.base_branch,
+        session.base_ref,
+        session.branch,
+        task_commit,
+        merged_commit
+    ))
+}
+
 pub(super) async fn read_git_changed_paths(workdir: &Path) -> Option<HashSet<String>> {
     let output = Command::new("git")
         .arg("-C")
@@ -578,6 +1124,29 @@ pub(super) async fn read_git_head_commit(workdir: &Path) -> Option<String> {
 
     let head = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if head.is_empty() { None } else { Some(head) }
+}
+
+pub(super) async fn read_git_current_branch(workdir: &Path) -> Option<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(workdir)
+        .arg("branch")
+        .arg("--show-current")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .await
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+
+    let branch = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if branch.is_empty() {
+        None
+    } else {
+        Some(branch)
+    }
 }
 
 pub(super) async fn classify_committed_work_changes(

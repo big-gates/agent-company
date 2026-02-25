@@ -43,8 +43,10 @@ import {
   getRuntimeMetrics,
   getRuntimeScalingPolicy,
   getRuntimeScalingStatus,
+  getRuntimeWorktrees,
   recordRuntimeUserApproval,
   reconcileRuntimeScaling,
+  deleteRuntimeWorktree,
   saveRuntimeSettings,
   saveRuntimeScalingPolicy,
   submitRuntimeDirective,
@@ -63,6 +65,7 @@ import type {
   RuntimeScalingStatus,
   RuntimeSnapshot,
   RuntimeSocketMessage,
+  RuntimeWorktreeItem,
   WorkTask,
 } from "@/features/runtime-control/model/runtime-types";
 import {
@@ -105,6 +108,7 @@ const DEFAULT_SCALING_POLICY: RuntimeScalingPolicy = {
 
 const DEFAULT_EXECUTION_SETTINGS: RuntimeExecutionSettings = {
   cliTimeoutMs: 3_600_000,
+  baseBranch: "main",
   directiveAutoApprove: false,
   codexExtraArgs: "",
   claudeExtraArgs: "",
@@ -1890,6 +1894,14 @@ export function DashboardPage() {
     refetchOnWindowFocus: false,
   });
 
+  const runtimeWorktreesQuery = useQuery({
+    queryKey: ["runtime", "worktrees", normalizedWorkdir || "none"],
+    queryFn: () => getRuntimeWorktrees(normalizedWorkdir),
+    enabled: !!normalizedWorkdir,
+    staleTime: 5_000,
+  });
+  const runtimeWorktreeItems: RuntimeWorktreeItem[] = runtimeWorktreesQuery.data?.items ?? [];
+
   const runtimeMetricsQuery = useQuery({
     queryKey: queryKeys.runtime.metrics(normalizedWorkdir || "none", 1200),
     queryFn: () => getRuntimeMetrics(normalizedWorkdir, { limit: 1200 }),
@@ -2046,6 +2058,50 @@ export function DashboardPage() {
     onError: (error) => {
       setDirectiveMessage(
         `실행 설정 저장 실패: ${toUiErrorMessage(error, "실행 설정 저장 중 오류가 발생했습니다.")}`,
+      );
+    },
+  });
+
+  const deleteRuntimeWorktreeMutation = useMutation({
+    mutationFn: (key: string) =>
+      deleteRuntimeWorktree({
+        workdir: normalizedWorkdir,
+        key,
+      }),
+    onSuccess: (response) => {
+      setDirectiveMessage(response.message);
+      void queryClient.invalidateQueries({
+        queryKey: ["runtime", "worktrees", normalizedWorkdir || "none"],
+      });
+    },
+    onError: (error) => {
+      setDirectiveMessage(
+        `작업 워크트리 삭제 실패: ${toUiErrorMessage(
+          error,
+          "작업 워크트리 삭제 중 오류가 발생했습니다.",
+        )}`,
+      );
+    },
+  });
+
+  const deleteAllRuntimeWorktreesMutation = useMutation({
+    mutationFn: () =>
+      deleteRuntimeWorktree({
+        workdir: normalizedWorkdir,
+        all: true,
+      }),
+    onSuccess: (response) => {
+      setDirectiveMessage(response.message);
+      void queryClient.invalidateQueries({
+        queryKey: ["runtime", "worktrees", normalizedWorkdir || "none"],
+      });
+    },
+    onError: (error) => {
+      setDirectiveMessage(
+        `작업 워크트리 전체 삭제 실패: ${toUiErrorMessage(
+          error,
+          "작업 워크트리 전체 삭제 중 오류가 발생했습니다.",
+        )}`,
       );
     },
   });
@@ -4101,6 +4157,20 @@ export function DashboardPage() {
                       }
                     />
                   </label>
+                  <label className="ceo-adv-label">
+                    기준 브랜치
+                    <input
+                      type="text"
+                      value={executionSettingsDraft.baseBranch}
+                      onChange={(event) =>
+                        setExecutionSettingsDraft((previous) => ({
+                          ...previous,
+                          baseBranch: event.target.value,
+                        }))
+                      }
+                      placeholder="main 또는 develop"
+                    />
+                  </label>
                   <label className="ceo-adv-label ceo-adv-toggle">
                     <input
                       type="checkbox"
@@ -4180,6 +4250,61 @@ export function DashboardPage() {
                       {saveExecutionSettingsMutation.isPending ? "저장 중..." : "저장"}
                     </button>
                   </div>
+                </div>
+
+                {/* 작업 워크트리 */}
+                <div className="ceo-adv-section">
+                  <p className="ceo-adv-title">작업 워크트리</p>
+                  <p className="ceo-adv-hint">
+                    생성 위치: {runtimeWorktreesQuery.data?.root || `${normalizedWorkdir}/.agentCompany/worktrees`}
+                  </p>
+                  <div className="ceo-adv-actions">
+                    <button
+                      type="button"
+                      className="ceo-btn-ghost"
+                      onClick={() => void runtimeWorktreesQuery.refetch()}
+                      disabled={runtimeWorktreesQuery.isFetching}
+                    >
+                      {runtimeWorktreesQuery.isFetching ? "조회 중..." : "목록 새로고침"}
+                    </button>
+                    <button
+                      type="button"
+                      className="ceo-btn-danger"
+                      onClick={() => deleteAllRuntimeWorktreesMutation.mutate()}
+                      disabled={
+                        deleteAllRuntimeWorktreesMutation.isPending ||
+                        runtimeWorktreeItems.length === 0
+                      }
+                    >
+                      {deleteAllRuntimeWorktreesMutation.isPending
+                        ? "정리 중..."
+                        : "전체 삭제"}
+                    </button>
+                  </div>
+
+                  {runtimeWorktreeItems.length === 0 ? (
+                    <p className="ceo-adv-hint">현재 남아있는 작업 워크트리가 없습니다.</p>
+                  ) : (
+                    <div className="ceo-worktree-list">
+                      {runtimeWorktreeItems.map((item) => (
+                        <div key={item.key} className="ceo-worktree-item">
+                          <div className="ceo-worktree-meta">
+                            <code>{item.key}</code>
+                            <span>{item.branch || "-"}</span>
+                            <span>{item.head || "-"}</span>
+                          </div>
+                          <button
+                            type="button"
+                            className="ceo-btn-danger"
+                            onClick={() => deleteRuntimeWorktreeMutation.mutate(item.key)}
+                            disabled={deleteRuntimeWorktreeMutation.isPending}
+                          >
+                            삭제
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {/* 스케일링 정책 */}

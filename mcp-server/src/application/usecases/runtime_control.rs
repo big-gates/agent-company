@@ -83,7 +83,8 @@ use crate::{
                 RuntimeScalingPolicyItem, RuntimeScalingPolicyResponse,
                 RuntimeScalingPolicySaveResponse, RuntimeScalingReconcileResponse,
                 RuntimeScalingSocketPayload, RuntimeScalingStatusResponse, RuntimeSettingsResponse,
-                RuntimeSnapshot, RuntimeUserApprovalResponse,
+                RuntimeSnapshot, RuntimeUserApprovalResponse, RuntimeWorktreeDeleteResponse,
+                RuntimeWorktreeItemResponse, RuntimeWorktreesResponse,
             },
         },
         errors::ApplicationError,
@@ -470,6 +471,97 @@ impl RuntimeControlService {
         let normalized = normalize_runtime_user_settings(loaded);
         self.reconcile_always_on_runtimes(&normalized.workdirs)
             .await;
+    }
+
+    pub async fn worktrees(
+        &self,
+        workdir: String,
+    ) -> Result<RuntimeWorktreesResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let key = normalized.to_string_lossy().to_string();
+        let items = list_runtime_worktrees(&normalized)
+            .await
+            .map_err(ApplicationError::Runtime)?;
+        let responses = items
+            .into_iter()
+            .map(|item| RuntimeWorktreeItemResponse {
+                key: item.key,
+                path: item.path.to_string_lossy().to_string(),
+                branch: item.branch,
+                head: item.head,
+            })
+            .collect::<Vec<_>>();
+
+        Ok(RuntimeWorktreesResponse {
+            workdir: key,
+            root: normalized
+                .join(".agentCompany")
+                .join("worktrees")
+                .to_string_lossy()
+                .to_string(),
+            items: responses,
+        })
+    }
+
+    pub async fn delete_worktrees(
+        &self,
+        workdir: String,
+        key: Option<String>,
+        all: bool,
+    ) -> Result<RuntimeWorktreeDeleteResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        if all {
+            let items = list_runtime_worktrees(&normalized)
+                .await
+                .map_err(ApplicationError::Runtime)?;
+            if items.is_empty() {
+                return Ok(RuntimeWorktreeDeleteResponse {
+                    ok: true,
+                    message: "삭제할 worktree가 없습니다.".to_string(),
+                    removed: Vec::new(),
+                    failed: Vec::new(),
+                });
+            }
+
+            let mut removed = Vec::new();
+            let mut failed = Vec::new();
+            for item in items {
+                match remove_runtime_worktree_by_key(&normalized, &item.key).await {
+                    Ok(summary) => removed.push(summary),
+                    Err(error) => failed.push(format!("{}: {}", item.key, error)),
+                }
+            }
+
+            return Ok(RuntimeWorktreeDeleteResponse {
+                ok: failed.is_empty(),
+                message: format!(
+                    "worktree 정리 완료: removed={} failed={}",
+                    removed.len(),
+                    failed.len()
+                ),
+                removed,
+                failed,
+            });
+        }
+
+        let target_key = key
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                ApplicationError::Validation(
+                    "삭제할 worktree key를 지정해 주세요. (또는 all=true)".to_string(),
+                )
+            })?;
+        let removed = remove_runtime_worktree_by_key(&normalized, &target_key)
+            .await
+            .map_err(ApplicationError::Runtime)?;
+
+        Ok(RuntimeWorktreeDeleteResponse {
+            ok: true,
+            message: "worktree를 삭제했습니다.".to_string(),
+            removed: vec![removed],
+            failed: Vec::new(),
+        })
     }
 
     pub async fn operating_mode(
@@ -4697,6 +4789,39 @@ async fn read_git_changed_paths(workdir: &Path) -> Option<HashSet<String>> {
     auto_stage_executor::read_git_changed_paths(workdir).await
 }
 
+async fn prepare_runtime_worktree(
+    workdir: &Path,
+    base_branch: &str,
+    work_id: &str,
+) -> Result<auto_stage_executor::RuntimeWorktreeSession, String> {
+    auto_stage_executor::prepare_runtime_worktree(workdir, base_branch, work_id).await
+}
+
+async fn cleanup_runtime_worktree(
+    workdir: &Path,
+    session: &auto_stage_executor::RuntimeWorktreeSession,
+) -> Result<(), String> {
+    auto_stage_executor::cleanup_runtime_worktree(workdir, session).await
+}
+
+async fn finalize_runtime_worktree_merge(
+    workdir: &Path,
+    session: &auto_stage_executor::RuntimeWorktreeSession,
+    work_id: &str,
+) -> Result<String, String> {
+    auto_stage_executor::finalize_runtime_worktree_merge(workdir, session, work_id).await
+}
+
+async fn list_runtime_worktrees(
+    workdir: &Path,
+) -> Result<Vec<auto_stage_executor::RuntimeWorktreeInfo>, String> {
+    auto_stage_executor::list_runtime_worktrees(workdir).await
+}
+
+async fn remove_runtime_worktree_by_key(workdir: &Path, key: &str) -> Result<String, String> {
+    auto_stage_executor::remove_runtime_worktree_by_key(workdir, key).await
+}
+
 async fn read_git_changed_path_fingerprints(
     workdir: &Path,
     paths: &HashSet<String>,
@@ -5712,6 +5837,14 @@ fn normalize_runtime_execution_settings(
     mut settings: RuntimeExecutionSettings,
 ) -> RuntimeExecutionSettings {
     settings.cli_timeout_ms = settings.cli_timeout_ms.max(1_000);
+    settings.base_branch = {
+        let normalized = settings.base_branch.trim();
+        if normalized.is_empty() {
+            "main".to_string()
+        } else {
+            normalized.to_string()
+        }
+    };
     settings.codex_extra_args = settings.codex_extra_args.trim().to_string();
     settings.claude_extra_args = settings.claude_extra_args.trim().to_string();
     settings.gemini_extra_args = settings.gemini_extra_args.trim().to_string();
@@ -5729,6 +5862,9 @@ fn merge_runtime_execution_settings(
     let mut next = current;
     if let Some(value) = patch.cli_timeout_ms {
         next.cli_timeout_ms = value;
+    }
+    if let Some(value) = patch.base_branch {
+        next.base_branch = value;
     }
     if let Some(value) = patch.directive_auto_approve {
         next.directive_auto_approve = value;
@@ -5751,6 +5887,7 @@ fn to_runtime_execution_settings_response(
 ) -> RuntimeExecutionSettingsResponse {
     RuntimeExecutionSettingsResponse {
         cli_timeout_ms: settings.cli_timeout_ms,
+        base_branch: settings.base_branch.clone(),
         directive_auto_approve: settings.directive_auto_approve,
         codex_extra_args: settings.codex_extra_args.clone(),
         claude_extra_args: settings.claude_extra_args.clone(),
@@ -5859,6 +5996,8 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
     let mut last_policy_hash: Option<String> = None;
     let mut policy_reapproval_work_id: Option<String> = None;
     let mut rag_context_cache = HashMap::<String, String>::new();
+    let mut pending_worktree_sessions =
+        HashMap::<String, auto_stage_executor::RuntimeWorktreeSession>::new();
     let mut stop_rx = args.stop_rx;
 
     push_stdout(
@@ -7280,6 +7419,8 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     );
                     let mut failed_agent_id: Option<String> = None;
                     let mut failed_reason: Option<String> = None;
+                    let mut active_worktree_session =
+                        pending_worktree_sessions.get(&task_snapshot.work_id).cloned();
 
                     // WORK 단계 시작 시 latest.log 초기화 (이번 사이클 출력만 보관)
                     if stage_execution_key == "WORK" {
@@ -7298,17 +7439,63 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     } else {
                         None
                     };
+                    if stage_execution_key == "WORK" && active_worktree_session.is_none() {
+                        match prepare_runtime_worktree(
+                            &args.workdir,
+                            &execution_settings.base_branch,
+                            &task_snapshot.work_id,
+                        )
+                        .await
+                        {
+                            Ok(session) => {
+                                let prepared_line = format!(
+                                    "[{}] [worktree] prepared workId={} baseBranch={} branch={} path={}",
+                                    Utc::now().to_rfc3339(),
+                                    task_snapshot.work_id,
+                                    session.base_branch,
+                                    session.branch,
+                                    session.path.to_string_lossy()
+                                );
+                                push_stdout(&args.logs, prepared_line.clone()).await;
+                                push_log_message(
+                                    &args.push_tx,
+                                    &workdir_string,
+                                    "stdout",
+                                    &prepared_line,
+                                );
+                                pending_worktree_sessions
+                                    .insert(task_snapshot.work_id.clone(), session.clone());
+                                active_worktree_session = Some(session);
+                            }
+                            Err(error) => {
+                                failed_agent_id = selected_agents_snapshot
+                                    .first()
+                                    .map(|agent| agent.id.clone());
+                                failed_reason = Some(format!(
+                                    "WORK 전용 worktree 준비 실패(baseBranch={}): {}",
+                                    execution_settings.base_branch, error
+                                ));
+                            }
+                        }
+                    }
+                    let execution_workdir_path =
+                        active_worktree_session.as_ref().map(|session| session.path.as_path());
+                    let execution_git_root = execution_workdir_path.unwrap_or(args.workdir.as_path());
 
-                    if stage_execution_key == "WORK" && selected_agents_snapshot.len() > 1 {
+                    if failed_reason.is_none()
+                        && stage_execution_key == "WORK"
+                        && selected_agents_snapshot.len() > 1
+                    {
                         let pre_worktree_snapshot =
-                            if let Some(paths) = read_git_changed_paths(&args.workdir).await {
+                            if let Some(paths) = read_git_changed_paths(execution_git_root).await {
                                 let fingerprints =
-                                    read_git_changed_path_fingerprints(&args.workdir, &paths).await;
+                                    read_git_changed_path_fingerprints(execution_git_root, &paths)
+                                        .await;
                                 Some((paths, fingerprints))
                             } else {
                                 None
                             };
-                        let pre_head_commit_snapshot = read_git_head_commit(&args.workdir).await;
+                        let pre_head_commit_snapshot = read_git_head_commit(execution_git_root).await;
                         let pre_output_artifact_snapshot = read_work_output_artifact_fingerprints(
                             &args.workdir,
                             &task_snapshot.work_id,
@@ -7348,6 +7535,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 &args.execution_state,
                                 &args.paths,
                                 &args.workdir,
+                                execution_workdir_path,
                                 &task_snapshot,
                                 &stage_snapshot,
                                 &lead_agent,
@@ -7392,6 +7580,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                     &args.execution_state,
                                     &args.paths,
                                     &args.workdir,
+                                    execution_workdir_path,
                                     &task_snapshot,
                                     &stage_snapshot,
                                     member_agent,
@@ -7426,6 +7615,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 &args.execution_state,
                                 &args.paths,
                                 &args.workdir,
+                                execution_workdir_path,
                                 &task_snapshot,
                                 &stage_snapshot,
                                 &fallback_agent,
@@ -7454,13 +7644,14 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 &task_snapshot.work_id,
                             )
                             .await;
-                            let post_head_commit_snapshot = read_git_head_commit(&args.workdir).await;
+                            let post_head_commit_snapshot =
+                                read_git_head_commit(execution_git_root).await;
                             let (
                                 committed_source_paths,
                                 committed_artifact_paths,
                                 committed_runtime_internal_paths,
                             ) = classify_committed_work_changes(
-                                &args.workdir,
+                                execution_git_root,
                                 pre_head_commit_snapshot.as_deref(),
                                 post_head_commit_snapshot.as_deref(),
                                 &active_task.work_id,
@@ -7472,14 +7663,14 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             );
                             if let (Some((before_paths, before_fingerprints)), Some(after_paths)) = (
                                 pre_worktree_snapshot,
-                                read_git_changed_paths(&args.workdir).await,
+                                read_git_changed_paths(execution_git_root).await,
                             ) {
                                 let (
                                     new_source_paths,
                                     new_artifact_paths,
                                     new_runtime_internal_paths,
                                 ) = classify_new_work_changes_with_fingerprints(
-                                    &args.workdir,
+                                    execution_git_root,
                                     &before_paths,
                                     &after_paths,
                                     &before_fingerprints,
@@ -7648,14 +7839,16 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 }
                             }
                         }
-                    } else if let Some(selected_agent_snapshot) =
-                        selected_agents_snapshot.first().cloned()
+                    } else if failed_reason.is_none()
+                        && let Some(selected_agent_snapshot) =
+                            selected_agents_snapshot.first().cloned()
                     {
                         let auto_outcome = auto_stage_executor::execute_auto_stage_command(
                             &args.push_tx,
                             &args.execution_state,
                             &args.paths,
                             &args.workdir,
+                            execution_workdir_path,
                             &task_snapshot,
                             &stage_snapshot,
                             &selected_agent_snapshot,
@@ -7674,6 +7867,65 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                     .message()
                                     .unwrap_or("원인을 확인할 수 없습니다.")
                                     .to_string(),
+                            );
+                        }
+                    }
+
+                    if failed_reason.is_none() && stage_execution_key == "COMPOUND" {
+                        if let Some(session) =
+                            pending_worktree_sessions.remove(&task_snapshot.work_id)
+                        {
+                            match finalize_runtime_worktree_merge(
+                                &args.workdir,
+                                &session,
+                                &task_snapshot.work_id,
+                            )
+                            .await
+                            {
+                                Ok(summary) => {
+                                    let merged_line = format!(
+                                        "[{}] [worktree] merged workId={} {}",
+                                        Utc::now().to_rfc3339(),
+                                        task_snapshot.work_id,
+                                        summary
+                                    );
+                                    push_stdout(&args.logs, merged_line.clone()).await;
+                                    push_log_message(
+                                        &args.push_tx,
+                                        &workdir_string,
+                                        "stdout",
+                                        &merged_line,
+                                    );
+                                }
+                                Err(error) => {
+                                    failed_agent_id = failed_agent_id.or_else(|| {
+                                        selected_agents_snapshot
+                                            .first()
+                                            .map(|agent| agent.id.clone())
+                                    });
+                                    failed_reason =
+                                        Some(format!("사이클 종료 병합 실패: {}", error));
+                                }
+                            }
+                        }
+                    }
+
+                    if failed_reason.is_some() {
+                        if let Some(session) =
+                            pending_worktree_sessions.remove(&task_snapshot.work_id)
+                            && let Err(cleanup_error) =
+                                cleanup_runtime_worktree(&args.workdir, &session).await
+                        {
+                            let cleanup_line = format!(
+                                "worktree 정리 경고(workId={}): {}",
+                                task_snapshot.work_id, cleanup_error
+                            );
+                            push_stderr(&args.logs, cleanup_line.clone()).await;
+                            push_log_message(
+                                &args.push_tx,
+                                &workdir_string,
+                                "stderr",
+                                &cleanup_line,
                             );
                         }
                     }
@@ -8089,6 +8341,44 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                 }
 
                 if stage == "COMPOUND" {
+                    if let Some(session) = pending_worktree_sessions.remove(&active_task.work_id) {
+                        match finalize_runtime_worktree_merge(
+                            &args.workdir,
+                            &session,
+                            &active_task.work_id,
+                        )
+                        .await
+                        {
+                            Ok(summary) => {
+                                let merged_line = format!(
+                                    "[{}] [worktree] merged workId={} {}",
+                                    Utc::now().to_rfc3339(),
+                                    active_task.work_id,
+                                    summary
+                                );
+                                push_stdout(&args.logs, merged_line.clone()).await;
+                                push_log_message(
+                                    &args.push_tx,
+                                    &workdir_string,
+                                    "stdout",
+                                    &merged_line,
+                                );
+                            }
+                            Err(error) => {
+                                let merged_error_line = format!(
+                                    "사이클 종료 병합 실패(workId={}): {}",
+                                    active_task.work_id, error
+                                );
+                                push_stderr(&args.logs, merged_error_line.clone()).await;
+                                push_log_message(
+                                    &args.push_tx,
+                                    &workdir_string,
+                                    "stderr",
+                                    &merged_error_line,
+                                );
+                            }
+                        }
+                    }
                     active_task.status = "done".to_string();
                 }
 

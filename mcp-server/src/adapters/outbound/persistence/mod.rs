@@ -354,6 +354,14 @@ impl LocalRuntimeRepository {
         mut settings: crate::application::ports::outbound::RuntimeExecutionSettings,
     ) -> crate::application::ports::outbound::RuntimeExecutionSettings {
         settings.cli_timeout_ms = settings.cli_timeout_ms.max(1_000);
+        settings.base_branch = {
+            let normalized = settings.base_branch.trim();
+            if normalized.is_empty() {
+                "main".to_string()
+            } else {
+                normalized.to_string()
+            }
+        };
         settings.codex_extra_args = Self::normalize_extra_args(settings.codex_extra_args);
         settings.claude_extra_args = Self::normalize_extra_args(settings.claude_extra_args);
         settings.gemini_extra_args = Self::normalize_extra_args(settings.gemini_extra_args);

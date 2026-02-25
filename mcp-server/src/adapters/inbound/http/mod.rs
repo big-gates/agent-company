@@ -23,7 +23,9 @@ use crate::{
             RuntimeScalingReconcileRequest, RuntimeScalingReconcileResponse,
             RuntimeScalingStatusResponse, RuntimeSettingsRequest, RuntimeSettingsResponse,
             RuntimeSnapshot, RuntimeTaskActionRequest, RuntimeUpdateAgentRequest,
-            RuntimeUserApprovalRequest, RuntimeUserApprovalResponse, WorkdirRequest,
+            RuntimeUserApprovalRequest, RuntimeUserApprovalResponse,
+            RuntimeWorktreeDeleteRequest, RuntimeWorktreeDeleteResponse, RuntimeWorktreesResponse,
+            WorkdirRequest,
         },
         errors::ApplicationError,
         ports::outbound::{ResetMode, RuntimeUserAgent, RuntimeUserLayout},
@@ -63,6 +65,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/runtime/approval/user", post(record_user_approval))
         .route("/api/runtime/messages", post(receive_agent_message))
         .route("/api/runtime/settings", get(settings).post(save_settings))
+        .route("/api/runtime/worktrees", get(worktrees).post(delete_worktrees))
         .route("/api/runtime/agents", get(list_agents).post(create_agent))
         .route(
             "/api/runtime/agents/layout",
@@ -476,6 +479,27 @@ async fn save_settings(
         .save_settings(request.workdir, request.workdirs, request.execution)
         .await?;
     Ok(Json(settings))
+}
+
+async fn worktrees(
+    State(state): State<AppState>,
+    Query(query): Query<AgentsQuery>,
+) -> Result<Json<RuntimeWorktreesResponse>, ApiError> {
+    let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
+    let response = state.runtime_service.worktrees(workdir).await?;
+    Ok(Json(response))
+}
+
+async fn delete_worktrees(
+    State(state): State<AppState>,
+    Json(request): Json<RuntimeWorktreeDeleteRequest>,
+) -> Result<Json<RuntimeWorktreeDeleteResponse>, ApiError> {
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let response = state
+        .runtime_service
+        .delete_worktrees(workdir, request.key, request.all.unwrap_or(false))
+        .await?;
+    Ok(Json(response))
 }
 
 async fn list_agents(

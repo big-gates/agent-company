@@ -344,10 +344,31 @@ export type RuntimeSettings = {
 
 export type RuntimeExecutionSettings = {
   cliTimeoutMs: number;
+  baseBranch: string;
   directiveAutoApprove: boolean;
   codexExtraArgs: string;
   claudeExtraArgs: string;
   geminiExtraArgs: string;
+};
+
+export type RuntimeWorktreeItem = {
+  key: string;
+  path: string;
+  branch?: string | null;
+  head?: string | null;
+};
+
+export type RuntimeWorktreesResponse = {
+  workdir: string;
+  root: string;
+  items: RuntimeWorktreeItem[];
+};
+
+export type RuntimeWorktreeDeleteResponse = {
+  ok: boolean;
+  message: string;
+  removed: string[];
+  failed: string[];
 };
 
 export type RuntimeSocketMessage =

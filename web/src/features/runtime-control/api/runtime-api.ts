@@ -24,6 +24,8 @@ import type {
   RuntimeExecutionSettings,
   RuntimeSettings,
   RuntimeSnapshot,
+  RuntimeWorktreeDeleteResponse,
+  RuntimeWorktreesResponse,
 } from "@/features/runtime-control/model/runtime-types";
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:4070";
@@ -323,6 +325,24 @@ export async function saveRuntimeSettings(settings: {
   return await requestRuntime<RuntimeSettings>("/api/runtime/settings", {
     method: "POST",
     body: JSON.stringify(settings),
+  });
+}
+
+export async function getRuntimeWorktrees(workdir: string) {
+  const encoded = encodeURIComponent(workdir);
+  return await requestRuntime<RuntimeWorktreesResponse>(
+    `/api/runtime/worktrees?workdir=${encoded}`,
+  );
+}
+
+export async function deleteRuntimeWorktree(request: {
+  workdir: string;
+  key?: string;
+  all?: boolean;
+}) {
+  return await requestRuntime<RuntimeWorktreeDeleteResponse>("/api/runtime/worktrees", {
+    method: "POST",
+    body: JSON.stringify(request),
   });
 }
 

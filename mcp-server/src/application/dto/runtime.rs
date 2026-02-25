@@ -200,6 +200,7 @@ pub struct RuntimeSettingsRequest {
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeExecutionSettingsRequest {
     pub cli_timeout_ms: Option<u64>,
+    pub base_branch: Option<String>,
     pub directive_auto_approve: Option<bool>,
     pub codex_extra_args: Option<String>,
     pub claude_extra_args: Option<String>,
@@ -210,6 +211,7 @@ pub struct RuntimeExecutionSettingsRequest {
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeExecutionSettingsResponse {
     pub cli_timeout_ms: u64,
+    pub base_branch: String,
     pub directive_auto_approve: bool,
     pub codex_extra_args: String,
     pub claude_extra_args: String,
@@ -223,6 +225,40 @@ pub struct RuntimeSettingsResponse {
     pub workdirs: Vec<String>,
     pub settings_path: String,
     pub execution: RuntimeExecutionSettingsResponse,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeWorktreeDeleteRequest {
+    pub workdir: Option<String>,
+    pub key: Option<String>,
+    pub all: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeWorktreeItemResponse {
+    pub key: String,
+    pub path: String,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeWorktreesResponse {
+    pub workdir: String,
+    pub root: String,
+    pub items: Vec<RuntimeWorktreeItemResponse>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeWorktreeDeleteResponse {
+    pub ok: bool,
+    pub message: String,
+    pub removed: Vec<String>,
+    pub failed: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
