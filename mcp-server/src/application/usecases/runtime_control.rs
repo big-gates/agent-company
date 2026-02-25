@@ -4959,94 +4959,172 @@ fn contains_any_hint(normalized: &str, hints: &[&str]) -> bool {
     hints.iter().any(|hint| normalized.contains(hint))
 }
 
-fn extract_alnum_chars(value: &str) -> Vec<char> {
+#[derive(Debug, Clone)]
+struct AlnumTokenSpan {
+    token: String,
+    start: usize,
+    end: usize,
+}
+
+fn tokenize_alnum_with_spans(value: &str) -> Vec<AlnumTokenSpan> {
+    let chars = value.chars().collect::<Vec<_>>();
+    let mut tokens = Vec::new();
+    let mut index = 0usize;
+
+    while index < chars.len() {
+        if chars[index].is_alphanumeric() {
+            let start = index;
+            while index < chars.len() && chars[index].is_alphanumeric() {
+                index += 1;
+            }
+            let token = chars[start..index].iter().collect::<String>();
+            if !token.is_empty() {
+                tokens.push(AlnumTokenSpan {
+                    token,
+                    start,
+                    end: index,
+                });
+            }
+            continue;
+        }
+        index += 1;
+    }
+
+    tokens
+}
+
+fn tokenize_alnum(value: &str) -> Vec<String> {
+    tokenize_alnum_with_spans(value)
+        .into_iter()
+        .map(|span| span.token)
+        .collect()
+}
+
+fn compact_alnum_chars(value: &str) -> Vec<char> {
     value.chars().filter(|ch| ch.is_alphanumeric()).collect()
 }
 
-fn alnum_index_projection(value: &[char]) -> (Vec<char>, Vec<usize>) {
-    let mut projected = Vec::new();
-    let mut projection_index = Vec::new();
+fn compact_alnum_chars_with_indices(value: &str) -> (Vec<char>, Vec<usize>) {
+    let chars = value.chars().collect::<Vec<_>>();
+    let mut compact_chars = Vec::new();
+    let mut compact_indices = Vec::new();
 
-    for (index, ch) in value.iter().enumerate() {
+    for (index, ch) in chars.into_iter().enumerate() {
         if ch.is_alphanumeric() {
-            projected.push(*ch);
-            projection_index.push(index);
+            compact_chars.push(ch);
+            compact_indices.push(index);
         }
     }
 
-    (projected, projection_index)
+    (compact_chars, compact_indices)
 }
 
-fn contains_char_window(haystack: &[char], needle: &[char]) -> bool {
-    if needle.is_empty() || needle.len() > haystack.len() {
+fn contains_compact_hint(normalized: &str, hints: &[&str]) -> bool {
+    let compact_normalized = compact_alnum_chars(normalized);
+    if compact_normalized.is_empty() {
         return false;
     }
-    haystack.windows(needle.len()).any(|window| window == needle)
+
+    hints.iter().any(|hint| {
+        let compact_hint = compact_alnum_chars(&hint.to_lowercase());
+        if compact_hint.is_empty() || compact_hint.len() > compact_normalized.len() {
+            return false;
+        }
+
+        compact_normalized
+            .windows(compact_hint.len())
+            .any(|window| window == compact_hint.as_slice())
+    })
 }
 
-fn strip_policy_hint_occurrences(chars: &mut [char], hint: &str) {
-    let hint_chars = extract_alnum_chars(hint);
-    if hint_chars.is_empty() {
-        return;
-    }
-
-    loop {
-        let (projected_chars, projection_index) = alnum_index_projection(chars);
-        if hint_chars.len() > projected_chars.len() {
-            break;
-        }
-
-        let mut found_range: Option<(usize, usize)> = None;
-        for start in 0..=projected_chars.len() - hint_chars.len() {
-            if projected_chars[start..start + hint_chars.len()] != hint_chars[..] {
-                continue;
-            }
-
-            let start_index = projection_index[start];
-            let end_index = projection_index[start + hint_chars.len() - 1];
-            found_range = Some((start_index, end_index));
-            break;
-        }
-
-        let Some((start_index, end_index)) = found_range else {
-            break;
-        };
-
-        for ch in chars[start_index..=end_index].iter_mut() {
-            *ch = ' ';
-        }
-    }
+fn policy_token_matches(token: &str, hint_token: &str) -> bool {
+    token == hint_token || token.starts_with(hint_token)
 }
 
 fn contains_policy_only_hint(normalized: &str) -> bool {
-    if contains_any_hint(normalized, &CODE_CHANGE_POLICY_ONLY_HINTS) {
+    if contains_any_hint(normalized, &CODE_CHANGE_POLICY_ONLY_HINTS)
+        || contains_compact_hint(normalized, &CODE_CHANGE_POLICY_ONLY_HINTS)
+    {
         return true;
     }
 
-    let normalized_chars = extract_alnum_chars(normalized);
-    if normalized_chars.is_empty() {
+    let normalized_tokens = tokenize_alnum_with_spans(normalized);
+    if normalized_tokens.is_empty() {
         return false;
     }
 
     CODE_CHANGE_POLICY_ONLY_HINTS.iter().any(|hint| {
-        let hint_chars = extract_alnum_chars(hint);
-        if hint_chars.is_empty() || hint_chars.len() > normalized_chars.len() {
+        let hint_tokens = tokenize_alnum(&hint.to_lowercase());
+        if hint_tokens.is_empty() || hint_tokens.len() > normalized_tokens.len() {
             return false;
         }
 
-        contains_char_window(&normalized_chars, &hint_chars)
+        normalized_tokens.windows(hint_tokens.len()).any(|window| {
+            window
+                .iter()
+                .zip(hint_tokens.iter())
+                .all(|(token, hint_token)| policy_token_matches(&token.token, hint_token))
+        })
     })
 }
 
 fn strip_policy_only_hints(normalized: &str) -> String {
-    let mut sanitized_chars = CODE_CHANGE_POLICY_ONLY_HINTS
+    let direct_replaced = CODE_CHANGE_POLICY_ONLY_HINTS
         .iter()
-        .fold(normalized.to_string(), |acc, hint| acc.replace(hint, " "))
-        .chars()
-        .collect::<Vec<_>>();
+        .fold(normalized.to_string(), |acc, hint| acc.replace(hint, " "));
 
+    let spans = tokenize_alnum_with_spans(&direct_replaced);
+    if spans.is_empty() {
+        return direct_replaced;
+    }
+
+    let mut sanitized_chars = direct_replaced.chars().collect::<Vec<_>>();
     for hint in CODE_CHANGE_POLICY_ONLY_HINTS {
-        strip_policy_hint_occurrences(&mut sanitized_chars, hint);
+        let hint_tokens = tokenize_alnum(&hint.to_lowercase());
+        if hint_tokens.is_empty() || hint_tokens.len() > spans.len() {
+            continue;
+        }
+
+        for window_start in 0..=spans.len() - hint_tokens.len() {
+            let window = &spans[window_start..window_start + hint_tokens.len()];
+            let matched = window
+                .iter()
+                .zip(hint_tokens.iter())
+                .all(|(token, hint_token)| policy_token_matches(&token.token, hint_token));
+
+            if !matched {
+                continue;
+            }
+
+            let start = window.first().map(|token| token.start).unwrap_or(0);
+            let end = window.last().map(|token| token.end).unwrap_or(start);
+            for ch in sanitized_chars[start..end].iter_mut() {
+                *ch = ' ';
+            }
+        }
+    }
+
+    let (compact_chars, compact_index_map) = compact_alnum_chars_with_indices(&direct_replaced);
+    if !compact_chars.is_empty() {
+        for hint in CODE_CHANGE_POLICY_ONLY_HINTS {
+            let compact_hint = compact_alnum_chars(&hint.to_lowercase());
+            if compact_hint.is_empty() || compact_hint.len() > compact_chars.len() {
+                continue;
+            }
+
+            for window_start in 0..=compact_chars.len() - compact_hint.len() {
+                let window_end = window_start + compact_hint.len();
+                if &compact_chars[window_start..window_end] != compact_hint.as_slice() {
+                    continue;
+                }
+
+                let start = compact_index_map[window_start];
+                let end = compact_index_map[window_end - 1] + 1;
+                for ch in sanitized_chars[start..end].iter_mut() {
+                    *ch = ' ';
+                }
+            }
+        }
     }
 
     sanitized_chars.into_iter().collect()
@@ -10125,10 +10203,24 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_rejects_split_hyphenated_policy_without_concrete_scope()
-    {
+    fn code_change_only_directive_validation_rejects_compact_policy_only_instruction_without_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
-            "후속 작업 진행 요청: 이번 사이클부터 코드-변경 형 작업만 허용한다. 관련 산출물을 정리해 주세요.",
+            "후속작업진행요청:이번사이클부터코드변경형작업만허용한다.(related:work-47059e85-1-20260225-183154048)",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_rejects_compact_policy_with_artifact_scope_without_change_action()
+     {
+        let result = validate_code_change_only_directive(
+            "후속작업진행요청:이번사이클부터코드변경형작업만허용한다.mcp-server/src/application/usecases/runtime_control.rs관련문서를정리해주세요.",
         );
         match result {
             Err(ApplicationError::Validation(message)) => {
@@ -10172,9 +10264,9 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_allows_split_hyphenated_policy_with_concrete_scope() {
+    fn code_change_only_directive_validation_allows_compact_policy_with_concrete_scope() {
         let result = validate_code_change_only_directive(
-            "후속 작업 진행 요청: 이번 사이클부터 코드-변경 형 작업만 허용한다. mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 테스트를 추가해 주세요.",
+            "후속작업진행요청:이번사이클부터코드변경형작업만허용한다.mcp-server/src/application/usecases/runtime_control.rs파일을수정하고테스트를추가해주세요.",
         );
         assert!(result.is_ok());
     }
