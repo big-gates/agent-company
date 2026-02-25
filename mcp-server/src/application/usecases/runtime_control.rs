@@ -284,6 +284,36 @@ const ACTION_DEACTIVATE: &str = "deactivate";
 const RUNTIME_CONTROL_SPLIT_BACKLOG_BLOCKED_SUFFIX: &str = "::RUNTIME_CONTROL_SPLIT_BACKLOG";
 const AUTO_MANAGED_LEAD_PERSONA_SUMMARY: &str = "자동 활성화된 팀 리드";
 const AUTO_MANAGED_LEAD_DISPLAY_PREFIX: &str = "Lead ";
+const CODE_CHANGE_INTENT_HINTS: [&str; 28] = [
+    "코드",
+    "코드 변경",
+    "코드 수정",
+    "소스",
+    "소스 수정",
+    "구현",
+    "버그",
+    "리팩토링",
+    "테스트",
+    "fix",
+    "bug",
+    "refactor",
+    "implement",
+    "implementation",
+    "feature",
+    "test",
+    "api",
+    "backend",
+    "frontend",
+    "server",
+    ".rs",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx",
+    ".py",
+    ".go",
+    ".java",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1555,6 +1585,7 @@ impl RuntimeControlService {
         let workdir_key = normalized.to_string_lossy().to_string();
         let paths = self.repository.resolve_paths(normalized.clone());
         let normalized_instruction = normalize_agent_field(&instruction, "instruction")?;
+        validate_code_change_only_directive(&normalized_instruction)?;
         let normalized_priority = normalize_priority(&priority)?;
         let normalized_risk_level = normalize_risk_level(Some(risk_level))?;
         let normalized_issued_by = normalize_agent_field(&issued_by, "issuedBy")?;
@@ -4812,6 +4843,27 @@ fn build_task_title_from_instruction(instruction: &str) -> String {
     }
 
     truncate_with_ellipsis(&headline, 120)
+}
+
+fn validate_code_change_only_directive(instruction: &str) -> Result<(), ApplicationError> {
+    let normalized = instruction.trim().to_lowercase();
+    if normalized.is_empty() {
+        return Err(ApplicationError::Validation(
+            "instruction은 비어있지 않은 문자열이어야 합니다.".to_string(),
+        ));
+    }
+
+    let has_code_change_intent = CODE_CHANGE_INTENT_HINTS
+        .iter()
+        .any(|hint| normalized.contains(hint));
+    if has_code_change_intent {
+        return Ok(());
+    }
+
+    Err(ApplicationError::Validation(
+        "이번 사이클부터 코드 변경형 작업만 허용됩니다. instruction에 코드 변경 범위(예: 파일/모듈 수정, 구현, 테스트)를 명시해 주세요."
+            .to_string(),
+    ))
 }
 
 fn normalize_optional_string(value: Option<String>) -> Option<String> {
@@ -9437,12 +9489,13 @@ mod tests {
         DirectiveRecord, build_readjustment_task, build_task_title_from_instruction,
         extract_related_work_id_from_instruction, has_follow_up_directive_record,
         infer_failed_stage_from_blocked_reason, infer_resume_status_from_pause_message,
-        is_auto_managed_lead, is_readjust_depth_within_limit,
-        is_runtime_stop_cancellation_reason, is_task_pause_cancellation_reason,
-        normalize_resume_target_status, retry_status_from_stage, work_readjust_depth,
+        is_auto_managed_lead, is_readjust_depth_within_limit, is_runtime_stop_cancellation_reason,
+        is_task_pause_cancellation_reason, normalize_resume_target_status, retry_status_from_stage,
+        validate_code_change_only_directive, work_readjust_depth,
     };
     use crate::{
-        application::ports::outbound::RuntimeUserAgent, domain::runtime::entities::WorkTask,
+        application::{errors::ApplicationError, ports::outbound::RuntimeUserAgent},
+        domain::runtime::entities::WorkTask,
     };
 
     fn sample_task(title: &str, dod: &[&str]) -> WorkTask {
@@ -9475,7 +9528,11 @@ mod tests {
         }
     }
 
-    fn sample_runtime_agent(org_level: &str, display_name: &str, persona_summary: &str) -> RuntimeUserAgent {
+    fn sample_runtime_agent(
+        org_level: &str,
+        display_name: &str,
+        persona_summary: &str,
+    ) -> RuntimeUserAgent {
         RuntimeUserAgent {
             id: format!("agent-{}", org_level),
             r#type: "codex".to_string(),
@@ -9615,6 +9672,27 @@ mod tests {
     }
 
     #[test]
+    fn code_change_only_directive_validation_allows_source_change_instruction() {
+        let result = validate_code_change_only_directive(
+            "mcp-server/src/application/usecases/runtime_control.rs의 승인 정책을 수정하고 단위 테스트를 추가해 주세요.",
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_rejects_artifact_only_instruction() {
+        let result = validate_code_change_only_directive(
+            "운영 보고서와 회의록만 정리하고 chief brief 문서만 갱신해 주세요.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
     fn extract_related_work_id_from_instruction_reads_marker_and_fields() {
         let marker_instruction = "[FOLLOW-UP:work-abc] COMPOUND 후속 작업 착수";
         assert_eq!(
@@ -9691,8 +9769,14 @@ mod tests {
     fn normalize_resume_target_status_maps_runtime_statuses() {
         assert_eq!(normalize_resume_target_status("planning"), Some("planning"));
         assert_eq!(normalize_resume_target_status("work"), Some("working"));
-        assert_eq!(normalize_resume_target_status("reviewing"), Some("reviewing"));
-        assert_eq!(normalize_resume_target_status("compounding"), Some("compounding"));
+        assert_eq!(
+            normalize_resume_target_status("reviewing"),
+            Some("reviewing")
+        );
+        assert_eq!(
+            normalize_resume_target_status("compounding"),
+            Some("compounding")
+        );
         assert_eq!(normalize_resume_target_status("blocked"), None);
     }
 

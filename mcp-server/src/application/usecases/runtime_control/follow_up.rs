@@ -274,9 +274,7 @@ fn strip_follow_up_request_prefix(value: &str) -> Option<&str> {
     let trimmed = value.trim_start();
     let rest = trimmed.strip_prefix(FOLLOW_UP_REQUEST_PREFIX_BASE)?;
     let rest = rest.trim_start();
-    let rest = rest
-        .strip_prefix(':')
-        .or_else(|| rest.strip_prefix('：'))?;
+    let rest = rest.strip_prefix(':').or_else(|| rest.strip_prefix('：'))?;
 
     Some(rest.trim_start())
 }
@@ -584,8 +582,9 @@ mod tests {
 
     #[test]
     fn normalize_follow_up_seed_title_does_not_strip_without_colon() {
-        let normalized =
-            normalize_follow_up_seed_title("후속 작업 진행 요청 [프로젝트 방향성] (related: work-123)");
+        let normalized = normalize_follow_up_seed_title(
+            "후속 작업 진행 요청 [프로젝트 방향성] (related: work-123)",
+        );
         assert_eq!(normalized, "후속 작업 진행 요청 [프로젝트 방향성]");
     }
 
