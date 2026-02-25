@@ -265,11 +265,16 @@ if [[ "$STAGE" == "review" || "$STAGE" == "compound" ]]; then
     exit 1
   fi
   echo "[PASS] risk register includes at least one risk row"
-  if ! rg -n 'open|monitoring|closed|mitigated' "$RISK_REGISTER" >/dev/null; then
-    echo "[FAIL] risk register includes actionable risk state not matched in $RISK_REGISTER" >&2
+  if ! rg -n '\|\s*(open|monitoring)\s*\|' "$RISK_REGISTER" >/dev/null; then
+    echo "[FAIL] risk register must include at least one unresolved risk state (open|monitoring) in $RISK_REGISTER" >&2
     exit 1
   fi
-  echo "[PASS] risk register includes actionable risk state"
+  echo "[PASS] risk register includes unresolved risk state"
+  if ! rg -n '\|\s*(mitigated|closed)\s*\|' "$RISK_REGISTER" >/dev/null; then
+    echo "[FAIL] risk register must include at least one mitigated risk state (mitigated|closed) in $RISK_REGISTER" >&2
+    exit 1
+  fi
+  echo "[PASS] risk register includes mitigated risk state"
 fi
 if [[ "$STAGE" == "compound" ]]; then
   require_match '결론: `승인' "$COMPOUND_DIR/final-integration.md" "compound approval verdict"

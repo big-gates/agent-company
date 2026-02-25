@@ -116,6 +116,36 @@ require_match() {
   echo "[PASS] $label"
 }
 
+output_has_non_artifact_source_change() {
+  local target="$1"
+  while IFS= read -r line; do
+    [[ "$line" == "- "* ]] || continue
+    local path="${line#- }"
+    if [[ "$path" == "$WORKSPACE_HOST_ROOT/"* ]]; then
+      local rel="${path#"$WORKSPACE_HOST_ROOT/"}"
+      if [[ "$rel" != .agentCompany/* ]]; then
+        return 0
+      fi
+      if [[ "$rel" == .agentCompany/worktrees/* ]]; then
+        local after_worktree="${rel#.agentCompany/worktrees/}"
+        after_worktree="${after_worktree#*/}"
+        if [[ -n "$after_worktree" && "$after_worktree" != .agentCompany/* ]]; then
+          return 0
+        fi
+      fi
+      continue
+    fi
+    if [[ "$path" == /* ]]; then
+      continue
+    fi
+    local rel="${path#./}"
+    if [[ -n "$rel" && "$rel" != .agentCompany/* ]]; then
+      return 0
+    fi
+  done <"$target"
+  return 1
+}
+
 VERIFY_CMD=(
   "$SCRIPT_DIR/verify-followup-dod.sh"
   --work-id "$WORK_ID"
@@ -181,7 +211,7 @@ require_match "Lead/Member 실행 결과가 리뷰 완료되었다" "$OUTPUT_MD"
 require_match "CEO 대시보드에 완료 상태가 반영되었다" "$OUTPUT_MD" "output summarizes dod dashboard"
 require_match "chief -> lead -> member" "$OUTPUT_MD" "output summarizes chain of command"
 require_match "COMPOUND -> CYCLE_END" "$OUTPUT_MD" "output includes final approval gate action"
-if ! rg -n '^- /Users/foodtech/agentCompany/(?!\\.agentCompany/).+' "$OUTPUT_MD" -P >/dev/null; then
+if ! output_has_non_artifact_source_change "$OUTPUT_MD"; then
   echo "[FAIL] output changed files section does not include non-artifact source path" >&2
   exit 1
 fi
