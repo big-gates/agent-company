@@ -369,7 +369,7 @@ const CODE_CHANGE_CONTEXT_HINTS: [&str; 10] = [
     "feature",
     "bug",
 ];
-const CODE_CHANGE_ACTION_HINTS: [&str; 19] = [
+const CODE_CHANGE_ACTION_HINTS: [&str; 20] = [
     "수정",
     "변경",
     "구현",
@@ -389,6 +389,7 @@ const CODE_CHANGE_ACTION_HINTS: [&str; 19] = [
     "patch",
     "업데이트",
     "update",
+    "해결",
 ];
 const CODE_CHANGE_POLICY_ONLY_HINTS: [&str; 7] = [
     "코드 변경형 작업만 허용",
@@ -10307,6 +10308,14 @@ mod tests {
     fn code_change_only_directive_validation_allows_context_with_change_action() {
         let result =
             validate_code_change_only_directive("백엔드 버그를 수정해서 API 오류를 해결해 주세요.");
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_resolve_action_with_explicit_scope() {
+        let result = validate_code_change_only_directive(
+            "mcp-server/src/application/usecases/runtime_control.rs 컴파일 오류를 해결하고 회귀 테스트를 정리해 주세요.",
+        );
         assert!(result.is_ok());
     }
 
