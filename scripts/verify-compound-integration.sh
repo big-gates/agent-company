@@ -135,6 +135,8 @@ require_match "COMPOUND -> CYCLE_END" "$FINAL_INTEGRATION" "integration contains
 require_match "^변경 요약$" "$OUTPUT_MD" "output has change summary section"
 require_match "^변경 파일 목록$" "$OUTPUT_MD" "output has changed files section"
 require_match "^실행/검증 명령과 결과$" "$OUTPUT_MD" "output has verification section"
+require_match "^커밋 해시$" "$OUTPUT_MD" "output has commit hash section"
+require_match "^[0-9a-f]{7,40}$" "$OUTPUT_MD" "output includes commit hash value"
 require_match "^남은 리스크$" "$OUTPUT_MD" "output has risk section"
 
 echo "[DONE] compound integration verification passed"
