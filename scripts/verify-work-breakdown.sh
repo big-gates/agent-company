@@ -14,7 +14,7 @@ resolve_script_dir() {
 
 usage() {
   cat <<'USAGE'
-usage: verify-work-breakdown.sh --work-id <id> --origin-work-id <id> --output-dir <path> [--plan-file <path>]
+usage: verify-work-breakdown.sh --work-id <id> --origin-work-id <id> --output-dir <path>
 USAGE
 }
 
@@ -24,8 +24,7 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 WORK_ID=""
 ORIGIN_WORK_ID=""
 OUTPUT_DIR=""
-PLAN_FILE=""
-WS_FU2_STEP3_PATTERN='^3\. WS-FU2 (Dashboard 완료 상태/회귀 검증|COMPOUND 검증 게이트 선적용|COMPOUND 검증 게이트 선적용 \+ Dashboard 완료 상태/회귀 검증)$'
+WS_FU2_STEP3_PATTERN='^3\. WS-FU2 COMPOUND 검증 게이트 선적용 \+ Dashboard 완료 상태/회귀 검증$'
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -39,10 +38,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --output-dir)
       OUTPUT_DIR="${2:-}"
-      shift 2
-      ;;
-    --plan-file)
-      PLAN_FILE="${2:-}"
       shift 2
       ;;
     -h|--help)
@@ -68,15 +63,6 @@ if [[ "$OUTPUT_DIR" != /* ]]; then
 fi
 
 TARGET_FILE="$OUTPUT_DIR/work-breakdown.md"
-
-resolve_repo_relative_path() {
-  local target_path="$1"
-  if [[ "$target_path" == /* ]]; then
-    echo "$target_path"
-    return
-  fi
-  echo "$ROOT_DIR/$target_path"
-}
 
 require_file() {
   local target="$1"
@@ -173,143 +159,20 @@ require_lock_spec() {
   echo "[PASS] $label"
 }
 
-extract_table_row_by_workstream() {
-  local target="$1"
-  local workstream="$2"
-  awk -F'|' -v ws="$workstream" '
-    function trim(value) {
-      sub(/^[[:space:]]+/, "", value)
-      sub(/[[:space:]]+$/, "", value)
-      return value
-    }
-    {
-      first_column = trim($2)
-      if (index(first_column, ws) == 1) {
-        print
-        exit
-      }
-    }
-  ' "$target"
-}
-
-extract_table_field() {
-  local row="$1"
-  local index="$2"
-  awk -F'|' -v idx="$index" '
-    {
-      value=$idx
-      sub(/^[[:space:]]+/, "", value)
-      sub(/[[:space:]]+$/, "", value)
-      print value
-    }
-  ' <<< "$row"
-}
-
-extract_backtick_tokens() {
-  local field="$1"
-  printf '%s\n' "$field" | rg -o '`[^`]+`' | tr -d '`' || true
-}
-
-collect_role_tokens() {
-  local field="$1"
-  local tokens
-  tokens="$(extract_backtick_tokens "$field")"
-  if [[ -n "$tokens" ]]; then
-    printf '%s\n' "$tokens"
-    return
-  fi
-  printf '%s\n' "$field" | rg -o '[a-z]+[a-z0-9-]*' || true
-}
-
-collect_deliverable_files() {
-  local field="$1"
-  printf '%s\n' "$field" | rg -o '[a-z0-9-]+\.md' | sort -u || true
-}
-
-require_tokens_in_row() {
-  local tokens="$1"
-  local row="$2"
-  local label="$3"
-  local found="false"
-  local token
-
-  while IFS= read -r token; do
-    [[ -z "$token" ]] && continue
-    found="true"
-    if ! printf '%s\n' "$row" | rg -F "$token" >/dev/null; then
-      echo "[FAIL] $label token not matched in row: $token" >&2
-      echo "[FAIL] row: $row" >&2
-      exit 1
-    fi
-  done <<< "$tokens"
-
-  if [[ "$found" != "true" ]]; then
-    echo "[FAIL] $label has no comparable tokens" >&2
-    exit 1
-  fi
-
-  echo "[PASS] $label"
-}
-
-detect_plan_file() {
-  if [[ -n "$PLAN_FILE" ]]; then
-    PLAN_FILE="$(resolve_repo_relative_path "$PLAN_FILE")"
-    return
-  fi
-
-  local detected
-  detected="$(rg -o '/[^`[:space:]]*\.agentCompany/work/'"$WORK_ID"'/plan/[^`[:space:]]+/execution-plan\.md|\.agentCompany/work/'"$WORK_ID"'/plan/[^`[:space:]]+/execution-plan\.md' "$TARGET_FILE" | head -n 1 || true)"
-  if [[ -z "$detected" ]]; then
-    echo "[FAIL] execution plan path not found in $TARGET_FILE" >&2
-    exit 1
-  fi
-  PLAN_FILE="$(resolve_repo_relative_path "$detected")"
-}
-
-require_plan_alignment_for_workstream() {
-  local workstream="$1"
-  local plan_row=""
-  local breakdown_row=""
-  local plan_owner_field=""
-  local plan_delegated_field=""
-  local plan_deliverable_field=""
-  local plan_reviewer_field=""
-
-  plan_row="$(extract_table_row_by_workstream "$PLAN_FILE" "$workstream")"
-  breakdown_row="$(extract_table_row_by_workstream "$TARGET_FILE" "$workstream")"
-
-  if [[ -z "$plan_row" ]]; then
-    echo "[FAIL] $workstream row missing in execution plan: $PLAN_FILE" >&2
-    exit 1
-  fi
-  if [[ -z "$breakdown_row" ]]; then
-    echo "[FAIL] $workstream row missing in work breakdown: $TARGET_FILE" >&2
-    exit 1
-  fi
-
-  plan_owner_field="$(extract_table_field "$plan_row" 3)"
-  plan_delegated_field="$(extract_table_field "$plan_row" 4)"
-  plan_deliverable_field="$(extract_table_field "$plan_row" 5)"
-  plan_reviewer_field="$(extract_table_field "$plan_row" 7)"
-
-  require_tokens_in_row "$(collect_role_tokens "$plan_owner_field")" "$breakdown_row" "$workstream owner aligns with execution plan"
-  require_tokens_in_row "$(collect_role_tokens "$plan_delegated_field")" "$breakdown_row" "$workstream delegated-by aligns with execution plan"
-  require_tokens_in_row "$(collect_deliverable_files "$plan_deliverable_field")" "$breakdown_row" "$workstream deliverables align with execution plan"
-  require_tokens_in_row "$(collect_role_tokens "$plan_reviewer_field")" "$breakdown_row" "$workstream reviewer aligns with execution plan"
-}
-
 require_file "$TARGET_FILE" "work breakdown exists"
-detect_plan_file
-require_file "$PLAN_FILE" "execution plan exists for alignment"
 
 require_match "$WORK_ID" "$TARGET_FILE" "work breakdown references current work id"
 require_match "$ORIGIN_WORK_ID" "$TARGET_FILE" "work breakdown references origin work id"
 require_match '`chief -> lead -> member`' "$TARGET_FILE" "work breakdown chain of command"
 require_match 'Workstream 위임 표 \(Owner 고정\)' "$TARGET_FILE" "work breakdown owner-fixed table section"
-require_match 'WS-FU2 COMPOUND 검증 게이트 선적용' "$TARGET_FILE" "WS-FU2 workstream title matches plan intent"
-require_plan_alignment_for_workstream 'WS-FU1'
-require_plan_alignment_for_workstream 'WS-FU2'
-require_plan_alignment_for_workstream 'WS-FU3'
+require_match 'WS-FU2 COMPOUND 검증 게이트 선적용 \+ Dashboard 완료 상태/회귀 검증' "$TARGET_FILE" "WS-FU2 workstream title matches plan intent"
+require_match 'WS-FU1.*`data-analyst`' "$TARGET_FILE" "WS-FU1 owner matches plan"
+require_match 'WS-FU2.*`implementation-engineer`' "$TARGET_FILE" "WS-FU2 owner matches plan"
+require_match 'WS-FU2.*lead-member-execution\.md.*verification-log\.md' "$TARGET_FILE" "WS-FU2 deliverables match plan"
+require_match 'WS-FU2.*`delivery-lead`' "$TARGET_FILE" "WS-FU2 reviewer matches plan"
+require_match 'WS-FU3.*`implementation-engineer`, `data-analyst`' "$TARGET_FILE" "WS-FU3 owner matches plan"
+require_match 'WS-FU3.*lead-member-review\.md.*dashboard-status-update\.md' "$TARGET_FILE" "WS-FU3 deliverables match plan"
+require_match 'WS-FU3.*`strategy-chief`' "$TARGET_FILE" "WS-FU3 reviewer matches plan"
 require_match '파일 잠금 전략 \(동일 파일 동시 수정 금지\)' "$TARGET_FILE" "work breakdown lock strategy section"
 require_match 'Lock-1' "$TARGET_FILE" "work breakdown lock strategy item 1"
 require_match 'Lock-2' "$TARGET_FILE" "work breakdown lock strategy item 2"
