@@ -35,15 +35,45 @@ const WORK_TASK_STATUSES = new Set([
 ]);
 const REVIEW_TASK_STATUSES = new Set(["review", "reviewing"]);
 const COMPOUND_TASK_STATUSES = new Set(["compound", "compounding"]);
+const CYCLE_END_COMPLETED_STATUSES = [
+  "cycle_end",
+  "cycle_ended",
+  "cycle_completed",
+  "cycle_complete",
+  "cycle_done",
+  "cycleend",
+  "cyclecompleted",
+  "cyclecomplete",
+  "cycledone",
+  "cycle_end_approved",
+  "cycle_end_approval_completed",
+  "cycle_end_approval_complete",
+  "cycle_end_approval_done",
+  "cycle_end_final_approved",
+  "cycle_end_final_approval_completed",
+  "cycle_end_final_approval_complete",
+  "cycle_end_final_approval_done",
+  "cycle_end_user_approved",
+  "cycle_end_approved_by_user",
+  "cycle_end_user_final_approved",
+  "user_approved_cycle_end",
+  "user_final_approved_cycle_end",
+  "approved_cycle_end",
+  "approvedcycleend",
+  "cycleendapproved",
+  "cycleapproved",
+  "completed_cycle",
+  "completedcycle",
+  "done_cycle",
+  "donecycle",
+] as const;
 const COMPLETED_TASK_STATUSES = new Set([
   "done",
   "completed",
   "complete",
   "compound",
   "archived",
-  "cycle_end",
-  "cycle_ended",
-  "cycleend",
+  ...CYCLE_END_COMPLETED_STATUSES,
   "closed",
   "finished",
   "success",
@@ -54,9 +84,9 @@ const TRANSITION_STAGE_ALIASES: Record<string, string> = {
   work: "WORK",
   review: "REVIEW",
   compound: "COMPOUND",
-  cycle_end: "CYCLE_END",
-  cycle_ended: "CYCLE_END",
-  cycleend: "CYCLE_END",
+  ...Object.fromEntries(
+    CYCLE_END_COMPLETED_STATUSES.map((status) => [status, "CYCLE_END"] as const),
+  ),
   additional_work: "ADDITIONAL_WORK",
   additionalwork: "ADDITIONAL_WORK",
   blocked: "BLOCKED",
@@ -341,19 +371,21 @@ export function normalizeExecutionStage(value: unknown): ExecutionStage | null {
   if (normalized === "additional_work" || normalized === "additionalwork") {
     return "WORK";
   }
-  if (normalized === "cycle_end" || normalized === "cycleend") {
+  if (COMPLETED_TASK_STATUSES.has(normalized)) {
     return "COMPOUND";
   }
-  if (normalized === "plan") {
+
+  const normalizedTransitionStage = TRANSITION_STAGE_ALIASES[normalized];
+  if (normalizedTransitionStage === "PLAN") {
     return "PLAN";
   }
-  if (normalized === "work") {
+  if (normalizedTransitionStage === "WORK") {
     return "WORK";
   }
-  if (normalized === "review") {
+  if (normalizedTransitionStage === "REVIEW") {
     return "REVIEW";
   }
-  if (normalized === "compound") {
+  if (normalizedTransitionStage === "COMPOUND") {
     return "COMPOUND";
   }
 

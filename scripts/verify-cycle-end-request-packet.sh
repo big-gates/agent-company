@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+resolve_script_dir() {
+  local source="$1"
+  while [[ -L "$source" ]]; do
+    local dir
+    dir="$(cd -P "$(dirname "$source")" && pwd)"
+    source="$(readlink "$source")"
+    [[ "$source" != /* ]] && source="$dir/$source"
+  done
+  cd -P "$(dirname "$source")" && pwd
+}
+
+usage() {
+  cat <<'USAGE'
+usage: verify-cycle-end-request-packet.sh --file <path> --work-id <id> --origin-work-id <id> [--plan-dir <path>] [--shared-work-dir <path>]
+USAGE
+}
+
+SCRIPT_DIR="$(resolve_script_dir "${BASH_SOURCE[0]}")"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+FILE=""
+WORK_ID=""
+ORIGIN_WORK_ID=""
+PLAN_DIR=""
+SHARED_WORK_DIR=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --file)
+      FILE="${2:-}"
+      shift 2
+      ;;
+    --work-id)
+      WORK_ID="${2:-}"
+      shift 2
+      ;;
+    --origin-work-id)
+      ORIGIN_WORK_ID="${2:-}"
+      shift 2
+      ;;
+    --plan-dir)
+      PLAN_DIR="${2:-}"
+      shift 2
+      ;;
+    --shared-work-dir)
+      SHARED_WORK_DIR="${2:-}"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "[error] unknown arg: $1" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+done
+
+if [[ -z "$FILE" || -z "$WORK_ID" || -z "$ORIGIN_WORK_ID" ]]; then
+  echo "[error] --file, --work-id, --origin-work-id are required" >&2
+  usage >&2
+  exit 1
+fi
+
+if [[ "$FILE" != /* ]]; then
+  FILE="$ROOT_DIR/$FILE"
+fi
+if [[ -n "$PLAN_DIR" && "$PLAN_DIR" != /* ]]; then
+  PLAN_DIR="$ROOT_DIR/$PLAN_DIR"
+fi
+if [[ -n "$SHARED_WORK_DIR" && "$SHARED_WORK_DIR" != /* ]]; then
+  SHARED_WORK_DIR="$ROOT_DIR/$SHARED_WORK_DIR"
+fi
+
+require_file() {
+  local target="$1"
+  local label="$2"
+  if [[ ! -s "$target" ]]; then
+    echo "[FAIL] $label missing: $target" >&2
+    exit 1
+  fi
+  echo "[PASS] $label"
+}
+
+require_match() {
+  local pattern="$1"
+  local target="$2"
+  local label="$3"
+  if ! rg -n "$pattern" "$target" >/dev/null; then
+    echo "[FAIL] $label not matched in $target" >&2
+    exit 1
+  fi
+  echo "[PASS] $label"
+}
+
+require_order() {
+  local target="$1"
+  local label="$2"
+  shift 2
+
+  local prev_line=0
+  local pattern=""
+  local line=""
+  for pattern in "$@"; do
+    line="$(rg -n "$pattern" "$target" | head -n 1 | cut -d: -f1 || true)"
+    if [[ -z "$line" ]]; then
+      echo "[FAIL] $label missing pattern '$pattern' in $target" >&2
+      exit 1
+    fi
+    if (( line <= prev_line )); then
+      echo "[FAIL] $label order violation for pattern '$pattern' in $target" >&2
+      exit 1
+    fi
+    prev_line="$line"
+  done
+  echo "[PASS] $label"
+}
+
+require_file "$FILE" "cycle-end request packet exists"
+
+require_match '승인 요청 체크리스트' "$FILE" "packet includes approval checklist"
+require_match '증빙 링크 체인' "$FILE" "packet includes evidence chain"
+require_match "$WORK_ID" "$FILE" "packet references current work id"
+require_match "$ORIGIN_WORK_ID" "$FILE" "packet references origin work id"
+require_match 'REVIEW -> COMPOUND' "$FILE" "packet includes governed review gate"
+require_match 'COMPOUND -> CYCLE_END' "$FILE" "packet includes governed cycle-end gate"
+require_match 'chief -> lead -> member' "$FILE" "packet includes chain-of-command trace"
+require_match 'chief-brief\.md' "$FILE" "packet links chief brief"
+require_match 'execution-plan\.md' "$FILE" "packet links execution plan"
+require_match 'dashboard-status-update\.md' "$FILE" "packet links dashboard evidence"
+require_match '사용자 승인 SLA' "$FILE" "packet includes user approval SLA"
+require_match '\| Priority \| SLA \| 기준 \|' "$FILE" "packet includes SLA table header"
+require_match '대체 채널' "$FILE" "packet includes fallback channel"
+require_match 'CEO Dashboard 승인 패널' "$FILE" "packet includes dashboard fallback channel"
+require_match 'P1' "$FILE" "packet includes P1 SLA target"
+require_match 'P2' "$FILE" "packet includes P2 SLA target"
+require_order "$FILE" "packet section order" \
+  '^## 승인 요청 체크리스트' \
+  '^## 증빙 링크 체인' \
+  '^## 사용자 승인 SLA' \
+  '^## 대체 채널'
+
+if [[ -n "$PLAN_DIR" ]]; then
+  require_file "$PLAN_DIR/chief-brief.md" "chief brief exists in plan dir"
+  require_file "$PLAN_DIR/execution-plan.md" "execution plan exists in plan dir"
+fi
+
+if [[ -n "$SHARED_WORK_DIR" ]]; then
+  require_file "$SHARED_WORK_DIR/dashboard-status-update.md" "shared dashboard status exists"
+  require_file "$SHARED_WORK_DIR/lead-member-review.md" "shared lead-member review exists"
+  require_file "$SHARED_WORK_DIR/lead-member-execution.md" "shared lead-member execution exists"
+fi
+
+echo "[DONE] cycle-end request packet verification passed"

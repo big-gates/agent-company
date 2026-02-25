@@ -255,10 +255,16 @@ fn is_non_actionable_follow_up_candidate(candidate: &str) -> bool {
 fn build_follow_up_directive_draft(work_id: &str, title: &str, items: &[String]) -> String {
     let marker = follow_up_directive_marker(work_id);
     let clean_title = title.replace('\n', " ").trim().to_string();
+    let display_title = if clean_title.is_empty() {
+        "이전 작업 후속 진행".to_string()
+    } else {
+        clean_title.clone()
+    };
     let mut lines = vec![
-        format!("{marker} COMPOUND 후속 작업 착수"),
-        format!("- originWorkId: {work_id}"),
-        format!("- originTitle: {clean_title}"),
+        format!("후속 작업 진행 요청: {display_title}"),
+        format!("- relatedWorkId: {work_id}"),
+        format!("- relatedTitle: {display_title}"),
+        format!("- internalMarker: {marker}"),
         "- 목적: compound 단계에서 식별한 후속 항목을 backlog로 분해하고 PLAN을 시작한다."
             .to_string(),
     ];

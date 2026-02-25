@@ -1588,6 +1588,7 @@ impl RuntimeControlService {
         let directive_id = format!("directive-{}", uuid::Uuid::new_v4());
         let request_id = format!("req-{}", uuid::Uuid::new_v4());
         let now = Utc::now().to_rfc3339();
+        let task_title = build_task_title_from_instruction(&normalized_instruction);
         let mut directives = read_directive_records_for_paths(&paths).await?;
         directives.insert(
             0,
@@ -1622,7 +1623,7 @@ impl RuntimeControlService {
             operating_mode: operating_mode_from_runtime.clone(),
             risk_level: normalized_risk_level.clone(),
             policy_hash: policy_hash.clone(),
-            title: Some(normalized_instruction.clone()),
+            title: Some(task_title.clone()),
             message: "CEO directive submitted".to_string(),
             source: Some("directive.submitted".to_string()),
         };
@@ -1668,7 +1669,7 @@ impl RuntimeControlService {
             );
             tasks.push(WorkTask {
                 work_id: work_id.clone(),
-                title: truncate_with_ellipsis(&normalized_instruction, 120),
+                title: task_title.clone(),
                 dod: vec![
                     "Chief brief가 작성/확정되었다.".to_string(),
                     "Lead/Member 실행 결과가 리뷰 완료되었다.".to_string(),
@@ -1692,7 +1693,7 @@ impl RuntimeControlService {
                 operating_mode: operating_mode_from_runtime.clone(),
                 risk_level: normalized_risk_level.clone(),
                 policy_hash: policy_hash.clone(),
-                title: Some(normalized_instruction.clone()),
+                title: Some(task_title.clone()),
                 message: format!("directive routed to chief {}", chief.display_name),
                 source: Some("directive.routed".to_string()),
             };
@@ -4379,6 +4380,119 @@ fn normalize_agent_field(value: &str, field: &str) -> Result<String, Application
     }
 
     Ok(trimmed.to_string())
+}
+
+fn strip_instruction_list_prefix(line: &str) -> &str {
+    let trimmed = line.trim_start();
+    for prefix in ["- ", "* ", "+ "] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return rest.trim_start();
+        }
+    }
+
+    if let Some((head, rest)) = trimmed.split_once(". ")
+        && head.chars().all(|ch| ch.is_ascii_digit())
+    {
+        return rest.trim_start();
+    }
+    if let Some((head, rest)) = trimmed.split_once(") ")
+        && head.chars().all(|ch| ch.is_ascii_digit())
+    {
+        return rest.trim_start();
+    }
+
+    trimmed
+}
+
+fn normalize_instruction_key(raw: &str) -> String {
+    raw.chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_lowercase()
+}
+
+fn extract_related_work_id_from_instruction(instruction: &str) -> Option<String> {
+    let lowered = instruction.to_lowercase();
+    let marker_prefix = "[follow-up:";
+    if let Some(start) = lowered.find(marker_prefix) {
+        let rest = &instruction[start + marker_prefix.len()..];
+        if let Some(end) = rest.find(']') {
+            let candidate = rest[..end].trim();
+            if !candidate.is_empty() {
+                return Some(candidate.to_string());
+            }
+        }
+    }
+
+    for raw_line in instruction.lines() {
+        let line = strip_instruction_list_prefix(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let normalized_key = normalize_instruction_key(key);
+        if !matches!(
+            normalized_key.as_str(),
+            "relatedworkid" | "originworkid" | "related"
+        ) {
+            continue;
+        }
+
+        let candidate = value
+            .split_whitespace()
+            .next()
+            .map(|token| {
+                token.trim_matches(|ch: char| {
+                    matches!(ch, '`' | ',' | '.' | ')' | '(' | '"' | '\'')
+                })
+            })
+            .unwrap_or("")
+            .trim();
+        if !candidate.is_empty() {
+            return Some(candidate.to_string());
+        }
+    }
+
+    None
+}
+
+fn build_task_title_from_instruction(instruction: &str) -> String {
+    let mut headline = instruction
+        .lines()
+        .map(strip_instruction_list_prefix)
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
+        .to_string();
+
+    let lowered = headline.to_lowercase();
+    if lowered.starts_with("[follow-up:")
+        && let Some(end) = headline.find(']')
+    {
+        headline = headline[end + 1..].trim().to_string();
+    }
+
+    headline = headline.replace("COMPOUND 후속 작업 착수", "후속 작업 진행");
+    if headline.is_empty() {
+        headline = "새 작업".to_string();
+    }
+
+    if let Some(related_work_id) = extract_related_work_id_from_instruction(instruction) {
+        let normalized_related = related_work_id.trim();
+        if !normalized_related.is_empty() {
+            let headline_lower = headline.to_lowercase();
+            if !headline_lower.contains("related:")
+                && !headline_lower.contains("관련:")
+                && !headline.contains(normalized_related)
+            {
+                headline = format!("{headline} (related: {normalized_related})");
+            }
+        }
+    }
+
+    truncate_with_ellipsis(&headline, 120)
 }
 
 fn normalize_optional_string(value: Option<String>) -> Option<String> {
@@ -8518,7 +8632,8 @@ fn new_request_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        DirectiveRecord, build_readjustment_task, has_follow_up_directive_record,
+        DirectiveRecord, build_readjustment_task, build_task_title_from_instruction,
+        extract_related_work_id_from_instruction, has_follow_up_directive_record,
         is_readjust_depth_within_limit, is_runtime_stop_cancellation_reason, work_readjust_depth,
     };
     use crate::domain::runtime::entities::WorkTask;
@@ -8620,6 +8735,35 @@ mod tests {
             ..sample_directive("[FOLLOW-UP:work-123] COMPOUND 후속 작업 착수")
         }];
         assert!(has_follow_up_directive_record(&submitted, "work-123"));
+    }
+
+    #[test]
+    fn build_task_title_from_instruction_formats_follow_up_title_for_users() {
+        let instruction = "후속 작업 진행 요청: 결제 이탈 개선\n- relatedWorkId: work-123\n- internalMarker: [FOLLOW-UP:work-123]";
+        let title = build_task_title_from_instruction(instruction);
+        assert_eq!(title, "후속 작업 진행 요청: 결제 이탈 개선 (related: work-123)");
+    }
+
+    #[test]
+    fn build_task_title_from_instruction_handles_legacy_marker_prefix() {
+        let instruction = "[FOLLOW-UP:work-123] COMPOUND 후속 작업 착수\n- originWorkId: work-123";
+        let title = build_task_title_from_instruction(instruction);
+        assert_eq!(title, "후속 작업 진행 (related: work-123)");
+    }
+
+    #[test]
+    fn extract_related_work_id_from_instruction_reads_marker_and_fields() {
+        let marker_instruction = "[FOLLOW-UP:work-abc] COMPOUND 후속 작업 착수";
+        assert_eq!(
+            extract_related_work_id_from_instruction(marker_instruction),
+            Some("work-abc".to_string())
+        );
+
+        let field_instruction = "- relatedWorkId: work-def\n- 목적: 후속 진행";
+        assert_eq!(
+            extract_related_work_id_from_instruction(field_instruction),
+            Some("work-def".to_string())
+        );
     }
 
     #[test]

@@ -121,6 +121,7 @@ WORK_SHARED_REVIEW="$WORK_SHARED_DIR/lead-member-review.md"
 WORK_SHARED_DASHBOARD="$WORK_SHARED_DIR/dashboard-status-update.md"
 WORK_EXECUTION_REPORT="$WORK_OWNER_DIR/lead-member-execution.md"
 WORK_VERIFICATION_LOG="$WORK_OWNER_DIR/verification-log.md"
+WORK_BREAKDOWN="$WORK_OWNER_DIR/work-breakdown.md"
 REVIEW_REPORT="$ROOT_DIR/.agentCompany/work/$WORK_ID/review/$LEAD_ID/review-report.md"
 RISK_REGISTER="$ROOT_DIR/.agentCompany/work/$WORK_ID/review/$LEAD_ID/risk-register.md"
 COMPOUND_DIR="$ROOT_DIR/.agentCompany/work/$WORK_ID/compound/$COMPOUND_ID"
@@ -142,6 +143,7 @@ if [[ "$STAGE" != "plan" ]]; then
   require_file "$WORK_SHARED_DASHBOARD" "work dashboard status exists"
   require_file "$WORK_EXECUTION_REPORT" "work execution report exists"
   require_file "$WORK_VERIFICATION_LOG" "work verification log exists"
+  require_file "$WORK_BREAKDOWN" "work breakdown exists"
 fi
 if [[ "$STAGE" == "review" || "$STAGE" == "compound" ]]; then
   require_file "$REVIEW_REPORT" "current review report exists"
@@ -173,6 +175,17 @@ if [[ "$STAGE" != "plan" ]]; then
   require_match 'transitionKey' "$WORK_SHARED_REVIEW" "work review packet includes transitionKey trace"
   require_match 'isCompletedTaskStatus' "$WORK_SHARED_DASHBOARD" "work dashboard status maps completed helper"
   require_match 'isCycleCompleted' "$WORK_SHARED_DASHBOARD" "work dashboard status maps cycle completion"
+  require_match 'chief -> lead -> member' "$WORK_BREAKDOWN" "work breakdown includes chain of command"
+  require_match 'Workstream 위임 표 \(Owner 고정\)' "$WORK_BREAKDOWN" "work breakdown includes owner-fixed table"
+  require_match 'WS-FU1.*`data-analyst`' "$WORK_BREAKDOWN" "work breakdown includes WS-FU1 owner"
+  require_match 'WS-FU2.*`implementation-engineer`' "$WORK_BREAKDOWN" "work breakdown includes WS-FU2 owner"
+  require_match 'WS-FU3.*`implementation-engineer`, `data-analyst`' "$WORK_BREAKDOWN" "work breakdown includes WS-FU3 owner"
+  require_match '파일 잠금 전략 \(동일 파일 동시 수정 금지\)' "$WORK_BREAKDOWN" "work breakdown includes lock strategy"
+  require_match 'Lock-1' "$WORK_BREAKDOWN" "work breakdown includes lock-1"
+  require_match 'Lock-2' "$WORK_BREAKDOWN" "work breakdown includes lock-2"
+  require_match 'Lock-3' "$WORK_BREAKDOWN" "work breakdown includes lock-3"
+  require_match 'Lock-4' "$WORK_BREAKDOWN" "work breakdown includes lock-4"
+  require_match '실행 순서 선언' "$WORK_BREAKDOWN" "work breakdown includes execution order"
   if ! rg -n 'WS-FU1|WS-FU2' "$WORK_EXECUTION_REPORT" >/dev/null; then
     echo "[FAIL] work execution report includes FU1 or FU2 scope not matched in $WORK_EXECUTION_REPORT" >&2
     exit 1
@@ -180,6 +193,7 @@ if [[ "$STAGE" != "plan" ]]; then
   echo "[PASS] work execution report includes FU1 or FU2 scope"
   require_match 'WS-FU3' "$WORK_EXECUTION_REPORT" "work execution report includes WS-FU3 scope"
   require_match 'verify-followup-dod\.sh' "$WORK_VERIFICATION_LOG" "work verification log includes follow-up verifier"
+  require_match 'verify-work-breakdown\.sh' "$WORK_VERIFICATION_LOG" "work verification log includes work-breakdown verifier"
 fi
 if [[ "$STAGE" == "review" || "$STAGE" == "compound" ]]; then
   require_match 'DoD 판정' "$REVIEW_REPORT" "current review includes dod verdict"
@@ -191,8 +205,14 @@ if [[ "$STAGE" == "review" || "$STAGE" == "compound" ]]; then
   require_match '\[x\] CEO 대시보드에 완료 상태가 반영되었다\.' "$REVIEW_REPORT" "review dod dashboard completion"
   require_match 'chief -> lead -> member' "$REVIEW_REPORT" "review chain of command trace"
   require_match 'chief-brief\.md' "$REVIEW_REPORT" "review links chief brief evidence"
+  require_match 'work-breakdown\.md' "$REVIEW_REPORT" "review links work breakdown evidence"
+  require_match 'lead-member-execution\.md' "$REVIEW_REPORT" "review links lead-member execution evidence"
   require_match 'lead-member-review\.md' "$REVIEW_REPORT" "review links lead-member review evidence"
+  require_match 'cycle-end-request-packet\.md' "$REVIEW_REPORT" "review links cycle-end request evidence"
+  require_match 'verification-log\.md' "$REVIEW_REPORT" "review links verification evidence"
   require_match 'dashboard-status-update\.md' "$REVIEW_REPORT" "review links dashboard evidence"
+  require_match 'runtime-stage\.ts' "$REVIEW_REPORT" "review links runtime stage source evidence"
+  require_match 'dashboard\.tsx' "$REVIEW_REPORT" "review links dashboard source evidence"
   require_match '실행/검증 명령' "$REVIEW_REPORT" "review includes execution/verification commands"
   require_match '승인 판단' "$REVIEW_REPORT" "review includes approval decision section"
   require_match '회귀' "$REVIEW_REPORT" "review includes regression assessment"

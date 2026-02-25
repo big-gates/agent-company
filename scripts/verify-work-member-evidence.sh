@@ -14,7 +14,7 @@ resolve_script_dir() {
 
 usage() {
   cat <<'USAGE'
-usage: verify-work-member-evidence.sh --work-id <id> --origin-work-id <id> --output-dir <path> [--lead-id <id>] [--plan-id <id>] [--skip-typecheck]
+usage: verify-work-member-evidence.sh --work-id <id> --origin-work-id <id> --output-dir <path> [--lead-id <id>] [--plan-id <id>] [--role <any|data-analyst|implementation-engineer>] [--skip-typecheck]
 USAGE
 }
 
@@ -26,6 +26,7 @@ ORIGIN_WORK_ID=""
 OUTPUT_DIR=""
 LEAD_ID="a070da46-086c-4259-9274-f7671d48efdd"
 PLAN_ID="edb25086-ac9a-4638-8ab8-6108098c3998"
+ROLE="any"
 SKIP_TYPECHECK="false"
 
 while [[ $# -gt 0 ]]; do
@@ -50,6 +51,10 @@ while [[ $# -gt 0 ]]; do
       PLAN_ID="${2:-}"
       shift 2
       ;;
+    --role)
+      ROLE="${2:-}"
+      shift 2
+      ;;
     --skip-typecheck)
       SKIP_TYPECHECK="true"
       shift
@@ -68,6 +73,12 @@ done
 
 if [[ -z "$WORK_ID" || -z "$ORIGIN_WORK_ID" || -z "$OUTPUT_DIR" ]]; then
   echo "[error] --work-id, --origin-work-id, --output-dir are required" >&2
+  usage >&2
+  exit 1
+fi
+
+if [[ "$ROLE" != "any" && "$ROLE" != "data-analyst" && "$ROLE" != "implementation-engineer" ]]; then
+  echo "[error] --role must be one of: any, data-analyst, implementation-engineer" >&2
   usage >&2
   exit 1
 fi
@@ -125,12 +136,38 @@ require_match 'COMPOUND -> CYCLE_END' "$OUTPUT_DIR/cycle-end-request-packet.md" 
 require_match '필수 필드' "$OUTPUT_DIR/lead-member-review.md" "member review includes required-field policy"
 require_match 'transitionKey' "$OUTPUT_DIR/lead-member-review.md" "member review includes transitionKey policy"
 require_match 'requiresUserApproval' "$OUTPUT_DIR/lead-member-review.md" "member review includes approval field policy"
-if ! rg -n 'WS-FU1|WS-FU2' "$OUTPUT_DIR/lead-member-execution.md" >/dev/null; then
-  echo "[FAIL] member execution report includes FU1 or FU2 scope not matched in $OUTPUT_DIR/lead-member-execution.md" >&2
-  exit 1
-fi
-echo "[PASS] member execution report includes FU1 or FU2 scope"
-require_match 'WS-FU3' "$OUTPUT_DIR/lead-member-execution.md" "member execution report includes WS-FU3 scope"
+
+case "$ROLE" in
+  data-analyst)
+    require_match 'chief -> lead -> member' "$OUTPUT_DIR/cycle-end-request-packet.md" "data-analyst packet includes chain-of-command trace"
+    require_match 'chief-brief\.md' "$OUTPUT_DIR/cycle-end-request-packet.md" "data-analyst packet links chief brief"
+    require_match 'execution-plan\.md' "$OUTPUT_DIR/cycle-end-request-packet.md" "data-analyst packet links execution plan"
+    require_match '사용자 승인 SLA' "$OUTPUT_DIR/cycle-end-request-packet.md" "data-analyst packet includes user approval SLA"
+    require_match '대체 채널' "$OUTPUT_DIR/cycle-end-request-packet.md" "data-analyst packet includes fallback channel"
+    require_match 'P1' "$OUTPUT_DIR/cycle-end-request-packet.md" "data-analyst packet includes P1 SLA target"
+    require_match 'P2' "$OUTPUT_DIR/cycle-end-request-packet.md" "data-analyst packet includes P2 SLA target"
+    require_match 'WS-FU1' "$OUTPUT_DIR/lead-member-execution.md" "data-analyst execution report includes WS-FU1 scope"
+    require_match 'WS-FU3' "$OUTPUT_DIR/lead-member-execution.md" "data-analyst execution report includes WS-FU3 scope"
+    if rg -n 'WS-FU2' "$OUTPUT_DIR/lead-member-execution.md" >/dev/null; then
+      echo "[FAIL] data-analyst execution report must not include WS-FU2 scope in $OUTPUT_DIR/lead-member-execution.md" >&2
+      exit 1
+    fi
+    echo "[PASS] data-analyst execution report excludes WS-FU2 scope"
+    ;;
+  implementation-engineer)
+    require_match 'WS-FU2' "$OUTPUT_DIR/lead-member-execution.md" "implementation-engineer execution report includes WS-FU2 scope"
+    require_match 'WS-FU3' "$OUTPUT_DIR/lead-member-execution.md" "implementation-engineer execution report includes WS-FU3 scope"
+    ;;
+  *)
+    if ! rg -n 'WS-FU1|WS-FU2' "$OUTPUT_DIR/lead-member-execution.md" >/dev/null; then
+      echo "[FAIL] member execution report includes FU1 or FU2 scope not matched in $OUTPUT_DIR/lead-member-execution.md" >&2
+      exit 1
+    fi
+    echo "[PASS] member execution report includes FU1 or FU2 scope"
+    require_match 'WS-FU3' "$OUTPUT_DIR/lead-member-execution.md" "member execution report includes WS-FU3 scope"
+    ;;
+esac
+
 require_match 'verify-(work-member-evidence|followup-dod)\.sh' "$OUTPUT_DIR/verification-log.md" "member verification log includes verifier command trace"
 require_match 'isCompletedTaskStatus' "$ROOT_DIR/web/src/features/runtime-control/model/runtime-stage.ts" "runtime completed status helper"
 require_match 'isCycleCompleted' "$ROOT_DIR/web/src/app/routes/dashboard.tsx" "dashboard completion predicate"

@@ -1547,6 +1547,45 @@ function parseWorkIdTimestampMs(workId: string): number {
   return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
 }
 
+function extractRelatedWorkId(task: WorkTask): string | null {
+  const candidates = [task.title, ...(task.dod ?? [])]
+    .map((value) => value?.trim())
+    .filter((value): value is string => Boolean(value));
+  const patterns = [
+    /\[follow-up:(work-[^\]\s]+)\]/i,
+    /\b(?:relatedWorkId|originWorkId)\s*[:=]\s*(work-[a-z0-9-]+)/i,
+    /\brelated\s*[:=]\s*(work-[a-z0-9-]+)/i,
+    /\(\s*related:\s*(work-[^) \t]+)\s*\)/i,
+  ];
+
+  for (const text of candidates) {
+    for (const pattern of patterns) {
+      const matched = text.match(pattern);
+      const candidate = matched?.[1]?.trim();
+      if (candidate && candidate !== task.workId) {
+        return candidate;
+      }
+    }
+  }
+
+  return null;
+}
+
+function toFriendlyTaskTitle(task: WorkTask): string {
+  const base = task.title?.trim();
+  if (!base) {
+    return task.workId;
+  }
+
+  const normalized = base
+    .replace(/^\[follow-up:[^\]]+\]\s*/i, "")
+    .replace(/COMPOUND\s+후속\s+작업\s+착수/gi, "후속 작업 진행")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return normalized || base;
+}
+
 function sortWorkTasksByLatest(tasks: WorkTask[], events: RuntimeEvent[]): WorkTask[] {
   if (tasks.length <= 1) {
     return tasks;
@@ -4020,6 +4059,8 @@ export function DashboardPage() {
                           : normalizedTaskStatus === "compound" || normalizedTaskStatus === "compounding"
                             ? { label: "통합 중", color: "#a78bfa", icon: "🔗" }
                             : { label: task.status.toUpperCase(), color: "#94a3b8", icon: "◎" };
+                const relatedWorkId = extractRelatedWorkId(task);
+                const taskTitle = toFriendlyTaskTitle(task);
 
                 return (
                   <article
@@ -4038,10 +4079,15 @@ export function DashboardPage() {
                         {statusMeta.icon} {statusMeta.label}
                       </span>
                     </div>
-                    <p className="ceo-task-title">{task.title}</p>
+                    <p className="ceo-task-title">{taskTitle}</p>
                     <p className="ceo-task-work-id" title={task.workId}>
                       workId: {task.workId}
                     </p>
+                    {relatedWorkId && (
+                      <p className="ceo-task-related" title={relatedWorkId}>
+                        related: {relatedWorkId}
+                      </p>
+                    )}
                     {!isDone && (
                       <div className="ceo-task-actions">
                         {!isPaused ? (
