@@ -142,10 +142,23 @@ const CODE_CHANGE_ARTIFACT_ONLY_RISK_HINTS = [
   "소스 변경 없이",
   "문서만",
   "보고서만",
-  "artifact-only",
-  "artifact only",
   "no code change",
   "without code change",
+] as const;
+const CODE_CHANGE_ARTIFACT_ONLY_KEYWORD_HINTS = ["artifact-only", "artifact only"] as const;
+const CODE_CHANGE_ARTIFACT_ONLY_GUARDRAIL_HINTS = [
+  "artifact-only 금지",
+  "artifact only 금지",
+  "artifact-only 불가",
+  "artifact only 불가",
+  "artifact-only not allowed",
+  "artifact only not allowed",
+  "artifact-only prohibited",
+  "artifact only prohibited",
+  "artifact-only forbidden",
+  "artifact only forbidden",
+  "no artifact-only",
+  "no artifact only",
 ] as const;
 
 type CodeChangeOnlyTaskInput = {
@@ -158,6 +171,7 @@ export type CodeChangeOnlyTaskAssessment = {
   hasConcreteCodeScope: boolean;
   hasSourceFileDod: boolean;
   hasArtifactOnlyRisk: boolean;
+  hasArtifactOnlyGuardrail: boolean;
   isCompliant: boolean;
 };
 
@@ -548,6 +562,20 @@ function containsInstructionHint(texts: string[], hints: readonly string[]): boo
   return false;
 }
 
+function hasUnrestrictedArtifactOnlyHint(texts: string[]): boolean {
+  for (const text of texts) {
+    if (!containsInstructionHint([text], CODE_CHANGE_ARTIFACT_ONLY_KEYWORD_HINTS)) {
+      continue;
+    }
+    if (containsInstructionHint([text], CODE_CHANGE_ARTIFACT_ONLY_GUARDRAIL_HINTS)) {
+      continue;
+    }
+    return true;
+  }
+
+  return false;
+}
+
 function collectTaskInstructionTexts(input: CodeChangeOnlyTaskInput): string[] {
   const texts: string[] = [];
 
@@ -583,10 +611,13 @@ export function assessCodeChangeOnlyTask(
     texts,
     CODE_CHANGE_SOURCE_FILE_DOD_HINTS,
   );
-  const hasArtifactOnlyRisk = containsInstructionHint(
+  const hasArtifactOnlyGuardrail = containsInstructionHint(
     texts,
-    CODE_CHANGE_ARTIFACT_ONLY_RISK_HINTS,
+    CODE_CHANGE_ARTIFACT_ONLY_GUARDRAIL_HINTS,
   );
+  const hasArtifactOnlyRisk =
+    containsInstructionHint(texts, CODE_CHANGE_ARTIFACT_ONLY_RISK_HINTS) ||
+    hasUnrestrictedArtifactOnlyHint(texts);
   const isCompliant =
     !policyOnlyRequested || ((hasConcreteCodeScope || hasSourceFileDod) && !hasArtifactOnlyRisk);
 
@@ -595,6 +626,7 @@ export function assessCodeChangeOnlyTask(
     hasConcreteCodeScope,
     hasSourceFileDod,
     hasArtifactOnlyRisk,
+    hasArtifactOnlyGuardrail,
     isCompliant,
   };
 }

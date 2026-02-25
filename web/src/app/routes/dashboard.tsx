@@ -4150,7 +4150,8 @@ export function DashboardPage() {
                 const showCodeChangePanel =
                   codeChangeDodEvidence !== null ||
                   codeChangePolicyAssessment.policyOnlyRequested ||
-                  codeChangePolicyAssessment.hasSourceFileDod;
+                  codeChangePolicyAssessment.hasSourceFileDod ||
+                  codeChangePolicyAssessment.hasArtifactOnlyGuardrail;
 
                 return (
                   <article
@@ -4248,6 +4249,22 @@ export function DashboardPage() {
                               artifact-only 위험
                             </span>
                           )}
+                          {codeChangePolicyAssessment.hasArtifactOnlyGuardrail &&
+                            !codeChangePolicyAssessment.hasArtifactOnlyRisk && (
+                              <span
+                                style={{
+                                  fontSize: "10px",
+                                  fontWeight: 700,
+                                  padding: "2px 6px",
+                                  borderRadius: "999px",
+                                  border: "1px solid rgba(74, 222, 128, 0.45)",
+                                  background: "rgba(34, 197, 94, 0.15)",
+                                  color: "#86efac",
+                                }}
+                              >
+                                artifact-only 금지 명시
+                              </span>
+                            )}
                           {codeChangeDodEvidence?.map((item) => (
                             <span
                               key={`${task.workId}-${item.key}`}
@@ -4274,7 +4291,9 @@ export function DashboardPage() {
                                 color: "#fca5a5",
                               }}
                             >
-                              코드 변경 범위(파일/모듈/테스트) 또는 프로젝트 소스 파일 변경 DoD가 필요합니다.
+                              {codeChangePolicyAssessment.hasArtifactOnlyRisk
+                                ? "artifact-only 또는 코드 변경 없는 산출물 지시가 포함되어 정책 위반 위험이 있습니다."
+                                : "코드 변경 범위(파일/모듈/테스트) 또는 프로젝트 소스 파일 변경 DoD가 필요합니다."}
                             </p>
                           )}
                       </section>
