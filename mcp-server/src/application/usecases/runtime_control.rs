@@ -391,14 +391,29 @@ const CODE_CHANGE_ACTION_HINTS: [&str; 20] = [
     "update",
     "해결",
 ];
-const CODE_CHANGE_POLICY_ONLY_HINTS: [&str; 7] = [
+const CODE_CHANGE_POLICY_ONLY_HINTS: [&str; 22] = [
     "코드 변경형 작업만 허용",
+    "코드 변경형 작업만 허용한다",
+    "코드 변경형 작업만 허용됩니다",
     "코드 변경형 작업만 진행",
+    "코드 변경형 작업만 수행",
     "코드 변경 작업만 허용",
     "코드 변경만 허용",
+    "코드 변경형만 허용",
+    "코드-변경형 작업만 허용",
+    "이번 사이클부터 코드 변경형 작업만 허용",
     "code-change-only",
+    "code-change-only policy",
     "code change-only",
+    "code-change only",
     "code change only",
+    "code_change_only",
+    "code changes-only",
+    "code changes only",
+    "only code change",
+    "only code changes",
+    "only code changes are allowed",
+    "code modifications only",
 ];
 const CODE_CHANGE_NEGATION_HINTS: [&str; 15] = [
     "코드 변경 없이",
@@ -11187,6 +11202,30 @@ mod tests {
     fn code_change_only_directive_validation_allows_strong_scope_context_with_artifact_reporting() {
         let result = validate_code_change_only_directive(
             "백엔드 API 함수를 수정하고 검증 보고서를 outputDir에 정리해 주세요.",
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_rejects_english_policy_only_phrase_without_concrete_scope(
+    ) {
+        let result = validate_code_change_only_directive(
+            "Only code changes are allowed. 코드를 수정해 주세요.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+                assert!(message.contains("instruction에 코드 변경 범위"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_english_policy_only_phrase_with_concrete_scope()
+     {
+        let result = validate_code_change_only_directive(
+            "Only code changes are allowed. mcp-server/src/application/usecases/runtime_control.rs 파일을 수정해 주세요.",
         );
         assert!(result.is_ok());
     }
