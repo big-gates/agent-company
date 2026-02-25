@@ -5148,28 +5148,68 @@ fn strip_policy_only_hints(normalized: &str) -> String {
     sanitized_chars.into_iter().collect()
 }
 
+fn parse_code_change_field_line(line: &str) -> Option<(String, String)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let stripped = trimmed
+        .trim_start_matches(|ch: char| ch == '-' || ch == '*' || ch == '•')
+        .trim();
+    if stripped.is_empty() {
+        return None;
+    }
+    let stripped = strip_markdown_checkbox_prefix(stripped);
+    if stripped.is_empty() {
+        return None;
+    }
+
+    for delimiter in ['=', ':', '：'] {
+        let Some(index) = stripped.find(delimiter) else {
+            continue;
+        };
+        let key = stripped[..index].trim().to_lowercase();
+        if !matches!(key.as_str(), "instruction" | "title" | "scope") {
+            continue;
+        }
+
+        let value = stripped[index + delimiter.len_utf8()..].trim();
+        if value.is_empty() {
+            continue;
+        }
+        return Some((key, value.to_string()));
+    }
+
+    None
+}
+
+fn strip_markdown_checkbox_prefix(value: &str) -> &str {
+    let trimmed = value.trim_start();
+    let Some(rest_after_open) = trimmed.strip_prefix('[') else {
+        return trimmed;
+    };
+    let Some(close_index) = rest_after_open.find(']') else {
+        return trimmed;
+    };
+
+    let marker = rest_after_open[..close_index].trim();
+    let is_checkbox = marker.is_empty() || matches!(marker, "x" | "X" | "v" | "V" | "✓");
+    if !is_checkbox {
+        return trimmed;
+    }
+
+    rest_after_open[close_index + 1..].trim_start()
+}
+
 fn code_change_validation_source_text(instruction: &str) -> String {
     let mut key_field_lines: Vec<String> = Vec::new();
 
     for line in instruction.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        let Some((key, value)) = trimmed.split_once('=') else {
+        let Some((_, value)) = parse_code_change_field_line(line) else {
             continue;
         };
-        let normalized_key = key.trim().to_lowercase();
-        if !matches!(normalized_key.as_str(), "instruction" | "title" | "scope") {
-            continue;
-        }
-
-        let normalized_value = value.trim();
-        if normalized_value.is_empty() {
-            continue;
-        }
-        key_field_lines.push(normalized_value.to_string());
+        key_field_lines.push(value);
     }
 
     if key_field_lines.is_empty() {
@@ -5210,12 +5250,13 @@ fn validate_code_change_only_directive(instruction: &str) -> Result<(), Applicat
         &normalized_without_policy_only_hints,
         &CODE_CHANGE_ACTION_HINTS,
     );
-    let has_negated_code_change_action =
-        contains_any_hint(&normalized_without_policy_only_hints, &CODE_CHANGE_NEGATION_HINTS)
-            || contains_compact_hint(
-                &normalized_without_policy_only_hints,
-                &CODE_CHANGE_NEGATION_HINTS,
-            );
+    let has_negated_code_change_action = contains_any_hint(
+        &normalized_without_policy_only_hints,
+        &CODE_CHANGE_NEGATION_HINTS,
+    ) || contains_compact_hint(
+        &normalized_without_policy_only_hints,
+        &CODE_CHANGE_NEGATION_HINTS,
+    );
     let has_policy_only_language = contains_policy_only_hint(&normalized);
     let has_artifact_focused_language = contains_any_hint(&normalized, &ARTIFACT_FOCUSED_HINTS);
     let has_artifact_only_override = contains_any_hint(&normalized, &ARTIFACT_ONLY_OVERRIDE_HINTS);
@@ -10448,7 +10489,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_rejects_current_origin_title_field_without_code_scope() {
+    fn code_change_only_directive_validation_rejects_current_origin_title_field_without_code_scope()
+    {
         let result = validate_code_change_only_directive(
             "title=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b2552a91-1-20260225-190438202)",
         );
@@ -10461,9 +10503,42 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_allows_current_origin_title_field_with_concrete_scope() {
+    fn code_change_only_directive_validation_allows_current_origin_title_field_with_concrete_scope()
+    {
         let result = validate_code_change_only_directive(
             "title=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b2552a91-1-20260225-190438202)\nscope=mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 테스트를 추가해 주세요.",
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_title_with_scope_colon_mixed_delimiters() {
+        let result = validate_code_change_only_directive(
+            "title=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b2552a91-1-20260225-190438202)\nscope: mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 테스트를 추가해 주세요.",
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_title_with_bulleted_scope_equals() {
+        let result = validate_code_change_only_directive(
+            "title=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b2552a91-1-20260225-190438202)\n- scope = web/src/app/routes/dashboard.tsx 파일을 수정하고 테스트를 추가해 주세요.",
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_title_with_checkbox_scope_equals() {
+        let result = validate_code_change_only_directive(
+            "title=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b2552a91-1-20260225-190438202)\n- [ ] scope = web/src/app/routes/dashboard.tsx 파일을 수정하고 테스트를 추가해 주세요.",
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_title_with_checked_scope_colon() {
+        let result = validate_code_change_only_directive(
+            "title=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b2552a91-1-20260225-190438202)\n* [x] scope: mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 테스트를 추가해 주세요.",
         );
         assert!(result.is_ok());
     }
@@ -10483,8 +10558,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_allows_follow_up_origin_title_field_with_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_allows_follow_up_origin_title_field_with_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "title=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-80da1633-1-20260225-193552048)\nscope=mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 테스트를 추가해 주세요.",
         );
@@ -10492,8 +10567,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_rejects_current_origin_title_with_dod_without_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_rejects_current_origin_title_with_dod_without_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "title=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-80da1633-1-20260225-193552048)\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10515,8 +10590,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_rejects_compound_origin_title_with_dod_without_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_rejects_compound_origin_title_with_dod_without_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "title=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-754ae970-1-20260225-200415689)\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10538,8 +10613,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_rejects_plan_command_title_with_dod_without_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_rejects_plan_command_title_with_dod_without_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=PLAN\nworkId=work-b0f37397-1-20260225-205632160\nrole=strategy-chief\nagent=Strategy Chief\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-fb0e8d1a-1-20260225-202938898)\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-b0f37397-1-20260225-205632160/plan/edb25086-ac9a-4638-8ab8-6108098c3998\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10562,8 +10637,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_rejects_plan_command_with_verification_paths_without_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_rejects_plan_command_with_verification_paths_without_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=PLAN\nworkId=work-b0f37397-1-20260225-205632160\nrole=strategy-chief\nagent=Strategy Chief\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-fb0e8d1a-1-20260225-202938898)\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-b0f37397-1-20260225-205632160/plan/edb25086-ac9a-4638-8ab8-6108098c3998\nDoD:\n- 프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경(artifact-only 금지)\n- lead-member-execution.md, verification-log.md를 작성한다.\n검증:\n- bash scripts/verify-compound-integration.sh --help\n- web/src/features/runtime-control/model/runtime-stage.ts 의 isCompletedTaskStatus 확인\n- web/src/app/routes/dashboard.tsx 의 isCycleCompleted 확인",
         );
@@ -10577,8 +10652,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_allows_plan_command_with_concrete_scope_and_verification_paths(
-    ) {
+    fn code_change_only_directive_validation_allows_plan_command_with_concrete_scope_and_verification_paths()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=PLAN\nworkId=work-b0f37397-1-20260225-205632160\nrole=strategy-chief\nagent=Strategy Chief\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-fb0e8d1a-1-20260225-202938898)\nscope=mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 code_change_only_directive_validation 테스트를 추가해 주세요.\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-b0f37397-1-20260225-205632160/plan/edb25086-ac9a-4638-8ab8-6108098c3998\nDoD:\n- 프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경(artifact-only 금지)\n- lead-member-execution.md, verification-log.md를 작성한다.\n검증:\n- bash scripts/verify-compound-integration.sh --help\n- web/src/features/runtime-control/model/runtime-stage.ts 의 isCompletedTaskStatus 확인\n- web/src/app/routes/dashboard.tsx 의 isCycleCompleted 확인",
         );
@@ -10586,8 +10661,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_rejects_latest_plan_follow_up_title_with_dod_without_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_rejects_latest_plan_follow_up_title_with_dod_without_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=PLAN\nworkId=work-57c94b05-1-20260225-212225417\nrole=strategy-chief\nagent=Strategy Chief\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b0f37397-1-20260225-205632160)\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-57c94b05-1-20260225-212225417/plan/edb25086-ac9a-4638-8ab8-6108098c3998\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10601,8 +10676,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_allows_latest_plan_follow_up_title_with_dod_and_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_allows_latest_plan_follow_up_title_with_dod_and_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=PLAN\nworkId=work-57c94b05-1-20260225-212225417\nrole=strategy-chief\nagent=Strategy Chief\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b0f37397-1-20260225-205632160)\nscope=mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 code_change_only_directive_validation 테스트를 추가해 주세요.\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-57c94b05-1-20260225-212225417/plan/edb25086-ac9a-4638-8ab8-6108098c3998\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10610,8 +10685,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_rejects_current_cycle_plan_follow_up_title_with_dod_without_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_rejects_current_cycle_plan_follow_up_title_with_dod_without_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=PLAN\nworkId=work-db94ed2f-1-20260225-214958859\nrole=strategy-chief\nagent=Strategy Chief\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-57c94b05-1-20260225-212225417)\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-db94ed2f-1-20260225-214958859/plan/edb25086-ac9a-4638-8ab8-6108098c3998\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10625,8 +10700,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_allows_current_cycle_plan_follow_up_title_with_dod_and_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_allows_current_cycle_plan_follow_up_title_with_dod_and_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=PLAN\nworkId=work-db94ed2f-1-20260225-214958859\nrole=strategy-chief\nagent=Strategy Chief\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-57c94b05-1-20260225-212225417)\nscope=mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 code_change_only_directive_validation 테스트를 추가해 주세요.\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-db94ed2f-1-20260225-214958859/plan/edb25086-ac9a-4638-8ab8-6108098c3998\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10674,7 +10749,7 @@ mod tests {
 
     #[test]
     fn code_change_only_directive_validation_allows_current_work_command_title_with_dod_and_concrete_scope()
-    {
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=WORK\nworkId=work-b0f37397-1-20260225-205632160\nrole=delivery-lead\nagent=lead\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-fb0e8d1a-1-20260225-202938898)\nscope=mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 code_change_only_directive_validation 테스트를 추가해 주세요.\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-b0f37397-1-20260225-205632160/work/a070da46-086c-4259-9274-f7671d48efdd\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10697,8 +10772,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_allows_latest_work_command_title_with_dod_and_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_allows_latest_work_command_title_with_dod_and_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=WORK\nworkId=work-57c94b05-1-20260225-212225417\nrole=delivery-lead\nagent=lead\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b0f37397-1-20260225-205632160)\nscope=mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 code_change_only_directive_validation 테스트를 추가해 주세요.\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-57c94b05-1-20260225-212225417/work/a070da46-086c-4259-9274-f7671d48efdd\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10706,8 +10781,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_rejects_current_cycle_work_command_title_with_dod_without_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_rejects_current_cycle_work_command_title_with_dod_without_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=WORK\nworkId=work-db94ed2f-1-20260225-214958859\nrole=delivery-lead\nagent=lead\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-57c94b05-1-20260225-212225417)\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-db94ed2f-1-20260225-214958859/work/a070da46-086c-4259-9274-f7671d48efdd\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10721,8 +10796,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_allows_current_cycle_work_command_title_with_dod_and_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_allows_current_cycle_work_command_title_with_dod_and_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=WORK\nworkId=work-db94ed2f-1-20260225-214958859\nrole=delivery-lead\nagent=lead\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-57c94b05-1-20260225-212225417)\nscope=mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 code_change_only_directive_validation 테스트를 추가해 주세요.\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-db94ed2f-1-20260225-214958859/work/a070da46-086c-4259-9274-f7671d48efdd\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10730,8 +10805,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_rejects_review_command_title_with_dod_without_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_rejects_review_command_title_with_dod_without_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=REVIEW\nworkId=work-fb0e8d1a-1-20260225-202938898\nrole=delivery-lead\nagent=lead\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-754ae970-1-20260225-200415689)\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-fb0e8d1a-1-20260225-202938898/review/a070da46-086c-4259-9274-f7671d48efdd\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10745,8 +10820,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_allows_review_command_title_with_dod_and_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_allows_review_command_title_with_dod_and_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=REVIEW\nworkId=work-fb0e8d1a-1-20260225-202938898\nrole=delivery-lead\nagent=lead\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-754ae970-1-20260225-200415689)\nscope=mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 테스트를 추가해 주세요.\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-fb0e8d1a-1-20260225-202938898/review/a070da46-086c-4259-9274-f7671d48efdd\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10754,8 +10829,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_rejects_current_review_command_title_with_dod_without_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_rejects_current_review_command_title_with_dod_without_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=REVIEW\nworkId=work-b0f37397-1-20260225-205632160\nrole=delivery-lead\nagent=lead\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-fb0e8d1a-1-20260225-202938898)\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-b0f37397-1-20260225-205632160/review/a070da46-086c-4259-9274-f7671d48efdd\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10769,8 +10844,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_allows_current_review_command_title_with_dod_and_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_allows_current_review_command_title_with_dod_and_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=REVIEW\nworkId=work-b0f37397-1-20260225-205632160\nrole=delivery-lead\nagent=lead\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-fb0e8d1a-1-20260225-202938898)\nscope=mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 code_change_only_directive_validation 테스트를 추가해 주세요.\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-b0f37397-1-20260225-205632160/review/a070da46-086c-4259-9274-f7671d48efdd\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10778,8 +10853,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_rejects_latest_review_command_title_with_dod_without_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_rejects_latest_review_command_title_with_dod_without_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=REVIEW\nworkId=work-57c94b05-1-20260225-212225417\nrole=delivery-lead\nagent=lead\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b0f37397-1-20260225-205632160)\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-57c94b05-1-20260225-212225417/review/a070da46-086c-4259-9274-f7671d48efdd\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10793,8 +10868,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_allows_latest_review_command_title_with_dod_and_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_allows_latest_review_command_title_with_dod_and_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=REVIEW\nworkId=work-57c94b05-1-20260225-212225417\nrole=delivery-lead\nagent=lead\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b0f37397-1-20260225-205632160)\nscope=mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 code_change_only_directive_validation 테스트를 추가해 주세요.\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-57c94b05-1-20260225-212225417/review/a070da46-086c-4259-9274-f7671d48efdd\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10802,8 +10877,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_rejects_current_cycle_review_command_title_with_dod_without_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_rejects_current_cycle_review_command_title_with_dod_without_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=REVIEW\nworkId=work-db94ed2f-1-20260225-214958859\nrole=delivery-lead\nagent=lead\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-57c94b05-1-20260225-212225417)\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-db94ed2f-1-20260225-214958859/review/a070da46-086c-4259-9274-f7671d48efdd\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10817,8 +10892,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_allows_current_cycle_review_command_title_with_dod_and_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_allows_current_cycle_review_command_title_with_dod_and_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=REVIEW\nworkId=work-db94ed2f-1-20260225-214958859\nrole=delivery-lead\nagent=lead\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-57c94b05-1-20260225-212225417)\nscope=mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 code_change_only_directive_validation 테스트를 추가해 주세요.\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-db94ed2f-1-20260225-214958859/review/a070da46-086c-4259-9274-f7671d48efdd\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10826,8 +10901,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_rejects_newest_review_command_title_with_dod_without_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_rejects_newest_review_command_title_with_dod_without_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=REVIEW\nworkId=work-11e00859-1-20260225-221512036\nrole=delivery-lead\nagent=lead\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-db94ed2f-1-20260225-214958859)\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-11e00859-1-20260225-221512036/review/a070da46-086c-4259-9274-f7671d48efdd\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10841,8 +10916,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_allows_newest_review_command_title_with_dod_and_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_allows_newest_review_command_title_with_dod_and_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=REVIEW\nworkId=work-11e00859-1-20260225-221512036\nrole=delivery-lead\nagent=lead\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-db94ed2f-1-20260225-214958859)\nscope=mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 code_change_only_directive_validation 테스트를 추가해 주세요.\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-11e00859-1-20260225-221512036/review/a070da46-086c-4259-9274-f7671d48efdd\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10850,8 +10925,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_rejects_latest_compound_command_title_with_dod_without_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_rejects_latest_compound_command_title_with_dod_without_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=COMPOUND\nworkId=work-57c94b05-1-20260225-212225417\nrole=strategy-chief\nagent=Strategy Chief\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b0f37397-1-20260225-205632160)\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-57c94b05-1-20260225-212225417/compound/edb25086-ac9a-4638-8ab8-6108098c3998\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10865,8 +10940,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_allows_latest_compound_command_title_with_dod_and_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_allows_latest_compound_command_title_with_dod_and_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=COMPOUND\nworkId=work-57c94b05-1-20260225-212225417\nrole=strategy-chief\nagent=Strategy Chief\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b0f37397-1-20260225-205632160)\nscope=mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 code_change_only_directive_validation 테스트를 추가해 주세요.\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-57c94b05-1-20260225-212225417/compound/edb25086-ac9a-4638-8ab8-6108098c3998\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10913,8 +10988,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_rejects_latest_member_work_command_title_with_dod_without_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_rejects_latest_member_work_command_title_with_dod_without_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=WORK\nworkId=work-57c94b05-1-20260225-212225417\nrole=implementation-engineer\nagent=Member edb25086-ac9a-4638-8ab8-6108098c3998 1\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b0f37397-1-20260225-205632160)\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-57c94b05-1-20260225-212225417/work/c34162a7-8f9e-4be4-859a-4df4f2668653\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10928,8 +11003,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_allows_latest_member_work_command_title_with_dod_and_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_allows_latest_member_work_command_title_with_dod_and_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=WORK\nworkId=work-57c94b05-1-20260225-212225417\nrole=implementation-engineer\nagent=Member edb25086-ac9a-4638-8ab8-6108098c3998 1\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b0f37397-1-20260225-205632160)\nscope=mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 code_change_only_directive_validation 테스트를 추가해 주세요.\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-57c94b05-1-20260225-212225417/work/c34162a7-8f9e-4be4-859a-4df4f2668653\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10937,8 +11012,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_rejects_current_cycle_member_work_command_title_with_dod_without_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_rejects_current_cycle_member_work_command_title_with_dod_without_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=WORK\nworkId=work-db94ed2f-1-20260225-214958859\nrole=implementation-engineer\nagent=Member edb25086-ac9a-4638-8ab8-6108098c3998 1\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-57c94b05-1-20260225-212225417)\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-db94ed2f-1-20260225-214958859/work/c34162a7-8f9e-4be4-859a-4df4f2668653\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10952,8 +11027,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_allows_current_cycle_member_work_command_title_with_dod_and_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_allows_current_cycle_member_work_command_title_with_dod_and_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Virtual AI Agent Company 자동 실행 지시.\nstage=WORK\nworkId=work-db94ed2f-1-20260225-214958859\nrole=implementation-engineer\nagent=Member edb25086-ac9a-4638-8ab8-6108098c3998 1\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-57c94b05-1-20260225-212225417)\nscope=mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 code_change_only_directive_validation 테스트를 추가해 주세요.\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-db94ed2f-1-20260225-214958859/work/c34162a7-8f9e-4be4-859a-4df4f2668653\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
         );
@@ -10970,8 +11045,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_rejects_title_with_dod_source_change_evidence_without_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_rejects_title_with_dod_source_change_evidence_without_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "title=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b2552a91-1-20260225-190438202)\nDoD:\n- 프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경(artifact-only 금지)\n- review-report.md와 risk-register.md를 작성한다.",
         );
@@ -10986,7 +11061,7 @@ mod tests {
 
     #[test]
     fn code_change_only_directive_validation_allows_title_with_scope_and_dod_source_change_evidence()
-    {
+     {
         let result = validate_code_change_only_directive(
             "title=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b2552a91-1-20260225-190438202)\nscope=mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 테스트를 추가해 주세요.\nDoD:\n- 프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경(artifact-only 금지)\n- review-report.md와 risk-register.md를 작성한다.",
         );
