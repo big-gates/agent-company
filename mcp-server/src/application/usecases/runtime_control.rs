@@ -282,6 +282,8 @@ const ACTION_DOWN: &str = "down";
 const ACTION_ACTIVATE: &str = "activate";
 const ACTION_DEACTIVATE: &str = "deactivate";
 const RUNTIME_CONTROL_SPLIT_BACKLOG_BLOCKED_SUFFIX: &str = "::RUNTIME_CONTROL_SPLIT_BACKLOG";
+const AUTO_MANAGED_LEAD_PERSONA_SUMMARY: &str = "자동 활성화된 팀 리드";
+const AUTO_MANAGED_LEAD_DISPLAY_PREFIX: &str = "Lead ";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2214,6 +2216,7 @@ impl RuntimeControlService {
                     let removable = bucket
                         .iter()
                         .filter(|agent| agent.org_level == "lead")
+                        .filter(|agent| is_auto_managed_lead(agent))
                         .filter(|agent| {
                             resolve_group_root_id(&agent.id, &reports_to_map) == target_group_id
                         })
@@ -4521,6 +4524,21 @@ fn resolve_scaling_apply_event_type(applied: &[RuntimeScalingDecisionItem]) -> &
         return "scaling.down";
     }
     "scaling.evaluated"
+}
+
+fn is_auto_managed_lead(agent: &RuntimeUserAgent) -> bool {
+    if agent.org_level != "lead" {
+        return false;
+    }
+
+    let persona = agent.persona_summary.trim();
+    if persona == AUTO_MANAGED_LEAD_PERSONA_SUMMARY {
+        return true;
+    }
+
+    agent
+        .display_name
+        .starts_with(AUTO_MANAGED_LEAD_DISPLAY_PREFIX)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -9419,11 +9437,13 @@ mod tests {
         DirectiveRecord, build_readjustment_task, build_task_title_from_instruction,
         extract_related_work_id_from_instruction, has_follow_up_directive_record,
         infer_failed_stage_from_blocked_reason, infer_resume_status_from_pause_message,
-        is_readjust_depth_within_limit,
+        is_auto_managed_lead, is_readjust_depth_within_limit,
         is_runtime_stop_cancellation_reason, is_task_pause_cancellation_reason,
         normalize_resume_target_status, retry_status_from_stage, work_readjust_depth,
     };
-    use crate::domain::runtime::entities::WorkTask;
+    use crate::{
+        application::ports::outbound::RuntimeUserAgent, domain::runtime::entities::WorkTask,
+    };
 
     fn sample_task(title: &str, dod: &[&str]) -> WorkTask {
         WorkTask {
@@ -9452,6 +9472,28 @@ mod tests {
             due_by: "2026-02-25T00:00:00Z".to_string(),
             created_at: "2026-02-24T00:00:00Z".to_string(),
             updated_at: "2026-02-24T00:00:00Z".to_string(),
+        }
+    }
+
+    fn sample_runtime_agent(org_level: &str, display_name: &str, persona_summary: &str) -> RuntimeUserAgent {
+        RuntimeUserAgent {
+            id: format!("agent-{}", org_level),
+            r#type: "codex".to_string(),
+            display_name: display_name.to_string(),
+            persona_summary: persona_summary.to_string(),
+            org_level: org_level.to_string(),
+            role_name: if org_level == "lead" {
+                "delivery-lead".to_string()
+            } else {
+                "implementation-engineer".to_string()
+            },
+            primary_goal: "test".to_string(),
+            reports_to: None,
+            created_at: "2026-02-25T00:00:00Z".to_string(),
+            tone: None,
+            strengths: vec![],
+            limitations: vec![],
+            primary_kpis: vec![],
         }
     }
 
@@ -9666,6 +9708,18 @@ mod tests {
             infer_resume_status_from_pause_message("task 일시정지 요청 수신"),
             None
         );
+    }
+
+    #[test]
+    fn auto_managed_lead_detection_accepts_runtime_generated_signature() {
+        let auto_lead = sample_runtime_agent("lead", "Lead group-1", "자동 활성화된 팀 리드");
+        assert!(is_auto_managed_lead(&auto_lead));
+    }
+
+    #[test]
+    fn auto_managed_lead_detection_rejects_user_defined_lead() {
+        let manual_lead = sample_runtime_agent("lead", "Frontend Lead", "사용자가 만든 리드");
+        assert!(!is_auto_managed_lead(&manual_lead));
     }
 
     #[test]
