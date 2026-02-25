@@ -9772,6 +9772,20 @@ mod tests {
     }
 
     #[test]
+    fn code_change_only_directive_validation_rejects_artifact_focus_without_explicit_scope_even_with_change_action()
+     {
+        let result = validate_code_change_only_directive(
+            "backend 성능을 개선하고 dashboard 진행 현황 문서를 정리해 주세요.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
     fn code_change_only_directive_validation_allows_code_scope_with_artifact_reporting() {
         let result = validate_code_change_only_directive(
             "mcp-server/src/application/usecases/runtime_control.rs 코드를 수정하고 검증 보고서를 outputDir에 정리해 주세요.",
