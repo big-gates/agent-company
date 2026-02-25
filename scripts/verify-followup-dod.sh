@@ -14,7 +14,7 @@ resolve_script_dir() {
 
 usage() {
   cat <<'USAGE'
-usage: verify-followup-dod.sh --work-id <id> --origin-work-id <id> [--lead-id <id>] [--plan-id <id>] [--compound-id <id>] [--skip-typecheck]
+usage: verify-followup-dod.sh --work-id <id> --origin-work-id <id> [--stage <review|compound>] [--lead-id <id>] [--plan-id <id>] [--compound-id <id>] [--skip-typecheck]
 USAGE
 }
 
@@ -26,6 +26,7 @@ ORIGIN_WORK_ID=""
 LEAD_ID="a070da46-086c-4259-9274-f7671d48efdd"
 PLAN_ID="edb25086-ac9a-4638-8ab8-6108098c3998"
 COMPOUND_ID="edb25086-ac9a-4638-8ab8-6108098c3998"
+STAGE="compound"
 SKIP_TYPECHECK="false"
 
 while [[ $# -gt 0 ]]; do
@@ -50,6 +51,10 @@ while [[ $# -gt 0 ]]; do
       COMPOUND_ID="${2:-}"
       shift 2
       ;;
+    --stage)
+      STAGE="${2:-}"
+      shift 2
+      ;;
     --skip-typecheck)
       SKIP_TYPECHECK="true"
       shift
@@ -68,6 +73,12 @@ done
 
 if [[ -z "$WORK_ID" || -z "$ORIGIN_WORK_ID" ]]; then
   echo "[error] --work-id and --origin-work-id are required" >&2
+  usage >&2
+  exit 1
+fi
+
+if [[ "$STAGE" != "review" && "$STAGE" != "compound" ]]; then
+  echo "[error] --stage must be one of: review, compound" >&2
   usage >&2
   exit 1
 fi
@@ -96,6 +107,7 @@ require_match() {
 PLAN_DIR="$ROOT_DIR/.agentCompany/work/$WORK_ID/plan/$PLAN_ID"
 WORK_DIR="$ROOT_DIR/.agentCompany/work/$WORK_ID/work/$LEAD_ID"
 REVIEW_REPORT="$ROOT_DIR/.agentCompany/work/$WORK_ID/review/$LEAD_ID/review-report.md"
+RISK_REGISTER="$ROOT_DIR/.agentCompany/work/$WORK_ID/review/$LEAD_ID/risk-register.md"
 COMPOUND_DIR="$ROOT_DIR/.agentCompany/work/$WORK_ID/compound/$COMPOUND_ID"
 ORIGIN_REVIEW="$ROOT_DIR/.agentCompany/work/$ORIGIN_WORK_ID/review/$LEAD_ID/review-report.md"
 ORIGIN_DASHBOARD="$ROOT_DIR/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/dashboard-status-update.md"
@@ -106,18 +118,26 @@ require_file "$WORK_DIR/cycle-end-request-packet.md" "work WS-F1 packet exists"
 require_file "$WORK_DIR/lead-member-review.md" "work WS-F2 review exists"
 require_file "$WORK_DIR/dashboard-status-update.md" "work dashboard status exists"
 require_file "$REVIEW_REPORT" "current review report exists"
-require_file "$COMPOUND_DIR/final-integration.md" "compound final integration exists"
-require_file "$COMPOUND_DIR/output.md" "compound output exists"
+require_file "$RISK_REGISTER" "current risk register exists"
+if [[ "$STAGE" == "compound" ]]; then
+  require_file "$COMPOUND_DIR/final-integration.md" "compound final integration exists"
+  require_file "$COMPOUND_DIR/output.md" "compound output exists"
+fi
 require_file "$ORIGIN_REVIEW" "origin review report exists"
 require_file "$ORIGIN_DASHBOARD" "origin dashboard status exists"
 
 require_match '\| Status \| `approved` \|' "$PLAN_DIR/chief-brief.md" "chief approved status"
 require_match '\| status \| `completed` \|' "$WORK_DIR/dashboard-status-update.md" "current dashboard completed status"
 require_match 'DoD 판정' "$REVIEW_REPORT" "current review includes dod verdict"
-require_match '결론: `승인' "$COMPOUND_DIR/final-integration.md" "compound approval verdict"
-require_match '\[x\] Chief brief가 작성/확정되었다\.' "$COMPOUND_DIR/final-integration.md" "compound dod chief brief"
-require_match '\[x\] Lead/Member 실행 결과가 리뷰 완료되었다\.' "$COMPOUND_DIR/final-integration.md" "compound dod review completion"
-require_match '\[x\] CEO 대시보드에 완료 상태가 반영되었다\.' "$COMPOUND_DIR/final-integration.md" "compound dod dashboard completion"
+require_match '\[x\] Chief brief가 작성/확정되었다\.' "$REVIEW_REPORT" "review dod chief brief"
+require_match '\[x\] Lead/Member 실행 결과가 리뷰 완료되었다\.' "$REVIEW_REPORT" "review dod execution completion"
+require_match '\[x\] CEO 대시보드에 완료 상태가 반영되었다\.' "$REVIEW_REPORT" "review dod dashboard completion"
+if [[ "$STAGE" == "compound" ]]; then
+  require_match '결론: `승인' "$COMPOUND_DIR/final-integration.md" "compound approval verdict"
+  require_match '\[x\] Chief brief가 작성/확정되었다\.' "$COMPOUND_DIR/final-integration.md" "compound dod chief brief"
+  require_match '\[x\] Lead/Member 실행 결과가 리뷰 완료되었다\.' "$COMPOUND_DIR/final-integration.md" "compound dod review completion"
+  require_match '\[x\] CEO 대시보드에 완료 상태가 반영되었다\.' "$COMPOUND_DIR/final-integration.md" "compound dod dashboard completion"
+fi
 require_match '\| status \| `completed` \|' "$ORIGIN_DASHBOARD" "origin dashboard completed status"
 require_match 'isCompletedTaskStatus' "$ROOT_DIR/web/src/features/runtime-control/model/runtime-stage.ts" "runtime completed status helper"
 require_match 'isCycleCompleted' "$ROOT_DIR/web/src/app/routes/dashboard.tsx" "dashboard completion predicate"
@@ -132,4 +152,4 @@ else
   echo "[SKIP] web typecheck"
 fi
 
-echo "[DONE] follow-up DoD verification passed"
+echo "[DONE] follow-up DoD verification passed (stage=$STAGE)"

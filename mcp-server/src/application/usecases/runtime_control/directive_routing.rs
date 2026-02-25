@@ -479,8 +479,9 @@ mod tests {
             &agents,
             &[String::from("chief-product")],
             "이번 분기 우선순위 제품 기능 정리",
-        )
-        .expect("explicit target should pass");
+        );
+        assert!(resolved.is_ok(), "explicit target should pass");
+        let resolved = resolved.unwrap_or_default();
 
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].id, "chief-product");
@@ -501,8 +502,9 @@ mod tests {
             &agents,
             &[],
             "현재 파일마다 코드가 너무 많아서 리팩토링하고 API 테스트를 보강해줘",
-        )
-        .expect("auto routing should pass");
+        );
+        assert!(resolved.is_ok(), "auto routing should pass");
+        let resolved = resolved.unwrap_or_default();
 
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].id, "chief-tech");
@@ -523,8 +525,9 @@ mod tests {
             ),
         ];
 
-        let resolved = resolve_directive_target_chiefs(&agents, &[], "잘 정리해서 진행해줘")
-            .expect("fallback routing should pass");
+        let resolved = resolve_directive_target_chiefs(&agents, &[], "잘 정리해서 진행해줘");
+        assert!(resolved.is_ok(), "fallback routing should pass");
+        let resolved = resolved.unwrap_or_default();
 
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].id, "strategy-chief");

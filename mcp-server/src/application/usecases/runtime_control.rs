@@ -4298,9 +4298,8 @@ fn build_reconcile_decisions(
         ((stats.weighted_backlog as f64) / (throughput as f64)).ceil() as usize;
     desired_member_count = desired_member_count.max(policy.min_members as usize);
     desired_member_count = desired_member_count.min(policy.max_members as usize);
-    let required_lead = stats.risk_high_count > 0
-        || stats.in_progress_work_orders >= 2
-        || stats.queue_depth >= 3;
+    let required_lead =
+        stats.risk_high_count > 0 || stats.in_progress_work_orders >= 2 || stats.queue_depth >= 3;
     if required_lead && !stats.lead_active {
         decisions.push(PlannedScalingDecision {
             role_type: ROLE_TYPE_LEAD.to_string(),
@@ -5105,9 +5104,9 @@ async fn summarize_with_claude_cli(
     let claude_bin = runtime_environment::find_binary_in_path("claude")
         .or_else(|| {
             let candidates = [
-                PathBuf::from("/Users").join(
-                    std::env::var("USER").unwrap_or_default()
-                ).join(".local/bin/claude"),
+                PathBuf::from("/Users")
+                    .join(std::env::var("USER").unwrap_or_default())
+                    .join(".local/bin/claude"),
                 PathBuf::from("/usr/local/bin/claude"),
                 PathBuf::from("/opt/homebrew/bin/claude"),
             ];
@@ -5403,26 +5402,26 @@ async fn generate_cycle_summary(args: CycleSummaryArgs) {
     .await;
     let summary_content = 'summary: {
         // 3-a. ANTHROPIC_API_KEY 직접 호출
-        if let Ok(api_key) = std::env::var("ANTHROPIC_API_KEY") {
-            if !api_key.trim().is_empty() {
-                match summarize_with_claude_api(&api_key, &combined, &task_title, &work_id).await {
-                    Ok(content) => {
-                        push_log_message(
-                            &push_tx,
-                            &workdir_string,
-                            "stdout",
-                            &format!("[cycle-summary] Claude API 요약 완료: {}", work_id),
-                        );
-                        break 'summary content;
-                    }
-                    Err(err) => {
-                        push_log_message(
-                            &push_tx,
-                            &workdir_string,
-                            "stderr",
-                            &format!("[cycle-summary] Claude API 실패, CLI 시도: {}", err),
-                        );
-                    }
+        if let Ok(api_key) = std::env::var("ANTHROPIC_API_KEY")
+            && !api_key.trim().is_empty()
+        {
+            match summarize_with_claude_api(&api_key, &combined, &task_title, &work_id).await {
+                Ok(content) => {
+                    push_log_message(
+                        &push_tx,
+                        &workdir_string,
+                        "stdout",
+                        &format!("[cycle-summary] Claude API 요약 완료: {}", work_id),
+                    );
+                    break 'summary content;
+                }
+                Err(err) => {
+                    push_log_message(
+                        &push_tx,
+                        &workdir_string,
+                        "stderr",
+                        &format!("[cycle-summary] Claude API 실패, CLI 시도: {}", err),
+                    );
                 }
             }
         }
@@ -5488,13 +5487,8 @@ async fn generate_cycle_summary(args: CycleSummaryArgs) {
     let summary_path = summaries_dir.join(&file_name);
 
     if let Err(err) = fs::write(&summary_path, &summary_content).await {
-        set_cycle_report_progress(
-            &workdir,
-            &work_id,
-            "failed",
-            "보고서 저장에 실패했습니다.",
-        )
-        .await;
+        set_cycle_report_progress(&workdir, &work_id, "failed", "보고서 저장에 실패했습니다.")
+            .await;
         push_log_message(
             &push_tx,
             &workdir_string,
@@ -5510,13 +5504,7 @@ async fn generate_cycle_summary(args: CycleSummaryArgs) {
     );
     push_stdout(&logs, saved_msg.clone()).await;
     push_log_message(&push_tx, &workdir_string, "stdout", &saved_msg);
-    set_cycle_report_progress(
-        &workdir,
-        &work_id,
-        "completed",
-        "보고서가 생성되었습니다.",
-    )
-    .await;
+    set_cycle_report_progress(&workdir, &work_id, "completed", "보고서가 생성되었습니다.").await;
 
     // 5. history RAG 재인덱싱은 백그라운드 큐로 넘긴다 (보고서 노출을 블로킹하지 않음).
     let reindex_queued = "[cycle-summary] history RAG 재인덱싱을 백그라운드 큐에 등록했습니다.";
@@ -8122,5 +8110,4 @@ mod tests {
             "실행 종료: non-zero exit (exit_code=2)"
         ));
     }
-
 }

@@ -9,16 +9,43 @@ export type StageTransition = {
   transitionKey: string;
 };
 
+const PLAN_TASK_STATUSES = new Set(["pending", "planning", "draft", "planned"]);
+const WORK_TASK_STATUSES = new Set(["working", "work", "in_progress", "inprogress"]);
+const REVIEW_TASK_STATUSES = new Set(["review", "reviewing"]);
+const COMPOUND_TASK_STATUSES = new Set(["compound", "compounding"]);
 const COMPLETED_TASK_STATUSES = new Set([
   "done",
   "completed",
+  "complete",
   "compound",
   "archived",
   "cycle_end",
+  "cycle_ended",
+  "cycleend",
   "closed",
   "finished",
+  "success",
   "succeeded",
 ]);
+
+function normalizeTaskStatusKey(value: unknown): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+
+  const normalized = value.trim();
+  if (!normalized) {
+    return null;
+  }
+
+  const normalizedKey = normalized
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+
+  return normalizedKey || null;
+}
 
 export function buildTransitionKey(fromStage: string, toStage: string) {
   return `${fromStage}->${toStage}`;
@@ -100,21 +127,21 @@ export function normalizeExecutionStage(value: unknown): ExecutionStage | null {
 }
 
 export function resolveStageFromTaskStatus(value: unknown): ExecutionStage | null {
-  if (typeof value !== "string") {
+  const normalized = normalizeTaskStatusKey(value);
+  if (!normalized) {
     return null;
   }
 
-  const normalized = value.trim().toLowerCase();
-  if (["pending", "planning", "draft", "planned"].includes(normalized)) {
+  if (PLAN_TASK_STATUSES.has(normalized)) {
     return "PLAN";
   }
-  if (["working", "work", "in-progress"].includes(normalized)) {
+  if (WORK_TASK_STATUSES.has(normalized)) {
     return "WORK";
   }
-  if (["review", "reviewing"].includes(normalized)) {
+  if (REVIEW_TASK_STATUSES.has(normalized)) {
     return "REVIEW";
   }
-  if (["compound", "compounding"].includes(normalized)) {
+  if (COMPOUND_TASK_STATUSES.has(normalized)) {
     return "COMPOUND";
   }
   if (COMPLETED_TASK_STATUSES.has(normalized)) {
@@ -125,11 +152,8 @@ export function resolveStageFromTaskStatus(value: unknown): ExecutionStage | nul
 }
 
 export function isCompletedTaskStatus(value: unknown): boolean {
-  if (typeof value !== "string") {
-    return false;
-  }
-
-  return COMPLETED_TASK_STATUSES.has(value.trim().toLowerCase());
+  const normalized = normalizeTaskStatusKey(value);
+  return normalized ? COMPLETED_TASK_STATUSES.has(normalized) : false;
 }
 
 export function buildStageProgress(

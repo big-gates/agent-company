@@ -246,6 +246,21 @@ function resolveInboxTransition(item: StageInboxItem): StageTransition | null {
   return null;
 }
 
+function isApprovalGateBlockedItem(item: StageInboxItem): boolean {
+  if (item.stage !== "BLOCKED") {
+    return false;
+  }
+  if (item.requiresUserApproval) {
+    return true;
+  }
+  if (item.transitionKey || (item.fromStage && item.toStage)) {
+    return true;
+  }
+
+  const normalizedReason = item.reason.trim().toLowerCase();
+  return normalizedReason.includes("approval") || normalizedReason.includes("승인");
+}
+
 const STAGE_GUIDES: Record<
   ExecutionStage,
   {
@@ -2170,6 +2185,20 @@ export function DashboardPage() {
     const activeStatus =
       typeof activeTask?.status === "string" ? activeTask.status.trim() : "";
 
+    // task status lookup — events can lag behind; tasks reflect actual state
+    const taskStatusByWorkId = new Map<string, string>();
+    for (const task of runtimeSnapshot.tasks ?? []) {
+      if (task.workId?.trim()) {
+        taskStatusByWorkId.set(task.workId.trim(), task.status ?? "");
+      }
+    }
+
+    const latestTaskStatus =
+      sortWorkTasksByLatest(runtimeSnapshot.tasks ?? [], sortedEvents)[0]?.status?.trim() ?? "";
+    const resolvedActiveStatus = activeWorkId
+      ? taskStatusByWorkId.get(activeWorkId)?.trim() || activeStatus
+      : activeStatus || latestTaskStatus;
+
     const scopedEvents = activeWorkId
       ? sortedEvents.filter((event) => event.workId === activeWorkId)
       : sortedEvents;
@@ -2180,13 +2209,15 @@ export function DashboardPage() {
       ? normalizeExecutionStage(latestStageEvent.stage)
       : null;
     const currentStage =
-      currentStageFromEvent ?? resolveStageFromTaskStatus(activeStatus);
+      currentStageFromEvent ?? resolveStageFromTaskStatus(resolvedActiveStatus);
     const latestStageRaw =
       typeof latestStageEvent?.stage === "string"
         ? latestStageEvent.stage.trim().toUpperCase()
         : "";
     const isCycleCompleted =
-      isCompletedTaskStatus(activeStatus) || latestStageRaw === "CYCLE_END";
+      isCompletedTaskStatus(resolvedActiveStatus) ||
+      latestStageRaw === "CYCLE_END" ||
+      (!activeWorkId && isCompletedTaskStatus(latestTaskStatus));
 
     const latestByWork = new Map<string, RuntimeEvent>();
     for (const event of sortedEvents) {
@@ -2195,14 +2226,6 @@ export function DashboardPage() {
         continue;
       }
       latestByWork.set(workId, event);
-    }
-
-    // task status lookup — events can lag behind; tasks reflect actual state
-    const taskStatusByWorkId = new Map<string, string>();
-    for (const task of runtimeSnapshot.tasks ?? []) {
-      if (task.workId?.trim()) {
-        taskStatusByWorkId.set(task.workId.trim(), task.status ?? "");
-      }
     }
 
     const inbox: StageInboxItem[] = [];
@@ -2362,7 +2385,7 @@ export function DashboardPage() {
     return {
       activeWorkId,
       activeTitle,
-      activeStatus,
+      activeStatus: resolvedActiveStatus,
       currentStage,
       isCycleCompleted,
       stageProgress: buildStageProgress(currentStage, {
@@ -2374,6 +2397,19 @@ export function DashboardPage() {
       inbox: inbox.slice(0, 6),
     };
   }, [runtimeSnapshot]);
+  const shouldShowAdvancedRecoveryWarning =
+    runtimeStageContext.currentStage === "WORK" &&
+    !runtimeStageContext.isCycleCompleted;
+  const activeWorkIdForLock = runtimeStageContext.activeWorkId?.trim();
+  const isAdvancedOptionLocked = runtimeStageContext.inbox.some((item) => {
+    if (!isApprovalGateBlockedItem(item)) {
+      return false;
+    }
+    if (!activeWorkIdForLock) {
+      return true;
+    }
+    return item.workId.trim() === activeWorkIdForLock;
+  });
 
   const latestCompletedWorkForFollowUp = useMemo(() => {
     const tasks = sortWorkTasksByLatest(
@@ -3257,226 +3293,256 @@ export function DashboardPage() {
             </button>
           )}
           <details className="ceo-advanced-details">
-            <summary className="ceo-advanced-summary">⚙ 고급 설정</summary>
+            <summary className="ceo-advanced-summary">⚙ 고급 옵션 (숙련자 전용)</summary>
             <div className="ceo-advanced-body">
+              <p className="ceo-adv-hint">
+                자동 실행으로 해결되지 않을 때만 설정을 변경하세요.
+              </p>
+              {shouldShowAdvancedRecoveryWarning && (
+                <p className="ceo-adv-hint">
+                  현재 작업은 자동 복구 중입니다. 즉시 변경보다 원인 확인을 먼저 권장합니다.
+                </p>
+              )}
+              {isAdvancedOptionLocked && (
+                <>
+                  <p className="ceo-adv-hint">
+                    승인 전결 조건이 충족되지 않아 고급 옵션 변경이 잠겨 있습니다.
+                  </p>
+                  <div className="ceo-adv-actions">
+                    <button
+                      type="button"
+                      className="ceo-btn-ghost"
+                      onClick={() => {
+                        document
+                          .querySelector(".ceo-inbox-section")
+                          ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                      }}
+                    >
+                      승인 요청으로 이동
+                    </button>
+                  </div>
+                </>
+              )}
 
-              {/* 실행 설정 */}
-              <div className="ceo-adv-section">
-                <p className="ceo-adv-title">실행 설정</p>
-                <label className="ceo-adv-label">
-                  CLI 타임아웃 (ms)
-                  <input
-                    type="number"
-                    min={1000}
-                    step={1000}
-                    value={executionSettingsDraft.cliTimeoutMs}
-                    onChange={(event) =>
-                      setExecutionSettingsDraft((previous) => ({
-                        ...previous,
-                        cliTimeoutMs: Math.max(1000, Number(event.target.value) || 1000),
-                      }))
-                    }
-                  />
-                </label>
-                <label className="ceo-adv-label ceo-adv-toggle">
-                  <input
-                    type="checkbox"
-                    checked={executionSettingsDraft.directiveAutoApprove}
-                    onChange={(event) =>
-                      setExecutionSettingsDraft((previous) => ({
-                        ...previous,
-                        directiveAutoApprove: event.target.checked,
-                      }))
-                    }
-                  />
-                  <span>Directive 자동 승인 ({executionSettingsDraft.directiveAutoApprove ? "켜짐" : "꺼짐"})</span>
-                </label>
-                <label className="ceo-adv-label">
-                  Codex 옵션
-                  <input
-                    type="text"
-                    value={executionSettingsDraft.codexExtraArgs}
-                    onChange={(event) =>
-                      setExecutionSettingsDraft((previous) => ({
-                        ...previous,
-                        codexExtraArgs: event.target.value,
-                      }))
-                    }
-                    placeholder="-s danger-full-access"
-                  />
-                </label>
-                <label className="ceo-adv-label">
-                  Claude 옵션
-                  <input
-                    type="text"
-                    value={executionSettingsDraft.claudeExtraArgs}
-                    onChange={(event) =>
-                      setExecutionSettingsDraft((previous) => ({
-                        ...previous,
-                        claudeExtraArgs: event.target.value,
-                      }))
-                    }
-                    placeholder="-p --dangerously-skip-permissions"
-                  />
-                </label>
-                <label className="ceo-adv-label">
-                  Gemini 옵션
-                  <input
-                    type="text"
-                    value={executionSettingsDraft.geminiExtraArgs}
-                    onChange={(event) =>
-                      setExecutionSettingsDraft((previous) => ({
-                        ...previous,
-                        geminiExtraArgs: event.target.value,
-                      }))
-                    }
-                    placeholder="-y -p"
-                  />
-                </label>
-                <div className="ceo-adv-actions">
-                  <button
-                    type="button"
-                    className="ceo-btn-ghost"
-                    onClick={() => {
-                      if (!runtimeSettingsQuery.data?.execution) {
-                        setExecutionSettingsDraft(DEFAULT_EXECUTION_SETTINGS);
-                        return;
+              <fieldset className="ceo-adv-gated-area" disabled={isAdvancedOptionLocked}>
+                {/* 실행 설정 */}
+                <div className="ceo-adv-section">
+                  <p className="ceo-adv-title">실행 설정</p>
+                  <label className="ceo-adv-label">
+                    CLI 타임아웃 (ms)
+                    <input
+                      type="number"
+                      min={1000}
+                      step={1000}
+                      value={executionSettingsDraft.cliTimeoutMs}
+                      onChange={(event) =>
+                        setExecutionSettingsDraft((previous) => ({
+                          ...previous,
+                          cliTimeoutMs: Math.max(1000, Number(event.target.value) || 1000),
+                        }))
                       }
-                      setExecutionSettingsDraft(runtimeSettingsQuery.data.execution);
-                    }}
-                    disabled={saveExecutionSettingsMutation.isPending}
-                  >
-                    되돌리기
-                  </button>
-                  <button
-                    type="button"
-                    className="ceo-btn-primary"
-                    onClick={() => saveExecutionSettingsMutation.mutate(executionSettingsDraft)}
-                    disabled={saveExecutionSettingsMutation.isPending}
-                  >
-                    {saveExecutionSettingsMutation.isPending ? "저장 중..." : "저장"}
-                  </button>
+                    />
+                  </label>
+                  <label className="ceo-adv-label ceo-adv-toggle">
+                    <input
+                      type="checkbox"
+                      checked={executionSettingsDraft.directiveAutoApprove}
+                      onChange={(event) =>
+                        setExecutionSettingsDraft((previous) => ({
+                          ...previous,
+                          directiveAutoApprove: event.target.checked,
+                        }))
+                      }
+                    />
+                    <span>Directive 자동 승인 ({executionSettingsDraft.directiveAutoApprove ? "켜짐" : "꺼짐"})</span>
+                  </label>
+                  <label className="ceo-adv-label">
+                    Codex 옵션
+                    <input
+                      type="text"
+                      value={executionSettingsDraft.codexExtraArgs}
+                      onChange={(event) =>
+                        setExecutionSettingsDraft((previous) => ({
+                          ...previous,
+                          codexExtraArgs: event.target.value,
+                        }))
+                      }
+                      placeholder="-s danger-full-access"
+                    />
+                  </label>
+                  <label className="ceo-adv-label">
+                    Claude 옵션
+                    <input
+                      type="text"
+                      value={executionSettingsDraft.claudeExtraArgs}
+                      onChange={(event) =>
+                        setExecutionSettingsDraft((previous) => ({
+                          ...previous,
+                          claudeExtraArgs: event.target.value,
+                        }))
+                      }
+                      placeholder="-p --dangerously-skip-permissions"
+                    />
+                  </label>
+                  <label className="ceo-adv-label">
+                    Gemini 옵션
+                    <input
+                      type="text"
+                      value={executionSettingsDraft.geminiExtraArgs}
+                      onChange={(event) =>
+                        setExecutionSettingsDraft((previous) => ({
+                          ...previous,
+                          geminiExtraArgs: event.target.value,
+                        }))
+                      }
+                      placeholder="-y -p"
+                    />
+                  </label>
+                  <div className="ceo-adv-actions">
+                    <button
+                      type="button"
+                      className="ceo-btn-ghost"
+                      onClick={() => {
+                        if (!runtimeSettingsQuery.data?.execution) {
+                          setExecutionSettingsDraft(DEFAULT_EXECUTION_SETTINGS);
+                          return;
+                        }
+                        setExecutionSettingsDraft(runtimeSettingsQuery.data.execution);
+                      }}
+                      disabled={saveExecutionSettingsMutation.isPending}
+                    >
+                      되돌리기
+                    </button>
+                    <button
+                      type="button"
+                      className="ceo-btn-primary"
+                      onClick={() => saveExecutionSettingsMutation.mutate(executionSettingsDraft)}
+                      disabled={saveExecutionSettingsMutation.isPending}
+                    >
+                      {saveExecutionSettingsMutation.isPending ? "저장 중..." : "저장"}
+                    </button>
+                  </div>
                 </div>
-              </div>
 
-              {/* 스케일링 정책 */}
-              <div className="ceo-adv-section">
-                <p className="ceo-adv-title">스케일링 정책</p>
-                <div className="ceo-adv-grid">
-                  <label className="ceo-adv-label">
-                    최소 인원
-                    <input
-                      type="number"
-                      min={0}
-                      value={scalingPolicyDraft.minMembers}
-                      onChange={(event) =>
-                        setScalingPolicyDraft((previous) => ({
-                          ...previous,
-                          minMembers: Math.max(0, Number(event.target.value) || 0),
-                        }))
-                      }
-                    />
-                  </label>
-                  <label className="ceo-adv-label">
-                    최대 인원
-                    <input
-                      type="number"
-                      min={scalingPolicyDraft.minMembers}
-                      value={scalingPolicyDraft.maxMembers}
-                      onChange={(event) =>
-                        setScalingPolicyDraft((previous) => ({
-                          ...previous,
-                          maxMembers: Math.max(previous.minMembers, Number(event.target.value) || previous.minMembers),
-                        }))
-                      }
-                    />
-                  </label>
-                  <label className="ceo-adv-label">
-                    처리량/인원
-                    <input
-                      type="number"
-                      min={1}
-                      value={scalingPolicyDraft.targetThroughputPerMember}
-                      onChange={(event) =>
-                        setScalingPolicyDraft((previous) => ({
-                          ...previous,
-                          targetThroughputPerMember: Math.max(1, Number(event.target.value) || 1),
-                        }))
-                      }
-                    />
-                  </label>
-                  <label className="ceo-adv-label">
-                    평가 주기 (초)
-                    <input
-                      type="number"
-                      min={10}
-                      value={scalingPolicyDraft.evaluationIntervalSec}
-                      onChange={(event) =>
-                        setScalingPolicyDraft((previous) => ({
-                          ...previous,
-                          evaluationIntervalSec: Math.max(10, Number(event.target.value) || 10),
-                        }))
-                      }
-                    />
-                  </label>
-                  <label className="ceo-adv-label">
-                    쿨다운 (초)
-                    <input
-                      type="number"
-                      min={60}
-                      value={scalingPolicyDraft.cooldownSec}
-                      onChange={(event) =>
-                        setScalingPolicyDraft((previous) => ({
-                          ...previous,
-                          cooldownSec: Math.max(60, Number(event.target.value) || 60),
-                        }))
-                      }
-                    />
-                  </label>
+                {/* 스케일링 정책 */}
+                <div className="ceo-adv-section">
+                  <p className="ceo-adv-title">스케일링 정책</p>
+                  <div className="ceo-adv-grid">
+                    <label className="ceo-adv-label">
+                      최소 인원
+                      <input
+                        type="number"
+                        min={0}
+                        value={scalingPolicyDraft.minMembers}
+                        onChange={(event) =>
+                          setScalingPolicyDraft((previous) => ({
+                            ...previous,
+                            minMembers: Math.max(0, Number(event.target.value) || 0),
+                          }))
+                        }
+                      />
+                    </label>
+                    <label className="ceo-adv-label">
+                      최대 인원
+                      <input
+                        type="number"
+                        min={scalingPolicyDraft.minMembers}
+                        value={scalingPolicyDraft.maxMembers}
+                        onChange={(event) =>
+                          setScalingPolicyDraft((previous) => ({
+                            ...previous,
+                            maxMembers: Math.max(previous.minMembers, Number(event.target.value) || previous.minMembers),
+                          }))
+                        }
+                      />
+                    </label>
+                    <label className="ceo-adv-label">
+                      처리량/인원
+                      <input
+                        type="number"
+                        min={1}
+                        value={scalingPolicyDraft.targetThroughputPerMember}
+                        onChange={(event) =>
+                          setScalingPolicyDraft((previous) => ({
+                            ...previous,
+                            targetThroughputPerMember: Math.max(1, Number(event.target.value) || 1),
+                          }))
+                        }
+                      />
+                    </label>
+                    <label className="ceo-adv-label">
+                      평가 주기 (초)
+                      <input
+                        type="number"
+                        min={10}
+                        value={scalingPolicyDraft.evaluationIntervalSec}
+                        onChange={(event) =>
+                          setScalingPolicyDraft((previous) => ({
+                            ...previous,
+                            evaluationIntervalSec: Math.max(10, Number(event.target.value) || 10),
+                          }))
+                        }
+                      />
+                    </label>
+                    <label className="ceo-adv-label">
+                      쿨다운 (초)
+                      <input
+                        type="number"
+                        min={60}
+                        value={scalingPolicyDraft.cooldownSec}
+                        onChange={(event) =>
+                          setScalingPolicyDraft((previous) => ({
+                            ...previous,
+                            cooldownSec: Math.max(60, Number(event.target.value) || 60),
+                          }))
+                        }
+                      />
+                    </label>
+                  </div>
+                  <div className="ceo-adv-actions">
+                    <button
+                      type="button"
+                      className="ceo-btn-ghost"
+                      onClick={() => saveScalingPolicyMutation.mutate(scalingPolicyDraft)}
+                      disabled={!normalizedWorkdir || saveScalingPolicyMutation.isPending}
+                    >
+                      {saveScalingPolicyMutation.isPending ? "저장 중..." : "정책 저장"}
+                    </button>
+                    <button
+                      type="button"
+                      className="ceo-btn-primary"
+                      onClick={() => reconcileScalingMutation.mutate("dashboard-manual")}
+                      disabled={!normalizedWorkdir || !selectedGroupId || reconcileScalingMutation.isPending}
+                    >
+                      {reconcileScalingMutation.isPending ? "처리 중..." : "Reconcile"}
+                    </button>
+                  </div>
                 </div>
-                <div className="ceo-adv-actions">
-                  <button
-                    type="button"
-                    className="ceo-btn-ghost"
-                    onClick={() => saveScalingPolicyMutation.mutate(scalingPolicyDraft)}
-                    disabled={!normalizedWorkdir || saveScalingPolicyMutation.isPending}
-                  >
-                    {saveScalingPolicyMutation.isPending ? "저장 중..." : "정책 저장"}
-                  </button>
-                  <button
-                    type="button"
-                    className="ceo-btn-primary"
-                    onClick={() => reconcileScalingMutation.mutate("dashboard-manual")}
-                    disabled={!normalizedWorkdir || !selectedGroupId || reconcileScalingMutation.isPending}
-                  >
-                    {reconcileScalingMutation.isPending ? "처리 중..." : "Reconcile"}
-                  </button>
-                </div>
-              </div>
 
-              {/* CEO 승인 계정 */}
-              <div className="ceo-adv-section">
-                <p className="ceo-adv-title">CEO 승인 계정</p>
-                <label className="ceo-adv-label">
-                  User ID
-                  <input
-                    type="text"
-                    value={approvalActor}
-                    onChange={(event) => setApprovalActor(event.target.value)}
-                    placeholder="ceo-user"
-                  />
-                </label>
-                <label className="ceo-adv-label">
-                  Token
-                  <input
-                    type="password"
-                    value={approvalToken}
-                    onChange={(event) => setApprovalToken(event.target.value)}
-                    placeholder="AGENT_COMPANY_USER_APPROVAL_TOKEN"
-                  />
-                </label>
-                <p className="ceo-adv-hint">토큰 미설정 시 User ID만으로 승인이 진행됩니다.</p>
-              </div>
+                {/* CEO 승인 계정 */}
+                <div className="ceo-adv-section">
+                  <p className="ceo-adv-title">CEO 승인 계정</p>
+                  <label className="ceo-adv-label">
+                    User ID
+                    <input
+                      type="text"
+                      value={approvalActor}
+                      onChange={(event) => setApprovalActor(event.target.value)}
+                      placeholder="ceo-user"
+                    />
+                  </label>
+                  <label className="ceo-adv-label">
+                    Token
+                    <input
+                      type="password"
+                      value={approvalToken}
+                      onChange={(event) => setApprovalToken(event.target.value)}
+                      placeholder="AGENT_COMPANY_USER_APPROVAL_TOKEN"
+                    />
+                  </label>
+                  <p className="ceo-adv-hint">토큰 미설정 시 User ID만으로 승인이 진행됩니다.</p>
+                </div>
+              </fieldset>
 
             </div>
           </details>

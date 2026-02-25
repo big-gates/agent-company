@@ -319,7 +319,12 @@ fn extract_text_code_blocks(content: &str) -> Vec<String> {
 /// 섹션 헤더 이름 목록 중 하나와 일치하는지 확인한다.
 /// 줄 앞뒤의 `**`, `##`, 공백을 제거해 비교한다.
 fn matches_section_header(line: &str, names: &[&str]) -> bool {
-    let clean = line.trim().trim_matches('#').trim().trim_matches('*').trim();
+    let clean = line
+        .trim()
+        .trim_matches('#')
+        .trim()
+        .trim_matches('*')
+        .trim();
     names.iter().any(|&n| clean == n || clean.starts_with(n))
 }
 
@@ -327,8 +332,14 @@ fn matches_section_header(line: &str, names: &[&str]) -> bool {
 /// 마지막으로 발견된 섹션의 항목만 반환한다.
 fn extract_bullet_section(text: &str, section_names: &[&str]) -> Vec<String> {
     const SECTION_STOPS: &[&str] = &[
-        "변경 요약", "변경 파일 목록", "실행/검증", "남은 리스크",
-        "달성한 성과", "비즈니스 의미", "주요 결정", "다음 권장",
+        "변경 요약",
+        "변경 파일 목록",
+        "실행/검증",
+        "남은 리스크",
+        "달성한 성과",
+        "비즈니스 의미",
+        "주요 결정",
+        "다음 권장",
     ];
     let mut items: Vec<String> = Vec::new();
     let mut capturing = false;
@@ -399,15 +410,17 @@ fn extract_test_pass_lines(text: &str) -> Vec<String> {
     let mut results = Vec::new();
     for line in text.lines() {
         let l = line.trim();
-        if l.contains("passed") && (l.contains("cargo") || l.contains("test") || l.contains("pytest")) {
+        if l.contains("passed")
+            && (l.contains("cargo") || l.contains("test") || l.contains("pytest"))
+        {
             // 괄호 안 "N passed" 형태 추출
-            if let Some(start) = l.find('(') {
-                if let Some(end) = l[start..].find(')') {
-                    let inner = l[start + 1..start + end].trim().to_string();
-                    if inner.contains("passed") {
-                        results.push(inner);
-                        continue;
-                    }
+            if let Some(start) = l.find('(')
+                && let Some(end) = l[start..].find(')')
+            {
+                let inner = l[start + 1..start + end].trim().to_string();
+                if inner.contains("passed") {
+                    results.push(inner);
+                    continue;
                 }
             }
             results.push(l.to_string());

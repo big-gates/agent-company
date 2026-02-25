@@ -273,7 +273,11 @@ fn is_markdown_table_divider(line: &str) -> bool {
         .trim_start_matches('|')
         .trim_end_matches('|')
         .split('|')
-        .all(|cell| cell.trim().chars().all(|ch| ch == '-' || ch == ':' || ch == ' '))
+        .all(|cell| {
+            cell.trim()
+                .chars()
+                .all(|ch| ch == '-' || ch == ':' || ch == ' ')
+        })
 }
 
 fn split_owner_roles(raw_owner: &str) -> Vec<String> {
