@@ -4248,6 +4248,21 @@ export function DashboardPage() {
                               artifact-only 위험
                             </span>
                           )}
+                          {codeChangePolicyAssessment.hasArtifactOnlyGuard && (
+                            <span
+                              style={{
+                                fontSize: "10px",
+                                fontWeight: 700,
+                                padding: "2px 6px",
+                                borderRadius: "999px",
+                                border: "1px solid rgba(125, 211, 252, 0.4)",
+                                background: "rgba(14, 165, 233, 0.14)",
+                                color: "#bae6fd",
+                              }}
+                            >
+                              artifact-only 금지 명시
+                            </span>
+                          )}
                           {codeChangeDodEvidence?.map((item) => (
                             <span
                               key={`${task.workId}-${item.key}`}

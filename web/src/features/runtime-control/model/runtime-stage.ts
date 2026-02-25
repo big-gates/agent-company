@@ -137,15 +137,23 @@ const CODE_CHANGE_SOURCE_FILE_DOD_HINTS = [
   "artifact only 금지",
   "source file",
 ] as const;
-const CODE_CHANGE_ARTIFACT_ONLY_RISK_HINTS = [
+const CODE_CHANGE_EXPLICIT_ARTIFACT_ONLY_RISK_HINTS = [
   "코드 변경 없이",
   "소스 변경 없이",
   "문서만",
   "보고서만",
-  "artifact-only",
-  "artifact only",
   "no code change",
   "without code change",
+] as const;
+const CODE_CHANGE_ARTIFACT_ONLY_HINTS = ["artifact-only", "artifact only"] as const;
+const CODE_CHANGE_ARTIFACT_ONLY_GUARD_HINTS = [
+  "artifact-only 금지",
+  "artifact only 금지",
+  "artifact-only 불가",
+  "artifact only 불가",
+  "artifact-only not allowed",
+  "artifact only not allowed",
+  "no artifact-only",
 ] as const;
 
 type CodeChangeOnlyTaskInput = {
@@ -157,6 +165,7 @@ export type CodeChangeOnlyTaskAssessment = {
   policyOnlyRequested: boolean;
   hasConcreteCodeScope: boolean;
   hasSourceFileDod: boolean;
+  hasArtifactOnlyGuard: boolean;
   hasArtifactOnlyRisk: boolean;
   isCompliant: boolean;
 };
@@ -583,10 +592,13 @@ export function assessCodeChangeOnlyTask(
     texts,
     CODE_CHANGE_SOURCE_FILE_DOD_HINTS,
   );
-  const hasArtifactOnlyRisk = containsInstructionHint(
+  const hasArtifactOnlyGuard = containsInstructionHint(
     texts,
-    CODE_CHANGE_ARTIFACT_ONLY_RISK_HINTS,
+    CODE_CHANGE_ARTIFACT_ONLY_GUARD_HINTS,
   );
+  const hasArtifactOnlyRisk =
+    containsInstructionHint(texts, CODE_CHANGE_EXPLICIT_ARTIFACT_ONLY_RISK_HINTS) ||
+    (containsInstructionHint(texts, CODE_CHANGE_ARTIFACT_ONLY_HINTS) && !hasArtifactOnlyGuard);
   const isCompliant =
     !policyOnlyRequested || ((hasConcreteCodeScope || hasSourceFileDod) && !hasArtifactOnlyRisk);
 
@@ -594,6 +606,7 @@ export function assessCodeChangeOnlyTask(
     policyOnlyRequested,
     hasConcreteCodeScope,
     hasSourceFileDod,
+    hasArtifactOnlyGuard,
     hasArtifactOnlyRisk,
     isCompliant,
   };
