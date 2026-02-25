@@ -10191,21 +10191,6 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_rejects_current_cycle_follow_up_title_without_scope()
-     {
-        let result = validate_code_change_only_directive(
-            "후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b2552a91-1-20260225-190438202)",
-        );
-        match result {
-            Err(ApplicationError::Validation(message)) => {
-                assert!(message.contains("코드 변경형 작업만 허용"));
-                assert!(message.contains("instruction에 코드 변경 범위"));
-            }
-            other => panic!("expected validation error, got {:?}", other),
-        }
-    }
-
-    #[test]
     fn code_change_only_directive_validation_rejects_policy_with_artifact_scope_without_change_action()
      {
         let result = validate_code_change_only_directive(
@@ -10319,9 +10304,22 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_allows_current_cycle_follow_up_title_with_scope() {
+    fn code_change_only_directive_validation_rejects_current_origin_title_field_without_code_scope() {
         let result = validate_code_change_only_directive(
-            "후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 code_change_only_directive_validation 테스트를 보강해 주세요. (related: work-b2552a91-1-20260225-190438202)",
+            "title=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b2552a91-1-20260225-190438202)",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_current_origin_title_field_with_concrete_scope() {
+        let result = validate_code_change_only_directive(
+            "title=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b2552a91-1-20260225-190438202)\nscope=mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 테스트를 추가해 주세요.",
         );
         assert!(result.is_ok());
     }

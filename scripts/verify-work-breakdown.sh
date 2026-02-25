@@ -182,13 +182,55 @@ extract_workstream_row() {
       gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
       return value
     }
-    /^\|/ {
+    function workstream_id(value, id) {
+      if (match(value, /^WS-FU[0-9]+/)) {
+        id = substr(value, RSTART, RLENGTH)
+        return id
+      }
+      return ""
+    }
+    /^## / {
+      if ($0 ~ /^## Workstream 위임 표 \(Owner 고정\)/) {
+        in_owner_section = 1
+        in_legacy_section = 0
+        next
+      }
+      if ($0 ~ /^## verifier 호환 Workstream 매핑 \(레거시 게이트\)/) {
+        in_owner_section = 0
+        in_legacy_section = 1
+        next
+      }
+      if (in_owner_section || in_legacy_section) {
+        exit
+      }
+    }
+    in_owner_section && /^\|/ {
+      workstream = trim($2)
+      delegated_by = trim($4)
+      id = workstream_id(workstream)
+      if (id != "" && delegated_by != "") {
+        owner_fixed_delegated_by[id] = delegated_by
+      }
+    }
+    in_legacy_section && /^\|/ {
       workstream = trim($2)
       owner = trim($3)
-      delegated_by = trim($4)
-      deliverable = trim($5)
-      reviewer = trim($6)
-      if (workstream ~ /^WS-FU[0-9]+/ && index(workstream, token) == 1) {
+      id = workstream_id(workstream)
+      if (id == "") {
+        next
+      }
+
+      if (trim($6) != "") {
+        delegated_by = trim($4)
+        deliverable = trim($5)
+        reviewer = trim($6)
+      } else {
+        delegated_by = owner_fixed_delegated_by[id]
+        deliverable = trim($4)
+        reviewer = trim($5)
+      }
+
+      if (id == token) {
         printf "%s\t%s\t%s\t%s\t%s\n", workstream, owner, delegated_by, deliverable, reviewer
         exit
       }
