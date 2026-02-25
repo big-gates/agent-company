@@ -5154,13 +5154,17 @@ fn parse_code_change_field_line(line: &str) -> Option<(String, String)> {
         return None;
     }
 
-    let stripped = trimmed
-        .trim_start_matches(|ch: char| ch == '-' || ch == '*' || ch == '+' || ch == '•')
-        .trim();
-    if stripped.is_empty() {
-        return None;
+    let mut stripped = trimmed;
+    loop {
+        let normalized =
+            strip_markdown_checkbox_prefix(strip_ordered_list_prefix(strip_unordered_list_prefix(
+                stripped,
+            )));
+        if normalized == stripped {
+            break;
+        }
+        stripped = normalized;
     }
-    let stripped = strip_markdown_checkbox_prefix(stripped);
     if stripped.is_empty() {
         return None;
     }
@@ -5182,6 +5186,53 @@ fn parse_code_change_field_line(line: &str) -> Option<(String, String)> {
     }
 
     None
+}
+
+fn strip_unordered_list_prefix(value: &str) -> &str {
+    value
+        .trim_start()
+        .trim_start_matches(|ch: char| ch == '-' || ch == '*' || ch == '+' || ch == '•')
+        .trim_start()
+}
+
+fn strip_ordered_list_prefix(value: &str) -> &str {
+    let trimmed = value.trim_start();
+    if trimmed.is_empty() {
+        return trimmed;
+    }
+
+    let bytes = trimmed.as_bytes();
+    let mut cursor = 0usize;
+    let parenthesized = if bytes.first() == Some(&b'(') {
+        cursor += 1;
+        true
+    } else {
+        false
+    };
+
+    let digits_start = cursor;
+    while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
+        cursor += 1;
+    }
+    if cursor == digits_start {
+        return trimmed;
+    }
+
+    if parenthesized {
+        if cursor >= bytes.len() || bytes[cursor] != b')' {
+            return trimmed;
+        }
+        cursor += 1;
+        if cursor < bytes.len() && bytes[cursor] == b'.' {
+            cursor += 1;
+        }
+    } else if cursor >= bytes.len() || !matches!(bytes[cursor], b'.' | b')') {
+        return trimmed;
+    } else {
+        cursor += 1;
+    }
+
+    trimmed[cursor..].trim_start()
 }
 
 fn strip_markdown_checkbox_prefix(value: &str) -> &str {
@@ -10547,6 +10598,23 @@ mod tests {
     fn code_change_only_directive_validation_allows_title_with_plus_checkbox_scope_equals() {
         let result = validate_code_change_only_directive(
             "title=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b2552a91-1-20260225-190438202)\n+ [ ] scope = web/src/app/routes/dashboard.tsx 파일을 수정하고 테스트를 추가해 주세요.",
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_title_with_numbered_scope_equals() {
+        let result = validate_code_change_only_directive(
+            "title=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b2552a91-1-20260225-190438202)\n1. scope = web/src/app/routes/dashboard.tsx 파일을 수정하고 테스트를 추가해 주세요.",
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_title_with_parenthesized_number_scope_colon()
+    {
+        let result = validate_code_change_only_directive(
+            "title=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b2552a91-1-20260225-190438202)\n- (1) [x] scope: mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 테스트를 추가해 주세요.",
         );
         assert!(result.is_ok());
     }
