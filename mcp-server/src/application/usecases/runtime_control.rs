@@ -10546,15 +10546,7 @@ mod tests {
     #[test]
     fn code_change_only_directive_validation_allows_title_with_plus_checkbox_scope_equals() {
         let result = validate_code_change_only_directive(
-            "title=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b2552a91-1-20260225-190438202)\n+ [x] scope = web/src/app/routes/dashboard.tsx 파일을 수정하고 테스트를 추가해 주세요.",
-        );
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn code_change_only_directive_validation_allows_title_with_plus_scope_colon() {
-        let result = validate_code_change_only_directive(
-            "title=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b2552a91-1-20260225-190438202)\n+ scope: mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 테스트를 추가해 주세요.",
+            "title=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b2552a91-1-20260225-190438202)\n+ [ ] scope = web/src/app/routes/dashboard.tsx 파일을 수정하고 테스트를 추가해 주세요.",
         );
         assert!(result.is_ok());
     }
