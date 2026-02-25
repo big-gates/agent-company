@@ -811,6 +811,174 @@ async fn read_git_conflict_paths(workdir: &Path) -> Vec<String> {
     values
 }
 
+async fn read_git_tracked_changed_paths(workdir: &Path) -> Result<Vec<String>, String> {
+    let output = run_git_capture(
+        workdir,
+        &[
+            "status".to_string(),
+            "--porcelain".to_string(),
+            "--untracked-files=no".to_string(),
+        ],
+    )
+    .await?;
+
+    let mut values = output
+        .lines()
+        .filter_map(normalize_git_status_path)
+        .collect::<Vec<_>>();
+    values.sort();
+    values.dedup();
+    Ok(values)
+}
+
+async fn checkpoint_tracked_changes_before_merge(
+    target_worktree_path: &Path,
+    source_branch: &str,
+) -> Result<Option<String>, String> {
+    let tracked_paths = read_git_tracked_changed_paths(target_worktree_path).await?;
+    if tracked_paths.is_empty() {
+        return Ok(None);
+    }
+
+    run_git_checked(
+        target_worktree_path,
+        &["add".to_string(), "-u".to_string()],
+    )
+    .await?;
+
+    let staged_paths = run_git_capture(
+        target_worktree_path,
+        &[
+            "diff".to_string(),
+            "--cached".to_string(),
+            "--name-only".to_string(),
+        ],
+    )
+    .await?;
+    if staged_paths.trim().is_empty() {
+        return Ok(None);
+    }
+
+    let commit_message = format!(
+        "merge-prep: checkpoint tracked changes before merging {}",
+        sanitize_git_segment(source_branch)
+    );
+    run_git_checked(
+        target_worktree_path,
+        &[
+            "commit".to_string(),
+            "-m".to_string(),
+            commit_message.to_string(),
+        ],
+    )
+    .await?;
+
+    let commit = run_git_capture(
+        target_worktree_path,
+        &["rev-parse".to_string(), "HEAD".to_string()],
+    )
+    .await?;
+    Ok(Some(commit))
+}
+
+async fn auto_resolve_merge_conflicts(
+    target_worktree_path: &Path,
+    source_branch: &str,
+    conflicts: &[String],
+) -> Result<String, String> {
+    if conflicts.is_empty() {
+        return Err("자동 충돌 해소 대상 파일이 없습니다.".to_string());
+    }
+
+    let mut resolved_with_ours = Vec::<String>::new();
+    let mut resolved_with_theirs = Vec::<String>::new();
+    let mut unresolved = Vec::<String>::new();
+
+    for path in conflicts {
+        let prefer_ours = path.starts_with(".agentCompany/");
+        let preferred_side = if prefer_ours { "--ours" } else { "--theirs" };
+        let fallback_side = if prefer_ours { "--theirs" } else { "--ours" };
+
+        let checkout_result = run_git_checked(
+            target_worktree_path,
+            &[
+                "checkout".to_string(),
+                preferred_side.to_string(),
+                "--".to_string(),
+                path.to_string(),
+            ],
+        )
+        .await;
+
+        let used_side = if checkout_result.is_ok() {
+            preferred_side
+        } else {
+            let fallback = run_git_checked(
+                target_worktree_path,
+                &[
+                    "checkout".to_string(),
+                    fallback_side.to_string(),
+                    "--".to_string(),
+                    path.to_string(),
+                ],
+            )
+            .await;
+            if fallback.is_ok() {
+                fallback_side
+            } else {
+                unresolved.push(path.to_string());
+                continue;
+            }
+        };
+
+        if run_git_checked(
+            target_worktree_path,
+            &["add".to_string(), "--".to_string(), path.to_string()],
+        )
+        .await
+        .is_err()
+        {
+            unresolved.push(path.to_string());
+            continue;
+        }
+
+        if used_side == "--ours" {
+            resolved_with_ours.push(path.to_string());
+        } else {
+            resolved_with_theirs.push(path.to_string());
+        }
+    }
+
+    if !unresolved.is_empty() {
+        return Err(format!(
+            "자동 충돌 해소 실패(unresolved={}): {}",
+            unresolved.len(),
+            summarize_paths(&unresolved, 8)
+        ));
+    }
+
+    run_git_checked(
+        target_worktree_path,
+        &[
+            "commit".to_string(),
+            "-m".to_string(),
+            format!(
+                "merge: auto-resolved conflicts for {} (ours={}, theirs={})",
+                sanitize_git_segment(source_branch),
+                resolved_with_ours.len(),
+                resolved_with_theirs.len()
+            ),
+        ],
+    )
+    .await?;
+
+    run_git_capture(
+        target_worktree_path,
+        &["rev-parse".to_string(), "HEAD".to_string()],
+    )
+    .await
+}
+
 pub(super) async fn list_runtime_worktrees(
     workdir: &Path,
 ) -> Result<Vec<RuntimeWorktreeInfo>, String> {
@@ -1081,11 +1249,13 @@ pub(super) async fn merge_runtime_branch_into_worktree(
         return Err("병합 대상 branch가 비어 있습니다.".to_string());
     }
 
+    let pre_merge_checkpoint = checkpoint_tracked_changes_before_merge(target_worktree_path, branch)
+        .await?;
+
     let merge_result = run_git_checked(
         target_worktree_path,
         &[
             "merge".to_string(),
-            "--autostash".to_string(),
             "--no-ff".to_string(),
             "--no-edit".to_string(),
             branch.to_string(),
@@ -1095,20 +1265,42 @@ pub(super) async fn merge_runtime_branch_into_worktree(
 
     if let Err(error) = merge_result {
         let conflicts = read_git_conflict_paths(target_worktree_path).await;
-        let _ = run_git_checked(
-            target_worktree_path,
-            &["merge".to_string(), "--abort".to_string()],
-        )
-        .await;
+        if !conflicts.is_empty() {
+            match auto_resolve_merge_conflicts(target_worktree_path, branch, &conflicts).await {
+                Ok(commit) => return Ok(commit),
+                Err(resolve_error) => {
+                    let _ = run_git_checked(
+                        target_worktree_path,
+                        &["merge".to_string(), "--abort".to_string()],
+                    )
+                    .await;
+                    let checkpoint_info = pre_merge_checkpoint
+                        .as_deref()
+                        .map(|value| format!("preMergeCheckpoint={value}"))
+                        .unwrap_or_else(|| "preMergeCheckpoint=-".to_string());
+                    return Err(format!(
+                        "branch 병합 실패({}) + 자동 충돌 해소 실패: {} (충돌 파일={} {})",
+                        branch,
+                        resolve_error,
+                        summarize_paths(&conflicts, 8),
+                        checkpoint_info
+                    ));
+                }
+            }
+        }
 
         let conflict_summary = if conflicts.is_empty() {
             "conflict 파일을 판독하지 못했습니다.".to_string()
         } else {
             format!("충돌 파일={}", summarize_paths(&conflicts, 8))
         };
+        let checkpoint_info = pre_merge_checkpoint
+            .as_deref()
+            .map(|value| format!("preMergeCheckpoint={value}"))
+            .unwrap_or_else(|| "preMergeCheckpoint=-".to_string());
         return Err(format!(
-            "branch 병합 실패({}): {} ({})",
-            branch, error, conflict_summary
+            "branch 병합 실패({}): {} ({}, {})",
+            branch, error, conflict_summary, checkpoint_info
         ));
     }
 
