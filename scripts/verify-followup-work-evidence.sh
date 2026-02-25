@@ -127,6 +127,24 @@ collect_backtick_paths_in_source_change_section() {
   ' "$target"
 }
 
+collect_backtick_paths_in_evidence_chain_section() {
+  local target="$1"
+  awk '
+    /^## origin\/current 증빙 링크 체인/ {in_section=1; next}
+    /^## / && in_section {exit}
+    in_section {
+      line=$0
+      while (match(line, /`[^`]+`/)) {
+        token=substr(line, RSTART + 1, RLENGTH - 2)
+        if (token ~ /^\// || token ~ /^[-_.\/[:alnum:]]+\.[[:alnum:]]+$/) {
+          print token
+        }
+        line=substr(line, RSTART + RLENGTH)
+      }
+    }
+  ' "$target"
+}
+
 require_source_change_evidence() {
   local execution_file="$1"
   local source_path=""
@@ -168,6 +186,38 @@ require_source_change_evidence() {
   echo "[PASS] source-change evidence includes $count file path(s)"
 }
 
+require_evidence_chain_paths_exist() {
+  local execution_file="$1"
+  local evidence_path=""
+  local resolved_path=""
+  local count=0
+
+  require_match '^## origin/current 증빙 링크 체인' "$execution_file" "member execution includes evidence-chain section"
+
+  while IFS= read -r evidence_path; do
+    [[ -z "$evidence_path" ]] && continue
+
+    if [[ "$evidence_path" == /* ]]; then
+      resolved_path="$evidence_path"
+    else
+      resolved_path="$ROOT_DIR/$evidence_path"
+    fi
+
+    if [[ ! -f "$resolved_path" ]]; then
+      echo "[FAIL] evidence-chain file missing: $evidence_path (resolved: $resolved_path)" >&2
+      exit 1
+    fi
+    count=$((count + 1))
+  done < <(collect_backtick_paths_in_evidence_chain_section "$execution_file")
+
+  if (( count < 3 )); then
+    echo "[FAIL] evidence-chain requires at least 3 file paths in $execution_file" >&2
+    exit 1
+  fi
+
+  echo "[PASS] evidence-chain file paths verified: $count"
+}
+
 PLAN_DIR="$WORKSPACE_HOST_ROOT/.agentCompany/work/$WORK_ID/plan/$PLAN_ID"
 CURRENT_WORK_LEAD_DIR="$WORKSPACE_HOST_ROOT/.agentCompany/work/$WORK_ID/work/$LEAD_ID"
 ORIGIN_REVIEW="$WORKSPACE_HOST_ROOT/.agentCompany/work/$ORIGIN_WORK_ID/review/$LEAD_ID/review-report.md"
@@ -207,9 +257,12 @@ fi
 echo "[PASS] member execution report is limited to WS-FU3 scope"
 require_match "$WORK_ID" "$MEMBER_EXECUTION" "member execution references current work id"
 require_match "$ORIGIN_WORK_ID" "$MEMBER_EXECUTION" "member execution references origin work id"
+require_match 'chief-brief\.md' "$MEMBER_EXECUTION" "member execution links current chief brief"
+require_match 'execution-plan\.md' "$MEMBER_EXECUTION" "member execution links current execution plan"
 require_match 'review-report\.md' "$MEMBER_EXECUTION" "member execution links origin review"
 require_match 'lead-member-review\.md' "$MEMBER_EXECUTION" "member execution links origin work review"
 require_match 'dashboard-status-update\.md' "$MEMBER_EXECUTION" "member execution links origin dashboard"
+require_evidence_chain_paths_exist "$MEMBER_EXECUTION"
 require_match 'isCompletedTaskStatus' "$MEMBER_EXECUTION" "member execution references completed helper"
 require_match 'isCycleCompleted' "$MEMBER_EXECUTION" "member execution references cycle completion helper"
 require_match '정합성 판정: `OK`' "$MEMBER_EXECUTION" "member execution contains OK verdict"
