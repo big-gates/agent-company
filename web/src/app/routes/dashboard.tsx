@@ -1580,7 +1580,59 @@ function formatInlineMarkdown(text: string) {
   );
 }
 
-// 보고서 섹션 파싱: ## 헤더로 분리
+const REPORT_SECTION_TITLES = [
+  "한 줄 요약",
+  "달성한 성과",
+  "비즈니스 의미",
+  "주요 결정 사항",
+  "어려웠던 점",
+  "다음 권장 행동",
+] as const;
+
+function normalizeReportSectionTitle(rawTitle: string): string {
+  const trimmed = rawTitle
+    .trim()
+    .replace(/^[-*•\s]+/, "")
+    .replace(/^["'`]+|["'`]+$/g, "")
+    .replace(/[：:]\s*$/, "")
+    .trim();
+  const withoutPrefixSymbols = trimmed.replace(/^[^가-힣A-Za-z0-9]+/, "").trim();
+  const normalized = withoutPrefixSymbols || trimmed;
+
+  for (const title of REPORT_SECTION_TITLES) {
+    if (normalized.includes(title)) {
+      return title;
+    }
+  }
+  if (normalized.includes("권장 행동") || normalized.includes("다음 행동")) {
+    return "다음 권장 행동";
+  }
+  if (normalized.includes("업무 보고서")) {
+    return "업무 보고서";
+  }
+
+  return normalized;
+}
+
+function isReportWrapperTitle(title: string): boolean {
+  return title.includes("업무 보고서");
+}
+
+function cleanReportSectionBody(rawBody: string): string {
+  const lines = rawBody.split("\n");
+  while (lines.length > 0 && (lines[0].trim() === "" || lines[0].trim() === "---")) {
+    lines.shift();
+  }
+  while (
+    lines.length > 0 &&
+    (lines[lines.length - 1].trim() === "" || lines[lines.length - 1].trim() === "---")
+  ) {
+    lines.pop();
+  }
+  return lines.join("\n").trim();
+}
+
+// 보고서 섹션 파싱: ##/### 헤더로 분리
 function parseReportSections(content: string): { title: string; body: string }[] {
   // YAML 프론트매터 제거
   let body = content;
@@ -1597,18 +1649,33 @@ function parseReportSections(content: string): { title: string; body: string }[]
   let currentLines: string[] = [];
 
   for (const line of lines) {
-    if (line.startsWith("## ")) {
+    const headingMatch = line.match(/^#{2,3}\s+(.+?)\s*$/);
+    if (headingMatch) {
       if (currentTitle) {
-        sections.push({ title: currentTitle, body: currentLines.join("\n").trim() });
+        const cleaned = cleanReportSectionBody(currentLines.join("\n"));
+        if (cleaned) {
+          sections.push({ title: currentTitle, body: cleaned });
+        }
       }
-      currentTitle = line.replace(/^##\s+/, "").trim();
+      const normalizedTitle = normalizeReportSectionTitle(headingMatch[1] ?? "");
+      if (isReportWrapperTitle(normalizedTitle)) {
+        currentTitle = "";
+        currentLines = [];
+        continue;
+      }
+      currentTitle = normalizedTitle;
       currentLines = [];
     } else {
-      currentLines.push(line);
+      if (currentTitle) {
+        currentLines.push(line);
+      }
     }
   }
   if (currentTitle) {
-    sections.push({ title: currentTitle, body: currentLines.join("\n").trim() });
+    const cleaned = cleanReportSectionBody(currentLines.join("\n"));
+    if (cleaned) {
+      sections.push({ title: currentTitle, body: cleaned });
+    }
   }
   return sections;
 }
