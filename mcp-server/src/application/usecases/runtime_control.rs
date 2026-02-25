@@ -400,6 +400,23 @@ const CODE_CHANGE_POLICY_ONLY_HINTS: [&str; 7] = [
     "code change-only",
     "code change only",
 ];
+const CODE_CHANGE_NEGATION_HINTS: [&str; 15] = [
+    "코드 변경 없이",
+    "코드 수정 없이",
+    "수정 없이",
+    "변경 없이",
+    "수정하지 않고",
+    "수정하지 말",
+    "변경하지 않고",
+    "변경하지 말",
+    "no code change",
+    "no code changes",
+    "without code change",
+    "without code changes",
+    "do not modify",
+    "don't modify",
+    "readonly",
+];
 const ARTIFACT_FOCUSED_HINTS: [&str; 22] = [
     "문서",
     "보고서",
@@ -5161,12 +5178,24 @@ fn validate_code_change_only_directive(instruction: &str) -> Result<(), Applicat
         &normalized_without_policy_only_hints,
         &CODE_CHANGE_ACTION_HINTS,
     );
+    let has_negated_code_change_action =
+        contains_any_hint(&normalized_without_policy_only_hints, &CODE_CHANGE_NEGATION_HINTS)
+            || contains_compact_hint(
+                &normalized_without_policy_only_hints,
+                &CODE_CHANGE_NEGATION_HINTS,
+            );
     let has_policy_only_language = contains_policy_only_hint(&normalized);
     let has_artifact_focused_language = contains_any_hint(&normalized, &ARTIFACT_FOCUSED_HINTS);
     let has_artifact_only_override = contains_any_hint(&normalized, &ARTIFACT_ONLY_OVERRIDE_HINTS);
     let policy_only_without_concrete_code_scope = has_policy_only_language
         && (!has_actionable_code_scope || !has_code_change_action || !has_strong_code_scope);
     if policy_only_without_concrete_code_scope {
+        return Err(ApplicationError::Validation(
+            "이번 사이클부터 코드 변경형 작업만 허용됩니다. instruction에 코드 변경 범위(예: 파일/모듈 수정, 구현, 테스트)를 명시해 주세요."
+                .to_string(),
+        ));
+    }
+    if has_negated_code_change_action {
         return Err(ApplicationError::Validation(
             "이번 사이클부터 코드 변경형 작업만 허용됩니다. instruction에 코드 변경 범위(예: 파일/모듈 수정, 구현, 테스트)를 명시해 주세요."
                 .to_string(),
@@ -10102,6 +10131,45 @@ mod tests {
     {
         let result = validate_code_change_only_directive(
             "mcp-server/src/application/usecases/runtime_control.rs 파일 상태를 확인해 주세요.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_rejects_explicit_scope_with_no_change_phrase() {
+        let result = validate_code_change_only_directive(
+            "mcp-server/src/application/usecases/runtime_control.rs 파일은 수정하지 않고 review-report.md만 정리해 주세요.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_rejects_compact_no_code_change_phrase() {
+        let result = validate_code_change_only_directive(
+            "후속작업진행요청:이번사이클부터코드변경형작업만허용한다.코드변경없이review-report.md만작성해주세요.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_rejects_do_not_modify_phrase() {
+        let result = validate_code_change_only_directive(
+            "Do not modify mcp-server/src/application/usecases/runtime_control.rs and only update output.md.",
         );
         match result {
             Err(ApplicationError::Validation(message)) => {
