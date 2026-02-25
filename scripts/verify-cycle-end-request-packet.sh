@@ -98,6 +98,17 @@ require_match() {
   echo "[PASS] $label"
 }
 
+require_literal() {
+  local text="$1"
+  local target="$2"
+  local label="$3"
+  if ! rg -F -n -- "$text" "$target" >/dev/null; then
+    echo "[FAIL] $label not matched in $target" >&2
+    exit 1
+  fi
+  echo "[PASS] $label"
+}
+
 require_order() {
   local target="$1"
   local label="$2"
@@ -148,12 +159,17 @@ require_order "$FILE" "packet section order" \
 if [[ -n "$PLAN_DIR" ]]; then
   require_file "$PLAN_DIR/chief-brief.md" "chief brief exists in plan dir"
   require_file "$PLAN_DIR/execution-plan.md" "execution plan exists in plan dir"
+  require_literal "$PLAN_DIR/chief-brief.md" "$FILE" "packet links plan chief brief path"
+  require_literal "$PLAN_DIR/execution-plan.md" "$FILE" "packet links plan execution path"
 fi
 
 if [[ -n "$SHARED_WORK_DIR" ]]; then
   require_file "$SHARED_WORK_DIR/dashboard-status-update.md" "shared dashboard status exists"
   require_file "$SHARED_WORK_DIR/lead-member-review.md" "shared lead-member review exists"
   require_file "$SHARED_WORK_DIR/lead-member-execution.md" "shared lead-member execution exists"
+  require_literal "$SHARED_WORK_DIR/dashboard-status-update.md" "$FILE" "packet links shared dashboard path"
+  require_literal "$SHARED_WORK_DIR/lead-member-review.md" "$FILE" "packet links shared review path"
+  require_literal "$SHARED_WORK_DIR/lead-member-execution.md" "$FILE" "packet links shared execution path"
 fi
 
 echo "[DONE] cycle-end request packet verification passed"

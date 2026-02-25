@@ -21,6 +21,20 @@ USAGE
 SCRIPT_DIR="$(resolve_script_dir "${BASH_SOURCE[0]}")"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
+resolve_workspace_host_root() {
+  local candidate="$1"
+  while [[ "$candidate" != "/" ]]; do
+    if [[ -d "$candidate/.agentCompany/work" ]]; then
+      echo "$candidate"
+      return 0
+    fi
+    candidate="$(dirname "$candidate")"
+  done
+  echo "$ROOT_DIR"
+}
+
+WORKSPACE_HOST_ROOT="$(resolve_workspace_host_root "$ROOT_DIR")"
+
 WORK_ID=""
 ORIGIN_WORK_ID=""
 LEAD_ID="a070da46-086c-4259-9274-f7671d48efdd"
@@ -113,22 +127,24 @@ require_match() {
   echo "[PASS] $label"
 }
 
-PLAN_DIR="$ROOT_DIR/.agentCompany/work/$WORK_ID/plan/$PLAN_ID"
-WORK_SHARED_DIR="$ROOT_DIR/.agentCompany/work/$WORK_ID/work/$LEAD_ID"
-WORK_OWNER_DIR="$ROOT_DIR/.agentCompany/work/$WORK_ID/work/$WORK_OWNER_ID"
+PLAN_DIR="$WORKSPACE_HOST_ROOT/.agentCompany/work/$WORK_ID/plan/$PLAN_ID"
+WORK_SHARED_DIR="$WORKSPACE_HOST_ROOT/.agentCompany/work/$WORK_ID/work/$LEAD_ID"
+WORK_OWNER_DIR="$WORKSPACE_HOST_ROOT/.agentCompany/work/$WORK_ID/work/$WORK_OWNER_ID"
 WORK_FU1_PACKET="$WORK_SHARED_DIR/cycle-end-request-packet.md"
 WORK_SHARED_REVIEW="$WORK_SHARED_DIR/lead-member-review.md"
 WORK_SHARED_DASHBOARD="$WORK_SHARED_DIR/dashboard-status-update.md"
 WORK_EXECUTION_REPORT="$WORK_OWNER_DIR/lead-member-execution.md"
 WORK_VERIFICATION_LOG="$WORK_OWNER_DIR/verification-log.md"
 WORK_BREAKDOWN="$WORK_OWNER_DIR/work-breakdown.md"
-REVIEW_REPORT="$ROOT_DIR/.agentCompany/work/$WORK_ID/review/$LEAD_ID/review-report.md"
-RISK_REGISTER="$ROOT_DIR/.agentCompany/work/$WORK_ID/review/$LEAD_ID/risk-register.md"
-COMPOUND_DIR="$ROOT_DIR/.agentCompany/work/$WORK_ID/compound/$COMPOUND_ID"
-ORIGIN_REVIEW="$ROOT_DIR/.agentCompany/work/$ORIGIN_WORK_ID/review/$LEAD_ID/review-report.md"
-ORIGIN_LEAD_MEMBER_REVIEW="$ROOT_DIR/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/lead-member-review.md"
-ORIGIN_LEAD_MEMBER_EXECUTION="$ROOT_DIR/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/lead-member-execution.md"
-ORIGIN_DASHBOARD="$ROOT_DIR/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/dashboard-status-update.md"
+WORK_MEMBER_HANDOFF="$WORK_OWNER_DIR/member-handoff.md"
+WORK_VERIFICATION_PLAN="$WORK_OWNER_DIR/verification-plan.md"
+REVIEW_REPORT="$WORKSPACE_HOST_ROOT/.agentCompany/work/$WORK_ID/review/$LEAD_ID/review-report.md"
+RISK_REGISTER="$WORKSPACE_HOST_ROOT/.agentCompany/work/$WORK_ID/review/$LEAD_ID/risk-register.md"
+COMPOUND_DIR="$WORKSPACE_HOST_ROOT/.agentCompany/work/$WORK_ID/compound/$COMPOUND_ID"
+ORIGIN_REVIEW="$WORKSPACE_HOST_ROOT/.agentCompany/work/$ORIGIN_WORK_ID/review/$LEAD_ID/review-report.md"
+ORIGIN_LEAD_MEMBER_REVIEW="$WORKSPACE_HOST_ROOT/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/lead-member-review.md"
+ORIGIN_LEAD_MEMBER_EXECUTION="$WORKSPACE_HOST_ROOT/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/lead-member-execution.md"
+ORIGIN_DASHBOARD="$WORKSPACE_HOST_ROOT/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/dashboard-status-update.md"
 
 require_file "$PLAN_DIR/chief-brief.md" "plan chief-brief exists"
 require_file "$PLAN_DIR/execution-plan.md" "plan execution-plan exists"
@@ -144,6 +160,8 @@ if [[ "$STAGE" != "plan" ]]; then
   require_file "$WORK_EXECUTION_REPORT" "work execution report exists"
   require_file "$WORK_VERIFICATION_LOG" "work verification log exists"
   require_file "$WORK_BREAKDOWN" "work breakdown exists"
+  require_file "$WORK_MEMBER_HANDOFF" "work member handoff exists"
+  require_file "$WORK_VERIFICATION_PLAN" "work verification plan exists"
 fi
 if [[ "$STAGE" == "review" || "$STAGE" == "compound" ]]; then
   require_file "$REVIEW_REPORT" "current review report exists"
@@ -186,6 +204,14 @@ if [[ "$STAGE" != "plan" ]]; then
   require_match 'Lock-3' "$WORK_BREAKDOWN" "work breakdown includes lock-3"
   require_match 'Lock-4' "$WORK_BREAKDOWN" "work breakdown includes lock-4"
   require_match '실행 순서 선언' "$WORK_BREAKDOWN" "work breakdown includes execution order"
+  require_match 'chief -> lead -> member' "$WORK_MEMBER_HANDOFF" "work member handoff includes chain of command"
+  require_match 'WS-FU1' "$WORK_MEMBER_HANDOFF" "work member handoff includes WS-FU1 scope"
+  require_match 'WS-FU2' "$WORK_MEMBER_HANDOFF" "work member handoff includes WS-FU2 scope"
+  require_match 'WS-FU3' "$WORK_MEMBER_HANDOFF" "work member handoff includes WS-FU3 scope"
+  require_match '검증 명령' "$WORK_VERIFICATION_PLAN" "work verification plan includes verification command section"
+  require_match 'verify-work-breakdown\.sh' "$WORK_VERIFICATION_PLAN" "work verification plan includes work-breakdown verifier"
+  require_match 'verify-work-member-evidence\.sh' "$WORK_VERIFICATION_PLAN" "work verification plan includes member-evidence verifier"
+  require_match 'verify-followup-dod\.sh' "$WORK_VERIFICATION_PLAN" "work verification plan includes follow-up verifier"
   if ! rg -n 'WS-FU1|WS-FU2' "$WORK_EXECUTION_REPORT" >/dev/null; then
     echo "[FAIL] work execution report includes FU1 or FU2 scope not matched in $WORK_EXECUTION_REPORT" >&2
     exit 1
@@ -215,15 +241,20 @@ if [[ "$STAGE" == "review" || "$STAGE" == "compound" ]]; then
   require_match 'dashboard\.tsx' "$REVIEW_REPORT" "review links dashboard source evidence"
   require_match '실행/검증 명령' "$REVIEW_REPORT" "review includes execution/verification commands"
   require_match '승인 판단' "$REVIEW_REPORT" "review includes approval decision section"
+  require_match 'WORK -> REVIEW' "$REVIEW_REPORT" "review includes work to review gate decision"
   require_match '회귀' "$REVIEW_REPORT" "review includes regression assessment"
   require_match '리스크' "$REVIEW_REPORT" "review includes risk assessment"
+  require_match '교차 검토' "$REVIEW_REPORT" "review includes cross-review evidence"
+  require_match 'Lead 리뷰 결론' "$REVIEW_REPORT" "review includes lead verdict"
   require_match 'governed 전결 기준' "$REVIEW_REPORT" "review includes governed approval policy reference"
   require_match 'REVIEW -> COMPOUND' "$REVIEW_REPORT" "review includes review to compound gate decision"
   require_match "$WORK_ID" "$RISK_REGISTER" "risk register references current work id"
   require_match "$ORIGIN_WORK_ID" "$RISK_REGISTER" "risk register references origin work id"
   require_match 'stage: `REVIEW`' "$RISK_REGISTER" "risk register stage metadata"
   require_match '\| Risk ID \|' "$RISK_REGISTER" "risk register includes table header"
+  require_match '\| Risk ID \| 수준 \| 설명 \| 근거 \| 대응 계획 \| Owner \| 상태 \|' "$RISK_REGISTER" "risk register includes governance columns"
   require_match '리스크 목록' "$RISK_REGISTER" "risk register includes risk list section"
+  require_match '총평' "$RISK_REGISTER" "risk register includes summary section"
   if ! rg -n 'open|monitoring|closed|mitigated' "$RISK_REGISTER" >/dev/null; then
     echo "[FAIL] risk register includes actionable risk state not matched in $RISK_REGISTER" >&2
     exit 1

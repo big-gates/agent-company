@@ -21,6 +21,20 @@ USAGE
 SCRIPT_DIR="$(resolve_script_dir "${BASH_SOURCE[0]}")"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
+resolve_workspace_host_root() {
+  local candidate="$1"
+  while [[ "$candidate" != "/" ]]; do
+    if [[ -d "$candidate/.agentCompany/work" ]]; then
+      echo "$candidate"
+      return 0
+    fi
+    candidate="$(dirname "$candidate")"
+  done
+  echo "$ROOT_DIR"
+}
+
+WORKSPACE_HOST_ROOT="$(resolve_workspace_host_root "$ROOT_DIR")"
+
 WORK_ID=""
 ORIGIN_WORK_ID=""
 OUTPUT_DIR=""
@@ -108,10 +122,15 @@ require_match() {
   echo "[PASS] $label"
 }
 
-PLAN_DIR="$ROOT_DIR/.agentCompany/work/$WORK_ID/plan/$PLAN_ID"
-ORIGIN_REVIEW="$ROOT_DIR/.agentCompany/work/$ORIGIN_WORK_ID/review/$LEAD_ID/review-report.md"
-ORIGIN_MEMBER_REVIEW="$ROOT_DIR/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/lead-member-review.md"
-ORIGIN_DASHBOARD="$ROOT_DIR/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/dashboard-status-update.md"
+PLAN_DIR="$WORKSPACE_HOST_ROOT/.agentCompany/work/$WORK_ID/plan/$PLAN_ID"
+ORIGIN_REVIEW="$WORKSPACE_HOST_ROOT/.agentCompany/work/$ORIGIN_WORK_ID/review/$LEAD_ID/review-report.md"
+ORIGIN_MEMBER_REVIEW="$WORKSPACE_HOST_ROOT/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/lead-member-review.md"
+ORIGIN_DASHBOARD="$WORKSPACE_HOST_ROOT/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/dashboard-status-update.md"
+MEMBER_PACKET="$OUTPUT_DIR/cycle-end-request-packet.md"
+MEMBER_REVIEW="$OUTPUT_DIR/lead-member-review.md"
+MEMBER_EXECUTION="$OUTPUT_DIR/lead-member-execution.md"
+MEMBER_DASHBOARD="$OUTPUT_DIR/dashboard-status-update.md"
+MEMBER_VERIFICATION_LOG="$OUTPUT_DIR/verification-log.md"
 
 require_file "$PLAN_DIR/chief-brief.md" "plan chief-brief exists"
 require_file "$PLAN_DIR/execution-plan.md" "plan execution-plan exists"
@@ -119,56 +138,84 @@ require_file "$ORIGIN_REVIEW" "origin review report exists"
 require_file "$ORIGIN_MEMBER_REVIEW" "origin lead-member review exists"
 require_file "$ORIGIN_DASHBOARD" "origin dashboard status exists"
 
-require_file "$OUTPUT_DIR/cycle-end-request-packet.md" "member WS-P1 packet exists"
-require_file "$OUTPUT_DIR/lead-member-review.md" "member WS-P2 review exists"
-require_file "$OUTPUT_DIR/lead-member-execution.md" "member execution note exists"
-require_file "$OUTPUT_DIR/verification-log.md" "member verification log exists"
+require_file "$MEMBER_REVIEW" "member review note exists"
+require_file "$MEMBER_EXECUTION" "member execution note exists"
+require_file "$MEMBER_VERIFICATION_LOG" "member verification log exists"
+
+case "$ROLE" in
+  data-analyst)
+    require_file "$MEMBER_PACKET" "data-analyst WS-FU1 packet exists"
+    ;;
+  implementation-engineer)
+    require_file "$MEMBER_DASHBOARD" "implementation-engineer dashboard update exists"
+    ;;
+  *)
+    require_file "$MEMBER_PACKET" "member WS-FU1 packet exists"
+    require_file "$MEMBER_DASHBOARD" "member dashboard update exists"
+    ;;
+esac
 
 require_match '\| Status \| `approved` \|' "$PLAN_DIR/chief-brief.md" "chief approved status"
 require_match '\| status \| `completed` \|' "$ORIGIN_DASHBOARD" "origin dashboard completed status"
 require_match 'DoD 판정' "$ORIGIN_REVIEW" "origin review includes dod verdict"
-require_match '승인 요청 체크리스트' "$OUTPUT_DIR/cycle-end-request-packet.md" "member packet includes approval checklist"
-require_match '증빙 링크 체인' "$OUTPUT_DIR/cycle-end-request-packet.md" "member packet includes evidence chain"
-require_match "$WORK_ID" "$OUTPUT_DIR/cycle-end-request-packet.md" "member packet references current work id"
-require_match "$ORIGIN_WORK_ID" "$OUTPUT_DIR/cycle-end-request-packet.md" "member packet references origin work id"
-require_match 'REVIEW -> COMPOUND' "$OUTPUT_DIR/cycle-end-request-packet.md" "member packet includes governed review gate"
-require_match 'COMPOUND -> CYCLE_END' "$OUTPUT_DIR/cycle-end-request-packet.md" "member packet includes governed cycle-end gate"
-require_match '필수 필드' "$OUTPUT_DIR/lead-member-review.md" "member review includes required-field policy"
-require_match 'transitionKey' "$OUTPUT_DIR/lead-member-review.md" "member review includes transitionKey policy"
-require_match 'requiresUserApproval' "$OUTPUT_DIR/lead-member-review.md" "member review includes approval field policy"
+require_match '필수 필드' "$MEMBER_REVIEW" "member review includes required-field policy"
+require_match 'transitionKey' "$MEMBER_REVIEW" "member review includes transitionKey policy"
+require_match 'requiresUserApproval' "$MEMBER_REVIEW" "member review includes approval field policy"
 
 case "$ROLE" in
   data-analyst)
-    require_match 'chief -> lead -> member' "$OUTPUT_DIR/cycle-end-request-packet.md" "data-analyst packet includes chain-of-command trace"
-    require_match 'chief-brief\.md' "$OUTPUT_DIR/cycle-end-request-packet.md" "data-analyst packet links chief brief"
-    require_match 'execution-plan\.md' "$OUTPUT_DIR/cycle-end-request-packet.md" "data-analyst packet links execution plan"
-    require_match '사용자 승인 SLA' "$OUTPUT_DIR/cycle-end-request-packet.md" "data-analyst packet includes user approval SLA"
-    require_match '대체 채널' "$OUTPUT_DIR/cycle-end-request-packet.md" "data-analyst packet includes fallback channel"
-    require_match 'P1' "$OUTPUT_DIR/cycle-end-request-packet.md" "data-analyst packet includes P1 SLA target"
-    require_match 'P2' "$OUTPUT_DIR/cycle-end-request-packet.md" "data-analyst packet includes P2 SLA target"
-    require_match 'WS-FU1' "$OUTPUT_DIR/lead-member-execution.md" "data-analyst execution report includes WS-FU1 scope"
-    require_match 'WS-FU3' "$OUTPUT_DIR/lead-member-execution.md" "data-analyst execution report includes WS-FU3 scope"
-    if rg -n 'WS-FU2' "$OUTPUT_DIR/lead-member-execution.md" >/dev/null; then
-      echo "[FAIL] data-analyst execution report must not include WS-FU2 scope in $OUTPUT_DIR/lead-member-execution.md" >&2
+    require_match '승인 요청 체크리스트' "$MEMBER_PACKET" "data-analyst packet includes approval checklist"
+    require_match '증빙 링크 체인' "$MEMBER_PACKET" "data-analyst packet includes evidence chain"
+    require_match "$WORK_ID" "$MEMBER_PACKET" "data-analyst packet references current work id"
+    require_match "$ORIGIN_WORK_ID" "$MEMBER_PACKET" "data-analyst packet references origin work id"
+    require_match 'REVIEW -> COMPOUND' "$MEMBER_PACKET" "data-analyst packet includes governed review gate"
+    require_match 'COMPOUND -> CYCLE_END' "$MEMBER_PACKET" "data-analyst packet includes governed cycle-end gate"
+    require_match 'chief -> lead -> member' "$MEMBER_PACKET" "data-analyst packet includes chain-of-command trace"
+    require_match 'chief-brief\.md' "$MEMBER_PACKET" "data-analyst packet links chief brief"
+    require_match 'execution-plan\.md' "$MEMBER_PACKET" "data-analyst packet links execution plan"
+    require_match '사용자 승인 SLA' "$MEMBER_PACKET" "data-analyst packet includes user approval SLA"
+    require_match '대체 채널' "$MEMBER_PACKET" "data-analyst packet includes fallback channel"
+    require_match 'P1' "$MEMBER_PACKET" "data-analyst packet includes P1 SLA target"
+    require_match 'P2' "$MEMBER_PACKET" "data-analyst packet includes P2 SLA target"
+    require_match 'WS-FU1' "$MEMBER_EXECUTION" "data-analyst execution report includes WS-FU1 scope"
+    require_match 'WS-FU3' "$MEMBER_EXECUTION" "data-analyst execution report includes WS-FU3 scope"
+    if rg -n 'WS-FU2' "$MEMBER_EXECUTION" >/dev/null; then
+      echo "[FAIL] data-analyst execution report must not include WS-FU2 scope in $MEMBER_EXECUTION" >&2
       exit 1
     fi
     echo "[PASS] data-analyst execution report excludes WS-FU2 scope"
     ;;
   implementation-engineer)
-    require_match 'WS-FU2' "$OUTPUT_DIR/lead-member-execution.md" "implementation-engineer execution report includes WS-FU2 scope"
-    require_match 'WS-FU3' "$OUTPUT_DIR/lead-member-execution.md" "implementation-engineer execution report includes WS-FU3 scope"
+    require_match '\| status \| `completed` \|' "$MEMBER_DASHBOARD" "implementation-engineer dashboard completed status"
+    require_match "$WORK_ID" "$MEMBER_DASHBOARD" "implementation-engineer dashboard references current work id"
+    require_match "$ORIGIN_WORK_ID" "$MEMBER_DASHBOARD" "implementation-engineer dashboard references origin work id"
+    require_match 'isCompletedTaskStatus' "$MEMBER_DASHBOARD" "implementation-engineer dashboard references completed helper"
+    require_match 'isCycleCompleted' "$MEMBER_DASHBOARD" "implementation-engineer dashboard references cycle completion helper"
+    require_match 'WS-FU2' "$MEMBER_EXECUTION" "implementation-engineer execution report includes WS-FU2 scope"
+    require_match 'WS-FU3' "$MEMBER_EXECUTION" "implementation-engineer execution report includes WS-FU3 scope"
     ;;
   *)
-    if ! rg -n 'WS-FU1|WS-FU2' "$OUTPUT_DIR/lead-member-execution.md" >/dev/null; then
-      echo "[FAIL] member execution report includes FU1 or FU2 scope not matched in $OUTPUT_DIR/lead-member-execution.md" >&2
+    require_match '승인 요청 체크리스트' "$MEMBER_PACKET" "member packet includes approval checklist"
+    require_match '증빙 링크 체인' "$MEMBER_PACKET" "member packet includes evidence chain"
+    require_match "$WORK_ID" "$MEMBER_PACKET" "member packet references current work id"
+    require_match "$ORIGIN_WORK_ID" "$MEMBER_PACKET" "member packet references origin work id"
+    require_match 'REVIEW -> COMPOUND' "$MEMBER_PACKET" "member packet includes governed review gate"
+    require_match 'COMPOUND -> CYCLE_END' "$MEMBER_PACKET" "member packet includes governed cycle-end gate"
+    require_match '\| status \| `completed` \|' "$MEMBER_DASHBOARD" "member dashboard completed status"
+    require_match "$WORK_ID" "$MEMBER_DASHBOARD" "member dashboard references current work id"
+    require_match "$ORIGIN_WORK_ID" "$MEMBER_DASHBOARD" "member dashboard references origin work id"
+    require_match 'isCompletedTaskStatus' "$MEMBER_DASHBOARD" "member dashboard references completed helper"
+    require_match 'isCycleCompleted' "$MEMBER_DASHBOARD" "member dashboard references cycle completion helper"
+    if ! rg -n 'WS-FU1|WS-FU2' "$MEMBER_EXECUTION" >/dev/null; then
+      echo "[FAIL] member execution report includes FU1 or FU2 scope not matched in $MEMBER_EXECUTION" >&2
       exit 1
     fi
     echo "[PASS] member execution report includes FU1 or FU2 scope"
-    require_match 'WS-FU3' "$OUTPUT_DIR/lead-member-execution.md" "member execution report includes WS-FU3 scope"
+    require_match 'WS-FU3' "$MEMBER_EXECUTION" "member execution report includes WS-FU3 scope"
     ;;
 esac
 
-require_match 'verify-(work-member-evidence|followup-dod)\.sh' "$OUTPUT_DIR/verification-log.md" "member verification log includes verifier command trace"
+require_match 'verify-(work-member-evidence|followup-dod)\.sh' "$MEMBER_VERIFICATION_LOG" "member verification log includes verifier command trace"
 require_match 'isCompletedTaskStatus' "$ROOT_DIR/web/src/features/runtime-control/model/runtime-stage.ts" "runtime completed status helper"
 require_match 'isCycleCompleted' "$ROOT_DIR/web/src/app/routes/dashboard.tsx" "dashboard completion predicate"
 
