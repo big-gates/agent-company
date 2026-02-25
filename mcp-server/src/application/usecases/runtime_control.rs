@@ -335,7 +335,7 @@ const CODE_CHANGE_ACTIONABLE_SCOPE_HINTS: [&str; 25] = [
     "feature",
     "bug",
 ];
-const CODE_CHANGE_STRONG_SCOPE_HINTS: [&str; 21] = [
+const CODE_CHANGE_STRONG_SCOPE_HINTS: [&str; 19] = [
     "src/",
     "mcp-server/",
     "web/src/",
@@ -351,12 +351,10 @@ const CODE_CHANGE_STRONG_SCOPE_HINTS: [&str; 21] = [
     "클래스",
     "테스트",
     "test",
-    "api",
-    "backend",
-    "frontend",
-    "server",
-    "feature",
-    "bug",
+    "구현",
+    "리팩토링",
+    "patch",
+    "fix",
 ];
 const CODE_CHANGE_CONTEXT_HINTS: [&str; 10] = [
     "코드",
@@ -391,7 +389,7 @@ const CODE_CHANGE_ACTION_HINTS: [&str; 19] = [
     "업데이트",
     "update",
 ];
-const ARTIFACT_FOCUSED_HINTS: [&str; 14] = [
+const ARTIFACT_FOCUSED_HINTS: [&str; 22] = [
     "문서",
     "보고서",
     "회의록",
@@ -406,6 +404,14 @@ const ARTIFACT_FOCUSED_HINTS: [&str; 14] = [
     "dashboard",
     "산출물",
     "outputdir",
+    "document",
+    "documentation",
+    "docs",
+    "readme",
+    "report",
+    "summary",
+    "minutes",
+    "meeting notes",
 ];
 const ARTIFACT_ONLY_OVERRIDE_HINTS: [&str; 2] = ["테스트 계획", "test plan"];
 
@@ -9910,6 +9916,19 @@ mod tests {
     }
 
     #[test]
+    fn code_change_only_directive_validation_rejects_artifact_docs_with_backend_api_context() {
+        let result = validate_code_change_only_directive(
+            "백엔드 API 문서를 업데이트하고 dashboard 보고서를 정리해 주세요.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
     fn code_change_only_directive_validation_allows_code_scope_with_artifact_reporting() {
         let result = validate_code_change_only_directive(
             "mcp-server/src/application/usecases/runtime_control.rs 코드를 수정하고 검증 보고서를 outputDir에 정리해 주세요.",
@@ -9943,7 +9962,7 @@ mod tests {
     #[test]
     fn code_change_only_directive_validation_allows_strong_scope_context_with_artifact_reporting() {
         let result = validate_code_change_only_directive(
-            "백엔드 API 버그를 수정하고 검증 보고서를 outputDir에 정리해 주세요.",
+            "백엔드 API 함수를 수정하고 검증 보고서를 outputDir에 정리해 주세요.",
         );
         assert!(result.is_ok());
     }
