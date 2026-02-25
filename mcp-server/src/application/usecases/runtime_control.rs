@@ -10641,6 +10641,30 @@ mod tests {
     }
 
     #[test]
+    fn code_change_only_directive_validation_rejects_current_work_member_instruction_without_concrete_scope()
+     {
+        let result = validate_code_change_only_directive(
+            "Virtual AI Agent Company 자동 실행 지시.\nstage=WORK\nworkId=work-b0f37397-1-20260225-205632160\nrole=implementation-engineer\nagent=Member edb25086-ac9a-4638-8ab8-6108098c3998 1\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-fb0e8d1a-1-20260225-202938898)\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-b0f37397-1-20260225-205632160/work/a8528088-af00-4591-9c4b-5c8c66d35535\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+                assert!(message.contains("instruction에 코드 변경 범위"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_current_work_member_instruction_with_concrete_scope()
+     {
+        let result = validate_code_change_only_directive(
+            "Virtual AI Agent Company 자동 실행 지시.\nstage=WORK\nworkId=work-b0f37397-1-20260225-205632160\nrole=implementation-engineer\nagent=Member edb25086-ac9a-4638-8ab8-6108098c3998 1\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-fb0e8d1a-1-20260225-202938898)\nscope=mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 code_change_only_directive_validation 테스트를 추가해 주세요.\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-b0f37397-1-20260225-205632160/work/a8528088-af00-4591-9c4b-5c8c66d35535\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
     fn code_change_only_directive_validation_allows_current_origin_title_with_scope_and_source_change_dod()
      {
         let result = validate_code_change_only_directive(
