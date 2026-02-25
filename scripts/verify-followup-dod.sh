@@ -21,6 +21,20 @@ USAGE
 SCRIPT_DIR="$(resolve_script_dir "${BASH_SOURCE[0]}")"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
+resolve_workspace_host_root() {
+  local candidate="$1"
+  while [[ "$candidate" != "/" ]]; do
+    if [[ -d "$candidate/.agentCompany/work" ]]; then
+      echo "$candidate"
+      return 0
+    fi
+    candidate="$(dirname "$candidate")"
+  done
+  echo "$ROOT_DIR"
+}
+
+WORKSPACE_HOST_ROOT="$(resolve_workspace_host_root "$ROOT_DIR")"
+
 WORK_ID=""
 ORIGIN_WORK_ID=""
 LEAD_ID="a070da46-086c-4259-9274-f7671d48efdd"
@@ -113,9 +127,9 @@ require_match() {
   echo "[PASS] $label"
 }
 
-PLAN_DIR="$ROOT_DIR/.agentCompany/work/$WORK_ID/plan/$PLAN_ID"
-WORK_SHARED_DIR="$ROOT_DIR/.agentCompany/work/$WORK_ID/work/$LEAD_ID"
-WORK_OWNER_DIR="$ROOT_DIR/.agentCompany/work/$WORK_ID/work/$WORK_OWNER_ID"
+PLAN_DIR="$WORKSPACE_HOST_ROOT/.agentCompany/work/$WORK_ID/plan/$PLAN_ID"
+WORK_SHARED_DIR="$WORKSPACE_HOST_ROOT/.agentCompany/work/$WORK_ID/work/$LEAD_ID"
+WORK_OWNER_DIR="$WORKSPACE_HOST_ROOT/.agentCompany/work/$WORK_ID/work/$WORK_OWNER_ID"
 WORK_FU1_PACKET="$WORK_SHARED_DIR/cycle-end-request-packet.md"
 WORK_SHARED_REVIEW="$WORK_SHARED_DIR/lead-member-review.md"
 WORK_SHARED_DASHBOARD="$WORK_SHARED_DIR/dashboard-status-update.md"
@@ -124,13 +138,13 @@ WORK_VERIFICATION_LOG="$WORK_OWNER_DIR/verification-log.md"
 WORK_BREAKDOWN="$WORK_OWNER_DIR/work-breakdown.md"
 WORK_MEMBER_HANDOFF="$WORK_OWNER_DIR/member-handoff.md"
 WORK_VERIFICATION_PLAN="$WORK_OWNER_DIR/verification-plan.md"
-REVIEW_REPORT="$ROOT_DIR/.agentCompany/work/$WORK_ID/review/$LEAD_ID/review-report.md"
-RISK_REGISTER="$ROOT_DIR/.agentCompany/work/$WORK_ID/review/$LEAD_ID/risk-register.md"
-COMPOUND_DIR="$ROOT_DIR/.agentCompany/work/$WORK_ID/compound/$COMPOUND_ID"
-ORIGIN_REVIEW="$ROOT_DIR/.agentCompany/work/$ORIGIN_WORK_ID/review/$LEAD_ID/review-report.md"
-ORIGIN_LEAD_MEMBER_REVIEW="$ROOT_DIR/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/lead-member-review.md"
-ORIGIN_LEAD_MEMBER_EXECUTION="$ROOT_DIR/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/lead-member-execution.md"
-ORIGIN_DASHBOARD="$ROOT_DIR/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/dashboard-status-update.md"
+REVIEW_REPORT="$WORKSPACE_HOST_ROOT/.agentCompany/work/$WORK_ID/review/$LEAD_ID/review-report.md"
+RISK_REGISTER="$WORKSPACE_HOST_ROOT/.agentCompany/work/$WORK_ID/review/$LEAD_ID/risk-register.md"
+COMPOUND_DIR="$WORKSPACE_HOST_ROOT/.agentCompany/work/$WORK_ID/compound/$COMPOUND_ID"
+ORIGIN_REVIEW="$WORKSPACE_HOST_ROOT/.agentCompany/work/$ORIGIN_WORK_ID/review/$LEAD_ID/review-report.md"
+ORIGIN_LEAD_MEMBER_REVIEW="$WORKSPACE_HOST_ROOT/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/lead-member-review.md"
+ORIGIN_LEAD_MEMBER_EXECUTION="$WORKSPACE_HOST_ROOT/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/lead-member-execution.md"
+ORIGIN_DASHBOARD="$WORKSPACE_HOST_ROOT/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/dashboard-status-update.md"
 
 require_file "$PLAN_DIR/chief-brief.md" "plan chief-brief exists"
 require_file "$PLAN_DIR/execution-plan.md" "plan execution-plan exists"
