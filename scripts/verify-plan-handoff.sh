@@ -21,6 +21,20 @@ USAGE
 SCRIPT_DIR="$(resolve_script_dir "${BASH_SOURCE[0]}")"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
+resolve_workspace_host_root() {
+  local candidate="$1"
+  while [[ "$candidate" != "/" ]]; do
+    if [[ -d "$candidate/.agentCompany/work" ]]; then
+      echo "$candidate"
+      return 0
+    fi
+    candidate="$(dirname "$candidate")"
+  done
+  echo "$ROOT_DIR"
+}
+
+WORKSPACE_HOST_ROOT="$(resolve_workspace_host_root "$ROOT_DIR")"
+
 WORK_ID=""
 ORIGIN_WORK_ID=""
 OUTPUT_DIR=""
@@ -105,10 +119,10 @@ require_match() {
 
 CHIEF_BRIEF="$OUTPUT_DIR/chief-brief.md"
 EXEC_PLAN="$OUTPUT_DIR/execution-plan.md"
-ORIGIN_REVIEW="$ROOT_DIR/.agentCompany/work/$ORIGIN_WORK_ID/review/$LEAD_ID/review-report.md"
-ORIGIN_WORK_REVIEW="$ROOT_DIR/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/lead-member-review.md"
-ORIGIN_DASHBOARD="$ROOT_DIR/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/dashboard-status-update.md"
-ORIGIN_COMPOUND_DIR="$ROOT_DIR/.agentCompany/work/$ORIGIN_WORK_ID/compound/$COMPOUND_ID"
+ORIGIN_REVIEW="$WORKSPACE_HOST_ROOT/.agentCompany/work/$ORIGIN_WORK_ID/review/$LEAD_ID/review-report.md"
+ORIGIN_WORK_REVIEW="$WORKSPACE_HOST_ROOT/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/lead-member-review.md"
+ORIGIN_DASHBOARD="$WORKSPACE_HOST_ROOT/.agentCompany/work/$ORIGIN_WORK_ID/work/$LEAD_ID/dashboard-status-update.md"
+ORIGIN_COMPOUND_DIR="$WORKSPACE_HOST_ROOT/.agentCompany/work/$ORIGIN_WORK_ID/compound/$COMPOUND_ID"
 ORIGIN_COMPOUND_FINAL="$ORIGIN_COMPOUND_DIR/final-integration.md"
 ORIGIN_COMPOUND_OUTPUT="$ORIGIN_COMPOUND_DIR/output.md"
 RUNTIME_STAGE_MODEL="$ROOT_DIR/web/src/features/runtime-control/model/runtime-stage.ts"

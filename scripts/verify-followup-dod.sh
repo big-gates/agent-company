@@ -220,6 +220,7 @@ if [[ "$STAGE" != "plan" ]]; then
   require_match 'WS-FU3' "$WORK_EXECUTION_REPORT" "work execution report includes WS-FU3 scope"
   require_match 'verify-followup-dod\.sh' "$WORK_VERIFICATION_LOG" "work verification log includes follow-up verifier"
   require_match 'verify-work-breakdown\.sh' "$WORK_VERIFICATION_LOG" "work verification log includes work-breakdown verifier"
+  require_match 'verify-work-member-evidence\.sh' "$WORK_VERIFICATION_LOG" "work verification log includes member-evidence verifier"
 fi
 if [[ "$STAGE" == "review" || "$STAGE" == "compound" ]]; then
   require_match 'DoD 판정' "$REVIEW_REPORT" "current review includes dod verdict"
