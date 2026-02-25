@@ -14,7 +14,7 @@ resolve_script_dir() {
 
 usage() {
   cat <<'USAGE'
-usage: verify-cycle-end-request-packet.sh (--file <path> | --output-dir <path>) --work-id <id> --origin-work-id <id> [--plan-dir <path>] [--shared-work-dir <path>] [--require-kpi-risk-sections]
+usage: verify-cycle-end-request-packet.sh (--file <path> | --output-dir <path>) --work-id <id> --origin-work-id <id> [--plan-dir <path>] [--shared-work-dir <path>] [--require-kpi-risk-sections] [--require-source-change-section]
 USAGE
 }
 
@@ -28,6 +28,7 @@ ORIGIN_WORK_ID=""
 PLAN_DIR=""
 SHARED_WORK_DIR=""
 REQUIRE_KPI_RISK_SECTIONS="false"
+REQUIRE_SOURCE_CHANGE_SECTION="false"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -57,6 +58,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --require-kpi-risk-sections)
       REQUIRE_KPI_RISK_SECTIONS="true"
+      shift
+      ;;
+    --require-source-change-section)
+      REQUIRE_SOURCE_CHANGE_SECTION="true"
       shift
       ;;
     -h|--help)
@@ -162,6 +167,63 @@ require_order() {
   echo "[PASS] $label"
 }
 
+collect_backtick_paths_in_source_change_section() {
+  local target="$1"
+  awk '
+    /^## 프로젝트 소스 변경 근거/ {in_section=1; next}
+    /^## / && in_section {exit}
+    in_section {
+      line=$0
+      while (match(line, /`[^`]+`/)) {
+        token=substr(line, RSTART + 1, RLENGTH - 2)
+        print token
+        line=substr(line, RSTART + RLENGTH)
+      }
+    }
+  ' "$target"
+}
+
+require_source_change_section() {
+  local target="$1"
+  local source_path=""
+  local resolved_path=""
+  local count=0
+
+  require_match '^## 프로젝트 소스 변경 근거' "$target" "packet includes source-change section"
+  require_match '코드 변경형 작업만 허용|code[- ]change[- ]only' "$target" "packet includes code-change-only policy trace"
+
+  while IFS= read -r source_path; do
+    [[ -z "$source_path" ]] && continue
+
+    case "$source_path" in
+      .agentCompany/*|*/.agentCompany/*)
+        echo "[FAIL] packet source-change evidence must not point to .agentCompany path: $source_path" >&2
+        exit 1
+        ;;
+    esac
+
+    if [[ "$source_path" == /* ]]; then
+      resolved_path="$source_path"
+    else
+      resolved_path="$ROOT_DIR/$source_path"
+    fi
+
+    if [[ ! -f "$resolved_path" ]]; then
+      echo "[FAIL] packet source-change evidence file missing: $source_path (resolved: $resolved_path)" >&2
+      exit 1
+    fi
+
+    count=$((count + 1))
+  done < <(collect_backtick_paths_in_source_change_section "$target")
+
+  if (( count < 1 )); then
+    echo "[FAIL] packet source-change evidence requires at least one file path in $target" >&2
+    exit 1
+  fi
+
+  echo "[PASS] packet source-change evidence includes $count file path(s)"
+}
+
 require_file "$FILE" "cycle-end request packet exists"
 
 require_match '승인 요청 체크리스트' "$FILE" "packet includes approval checklist"
@@ -184,11 +246,21 @@ require_match '대체 채널' "$FILE" "packet includes fallback channel"
 require_match 'CEO Dashboard 승인 패널' "$FILE" "packet includes dashboard fallback channel"
 require_match 'P1' "$FILE" "packet includes P1 SLA target"
 require_match 'P2' "$FILE" "packet includes P2 SLA target"
-require_order "$FILE" "packet section order" \
-  '^## 승인 요청 체크리스트' \
-  '^## 증빙 링크 체인' \
-  '^## 사용자 승인 SLA' \
-  '^## 대체 채널'
+if [[ "$REQUIRE_SOURCE_CHANGE_SECTION" == "true" ]]; then
+  require_source_change_section "$FILE"
+  require_order "$FILE" "packet section order" \
+    '^## 승인 요청 체크리스트' \
+    '^## 증빙 링크 체인' \
+    '^## 프로젝트 소스 변경 근거' \
+    '^## 사용자 승인 SLA' \
+    '^## 대체 채널'
+else
+  require_order "$FILE" "packet section order" \
+    '^## 승인 요청 체크리스트' \
+    '^## 증빙 링크 체인' \
+    '^## 사용자 승인 SLA' \
+    '^## 대체 채널'
+fi
 
 if [[ "$REQUIRE_KPI_RISK_SECTIONS" == "true" ]]; then
   require_match '제품 집중 모드 KPI' "$FILE" "packet includes product-focus KPI section"
