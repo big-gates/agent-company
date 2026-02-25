@@ -308,7 +308,7 @@ const CODE_CHANGE_SCOPE_HINTS: [&str; 22] = [
     ".go",
     ".java",
 ];
-const CODE_CHANGE_ACTIONABLE_SCOPE_HINTS: [&str; 25] = [
+const CODE_CHANGE_ACTIONABLE_SCOPE_HINTS: [&str; 26] = [
     "코드 변경",
     "코드 수정",
     "소스 수정",
@@ -321,6 +321,7 @@ const CODE_CHANGE_ACTIONABLE_SCOPE_HINTS: [&str; 25] = [
     ".ts",
     ".tsx",
     ".js",
+    ".jsx",
     ".py",
     ".go",
     ".java",
@@ -10036,6 +10037,14 @@ mod tests {
     fn code_change_only_directive_validation_allows_explicit_scope_with_patch_and_artifact_terms() {
         let result = validate_code_change_only_directive(
             "web/src/app/routes/dashboard.tsx 파일을 patch하고 outputDir 보고서를 정리해 주세요.",
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_jsx_scope_with_artifact_reporting() {
+        let result = validate_code_change_only_directive(
+            "App.jsx 파일을 수정하고 검증 보고서를 정리해 주세요.",
         );
         assert!(result.is_ok());
     }

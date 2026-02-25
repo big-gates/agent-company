@@ -1611,7 +1611,7 @@ const CODE_CHANGE_DOD_EVIDENCE_ITEMS: CodeChangeDodEvidenceItem[] = [
   {
     key: "dashboardReflected",
     label: "CEO Dashboard 반영",
-    pattern: /ceo.*dashboard.*반영|dashboard.*reflected/i,
+    pattern: /ceo.*(?:dashboard|대시보드).*(?:반영|reflected)|(?:dashboard|대시보드).*(?:reflected|반영)/i,
   },
 ];
 
