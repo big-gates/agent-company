@@ -25,6 +25,8 @@ WORK_ID=""
 ORIGIN_WORK_ID=""
 OUTPUT_DIR=""
 POLICY_HASH=""
+WS_FU2_COMPOUND_INTENT='COMPOUND 검증 게이트 선적용'
+WS_FU2_DASHBOARD_INTENT='Dashboard 완료 상태/회귀 검증'
 WS_FU2_ROW_COMPOUND_PATTERN='WS-FU2.*COMPOUND 검증 게이트 선적용'
 WS_FU2_ROW_DASHBOARD_PATTERN='WS-FU2.*Dashboard 완료 상태/회귀 검증'
 WS_FU2_STEP3_BASE_PATTERN='^3\. WS-FU2 '
@@ -258,6 +260,30 @@ require_workstream_cell_equals() {
   echo "[PASS] $label"
 }
 
+require_workstream_cell_contains() {
+  local token="$1"
+  local cell="$2"
+  local expected_substring="$3"
+  local label="$4"
+  local actual
+  actual="$(read_workstream_cell "$token" "$cell" || true)"
+  if [[ -z "$actual" ]]; then
+    echo "[FAIL] $label row/cell missing in $TARGET_FILE ($token/$cell)" >&2
+    exit 1
+  fi
+
+  local actual_normalized=""
+  local expected_normalized=""
+  actual_normalized="$(normalize_inline_whitespace "$actual")"
+  expected_normalized="$(normalize_inline_whitespace "$expected_substring")"
+  if [[ "$actual_normalized" != *"$expected_normalized"* ]]; then
+    echo "[FAIL] $label not found in $TARGET_FILE ($token/$cell): expected substring='$expected_normalized' actual='$actual_normalized'" >&2
+    exit 1
+  fi
+
+  echo "[PASS] $label"
+}
+
 require_file "$TARGET_FILE" "work breakdown exists"
 
 require_match "$WORK_ID" "$TARGET_FILE" "work breakdown references current work id"
@@ -271,6 +297,8 @@ require_match '`chief -> lead -> member`' "$TARGET_FILE" "work breakdown chain o
 require_match 'Workstream 위임 표 \(Owner 고정\)' "$TARGET_FILE" "work breakdown owner-fixed table section"
 require_match "$WS_FU2_ROW_COMPOUND_PATTERN" "$TARGET_FILE" "WS-FU2 workstream includes compound gate pre-apply intent"
 require_match "$WS_FU2_ROW_DASHBOARD_PATTERN" "$TARGET_FILE" "WS-FU2 workstream includes dashboard regression intent"
+require_workstream_cell_contains 'WS-FU2' workstream "$WS_FU2_COMPOUND_INTENT" "WS-FU2 workstream cell includes compound gate pre-apply intent"
+require_workstream_cell_contains 'WS-FU2' workstream "$WS_FU2_DASHBOARD_INTENT" "WS-FU2 workstream cell includes dashboard regression intent"
 require_workstream_cell_equals 'WS-FU1' owner '`data-analyst`' "WS-FU1 owner matches plan"
 require_workstream_cell_equals 'WS-FU1' delegated_by '`delivery-lead`' "WS-FU1 delegated-by matches plan"
 require_workstream_cell_equals 'WS-FU1' reviewer '`delivery-lead`' "WS-FU1 reviewer matches plan"
