@@ -308,12 +308,12 @@ const CODE_CHANGE_SCOPE_HINTS: [&str; 22] = [
     ".go",
     ".java",
 ];
-const CODE_CHANGE_ACTIONABLE_SCOPE_HINTS: [&str; 25] = [
-    "코드 변경",
-    "코드 수정",
-    "소스 수정",
-    "소스 코드",
-    "파일 수정",
+const CODE_CHANGE_ACTIONABLE_SCOPE_HINTS: [&str; 24] = [
+    "모듈",
+    "함수",
+    "클래스",
+    "구현",
+    "리팩토링",
     "src/",
     "mcp-server/",
     "web/src/",
@@ -321,11 +321,10 @@ const CODE_CHANGE_ACTIONABLE_SCOPE_HINTS: [&str; 25] = [
     ".ts",
     ".tsx",
     ".js",
+    ".jsx",
     ".py",
     ".go",
     ".java",
-    "함수",
-    "클래스",
     "테스트",
     "test",
     "api",
@@ -335,7 +334,7 @@ const CODE_CHANGE_ACTIONABLE_SCOPE_HINTS: [&str; 25] = [
     "feature",
     "bug",
 ];
-const CODE_CHANGE_STRONG_SCOPE_HINTS: [&str; 19] = [
+const CODE_CHANGE_STRONG_SCOPE_HINTS: [&str; 21] = [
     "src/",
     "mcp-server/",
     "web/src/",
@@ -351,10 +350,12 @@ const CODE_CHANGE_STRONG_SCOPE_HINTS: [&str; 19] = [
     "클래스",
     "테스트",
     "test",
+    "api",
+    "backend",
+    "frontend",
+    "server",
+    "feature",
     "bug",
-    "버그",
-    "리팩토링",
-    "패치",
 ];
 const CODE_CHANGE_CONTEXT_HINTS: [&str; 10] = [
     "코드",
@@ -389,7 +390,7 @@ const CODE_CHANGE_ACTION_HINTS: [&str; 19] = [
     "업데이트",
     "update",
 ];
-const ARTIFACT_FOCUSED_HINTS: [&str; 16] = [
+const ARTIFACT_FOCUSED_HINTS: [&str; 14] = [
     "문서",
     "보고서",
     "회의록",
@@ -402,8 +403,6 @@ const ARTIFACT_FOCUSED_HINTS: [&str; 16] = [
     "execution plan",
     "execution-plan",
     "dashboard",
-    "readme",
-    "docs/",
     "산출물",
     "outputdir",
 ];
@@ -4962,14 +4961,14 @@ fn validate_code_change_only_directive(instruction: &str) -> Result<(), Applicat
     let has_artifact_only_override = contains_any_hint(&normalized, &ARTIFACT_ONLY_OVERRIDE_HINTS);
     let has_code_change_intent =
         has_explicit_code_scope || (has_code_context && has_code_change_action);
-    let artifact_focused_without_actionable_code_scope =
-        has_artifact_focused_language
-            && (has_artifact_only_override
-                || !has_actionable_code_scope
-                || !has_code_change_action
-                || !has_strong_code_scope);
+    let has_actionable_change_request = has_actionable_code_scope && has_code_change_action;
+    let artifact_focused_without_actionable_code_scope = has_artifact_focused_language
+        && (has_artifact_only_override || !has_actionable_change_request || !has_strong_code_scope);
 
-    if has_code_change_intent && !artifact_focused_without_actionable_code_scope {
+    if has_code_change_intent
+        && has_actionable_change_request
+        && !artifact_focused_without_actionable_code_scope
+    {
         return Ok(());
     }
 
@@ -9885,9 +9884,9 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_rejects_artifact_docs_with_backend_api_context() {
+    fn code_change_only_directive_validation_rejects_policy_slogan_without_actionable_scope() {
         let result = validate_code_change_only_directive(
-            "백엔드 API 문서를 업데이트하고 dashboard 보고서를 정리해 주세요.",
+            "후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-14ead6b9-1-20260225-164914943)",
         );
         match result {
             Err(ApplicationError::Validation(message)) => {
