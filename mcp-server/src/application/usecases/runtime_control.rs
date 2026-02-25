@@ -9772,9 +9772,43 @@ mod tests {
     }
 
     #[test]
+    fn code_change_only_directive_validation_rejects_context_and_action_when_artifact_focused_without_explicit_scope()
+     {
+        let result = validate_code_change_only_directive("코드를 변경하고 회의록을 정리해 주세요.");
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_rejects_explicit_scope_without_action_when_artifact_terms_exist()
+     {
+        let result = validate_code_change_only_directive(
+            "mcp-server/src/application/usecases/runtime_control.rs 관련 chief-brief 요약 문서를 작성해 주세요.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
     fn code_change_only_directive_validation_allows_code_scope_with_artifact_reporting() {
         let result = validate_code_change_only_directive(
             "mcp-server/src/application/usecases/runtime_control.rs 코드를 수정하고 검증 보고서를 outputDir에 정리해 주세요.",
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_explicit_scope_with_patch_and_artifact_terms() {
+        let result = validate_code_change_only_directive(
+            "web/src/app/routes/dashboard.tsx 파일을 patch하고 outputDir 보고서를 정리해 주세요.",
         );
         assert!(result.is_ok());
     }
