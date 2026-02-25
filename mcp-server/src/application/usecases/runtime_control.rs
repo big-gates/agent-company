@@ -10802,6 +10802,30 @@ mod tests {
     }
 
     #[test]
+    fn code_change_only_directive_validation_rejects_current_cycle_review_command_title_with_dod_without_concrete_scope(
+    ) {
+        let result = validate_code_change_only_directive(
+            "Virtual AI Agent Company 자동 실행 지시.\nstage=REVIEW\nworkId=work-db94ed2f-1-20260225-214958859\nrole=delivery-lead\nagent=lead\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-57c94b05-1-20260225-212225417)\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-db94ed2f-1-20260225-214958859/review/a070da46-086c-4259-9274-f7671d48efdd\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+                assert!(message.contains("instruction에 코드 변경 범위"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_current_cycle_review_command_title_with_dod_and_concrete_scope(
+    ) {
+        let result = validate_code_change_only_directive(
+            "Virtual AI Agent Company 자동 실행 지시.\nstage=REVIEW\nworkId=work-db94ed2f-1-20260225-214958859\nrole=delivery-lead\nagent=lead\noperatingMode=governed\npolicyHash=789d9bec93b39b77\ntitle=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-57c94b05-1-20260225-212225417)\nscope=mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 code_change_only_directive_validation 테스트를 추가해 주세요.\noutputDir=/Users/foodtech/agentCompany/.agentCompany/work/work-db94ed2f-1-20260225-214958859/review/a070da46-086c-4259-9274-f7671d48efdd\nDoD:\n- Chief brief가 작성/확정되었다.\n- Lead/Member 실행 결과가 리뷰 완료되었다.\n- CEO 대시보드에 완료 상태가 반영되었다.",
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
     fn code_change_only_directive_validation_rejects_latest_compound_command_title_with_dod_without_concrete_scope(
     ) {
         let result = validate_code_change_only_directive(
