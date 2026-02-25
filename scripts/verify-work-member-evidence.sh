@@ -14,7 +14,7 @@ resolve_script_dir() {
 
 usage() {
   cat <<'USAGE'
-usage: verify-work-member-evidence.sh --work-id <id> --origin-work-id <id> --output-dir <path> [--lead-id <id>] [--plan-id <id>] [--role <any|data-analyst|implementation-engineer>] [--skip-typecheck]
+usage: verify-work-member-evidence.sh --work-id <id> --origin-work-id <id> --output-dir <path> [--lead-id <id>] [--plan-id <id>] [--role <any|data-analyst|implementation-engineer>] [--require-source-change-evidence] [--skip-typecheck]
 USAGE
 }
 
@@ -41,6 +41,7 @@ OUTPUT_DIR=""
 LEAD_ID="a070da46-086c-4259-9274-f7671d48efdd"
 PLAN_ID="edb25086-ac9a-4638-8ab8-6108098c3998"
 ROLE="any"
+REQUIRE_SOURCE_CHANGE_EVIDENCE="false"
 SKIP_TYPECHECK="false"
 
 while [[ $# -gt 0 ]]; do
@@ -68,6 +69,10 @@ while [[ $# -gt 0 ]]; do
     --role)
       ROLE="${2:-}"
       shift 2
+      ;;
+    --require-source-change-evidence)
+      REQUIRE_SOURCE_CHANGE_EVIDENCE="true"
+      shift
       ;;
     --skip-typecheck)
       SKIP_TYPECHECK="true"
@@ -120,6 +125,61 @@ require_match() {
     exit 1
   fi
   echo "[PASS] $label"
+}
+
+collect_backtick_paths_in_source_change_section() {
+  local target="$1"
+  awk '
+    /^## 프로젝트 소스 변경 파일/ {in_section=1; next}
+    /^## / && in_section {exit}
+    in_section {
+      line=$0
+      while (match(line, /`[^`]+`/)) {
+        token=substr(line, RSTART + 1, RLENGTH - 2)
+        print token
+        line=substr(line, RSTART + RLENGTH)
+      }
+    }
+  ' "$target"
+}
+
+require_source_change_evidence() {
+  local execution_file="$1"
+  local source_path=""
+  local resolved_path=""
+  local count=0
+
+  require_match '^## 프로젝트 소스 변경 파일' "$execution_file" "execution includes source-change section"
+
+  while IFS= read -r source_path; do
+    [[ -z "$source_path" ]] && continue
+
+    case "$source_path" in
+      .agentCompany/*|*/.agentCompany/*)
+        echo "[FAIL] source-change evidence must not point to .agentCompany path: $source_path" >&2
+        exit 1
+        ;;
+    esac
+
+    if [[ "$source_path" == /* ]]; then
+      resolved_path="$source_path"
+    else
+      resolved_path="$ROOT_DIR/$source_path"
+    fi
+
+    if [[ ! -f "$resolved_path" ]]; then
+      echo "[FAIL] source-change evidence file missing: $source_path (resolved: $resolved_path)" >&2
+      exit 1
+    fi
+    count=$((count + 1))
+  done < <(collect_backtick_paths_in_source_change_section "$execution_file")
+
+  if (( count < 1 )); then
+    echo "[FAIL] source-change evidence requires at least one file path in $execution_file" >&2
+    exit 1
+  fi
+
+  echo "[PASS] source-change evidence includes $count file path(s)"
 }
 
 PLAN_DIR="$WORKSPACE_HOST_ROOT/.agentCompany/work/$WORK_ID/plan/$PLAN_ID"
@@ -209,6 +269,10 @@ case "$ROLE" in
     require_match 'WS-FU3' "$MEMBER_EXECUTION" "member execution report includes WS-FU3 scope"
     ;;
 esac
+
+if [[ "$REQUIRE_SOURCE_CHANGE_EVIDENCE" == "true" ]]; then
+  require_source_change_evidence "$MEMBER_EXECUTION"
+fi
 
 require_match 'verify-(work-member-evidence|followup-dod)\.sh' "$MEMBER_VERIFICATION_LOG" "member verification log includes verifier command trace"
 require_match 'isCompletedTaskStatus' "$ROOT_DIR/web/src/features/runtime-control/model/runtime-stage.ts" "runtime completed status helper"
