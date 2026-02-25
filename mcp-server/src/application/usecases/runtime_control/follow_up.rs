@@ -8,6 +8,8 @@ use tokio::fs;
 use crate::domain::runtime::{entities::WorkTask, rag_context_policy::truncate_with_ellipsis};
 
 const FOLLOW_UP_DIRECTIVE_MARKER_PREFIX: &str = "[FOLLOW-UP:";
+const FOLLOW_UP_REQUEST_PREFIX: &str = "후속 작업 진행 요청:";
+const FOLLOW_UP_REQUEST_PREFIX_BASE: &str = "후속 작업 진행 요청";
 
 const FOLLOW_UP_SECTION_HEADERS: [&str; 19] = [
     "후속",
@@ -252,13 +254,57 @@ fn is_non_actionable_follow_up_candidate(candidate: &str) -> bool {
     )
 }
 
+fn normalize_follow_up_seed_title(title: &str) -> String {
+    let mut normalized = title
+        .replace('\n', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim()
+        .to_string();
+
+    while let Some(rest) = strip_follow_up_request_prefix(&normalized) {
+        normalized = rest.to_string();
+    }
+
+    strip_related_work_suffix(&normalized)
+}
+
+fn strip_follow_up_request_prefix(value: &str) -> Option<&str> {
+    let trimmed = value.trim_start();
+    let rest = trimmed.strip_prefix(FOLLOW_UP_REQUEST_PREFIX_BASE)?;
+    let rest = rest.trim_start();
+    let rest = rest
+        .strip_prefix(':')
+        .or_else(|| rest.strip_prefix('：'))?;
+
+    Some(rest.trim_start())
+}
+
+fn strip_related_work_suffix(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    let lowered = trimmed.to_lowercase();
+    if let Some(index) = lowered.rfind(" (related:") {
+        let candidate = trimmed[..index].trim();
+        if !candidate.is_empty() {
+            return candidate.to_string();
+        }
+    }
+
+    trimmed.to_string()
+}
+
 fn build_follow_up_directive_draft(work_id: &str, title: &str, items: &[String]) -> String {
     let marker = follow_up_directive_marker(work_id);
-    let clean_title = title.replace('\n', " ").trim().to_string();
+    let clean_title = normalize_follow_up_seed_title(title);
     let display_title = if clean_title.is_empty() {
         "이전 작업 후속 진행".to_string()
     } else {
-        clean_title.clone()
+        clean_title
     };
     let mut lines = vec![
         format!("후속 작업 진행 요청: {display_title}"),
@@ -318,9 +364,10 @@ pub(super) fn is_runtime_control_split_backlog_follow_up_instruction(
 #[cfg(test)]
 mod tests {
     use super::{
-        extract_follow_up_candidates, is_follow_up_section_header,
+        build_follow_up_directive_draft, extract_follow_up_candidates, is_follow_up_section_header,
         is_runtime_control_split_backlog_follow_up_instruction, markdown_header_text,
-        normalize_follow_up_candidate, task_requires_runtime_control_split_backlog_gate,
+        normalize_follow_up_candidate, normalize_follow_up_seed_title,
+        task_requires_runtime_control_split_backlog_gate,
     };
     use crate::domain::runtime::entities::WorkTask;
 
@@ -494,5 +541,59 @@ mod tests {
             "work-123",
             marker,
         ));
+    }
+
+    #[test]
+    fn normalize_follow_up_seed_title_removes_duplicate_prefix_and_related_suffix() {
+        let normalized = normalize_follow_up_seed_title(
+            "후속 작업 진행 요청: 후속 작업 진행 요청: [프로젝트 방향성] (related: work-123)",
+        );
+        assert_eq!(normalized, "[프로젝트 방향성]");
+    }
+
+    #[test]
+    fn normalize_follow_up_seed_title_handles_newline_and_upper_related_suffix() {
+        let normalized = normalize_follow_up_seed_title(
+            "후속 작업 진행 요청:\n후속 작업 진행 요청: [프로젝트 방향성] (RELATED: work-123)",
+        );
+        assert_eq!(normalized, "[프로젝트 방향성]");
+    }
+
+    #[test]
+    fn follow_up_directive_draft_uses_normalized_title() {
+        let draft = build_follow_up_directive_draft(
+            "work-999",
+            "후속 작업 진행 요청: 후속 작업 진행 요청: [프로젝트 방향성] (related: work-123)",
+            &[],
+        );
+        assert!(draft.contains(&format!(
+            "{} [프로젝트 방향성]",
+            super::FOLLOW_UP_REQUEST_PREFIX
+        )));
+        assert!(!draft.contains("후속 작업 진행 요청: 후속 작업 진행 요청:"));
+        assert!(draft.contains("- relatedTitle: [프로젝트 방향성]"));
+    }
+
+    #[test]
+    fn normalize_follow_up_seed_title_handles_colon_spacing_and_fullwidth_colon() {
+        let normalized = normalize_follow_up_seed_title(
+            "후속 작업 진행 요청 : 후속 작업 진행 요청： [프로젝트 방향성] (related: work-123)",
+        );
+        assert_eq!(normalized, "[프로젝트 방향성]");
+    }
+
+    #[test]
+    fn normalize_follow_up_seed_title_does_not_strip_without_colon() {
+        let normalized =
+            normalize_follow_up_seed_title("후속 작업 진행 요청 [프로젝트 방향성] (related: work-123)");
+        assert_eq!(normalized, "후속 작업 진행 요청 [프로젝트 방향성]");
+    }
+
+    #[test]
+    fn normalize_follow_up_seed_title_strips_repeated_prefix_with_mixed_whitespace() {
+        let normalized = normalize_follow_up_seed_title(
+            " \n후속 작업 진행 요청:\t후속 작업 진행 요청 :\n[프로젝트 방향성] (related: work-123)",
+        );
+        assert_eq!(normalized, "[프로젝트 방향성]");
     }
 }
