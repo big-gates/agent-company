@@ -4960,14 +4960,14 @@ fn validate_code_change_only_directive(instruction: &str) -> Result<(), Applicat
     let has_code_change_action = contains_any_hint(&normalized, &CODE_CHANGE_ACTION_HINTS);
     let has_artifact_focused_language = contains_any_hint(&normalized, &ARTIFACT_FOCUSED_HINTS);
     let has_artifact_only_override = contains_any_hint(&normalized, &ARTIFACT_ONLY_OVERRIDE_HINTS);
+    // "코드 경로/키워드만 있고 실제 변경 동작이 없는" 읽기/조사형 지시를 차단한다.
     let has_code_change_intent =
-        has_explicit_code_scope || (has_code_context && has_code_change_action);
-    let artifact_focused_without_actionable_code_scope =
-        has_artifact_focused_language
-            && (has_artifact_only_override
-                || !has_actionable_code_scope
-                || !has_code_change_action
-                || !has_strong_code_scope);
+        has_code_change_action && (has_explicit_code_scope || has_code_context);
+    let artifact_focused_without_actionable_code_scope = has_artifact_focused_language
+        && (has_artifact_only_override
+            || !has_actionable_code_scope
+            || !has_code_change_action
+            || !has_strong_code_scope);
 
     if has_code_change_intent && !artifact_focused_without_actionable_code_scope {
         return Ok(());
@@ -9876,6 +9876,31 @@ mod tests {
         let result = validate_code_change_only_directive(
             "코드 변경 보고서를 수정하고 chief brief를 업데이트해 주세요.",
         );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_rejects_scope_only_instruction_without_change_action()
+    {
+        let result = validate_code_change_only_directive(
+            "mcp-server/src/application/usecases/runtime_control.rs 파일 상태를 확인해 주세요.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_rejects_code_context_without_change_action() {
+        let result = validate_code_change_only_directive("백엔드 API 버그 원인을 분석해 주세요.");
         match result {
             Err(ApplicationError::Validation(message)) => {
                 assert!(message.contains("코드 변경형 작업만 허용"));
