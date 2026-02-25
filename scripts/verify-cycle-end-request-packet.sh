@@ -14,7 +14,7 @@ resolve_script_dir() {
 
 usage() {
   cat <<'USAGE'
-usage: verify-cycle-end-request-packet.sh --file <path> --work-id <id> --origin-work-id <id> [--plan-dir <path>] [--shared-work-dir <path>]
+usage: verify-cycle-end-request-packet.sh (--file <path> | --output-dir <path>) --work-id <id> --origin-work-id <id> [--plan-dir <path>] [--shared-work-dir <path>]
 USAGE
 }
 
@@ -22,6 +22,7 @@ SCRIPT_DIR="$(resolve_script_dir "${BASH_SOURCE[0]}")"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 FILE=""
+OUTPUT_DIR=""
 WORK_ID=""
 ORIGIN_WORK_ID=""
 PLAN_DIR=""
@@ -31,6 +32,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --file)
       FILE="${2:-}"
+      shift 2
+      ;;
+    --output-dir)
+      OUTPUT_DIR="${2:-}"
       shift 2
       ;;
     --work-id)
@@ -61,13 +66,29 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ -z "$FILE" || -z "$WORK_ID" || -z "$ORIGIN_WORK_ID" ]]; then
-  echo "[error] --file, --work-id, --origin-work-id are required" >&2
+if [[ -z "$FILE" && -z "$OUTPUT_DIR" ]]; then
+  echo "[error] either --file or --output-dir is required" >&2
   usage >&2
   exit 1
 fi
 
-if [[ "$FILE" != /* ]]; then
+if [[ -n "$FILE" && -n "$OUTPUT_DIR" ]]; then
+  echo "[error] --file and --output-dir cannot be used together" >&2
+  usage >&2
+  exit 1
+fi
+
+if [[ -z "$WORK_ID" || -z "$ORIGIN_WORK_ID" ]]; then
+  echo "[error] --work-id and --origin-work-id are required" >&2
+  usage >&2
+  exit 1
+fi
+
+if [[ -n "$OUTPUT_DIR" && "$OUTPUT_DIR" != /* ]]; then
+  OUTPUT_DIR="$ROOT_DIR/$OUTPUT_DIR"
+fi
+
+if [[ -n "$FILE" && "$FILE" != /* ]]; then
   FILE="$ROOT_DIR/$FILE"
 fi
 if [[ -n "$PLAN_DIR" && "$PLAN_DIR" != /* ]]; then
@@ -75,6 +96,10 @@ if [[ -n "$PLAN_DIR" && "$PLAN_DIR" != /* ]]; then
 fi
 if [[ -n "$SHARED_WORK_DIR" && "$SHARED_WORK_DIR" != /* ]]; then
   SHARED_WORK_DIR="$ROOT_DIR/$SHARED_WORK_DIR"
+fi
+
+if [[ -n "$OUTPUT_DIR" ]]; then
+  FILE="$OUTPUT_DIR/cycle-end-request-packet.md"
 fi
 
 require_file() {
