@@ -114,8 +114,12 @@ fn build_work_role_instruction(stage: &str, agent: &RuntimeUserAgent, task: &Wor
             format!(
                 "- Chief가 PLAN 단계에서 작성한 실행 계획이 `{plan_dir}/` 하위에 있습니다.\n\
 - 반드시 먼저 해당 디렉토리의 `execution-plan.md`와 `chief-brief.md`를 읽으세요.\n\
+- lead의 1차 임무는 분해/위임/검증 계획 수립입니다. 직접 구현보다 멤버 병렬 실행 설계를 우선하세요.\n\
 - Workstream 위임 표의 Owner(role 이름)를 그대로 사용해 work-breakdown.md를 작성하세요.\n\
-- 파일 잠금 전략(동일 파일 동시 수정 금지)을 명시하고 순서를 선언하세요.",
+- 파일 잠금 전략(동일 파일 동시 수정 금지)을 명시하고 순서를 선언하세요.\n\
+- 직접 코드 수정은 기본적으로 지양하고, 멤버에게 파일 경계 기준으로 위임하세요.\n\
+- 예외적으로 직접 수정이 필요할 때만 최소 변경(가급적 단일 파일/핵심 라인)으로 처리하고 근거를 outputDir에 남기세요.\n\
+- outputDir에 `work-breakdown.md`(담당 범위), `member-handoff.md`(위임 지시), `verification-plan.md`(검증 명령) 3개를 우선 작성하세요.",
                 plan_dir = plan_dir,
             )
         }
@@ -150,5 +154,61 @@ fn build_cycle_end_commit_instruction(stage: &str) -> &'static str {
         "3-1) 사이클 종료(CYCLE_END) 전에는 반드시 본인이 수정한 파일만 스테이징하여 커밋하고, 커밋 해시를 최종 보고에 포함하세요.\n"
     } else {
         ""
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_auto_stage_command;
+    use crate::{
+        application::ports::outbound::RuntimeUserAgent, domain::runtime::entities::WorkTask,
+    };
+
+    fn sample_task() -> WorkTask {
+        WorkTask {
+            work_id: "work-abc".to_string(),
+            title: "워크플로우 최적화".to_string(),
+            dod: vec!["속도 개선".to_string()],
+            assignee: "chief-1".to_string(),
+            status: "working".to_string(),
+            directive_id: None,
+            risk_level: None,
+            due_by: None,
+        }
+    }
+
+    fn sample_agent(org_level: &str) -> RuntimeUserAgent {
+        RuntimeUserAgent {
+            id: format!("{org_level}-1"),
+            r#type: "codex".to_string(),
+            display_name: format!("{org_level}-agent"),
+            persona_summary: "test".to_string(),
+            org_level: org_level.to_string(),
+            role_name: format!("{org_level}-role"),
+            primary_goal: "goal".to_string(),
+            reports_to: Some("chief-1".to_string()),
+            created_at: "2026-02-25T00:00:00Z".to_string(),
+            tone: None,
+            strengths: Vec::new(),
+            limitations: Vec::new(),
+            primary_kpis: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn work_lead_instruction_is_delegation_first() {
+        let command = build_auto_stage_command(
+            &sample_task(),
+            "WORK",
+            &sample_agent("lead"),
+            "governed",
+            "policy-hash",
+            ".agentCompany/work/work-abc/work/lead-1",
+        );
+
+        assert!(command.contains("lead의 1차 임무는 분해/위임/검증 계획 수립입니다."));
+        assert!(command.contains("직접 코드 수정은 기본적으로 지양"));
+        assert!(command.contains("work-breakdown.md"));
+        assert!(command.contains("member-handoff.md"));
     }
 }

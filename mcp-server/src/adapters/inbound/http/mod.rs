@@ -23,9 +23,8 @@ use crate::{
             RuntimeScalingReconcileRequest, RuntimeScalingReconcileResponse,
             RuntimeScalingStatusResponse, RuntimeSettingsRequest, RuntimeSettingsResponse,
             RuntimeSnapshot, RuntimeTaskActionRequest, RuntimeUpdateAgentRequest,
-            RuntimeUserApprovalRequest, RuntimeUserApprovalResponse,
-            RuntimeWorktreeDeleteRequest, RuntimeWorktreeDeleteResponse, RuntimeWorktreesResponse,
-            WorkdirRequest,
+            RuntimeUserApprovalRequest, RuntimeUserApprovalResponse, RuntimeWorktreeDeleteRequest,
+            RuntimeWorktreeDeleteResponse, RuntimeWorktreesResponse, WorkdirRequest,
         },
         errors::ApplicationError,
         ports::outbound::{ResetMode, RuntimeUserAgent, RuntimeUserLayout},
@@ -65,7 +64,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/runtime/approval/user", post(record_user_approval))
         .route("/api/runtime/messages", post(receive_agent_message))
         .route("/api/runtime/settings", get(settings).post(save_settings))
-        .route("/api/runtime/worktrees", get(worktrees).post(delete_worktrees))
+        .route(
+            "/api/runtime/worktrees",
+            get(worktrees).post(delete_worktrees),
+        )
         .route("/api/runtime/agents", get(list_agents).post(create_agent))
         .route(
             "/api/runtime/agents/layout",
@@ -79,6 +81,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/runtime/command", post(command))
         .route("/api/runtime/tasks/pause", post(pause_task))
         .route("/api/runtime/tasks/resume", post(resume_task))
+        .route("/api/runtime/tasks/retry", post(retry_task))
         .route("/api/runtime/tasks/delete", post(delete_task))
         .route("/api/runtime/logs", get(latest_logs))
         .route("/api/runtime/cycle-report", get(cycle_report))
@@ -664,6 +667,16 @@ async fn resume_task(
     let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
     let work_id = extract_required_string(request.work_id, "workId를 지정해 주세요.")?;
     let snapshot = state.runtime_service.resume_task(workdir, work_id).await?;
+    Ok(Json(snapshot))
+}
+
+async fn retry_task(
+    State(state): State<AppState>,
+    Json(request): Json<RuntimeTaskActionRequest>,
+) -> Result<Json<RuntimeSnapshot>, ApiError> {
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let work_id = extract_required_string(request.work_id, "workId를 지정해 주세요.")?;
+    let snapshot = state.runtime_service.retry_task(workdir, work_id).await?;
     Ok(Json(snapshot))
 }
 

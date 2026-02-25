@@ -54,6 +54,7 @@ import {
   getRuntimeWebSocketUrl,
   pauseTask,
   resumeTask,
+  retryTask,
   deleteTask,
 } from "@/features/runtime-control/api/runtime-api";
 import type {
@@ -2287,6 +2288,22 @@ export function DashboardPage() {
     },
   });
 
+  const retryTaskMutation = useMutation({
+    mutationFn: (workId: string) => retryTask(normalizedWorkdir, workId),
+    onSuccess: (snapshot, workId) => {
+      queryClient.setQueryData(
+        queryKeys.runtime.status(normalizedWorkdir || "none"),
+        snapshot,
+      );
+      setDirectiveMessage(`blocked 재시도 요청 완료: ${workId}`);
+    },
+    onError: (error) => {
+      setDirectiveMessage(
+        `blocked 재시도 실패: ${toUiErrorMessage(error, "blocked 재시도 중 오류가 발생했습니다.")}`,
+      );
+    },
+  });
+
   const deleteTaskMutation = useMutation({
     mutationFn: (workId: string) => deleteTask(normalizedWorkdir, workId),
     onSuccess: (snapshot, workId) => {
@@ -4046,6 +4063,7 @@ export function DashboardPage() {
                 const isPaused = task.status === "paused";
                 const isDone = isCompletedTaskStatus(task.status);
                 const normalizedTaskStatus = task.status.trim().toLowerCase();
+                const isBlocked = normalizedTaskStatus === "blocked";
                 const isInProgress = [
                   "working", "work", "in-progress", "reviewing", "review", "compounding",
                 ].includes(normalizedTaskStatus);
@@ -4054,6 +4072,8 @@ export function DashboardPage() {
                   ? { label: "완료", color: "#4ade80", icon: "✓" }
                   : isPaused
                     ? { label: "정지됨", color: "#94a3b8", icon: "⏸" }
+                    : isBlocked
+                      ? { label: "차단됨", color: "#f87171", icon: "⛔" }
                     : normalizedTaskStatus === "plan" || normalizedTaskStatus === "planning"
                       ? { label: "기획 중", color: "#60a5fa", icon: "🗺" }
                       : normalizedTaskStatus === "work" || normalizedTaskStatus === "working"
@@ -4094,7 +4114,16 @@ export function DashboardPage() {
                     )}
                     {!isDone && (
                       <div className="ceo-task-actions">
-                        {!isPaused ? (
+                        {isBlocked ? (
+                          <button
+                            type="button"
+                            className="ceo-btn-primary"
+                            disabled={retryTaskMutation.isPending}
+                            onClick={() => retryTaskMutation.mutate(task.workId)}
+                          >
+                            ↻ 재시도
+                          </button>
+                        ) : !isPaused ? (
                           <button
                             type="button"
                             className="ceo-btn-ghost"

@@ -392,6 +392,16 @@ export async function resumeTask(workdir: string, workId: string) {
   );
 }
 
+export async function retryTask(workdir: string, workId: string) {
+  return await requestRuntime<import("@/features/runtime-control/model/runtime-types").RuntimeSnapshot>(
+    "/api/runtime/tasks/retry",
+    {
+      method: "POST",
+      body: JSON.stringify({ workdir, workId }),
+    },
+  );
+}
+
 export async function deleteTask(workdir: string, workId: string) {
   return await requestRuntime<import("@/features/runtime-control/model/runtime-types").RuntimeSnapshot>(
     "/api/runtime/tasks/delete",
