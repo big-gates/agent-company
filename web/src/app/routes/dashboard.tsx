@@ -55,7 +55,6 @@ import {
   deleteTask,
 } from "@/features/runtime-control/api/runtime-api";
 import type {
-  CycleReport,
   RuntimeEvent,
   RuntimeExecutionSettings,
   RuntimeOperatingMode,
@@ -81,6 +80,8 @@ import {
   resolveStageFromTaskStatus,
 } from "@/features/runtime-control/model/runtime-stage";
 import { RuntimeLogTerminal } from "@/features/runtime-control/ui/runtime-log-terminal";
+import { ReportsHubModal } from "@/features/runtime-control/ui/reports-hub-modal";
+import { WorkReportModal } from "@/features/runtime-control/ui/work-report-modal";
 import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
 import { queryKeys } from "@/shared/api/query-keys";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
@@ -113,6 +114,7 @@ const DEFAULT_EXECUTION_SETTINGS: RuntimeExecutionSettings = {
 const APPROVAL_USER_ID_KEY = "agent-company.approval.user-id";
 const APPROVAL_USER_TOKEN_KEY = "agent-company.approval.user-token";
 const AUTO_FOLLOW_UP_ENABLED_KEY_PREFIX = "agent-company.auto-follow-up.enabled.";
+const REPORT_SEEN_WORK_IDS_KEY_PREFIX = "agent-company.report-seen.work-ids.";
 
 const AgentCreateFormLazy = lazy(async () => {
   const module = await import("@/features/agent-management/ui/agent-create-form");
@@ -183,6 +185,65 @@ function saveAutoFollowUpEnabled(workdir: string, enabled: boolean) {
   saveLocalStorageValue(
     buildAutoFollowUpEnabledStorageKey(normalizedWorkdir),
     enabled ? "true" : "",
+  );
+}
+
+function buildReportSeenWorkIdsStorageKey(workdir: string) {
+  return `${REPORT_SEEN_WORK_IDS_KEY_PREFIX}${workdir}`;
+}
+
+function dedupeNonEmptyStrings(values: string[]) {
+  return Array.from(
+    new Set(
+      values
+        .map((value) => value.trim())
+        .filter((value) => value.length > 0),
+    ),
+  );
+}
+
+function readSeenReportWorkIds(workdir: string): string[] {
+  const normalizedWorkdir = workdir.trim();
+  if (!normalizedWorkdir) {
+    return [];
+  }
+
+  const raw = readLocalStorageValue(
+    buildReportSeenWorkIdsStorageKey(normalizedWorkdir),
+    "",
+  );
+  if (!raw) {
+    return [];
+  }
+
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return dedupeNonEmptyStrings(
+      parsed.filter((item): item is string => typeof item === "string"),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveSeenReportWorkIds(workdir: string, workIds: string[]) {
+  const normalizedWorkdir = workdir.trim();
+  if (!normalizedWorkdir) {
+    return;
+  }
+
+  const deduped = dedupeNonEmptyStrings(workIds);
+  if (deduped.length === 0) {
+    saveLocalStorageValue(buildReportSeenWorkIdsStorageKey(normalizedWorkdir), "");
+    return;
+  }
+
+  saveLocalStorageValue(
+    buildReportSeenWorkIdsStorageKey(normalizedWorkdir),
+    JSON.stringify(deduped),
   );
 }
 
@@ -1544,314 +1605,6 @@ export async function dashboardLoader() {
   };
 }
 
-// 마크다운을 간단히 렌더링하는 헬퍼 (외부 라이브러리 불필요)
-function renderMarkdownLine(line: string, idx: number) {
-  if (line.startsWith("## ")) {
-    return <h3 key={idx} style={{ fontSize: "13px", fontWeight: "800", color: "#e2e8f0", margin: "16px 0 6px", letterSpacing: "-0.3px" }}>{line.slice(3)}</h3>;
-  }
-  if (line.startsWith("# ")) {
-    return <h2 key={idx} style={{ fontSize: "15px", fontWeight: "800", color: "#f1f5f9", margin: "0 0 12px", letterSpacing: "-0.5px" }}>{line.slice(2)}</h2>;
-  }
-  if (line.startsWith("---")) {
-    return <hr key={idx} style={{ border: "none", borderTop: "1px solid rgba(255,255,255,0.08)", margin: "12px 0" }} />;
-  }
-  if (line.startsWith("- ") || line.startsWith("* ")) {
-    const content = line.slice(2);
-    return (
-      <div key={idx} style={{ display: "flex", gap: "8px", marginBottom: "4px" }}>
-        <span style={{ color: "#60a5fa", flexShrink: 0, marginTop: "1px" }}>•</span>
-        <span style={{ fontSize: "12px", color: "#cbd5e1", lineHeight: 1.6 }}>{formatInlineMarkdown(content)}</span>
-      </div>
-    );
-  }
-  if (line.trim() === "") {
-    return <div key={idx} style={{ height: "6px" }} />;
-  }
-  return <p key={idx} style={{ fontSize: "12px", color: "#cbd5e1", lineHeight: 1.7, margin: "0 0 4px" }}>{formatInlineMarkdown(line)}</p>;
-}
-
-function formatInlineMarkdown(text: string) {
-  // 굵게(**...**) 처리
-  const parts = text.split(/\*\*(.+?)\*\*/g);
-  return parts.map((part, i) =>
-    i % 2 === 1
-      ? <strong key={i} style={{ color: "#f1f5f9", fontWeight: "700" }}>{part}</strong>
-      : part
-  );
-}
-
-const REPORT_SECTION_TITLES = [
-  "한 줄 요약",
-  "달성한 성과",
-  "비즈니스 의미",
-  "주요 결정 사항",
-  "어려웠던 점",
-  "다음 권장 행동",
-] as const;
-
-function normalizeReportSectionTitle(rawTitle: string): string {
-  const trimmed = rawTitle
-    .trim()
-    .replace(/^[-*•\s]+/, "")
-    .replace(/^["'`]+|["'`]+$/g, "")
-    .replace(/[：:]\s*$/, "")
-    .trim();
-  const withoutPrefixSymbols = trimmed.replace(/^[^가-힣A-Za-z0-9]+/, "").trim();
-  const normalized = withoutPrefixSymbols || trimmed;
-
-  for (const title of REPORT_SECTION_TITLES) {
-    if (normalized.includes(title)) {
-      return title;
-    }
-  }
-  if (normalized.includes("권장 행동") || normalized.includes("다음 행동")) {
-    return "다음 권장 행동";
-  }
-  if (normalized.includes("업무 보고서")) {
-    return "업무 보고서";
-  }
-
-  return normalized;
-}
-
-function isReportWrapperTitle(title: string): boolean {
-  return title.includes("업무 보고서");
-}
-
-function cleanReportSectionBody(rawBody: string): string {
-  const lines = rawBody.split("\n");
-  while (lines.length > 0 && (lines[0].trim() === "" || lines[0].trim() === "---")) {
-    lines.shift();
-  }
-  while (
-    lines.length > 0 &&
-    (lines[lines.length - 1].trim() === "" || lines[lines.length - 1].trim() === "---")
-  ) {
-    lines.pop();
-  }
-  return lines.join("\n").trim();
-}
-
-// 보고서 섹션 파싱: ##/### 헤더로 분리
-function parseReportSections(content: string): { title: string; body: string }[] {
-  // YAML 프론트매터 제거
-  let body = content;
-  if (content.startsWith("---")) {
-    const parts = content.split("---");
-    body = parts.slice(2).join("---").trim();
-  }
-  // # H1 제목 제거
-  body = body.replace(/^#\s+[^\n]+\n/, "").replace(/^\*\*작업 ID\*\*.*\n\*\*작성일\*\*.*\n/, "").trim();
-
-  const sections: { title: string; body: string }[] = [];
-  const lines = body.split("\n");
-  let currentTitle = "";
-  let currentLines: string[] = [];
-
-  for (const line of lines) {
-    const headingMatch = line.match(/^#{2,3}\s+(.+?)\s*$/);
-    if (headingMatch) {
-      if (currentTitle) {
-        const cleaned = cleanReportSectionBody(currentLines.join("\n"));
-        if (cleaned) {
-          sections.push({ title: currentTitle, body: cleaned });
-        }
-      }
-      const normalizedTitle = normalizeReportSectionTitle(headingMatch[1] ?? "");
-      if (isReportWrapperTitle(normalizedTitle)) {
-        currentTitle = "";
-        currentLines = [];
-        continue;
-      }
-      currentTitle = normalizedTitle;
-      currentLines = [];
-    } else {
-      if (currentTitle) {
-        currentLines.push(line);
-      }
-    }
-  }
-  if (currentTitle) {
-    const cleaned = cleanReportSectionBody(currentLines.join("\n"));
-    if (cleaned) {
-      sections.push({ title: currentTitle, body: cleaned });
-    }
-  }
-  return sections;
-}
-
-const REPORT_SECTION_CONFIG: Record<string, { icon: string; color: string; colorClass: string }> = {
-  "한 줄 요약":     { icon: "⚡", color: "#f59e0b", colorClass: "amber" },
-  "달성한 성과":    { icon: "✅", color: "#4ade80", colorClass: "green" },
-  "비즈니스 의미":  { icon: "💼", color: "#60a5fa", colorClass: "blue" },
-  "주요 결정 사항": { icon: "🎯", color: "#a78bfa", colorClass: "purple" },
-  "어려웠던 점":    { icon: "🔧", color: "#fb923c", colorClass: "orange" },
-  "다음 권장 행동": { icon: "🚀", color: "#34d399", colorClass: "teal" },
-};
-
-function WorkReportModal({
-  workId,
-  workdir,
-  taskTitle,
-  refetchKey,
-  onClose,
-}: {
-  workId: string;
-  workdir: string;
-  taskTitle: string;
-  refetchKey: number;
-  onClose: () => void;
-}) {
-  const [report, setReport] = useState<CycleReport | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const fetchReport = useRef((cancelled: { value: boolean }) => {
-    getCycleReport(workdir, workId).then((r) => {
-      if (cancelled.value) return;
-      setReport(r);
-      setLoading(false);
-      if (!r.hasReport) {
-        pollTimerRef.current = setTimeout(() => {
-          if (!cancelled.value) fetchReport.current(cancelled);
-        }, 2000);
-      }
-    }).catch((err) => {
-      if (cancelled.value) return;
-      setError(String(err));
-      setLoading(false);
-    });
-  });
-
-  useEffect(() => {
-    const cancelled = { value: false };
-    if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
-    setLoading(true);
-    setError(null);
-    fetchReport.current(cancelled);
-    return () => {
-      cancelled.value = true;
-      if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
-    };
-  }, [workId, workdir]);
-
-  useEffect(() => {
-    if (refetchKey === 0) return;
-    const cancelled = { value: false };
-    if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
-    setLoading(true);
-    fetchReport.current(cancelled);
-    return () => { cancelled.value = true; };
-  }, [refetchKey]);
-
-  const sections = report?.hasReport && report.content
-    ? parseReportSections(report.content)
-    : [];
-
-  const summarySection = sections.find(s => s.title === "한 줄 요약");
-  const cardSections = sections.filter(s => s.title !== "한 줄 요약");
-  const reportPhase = report?.reportPhase ?? "pending";
-  const reportPhaseLabel = ({
-    pending: "대기 중",
-    "collecting-history": "히스토리 수집",
-    "generating-summary": "요약 생성",
-    "saving-summary": "저장",
-    "reindexing-history": "히스토리 재인덱싱",
-    completed: "완료",
-    ready: "완료",
-    failed: "실패",
-  } as Record<string, string>)[reportPhase] ?? reportPhase;
-  const reportPhaseMessage = report?.reportPhaseMessage?.trim() || "에이전트들이 업무 결과를 정리하고 있습니다.";
-
-  return (
-    <div className="report-overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="report-container">
-        {/* 헤더 */}
-        <div className="report-header">
-          <div className="report-header-meta">
-            <span className="report-badge-label">CEO 작업 보고서</span>
-            <span className="report-badge-done">완료</span>
-          </div>
-          <div className="report-header-title">{report?.title || taskTitle}</div>
-          <div className="report-header-id">#{workId.slice(0, 8)}…</div>
-          <button className="report-close-btn" onClick={onClose}>×</button>
-        </div>
-
-        {/* 본문 */}
-        <div className="report-body">
-          {loading && (
-            <div className="report-loading">
-              <span className="report-loading-icon">⏳</span>
-              <span>{report?.reportPhaseMessage?.trim() || "보고서 생성 상태 확인 중..."}</span>
-            </div>
-          )}
-          {error && (
-            <div className="report-error">보고서를 불러오지 못했습니다: {error}</div>
-          )}
-          {!loading && !error && !report?.hasReport && (
-            <div className="report-pending">
-              <div className="report-pending-icon">⏱️</div>
-              <div className="report-pending-title">보고서 작성 중 · {reportPhaseLabel}</div>
-              <div className="report-pending-desc">
-                {reportPhaseMessage}<br />잠시 후 자동으로 갱신됩니다.
-              </div>
-            </div>
-          )}
-          {!loading && !error && report?.hasReport && sections.length > 0 && (
-            <>
-              {/* 한 줄 요약 히어로 */}
-              {summarySection && (
-                <div className="report-hero">
-                  <div className="report-hero-icon">⚡</div>
-                  <div className="report-hero-text">{summarySection.body.replace(/^["'"']|["'"']$/g, "")}</div>
-                </div>
-              )}
-              {/* 섹션 카드 그리드 */}
-              <div className="report-cards-grid">
-                {cardSections.map((sec) => {
-                  const cfg = REPORT_SECTION_CONFIG[sec.title] ?? { icon: "📌", color: "#94a3b8", colorClass: "gray" };
-                  return (
-                    <div key={sec.title} className={`report-card report-card-${cfg.colorClass}`}>
-                      <div className="report-card-header">
-                        <span className="report-card-icon">{cfg.icon}</span>
-                        <span className="report-card-title">{sec.title}</span>
-                      </div>
-                      <div className="report-card-body">
-                        {sec.body || "해당 내용 없음"}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-              {/* 원본 마크다운이 섹션 파싱 안 된 경우 폴백 */}
-              {sections.length === 0 && (
-                <div className="report-raw">
-                  {report.content.split("\n").map((line, idx) => renderMarkdownLine(line, idx))}
-                </div>
-              )}
-            </>
-          )}
-          {/* 섹션이 없는 경우 (구 형식 보고서) 폴백 렌더링 */}
-          {!loading && !error && report?.hasReport && sections.length === 0 && (
-            <div className="report-raw">
-              {(report.content || "").split("\n").map((line, idx) => renderMarkdownLine(line, idx))}
-            </div>
-          )}
-        </div>
-
-        {/* 푸터 */}
-        {report?.hasReport && (
-          <div className="report-footer">
-            <span className="report-footer-file">{report.fileName}</span>
-            <button className="report-footer-btn" onClick={onClose}>확인</button>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
 export function DashboardPage() {
   const queryClient = useQueryClient();
   usePageTitle("Spatial Agent Canvas");
@@ -1954,9 +1707,17 @@ export function DashboardPage() {
 
   const [agentActivityMap, setAgentActivityMap] = useState<Record<string, RuntimeEvent>>({});
   const [agentActivityHistoryMap, setAgentActivityHistoryMap] = useState<Record<string, RuntimeEvent[]>>({});
-  const [reportModalTask, setReportModalTask] = useState<{ workId: string; title: string } | null>(null);
+  const [reportModalTask, setReportModalTask] = useState<{
+    workdir: string;
+    workId: string;
+    title: string;
+  } | null>(null);
+  const [isReportHubOpen, setIsReportHubOpen] = useState(false);
+  const [reportHubWorkdir, setReportHubWorkdir] = useState("");
+  const [seenReportWorkIdsByWorkdir, setSeenReportWorkIdsByWorkdir] = useState<
+    Record<string, string[]>
+  >({});
   const [reportRefetchKey, setReportRefetchKey] = useState(0);
-  const shownReportTaskIdsRef = useRef<Set<string>>(new Set());
   const autoFollowUpSubmittedKeysRef = useRef<Set<string>>(new Set());
   const autoFollowUpSubmittingRef = useRef(false);
   const autoFollowUpRetryAfterMsRef = useRef(0);
@@ -1967,6 +1728,27 @@ export function DashboardPage() {
   const previousActivityRef = useRef<Record<string, boolean>>({});
   const storedPositionIdsRef = useRef<Set<string>>(new Set());
   const layoutFetchSeqRef = useRef(0);
+
+  const markReportWorkIdsAsSeen = useCallback((workdir: string, workIds: string[]) => {
+    const normalized = workdir.trim();
+    if (!normalized || workIds.length === 0) {
+      return;
+    }
+
+    setSeenReportWorkIdsByWorkdir((previous) => {
+      const existing = previous[normalized] ?? readSeenReportWorkIds(normalized);
+      const merged = dedupeNonEmptyStrings([...existing, ...workIds]);
+      if (merged.length === existing.length && merged.every((value, index) => value === existing[index])) {
+        return previous;
+      }
+
+      saveSeenReportWorkIds(normalized, merged);
+      return {
+        ...previous,
+        [normalized]: merged,
+      };
+    });
+  }, []);
 
   const toggleAddPanel = () => {
     const nextOpen = !isAddPanelOpen;
@@ -2118,6 +1900,41 @@ export function DashboardPage() {
   const stageInputTokenSummaries = runtimeMetricsQuery.data?.stageInputTokens ?? [];
   const stageTokenCalibrationSummaries =
     runtimeMetricsQuery.data?.stageTokenCalibration ?? [];
+
+  const reportWorkdirOptions = useMemo(
+    () =>
+      dedupeNonEmptyStrings([
+        normalizedWorkdir,
+        ...(runtimeSettingsQuery.data?.workdirs ?? []),
+        ...workdirs,
+      ]),
+    [normalizedWorkdir, runtimeSettingsQuery.data?.workdirs, workdirs],
+  );
+
+  useEffect(() => {
+    if (!normalizedWorkdir) {
+      setReportHubWorkdir("");
+      return;
+    }
+
+    setReportHubWorkdir(normalizedWorkdir);
+    setSeenReportWorkIdsByWorkdir((previous) => {
+      if (previous[normalizedWorkdir]) {
+        return previous;
+      }
+      return {
+        ...previous,
+        [normalizedWorkdir]: readSeenReportWorkIds(normalizedWorkdir),
+      };
+    });
+  }, [normalizedWorkdir]);
+
+  useEffect(() => {
+    if (reportHubWorkdir && reportWorkdirOptions.includes(reportHubWorkdir)) {
+      return;
+    }
+    setReportHubWorkdir(reportWorkdirOptions[0] ?? "");
+  }, [reportHubWorkdir, reportWorkdirOptions]);
 
   const saveScalingPolicyMutation = useMutation({
     mutationFn: (policy: RuntimeScalingPolicy) =>
@@ -2624,23 +2441,11 @@ export function DashboardPage() {
     return () => canvas.removeEventListener("wheel", handleWheelManual);
   }, [zoom, pan, setZoom, setPan]);
 
-  // 페이지 로드 시 이미 완료된 태스크는 자동 모달 오픈 대상에서 제외한다.
-  // (WebSocket 첫 스냅샷에서 과거 done 태스크로 모달이 뜨는 것을 방지)
-  useEffect(() => {
-    const tasks = runtimeStatusQuery.data?.tasks ?? [];
-    for (const task of tasks) {
-      if (isCompletedTaskStatus(task.status)) {
-        shownReportTaskIdsRef.current.add(task.workId);
-      }
-    }
-  }, [runtimeStatusQuery.data]);
-
   useEffect(() => {
     // workdir 변경(또는 초기화) 시 에이전트 활동 기록 초기화
     setAgentActivityMap({});
     setAgentActivityHistoryMap({});
     setScalingFeed([]);
-    shownReportTaskIdsRef.current.clear();
 
     if (!normalizedWorkdir) {
       return;
@@ -2670,17 +2475,6 @@ export function DashboardPage() {
             queryKeys.runtime.status(parsed.payload.workdir),
             parsed.payload,
           );
-          // 새로 완료된 task 감지 → 보고서 모달 자동 오픈
-          const newlyDone = (parsed.payload.tasks ?? []).filter(
-            (t) =>
-              isCompletedTaskStatus(t.status) &&
-              !shownReportTaskIdsRef.current.has(t.workId),
-          );
-          if (newlyDone.length > 0) {
-            const task = newlyDone[0]!;
-            shownReportTaskIdsRef.current.add(task.workId);
-            setReportModalTask({ workId: task.workId, title: task.title });
-          }
           const summary = summarizeActiveTask(parsed.payload);
           if (!summary) {
             setActiveExecutionMessage("");
@@ -3510,6 +3304,10 @@ export function DashboardPage() {
     () => sortWorkTasksByLatest(runtimeSnapshot?.tasks ?? [], runtimeSnapshot?.events ?? []),
     [runtimeSnapshot?.events, runtimeSnapshot?.tasks],
   );
+  const completedWorkTasks = useMemo(
+    () => workTasks.filter((task) => isCompletedTaskStatus(task.status)),
+    [workTasks],
+  );
   const hasMoreWorkTasks = workTasks.length > TASK_LIST_INITIAL_VISIBLE_COUNT;
   const hiddenWorkTaskCount = Math.max(0, workTasks.length - TASK_LIST_INITIAL_VISIBLE_COUNT);
   const visibleWorkTasks = useMemo(
@@ -3519,10 +3317,16 @@ export function DashboardPage() {
         : workTasks.slice(0, TASK_LIST_INITIAL_VISIBLE_COUNT),
     [isTaskListExpanded, workTasks],
   );
-  const completedTaskCount = workTasks.filter((task) =>
-    isCompletedTaskStatus(task.status),
-  ).length;
+  const completedTaskCount = completedWorkTasks.length;
   const inProgressTaskCount = workTasks.length - completedTaskCount;
+  const currentSeenReportWorkIds = seenReportWorkIdsByWorkdir[normalizedWorkdir] ?? [];
+  const unreadReportCount = useMemo(() => {
+    const seenSet = new Set(currentSeenReportWorkIds);
+    return completedWorkTasks.reduce((count, task) => {
+      return seenSet.has(task.workId) ? count : count + 1;
+    }, 0);
+  }, [completedWorkTasks, currentSeenReportWorkIds]);
+  const hasUnreadReports = unreadReportCount > 0;
 
   useEffect(() => {
     if (runtimeStageContext.currentStage) {
@@ -3573,14 +3377,37 @@ export function DashboardPage() {
 
   return (
     <div style={{ position: "relative", width: "100%", height: "100vh", overflow: "hidden" }}>
+      {/* 보고서 허브 모달 */}
+      {isReportHubOpen && reportHubWorkdir && (
+        <ReportsHubModal
+          workdirs={reportWorkdirOptions}
+          initialWorkdir={reportHubWorkdir}
+          onClose={() => setIsReportHubOpen(false)}
+          onWorkdirViewed={markReportWorkIdsAsSeen}
+          onOpenReport={({ workdir: targetWorkdir, workId, title }) => {
+            markReportWorkIdsAsSeen(targetWorkdir, [workId]);
+            setIsReportHubOpen(false);
+            setReportModalTask({
+              workdir: targetWorkdir,
+              workId,
+              title,
+            });
+          }}
+        />
+      )}
       {/* 작업 완료 보고서 모달 */}
-      {reportModalTask && normalizedWorkdir && (
+      {reportModalTask && (
         <WorkReportModal
           workId={reportModalTask.workId}
-          workdir={normalizedWorkdir}
+          workdir={reportModalTask.workdir}
           taskTitle={reportModalTask.title}
           refetchKey={reportRefetchKey}
-          onClose={() => setReportModalTask(null)}
+          onClose={() => {
+            const targetWorkdir = reportModalTask.workdir;
+            setReportModalTask(null);
+            setReportHubWorkdir(targetWorkdir);
+            setIsReportHubOpen(true);
+          }}
         />
       )}
       {/* 터미널 로그 모달 */}
@@ -3623,7 +3450,6 @@ export function DashboardPage() {
           <span style={{ fontSize: "20px", fontWeight: "800", color: "var(--ac-ref-color-red500)" }}>{summary.blockedGoalCount}</span>
         </div>
       </div>
-
       <section className="agent-activity-rail">
         <header className="agent-activity-rail-header">
           <div>
@@ -4155,15 +3981,6 @@ export function DashboardPage() {
                       >
                         {statusMeta.icon} {statusMeta.label}
                       </span>
-                      {isDone && (
-                        <button
-                          type="button"
-                          className="ceo-task-report-btn"
-                          onClick={() => setReportModalTask({ workId: task.workId, title: task.title })}
-                        >
-                          📋 보고서
-                        </button>
-                      )}
                     </div>
                     <p className="ceo-task-title">{task.title}</p>
                     <p className="ceo-task-work-id" title={task.workId}>
@@ -4557,8 +4374,36 @@ export function DashboardPage() {
             display: "flex",
             gap: "12px",
             alignItems: "flex-start",
+            flexWrap: "wrap",
+            justifyContent: "flex-end",
           }}
         >
+          <button
+            type="button"
+            className={`button dashboard-report-launcher${hasUnreadReports ? " dashboard-report-launcher-alert" : ""}`}
+            style={{ fontWeight: "700", padding: "12px 16px" }}
+            onClick={() => {
+              const nextWorkdir = normalizedWorkdir || reportWorkdirOptions[0] || "";
+              if (!nextWorkdir) {
+                setDirectiveMessage("먼저 워킹디렉토리를 선택해 주세요.");
+                return;
+              }
+              markReportWorkIdsAsSeen(
+                normalizedWorkdir,
+                completedWorkTasks.map((task) => task.workId),
+              );
+              setReportHubWorkdir(nextWorkdir);
+              setIsReportHubOpen(true);
+            }}
+          >
+            <span className="dashboard-report-launcher-icon">📋</span>
+            <span className="dashboard-report-launcher-label">보고서</span>
+            <span className="dashboard-report-launcher-total">{completedTaskCount}</span>
+            {hasUnreadReports && (
+              <span className="dashboard-report-launcher-unread">NEW {unreadReportCount}</span>
+            )}
+          </button>
+
           <button
             className="button"
             style={{ fontWeight: "700", padding: "12px 20px" }}
