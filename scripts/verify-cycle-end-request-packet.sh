@@ -14,7 +14,7 @@ resolve_script_dir() {
 
 usage() {
   cat <<'USAGE'
-usage: verify-cycle-end-request-packet.sh (--file <path> | --output-dir <path>) --work-id <id> --origin-work-id <id> [--plan-dir <path>] [--shared-work-dir <path>] [--require-kpi-risk-sections] [--require-source-change-section]
+usage: verify-cycle-end-request-packet.sh (--file <path> | --output-dir <path>) --work-id <id> --origin-work-id <id> [--plan-dir <path>] [--shared-work-dir <path>] [--origin-review-file <path>] [--origin-work-dir <path>] [--require-kpi-risk-sections] [--require-source-change-section]
 USAGE
 }
 
@@ -27,6 +27,8 @@ WORK_ID=""
 ORIGIN_WORK_ID=""
 PLAN_DIR=""
 SHARED_WORK_DIR=""
+ORIGIN_REVIEW_FILE=""
+ORIGIN_WORK_DIR=""
 REQUIRE_KPI_RISK_SECTIONS="false"
 REQUIRE_SOURCE_CHANGE_SECTION="false"
 
@@ -54,6 +56,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --shared-work-dir)
       SHARED_WORK_DIR="${2:-}"
+      shift 2
+      ;;
+    --origin-review-file)
+      ORIGIN_REVIEW_FILE="${2:-}"
+      shift 2
+      ;;
+    --origin-work-dir)
+      ORIGIN_WORK_DIR="${2:-}"
       shift 2
       ;;
     --require-kpi-risk-sections)
@@ -106,6 +116,12 @@ if [[ -n "$PLAN_DIR" && "$PLAN_DIR" != /* ]]; then
 fi
 if [[ -n "$SHARED_WORK_DIR" && "$SHARED_WORK_DIR" != /* ]]; then
   SHARED_WORK_DIR="$ROOT_DIR/$SHARED_WORK_DIR"
+fi
+if [[ -n "$ORIGIN_REVIEW_FILE" && "$ORIGIN_REVIEW_FILE" != /* ]]; then
+  ORIGIN_REVIEW_FILE="$ROOT_DIR/$ORIGIN_REVIEW_FILE"
+fi
+if [[ -n "$ORIGIN_WORK_DIR" && "$ORIGIN_WORK_DIR" != /* ]]; then
+  ORIGIN_WORK_DIR="$ROOT_DIR/$ORIGIN_WORK_DIR"
 fi
 
 if [[ -n "$OUTPUT_DIR" ]]; then
@@ -285,6 +301,18 @@ if [[ -n "$SHARED_WORK_DIR" ]]; then
   require_literal "$SHARED_WORK_DIR/lead-member-review.md" "$FILE" "packet links shared review path"
   require_literal "$SHARED_WORK_DIR/lead-member-execution.md" "$FILE" "packet links shared execution path"
   require_literal "$SHARED_WORK_DIR/verification-log.md" "$FILE" "packet links shared verification log path"
+fi
+
+if [[ -n "$ORIGIN_REVIEW_FILE" ]]; then
+  require_file "$ORIGIN_REVIEW_FILE" "origin review report exists"
+  require_literal "$ORIGIN_REVIEW_FILE" "$FILE" "packet links origin review report path"
+fi
+
+if [[ -n "$ORIGIN_WORK_DIR" ]]; then
+  require_file "$ORIGIN_WORK_DIR/lead-member-review.md" "origin lead-member review exists"
+  require_file "$ORIGIN_WORK_DIR/dashboard-status-update.md" "origin dashboard status exists"
+  require_literal "$ORIGIN_WORK_DIR/lead-member-review.md" "$FILE" "packet links origin lead-member review path"
+  require_literal "$ORIGIN_WORK_DIR/dashboard-status-update.md" "$FILE" "packet links origin dashboard path"
 fi
 
 echo "[DONE] cycle-end request packet verification passed"
