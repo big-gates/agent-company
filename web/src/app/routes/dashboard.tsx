@@ -3079,11 +3079,10 @@ export function DashboardPage() {
       typeof latestStageEvent?.stage === "string"
         ? latestStageEvent.stage.trim().toUpperCase()
         : "";
-    const hasResolvedActiveStatus = resolvedActiveStatus.length > 0;
     const isCycleCompleted =
       isCompletedTaskStatus(resolvedActiveStatus) ||
-      latestStageRaw === "CYCLE_END" ||
-      (!hasResolvedActiveStatus && isCompletedTaskStatus(latestTaskStatus));
+      isCompletedTaskStatus(latestTaskStatus) ||
+      latestStageRaw === "CYCLE_END";
 
     const latestByWork = new Map<string, RuntimeEvent>();
     for (const event of sortedEvents) {
