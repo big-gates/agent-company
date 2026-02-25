@@ -105,12 +105,14 @@ const CODE_CHANGE_ONLY_POLICY_HINTS = [
   "코드 변경만 허용",
   "코드 수정형 작업만 허용",
   "이번 사이클부터 코드 변경형 작업만 허용",
+  "이번 사이클부터 코드 변경형 작업만 허용한다",
   "code-change-only",
   "code change-only",
   "code-change only",
   "code change only",
   "code changes-only",
   "code changes only",
+  "code-only changes",
   "only code change",
   "only code changes",
 ] as const;
@@ -557,36 +559,41 @@ function canonicalInstructionText(value: string): string {
   return value.normalize("NFKC").replace(/[^a-z0-9가-힣]+/gi, "");
 }
 
-function normalizeInstructionHints(hints: readonly string[]): string[] {
-  const normalizedHints = new Set<string>();
-  for (const hint of hints) {
-    const normalizedHint = normalizeInstructionText(hint);
-    if (normalizedHint) {
-      normalizedHints.add(normalizedHint);
-    }
+type NormalizedInstructionHint = {
+  normalized: string;
+  compact: string;
+  canonical: string;
+};
+
+function normalizeInstructionHint(hint: string): NormalizedInstructionHint | null {
+  const normalized = normalizeInstructionText(hint);
+  if (!normalized) {
+    return null;
   }
 
-  return [...normalizedHints];
+  return {
+    normalized,
+    compact: compactInstructionText(normalized),
+    canonical: canonicalInstructionText(normalized),
+  };
 }
 
 function containsInstructionHint(texts: string[], hints: readonly string[]): boolean {
-  const normalizedHints = normalizeInstructionHints(hints);
-  if (!normalizedHints.length) {
-    return false;
-  }
+  const normalizedHints = hints
+    .map((hint) => normalizeInstructionHint(hint))
+    .filter((hint): hint is NormalizedInstructionHint => Boolean(hint));
 
   for (const text of texts) {
     const compactText = compactInstructionText(text);
     const canonicalText = canonicalInstructionText(text);
-    for (const normalizedHint of normalizedHints) {
-      const canonicalHint = canonicalInstructionText(normalizedHint);
-      if (text.includes(normalizedHint)) {
+    for (const hint of normalizedHints) {
+      if (text.includes(hint.normalized)) {
         return true;
       }
-      if (compactText.includes(compactInstructionText(normalizedHint))) {
+      if (compactText.includes(hint.compact)) {
         return true;
       }
-      if (canonicalHint && canonicalText.includes(canonicalHint)) {
+      if (hint.canonical && canonicalText.includes(hint.canonical)) {
         return true;
       }
     }
