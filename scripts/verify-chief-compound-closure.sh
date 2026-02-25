@@ -111,6 +111,36 @@ require_match() {
   echo "[PASS] $label"
 }
 
+output_has_non_artifact_source_change() {
+  local target="$1"
+  while IFS= read -r line; do
+    [[ "$line" == "- "* ]] || continue
+    local path="${line#- }"
+    if [[ "$path" == "$WORKSPACE_HOST_ROOT/"* ]]; then
+      local rel="${path#"$WORKSPACE_HOST_ROOT/"}"
+      if [[ "$rel" != .agentCompany/* ]]; then
+        return 0
+      fi
+      if [[ "$rel" == .agentCompany/worktrees/* ]]; then
+        local after_worktree="${rel#.agentCompany/worktrees/}"
+        after_worktree="${after_worktree#*/}"
+        if [[ -n "$after_worktree" && "$after_worktree" != .agentCompany/* ]]; then
+          return 0
+        fi
+      fi
+      continue
+    fi
+    if [[ "$path" == /* ]]; then
+      continue
+    fi
+    local rel="${path#./}"
+    if [[ -n "$rel" && "$rel" != .agentCompany/* ]]; then
+      return 0
+    fi
+  done <"$target"
+  return 1
+}
+
 PLAN_DIR="$WORKSPACE_HOST_ROOT/.agentCompany/work/$WORK_ID/plan/$PLAN_ID"
 WORK_DIR="$WORKSPACE_HOST_ROOT/.agentCompany/work/$WORK_ID/work/$LEAD_ID"
 REVIEW_DIR="$WORKSPACE_HOST_ROOT/.agentCompany/work/$WORK_ID/review/$LEAD_ID"
@@ -163,7 +193,7 @@ require_match "$ORIGIN_WORK_ID" "$OUTPUT_MD" "output references origin work id"
 require_match 'chief -> lead -> member' "$OUTPUT_MD" "output chain of command"
 require_match 'COMPOUND -> CYCLE_END' "$OUTPUT_MD" "output final gate"
 
-if ! rg -n '^- /Users/foodtech/agentCompany/(?!\\.agentCompany/).+' "$OUTPUT_MD" -P >/dev/null; then
+if ! output_has_non_artifact_source_change "$OUTPUT_MD"; then
   echo "[FAIL] output changed files section does not include non-artifact source path" >&2
   exit 1
 fi
