@@ -250,6 +250,8 @@ if [[ "$STAGE" == "review" || "$STAGE" == "compound" ]]; then
   require_match 'Lead 리뷰 결론' "$REVIEW_REPORT" "review includes lead verdict"
   require_match 'governed 전결 기준' "$REVIEW_REPORT" "review includes governed approval policy reference"
   require_match 'REVIEW -> COMPOUND' "$REVIEW_REPORT" "review includes review to compound gate decision"
+  require_match 'COMPOUND -> CYCLE_END' "$REVIEW_REPORT" "review includes compound to cycle-end gate decision"
+  require_match '사용자 승인' "$REVIEW_REPORT" "review includes user approval dependency"
   require_match "$WORK_ID" "$RISK_REGISTER" "risk register references current work id"
   require_match "$ORIGIN_WORK_ID" "$RISK_REGISTER" "risk register references origin work id"
   require_match 'stage: `REVIEW`' "$RISK_REGISTER" "risk register stage metadata"
