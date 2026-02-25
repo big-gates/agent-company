@@ -220,6 +220,7 @@ if [[ "$STAGE" != "plan" ]]; then
   require_match 'WS-FU3' "$WORK_EXECUTION_REPORT" "work execution report includes WS-FU3 scope"
   require_match 'verify-followup-dod\.sh' "$WORK_VERIFICATION_LOG" "work verification log includes follow-up verifier"
   require_match 'verify-work-breakdown\.sh' "$WORK_VERIFICATION_LOG" "work verification log includes work-breakdown verifier"
+  require_match 'verify-work-member-evidence\.sh' "$WORK_VERIFICATION_LOG" "work verification log includes member-evidence verifier"
 fi
 if [[ "$STAGE" == "review" || "$STAGE" == "compound" ]]; then
   require_match 'DoD 판정' "$REVIEW_REPORT" "current review includes dod verdict"
@@ -249,6 +250,8 @@ if [[ "$STAGE" == "review" || "$STAGE" == "compound" ]]; then
   require_match 'Lead 리뷰 결론' "$REVIEW_REPORT" "review includes lead verdict"
   require_match 'governed 전결 기준' "$REVIEW_REPORT" "review includes governed approval policy reference"
   require_match 'REVIEW -> COMPOUND' "$REVIEW_REPORT" "review includes review to compound gate decision"
+  require_match 'COMPOUND -> CYCLE_END' "$REVIEW_REPORT" "review includes compound to cycle-end gate decision"
+  require_match '사용자 승인' "$REVIEW_REPORT" "review includes user approval dependency"
   require_match "$WORK_ID" "$RISK_REGISTER" "risk register references current work id"
   require_match "$ORIGIN_WORK_ID" "$RISK_REGISTER" "risk register references origin work id"
   require_match 'stage: `REVIEW`' "$RISK_REGISTER" "risk register stage metadata"

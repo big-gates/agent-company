@@ -45,6 +45,12 @@
 - 통합 보고에는 DoD 3항목(Chief brief 확정, Lead/Member 리뷰 완료, Dashboard 완료 반영)과 즉시 실행 후속 액션을 함께 고정한다.
 - 후속 사이클 착수 전에는 검증 스크립트와 타입체크 결과를 묶어 감사 가능한 승인 패킷으로 보존한다.
 
+## 후속 작업 운영 보강 (2026-02-26)
+
+- FOLLOW-UP COMPOUND 산출물에는 `chief -> lead -> member` 증빙 링크 체인(PLAN/WORK/REVIEW)을 절대경로로 고정한다.
+- `COMPOUND -> CYCLE_END` 전환은 chief 승인과 사용자 승인을 분리 표기하고, 승인 지연 시 대체 채널(Slack/전화) 에스컬레이션을 즉시 실행한다.
+- 최종 `output.md`에는 `.agentCompany/` 밖 소스 변경 경로와 검증 명령 결과, 커밋 해시를 함께 기록해 감사 추적성을 유지한다.
+
 ## 시스템 구성
 
 - `web/`: React/Vite 기반 운영 UI
