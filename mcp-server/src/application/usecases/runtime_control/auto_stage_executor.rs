@@ -840,11 +840,7 @@ async fn checkpoint_tracked_changes_before_merge(
         return Ok(None);
     }
 
-    run_git_checked(
-        target_worktree_path,
-        &["add".to_string(), "-u".to_string()],
-    )
-    .await?;
+    run_git_checked(target_worktree_path, &["add".to_string(), "-u".to_string()]).await?;
 
     let staged_paths = run_git_capture(
         target_worktree_path,
@@ -1249,8 +1245,8 @@ pub(super) async fn merge_runtime_branch_into_worktree(
         return Err("병합 대상 branch가 비어 있습니다.".to_string());
     }
 
-    let pre_merge_checkpoint = checkpoint_tracked_changes_before_merge(target_worktree_path, branch)
-        .await?;
+    let pre_merge_checkpoint =
+        checkpoint_tracked_changes_before_merge(target_worktree_path, branch).await?;
 
     let merge_result = run_git_checked(
         target_worktree_path,

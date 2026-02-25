@@ -284,6 +284,96 @@ const ACTION_DEACTIVATE: &str = "deactivate";
 const RUNTIME_CONTROL_SPLIT_BACKLOG_BLOCKED_SUFFIX: &str = "::RUNTIME_CONTROL_SPLIT_BACKLOG";
 const AUTO_MANAGED_LEAD_PERSONA_SUMMARY: &str = "자동 활성화된 팀 리드";
 const AUTO_MANAGED_LEAD_DISPLAY_PREFIX: &str = "Lead ";
+const CODE_CHANGE_SCOPE_HINTS: [&str; 22] = [
+    "코드 변경",
+    "코드 수정",
+    "소스 수정",
+    "소스 코드",
+    "파일 수정",
+    "모듈",
+    "함수",
+    "클래스",
+    "구현",
+    "버그",
+    "리팩토링",
+    "src/",
+    "mcp-server/",
+    "web/src/",
+    ".rs",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx",
+    ".py",
+    ".go",
+    ".java",
+];
+const CODE_CHANGE_ACTIONABLE_SCOPE_HINTS: [&str; 15] = [
+    "코드 변경",
+    "코드 수정",
+    "소스 수정",
+    "소스 코드",
+    "파일 수정",
+    "src/",
+    "mcp-server/",
+    "web/src/",
+    ".rs",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".py",
+    ".go",
+    ".java",
+];
+const CODE_CHANGE_CONTEXT_HINTS: [&str; 10] = [
+    "코드",
+    "소스",
+    "테스트",
+    "test",
+    "api",
+    "backend",
+    "frontend",
+    "server",
+    "feature",
+    "bug",
+];
+const CODE_CHANGE_ACTION_HINTS: [&str; 19] = [
+    "수정",
+    "변경",
+    "구현",
+    "추가",
+    "삭제",
+    "개선",
+    "보강",
+    "리팩토링",
+    "패치",
+    "fix",
+    "implement",
+    "add",
+    "remove",
+    "delete",
+    "improve",
+    "refactor",
+    "patch",
+    "업데이트",
+    "update",
+];
+const ARTIFACT_FOCUSED_HINTS: [&str; 14] = [
+    "문서",
+    "보고서",
+    "회의록",
+    "요약",
+    "정리",
+    "계획서",
+    "계획 문서",
+    "chief brief",
+    "chief-brief",
+    "execution plan",
+    "execution-plan",
+    "dashboard",
+    "산출물",
+    "outputdir",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1555,6 +1645,7 @@ impl RuntimeControlService {
         let workdir_key = normalized.to_string_lossy().to_string();
         let paths = self.repository.resolve_paths(normalized.clone());
         let normalized_instruction = normalize_agent_field(&instruction, "instruction")?;
+        validate_code_change_only_directive(&normalized_instruction)?;
         let normalized_priority = normalize_priority(&priority)?;
         let normalized_risk_level = normalize_risk_level(Some(risk_level))?;
         let normalized_issued_by = normalize_agent_field(&issued_by, "issuedBy")?;
@@ -4776,60 +4867,6 @@ fn strip_follow_up_metadata_tail(value: &str) -> String {
     }
 }
 
-fn strip_follow_up_request_prefix(value: &str) -> Option<&str> {
-    let trimmed = value.trim_start();
-    let rest = trimmed.strip_prefix("후속 작업 진행 요청")?;
-    let rest = rest.trim_start();
-    if rest.is_empty() {
-        return Some(rest);
-    }
-
-    if let Some(rest) = rest
-        .strip_prefix(':')
-        .or_else(|| rest.strip_prefix('：'))
-        .or_else(|| rest.strip_prefix('-'))
-        .or_else(|| rest.strip_prefix('–'))
-        .or_else(|| rest.strip_prefix('—'))
-    {
-        return Some(rest.trim_start());
-    }
-
-    if rest.starts_with("후속 작업 진행 요청") {
-        return Some(rest);
-    }
-
-    if let Some(ch) = rest.chars().next()
-        && matches!(ch, '[' | '(' | '{' | '<' | '"' | '\'')
-    {
-        return Some(rest);
-    }
-
-    None
-}
-
-fn normalize_follow_up_request_headline(value: &str) -> String {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-
-    let mut body = trimmed;
-    let mut stripped = false;
-    while let Some(rest) = strip_follow_up_request_prefix(body) {
-        body = rest;
-        stripped = true;
-    }
-
-    if !stripped {
-        return trimmed.to_string();
-    }
-    if body.is_empty() {
-        return "후속 작업 진행 요청".to_string();
-    }
-
-    format!("후속 작업 진행 요청: {}", body.trim())
-}
-
 fn build_task_title_from_instruction(instruction: &str) -> String {
     let mut headline = instruction
         .lines()
@@ -4848,7 +4885,6 @@ fn build_task_title_from_instruction(instruction: &str) -> String {
     headline = strip_follow_up_metadata_tail(&headline);
 
     headline = headline.replace("COMPOUND 후속 작업 착수", "후속 작업 진행");
-    headline = normalize_follow_up_request_headline(&headline);
     if headline.is_empty() {
         headline = "새 작업".to_string();
     }
@@ -4867,6 +4903,40 @@ fn build_task_title_from_instruction(instruction: &str) -> String {
     }
 
     truncate_with_ellipsis(&headline, 120)
+}
+
+fn contains_any_hint(normalized: &str, hints: &[&str]) -> bool {
+    hints.iter().any(|hint| normalized.contains(hint))
+}
+
+fn validate_code_change_only_directive(instruction: &str) -> Result<(), ApplicationError> {
+    let normalized = instruction.trim().to_lowercase();
+    if normalized.is_empty() {
+        return Err(ApplicationError::Validation(
+            "instruction은 비어있지 않은 문자열이어야 합니다.".to_string(),
+        ));
+    }
+
+    let has_explicit_code_scope = contains_any_hint(&normalized, &CODE_CHANGE_SCOPE_HINTS);
+    let has_actionable_code_scope =
+        contains_any_hint(&normalized, &CODE_CHANGE_ACTIONABLE_SCOPE_HINTS);
+    let has_code_context =
+        has_explicit_code_scope || contains_any_hint(&normalized, &CODE_CHANGE_CONTEXT_HINTS);
+    let has_code_change_action = contains_any_hint(&normalized, &CODE_CHANGE_ACTION_HINTS);
+    let has_artifact_focused_language = contains_any_hint(&normalized, &ARTIFACT_FOCUSED_HINTS);
+    let has_code_change_intent =
+        has_explicit_code_scope || (has_code_context && has_code_change_action);
+    let artifact_focused_without_actionable_code_scope =
+        has_artifact_focused_language && (!has_actionable_code_scope || !has_code_change_action);
+
+    if has_code_change_intent && !artifact_focused_without_actionable_code_scope {
+        return Ok(());
+    }
+
+    Err(ApplicationError::Validation(
+        "이번 사이클부터 코드 변경형 작업만 허용됩니다. instruction에 코드 변경 범위(예: 파일/모듈 수정, 구현, 테스트)를 명시해 주세요."
+            .to_string(),
+    ))
 }
 
 fn normalize_optional_string(value: Option<String>) -> Option<String> {
@@ -9492,12 +9562,13 @@ mod tests {
         DirectiveRecord, build_readjustment_task, build_task_title_from_instruction,
         extract_related_work_id_from_instruction, has_follow_up_directive_record,
         infer_failed_stage_from_blocked_reason, infer_resume_status_from_pause_message,
-        is_auto_managed_lead, is_readjust_depth_within_limit,
-        is_runtime_stop_cancellation_reason, is_task_pause_cancellation_reason,
-        normalize_resume_target_status, retry_status_from_stage, work_readjust_depth,
+        is_auto_managed_lead, is_readjust_depth_within_limit, is_runtime_stop_cancellation_reason,
+        is_task_pause_cancellation_reason, normalize_resume_target_status, retry_status_from_stage,
+        validate_code_change_only_directive, work_readjust_depth,
     };
     use crate::{
-        application::ports::outbound::RuntimeUserAgent, domain::runtime::entities::WorkTask,
+        application::{errors::ApplicationError, ports::outbound::RuntimeUserAgent},
+        domain::runtime::entities::WorkTask,
     };
 
     fn sample_task(title: &str, dod: &[&str]) -> WorkTask {
@@ -9530,7 +9601,11 @@ mod tests {
         }
     }
 
-    fn sample_runtime_agent(org_level: &str, display_name: &str, persona_summary: &str) -> RuntimeUserAgent {
+    fn sample_runtime_agent(
+        org_level: &str,
+        display_name: &str,
+        persona_summary: &str,
+    ) -> RuntimeUserAgent {
         RuntimeUserAgent {
             id: format!("agent-{}", org_level),
             r#type: "codex".to_string(),
@@ -9670,33 +9745,121 @@ mod tests {
     }
 
     #[test]
-    fn build_task_title_from_instruction_deduplicates_follow_up_request_prefix() {
-        let instruction = "후속 작업 진행 요청: 후속 작업 진행 요청： [1인 창업가 제품 집중 모드 / 적극 기능개발]\n- relatedWorkId: work-123";
-        let title = build_task_title_from_instruction(instruction);
-        assert_eq!(
-            title,
-            "후속 작업 진행 요청: [1인 창업가 제품 집중 모드 / 적극 기능개발] (related: work-123)"
+    fn code_change_only_directive_validation_allows_source_change_instruction() {
+        let result = validate_code_change_only_directive(
+            "mcp-server/src/application/usecases/runtime_control.rs의 승인 정책을 수정하고 단위 테스트를 추가해 주세요.",
         );
+        assert!(result.is_ok());
     }
 
     #[test]
-    fn build_task_title_from_instruction_deduplicates_prefix_without_second_colon() {
-        let instruction = "후속 작업 진행 요청: 후속 작업 진행 요청 [1인 창업가 제품 집중 모드 / 적극 기능개발]\n- relatedWorkId: work-123";
-        let title = build_task_title_from_instruction(instruction);
-        assert_eq!(
-            title,
-            "후속 작업 진행 요청: [1인 창업가 제품 집중 모드 / 적극 기능개발] (related: work-123)"
+    fn code_change_only_directive_validation_rejects_artifact_only_instruction() {
+        let result = validate_code_change_only_directive(
+            "운영 보고서와 회의록만 정리하고 chief brief 문서만 갱신해 주세요.",
         );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
     }
 
     #[test]
-    fn build_task_title_from_instruction_normalizes_prefix_with_dash_separator() {
-        let instruction = "후속 작업 진행 요청 - [1인 창업가 제품 집중 모드 / 적극 기능개발]\n- relatedWorkId: work-123";
-        let title = build_task_title_from_instruction(instruction);
-        assert_eq!(
-            title,
-            "후속 작업 진행 요청: [1인 창업가 제품 집중 모드 / 적극 기능개발] (related: work-123)"
+    fn code_change_only_directive_validation_rejects_artifact_focused_test_plan() {
+        let result = validate_code_change_only_directive(
+            "테스트 계획 문서를 추가하고 리뷰 보고서를 정리해 주세요.",
         );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_rejects_scope_hint_without_change_action_when_artifact_focused()
+     {
+        let result = validate_code_change_only_directive(
+            "web/src/app/routes/dashboard.tsx 관련 문서만 정리해 주세요.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_rejects_context_and_action_when_artifact_focused_without_explicit_scope()
+     {
+        let result = validate_code_change_only_directive("코드를 변경하고 회의록을 정리해 주세요.");
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_rejects_explicit_scope_without_action_when_artifact_terms_exist()
+     {
+        let result = validate_code_change_only_directive(
+            "mcp-server/src/application/usecases/runtime_control.rs 관련 chief-brief 요약 문서를 작성해 주세요.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_rejects_artifact_terms_with_ambiguous_module_scope() {
+        let result = validate_code_change_only_directive(
+            "모듈 문서를 수정하고 리뷰 보고서를 정리해 주세요.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_code_scope_with_artifact_reporting() {
+        let result = validate_code_change_only_directive(
+            "mcp-server/src/application/usecases/runtime_control.rs 코드를 수정하고 검증 보고서를 outputDir에 정리해 주세요.",
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_explicit_scope_with_patch_and_artifact_terms() {
+        let result = validate_code_change_only_directive(
+            "web/src/app/routes/dashboard.tsx 파일을 patch하고 outputDir 보고서를 정리해 주세요.",
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_update_action_with_actionable_code_scope() {
+        let result = validate_code_change_only_directive(
+            "mcp-server/src/application/usecases/runtime_control.rs 파일을 업데이트하고 outputDir 보고서를 정리해 주세요.",
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_context_with_change_action() {
+        let result =
+            validate_code_change_only_directive("백엔드 버그를 수정해서 API 오류를 해결해 주세요.");
+        assert!(result.is_ok());
     }
 
     #[test]
@@ -9776,8 +9939,14 @@ mod tests {
     fn normalize_resume_target_status_maps_runtime_statuses() {
         assert_eq!(normalize_resume_target_status("planning"), Some("planning"));
         assert_eq!(normalize_resume_target_status("work"), Some("working"));
-        assert_eq!(normalize_resume_target_status("reviewing"), Some("reviewing"));
-        assert_eq!(normalize_resume_target_status("compounding"), Some("compounding"));
+        assert_eq!(
+            normalize_resume_target_status("reviewing"),
+            Some("reviewing")
+        );
+        assert_eq!(
+            normalize_resume_target_status("compounding"),
+            Some("compounding")
+        );
         assert_eq!(normalize_resume_target_status("blocked"), None);
     }
 

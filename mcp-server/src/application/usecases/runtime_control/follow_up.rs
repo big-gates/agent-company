@@ -274,31 +274,9 @@ fn strip_follow_up_request_prefix(value: &str) -> Option<&str> {
     let trimmed = value.trim_start();
     let rest = trimmed.strip_prefix(FOLLOW_UP_REQUEST_PREFIX_BASE)?;
     let rest = rest.trim_start();
-    if rest.is_empty() {
-        return Some(rest);
-    }
+    let rest = rest.strip_prefix(':').or_else(|| rest.strip_prefix('：'))?;
 
-    if let Some(rest) = rest
-        .strip_prefix(':')
-        .or_else(|| rest.strip_prefix('：'))
-        .or_else(|| rest.strip_prefix('-'))
-        .or_else(|| rest.strip_prefix('–'))
-        .or_else(|| rest.strip_prefix('—'))
-    {
-        return Some(rest.trim_start());
-    }
-
-    if rest.starts_with(FOLLOW_UP_REQUEST_PREFIX_BASE) {
-        return Some(rest);
-    }
-
-    if let Some(ch) = rest.chars().next()
-        && matches!(ch, '[' | '(' | '{' | '<' | '"' | '\'')
-    {
-        return Some(rest);
-    }
-
-    None
+    Some(rest.trim_start())
 }
 
 fn strip_related_work_suffix(value: &str) -> String {
@@ -603,18 +581,11 @@ mod tests {
     }
 
     #[test]
-    fn normalize_follow_up_seed_title_strips_repeated_prefix_without_second_colon() {
-        let normalized =
-            normalize_follow_up_seed_title("후속 작업 진행 요청 [프로젝트 방향성] (related: work-123)");
-        assert_eq!(normalized, "[프로젝트 방향성]");
-    }
-
-    #[test]
-    fn normalize_follow_up_seed_title_handles_dash_separator() {
+    fn normalize_follow_up_seed_title_does_not_strip_without_colon() {
         let normalized = normalize_follow_up_seed_title(
-            "후속 작업 진행 요청 - [프로젝트 방향성] (related: work-123)",
+            "후속 작업 진행 요청 [프로젝트 방향성] (related: work-123)",
         );
-        assert_eq!(normalized, "[프로젝트 방향성]");
+        assert_eq!(normalized, "후속 작업 진행 요청 [프로젝트 방향성]");
     }
 
     #[test]
