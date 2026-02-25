@@ -14,7 +14,7 @@ resolve_script_dir() {
 
 usage() {
   cat <<'USAGE'
-usage: verify-work-member-evidence.sh --work-id <id> --origin-work-id <id> --output-dir <path> [--lead-id <id>] [--plan-id <id>] [--role <any|data-analyst|implementation-engineer>] [--require-source-change-evidence] [--skip-typecheck]
+usage: verify-work-member-evidence.sh --work-id <id> --origin-work-id <id> --output-dir <path> [--lead-id <id>] [--plan-id <id>] [--role <any|data-analyst|implementation-engineer>] [--require-source-change-evidence] [--require-git-source-change] [--skip-typecheck]
 USAGE
 }
 
@@ -42,6 +42,7 @@ LEAD_ID="a070da46-086c-4259-9274-f7671d48efdd"
 PLAN_ID="edb25086-ac9a-4638-8ab8-6108098c3998"
 ROLE="any"
 REQUIRE_SOURCE_CHANGE_EVIDENCE="false"
+REQUIRE_GIT_SOURCE_CHANGE="false"
 SKIP_TYPECHECK="false"
 
 while [[ $# -gt 0 ]]; do
@@ -72,6 +73,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --require-source-change-evidence)
       REQUIRE_SOURCE_CHANGE_EVIDENCE="true"
+      shift
+      ;;
+    --require-git-source-change)
+      REQUIRE_GIT_SOURCE_CHANGE="true"
       shift
       ;;
     --skip-typecheck)
@@ -136,11 +141,25 @@ collect_backtick_paths_in_source_change_section() {
       line=$0
       while (match(line, /`[^`]+`/)) {
         token=substr(line, RSTART + 1, RLENGTH - 2)
-        print token
+        if (token ~ /^\// || token ~ /^[-_.\/[:alnum:]]+\.[[:alnum:]]+$/) {
+          print token
+        }
         line=substr(line, RSTART + RLENGTH)
       }
     }
   ' "$target"
+}
+
+is_git_modified_path() {
+  local absolute_path="$1"
+  local relative_path=""
+
+  if [[ "$absolute_path" != "$ROOT_DIR/"* ]]; then
+    return 1
+  fi
+
+  relative_path="${absolute_path#$ROOT_DIR/}"
+  [[ -n "$(git -C "$ROOT_DIR" status --short -- "$relative_path")" ]]
 }
 
 require_source_change_evidence() {
@@ -148,6 +167,7 @@ require_source_change_evidence() {
   local source_path=""
   local resolved_path=""
   local count=0
+  local changed_count=0
 
   require_match '^## 프로젝트 소스 변경 파일' "$execution_file" "execution includes source-change section"
 
@@ -171,6 +191,11 @@ require_source_change_evidence() {
       echo "[FAIL] source-change evidence file missing: $source_path (resolved: $resolved_path)" >&2
       exit 1
     fi
+
+    if [[ "$REQUIRE_GIT_SOURCE_CHANGE" == "true" ]] && is_git_modified_path "$resolved_path"; then
+      changed_count=$((changed_count + 1))
+    fi
+
     count=$((count + 1))
   done < <(collect_backtick_paths_in_source_change_section "$execution_file")
 
@@ -180,6 +205,14 @@ require_source_change_evidence() {
   fi
 
   echo "[PASS] source-change evidence includes $count file path(s)"
+
+  if [[ "$REQUIRE_GIT_SOURCE_CHANGE" == "true" ]]; then
+    if (( changed_count < 1 )); then
+      echo "[FAIL] source-change evidence requires at least one git-modified file path in $execution_file" >&2
+      exit 1
+    fi
+    echo "[PASS] source-change evidence includes $changed_count git-modified file path(s)"
+  fi
 }
 
 require_member_packet_evidence() {
