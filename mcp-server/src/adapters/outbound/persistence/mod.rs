@@ -55,6 +55,8 @@ use crate::{
 const RUNTIME_VERSION: &str = "1.0.0";
 const DEFAULT_OPERATING_MODE: &str = "governed";
 const COMPANY_GITIGNORE_CONTENT: &str = "# Runtime artifacts\n*\n!.gitignore\n";
+const FNV1A64_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
+const FNV1A64_PRIME: u64 = 0x00000100000001B3;
 
 // 바이너리 배포 시 외부 AGENTS.md 없이도 init이 동작하도록
 // 컴파일 타임에 기본 가이드라인을 바이너리에 내장한다.
@@ -217,6 +219,52 @@ impl LocalRuntimeRepository {
         let encoded = serde_json::to_string_pretty(data)?;
         fs::write(path, format!("{encoded}\n")).await?;
         Ok(())
+    }
+
+    fn fnv1a64_update(mut state: u64, bytes: &[u8]) -> u64 {
+        for byte in bytes {
+            state ^= *byte as u64;
+            state = state.wrapping_mul(FNV1A64_PRIME);
+        }
+        state
+    }
+
+    fn fingerprint_embedded_entries(mut entries: Vec<(String, Vec<u8>)>) -> String {
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut state = FNV1A64_OFFSET_BASIS;
+        for (path, data) in entries {
+            state = Self::fnv1a64_update(state, path.as_bytes());
+            state = Self::fnv1a64_update(state, &[0]);
+            state = Self::fnv1a64_update(state, &data);
+            state = Self::fnv1a64_update(state, &[0xff]);
+        }
+        format!("{state:016x}")
+    }
+
+    fn embedded_knowledge_base_fingerprint() -> String {
+        let entries: Vec<(String, Vec<u8>)> = EmbeddedKnowledgeBase::iter()
+            .filter_map(|fp| {
+                EmbeddedKnowledgeBase::get(fp.as_ref())
+                    .map(|e| (fp.as_ref().to_string(), e.data.to_vec()))
+            })
+            .collect();
+        Self::fingerprint_embedded_entries(entries)
+    }
+
+    fn embedded_rag_agent_core_fingerprint() -> String {
+        let entries: Vec<(String, Vec<u8>)> = EmbeddedRagAgentCore::iter()
+            .filter_map(|fp| {
+                EmbeddedRagAgentCore::get(fp.as_ref())
+                    .map(|e| (fp.as_ref().to_string(), e.data.to_vec()))
+            })
+            .collect();
+        Self::fingerprint_embedded_entries(entries)
+    }
+
+    fn embedded_guideline_fingerprint() -> String {
+        let mut state = FNV1A64_OFFSET_BASIS;
+        state = Self::fnv1a64_update(state, EMBEDDED_AGENTS_MD.as_bytes());
+        format!("{state:016x}")
     }
 
     fn resolve_user_home_dir() -> Result<PathBuf, ApplicationError> {
@@ -669,6 +717,9 @@ impl RuntimeRepository for LocalRuntimeRepository {
         // 외부 파일이 있어도 무시 — 배포 바이너리의 가이드라인이 단일 SoT다.
         let guideline_content = EMBEDDED_AGENTS_MD.to_string();
         let guideline_source_label = "embedded";
+        let kb_template_fingerprint = Self::embedded_knowledge_base_fingerprint();
+        let rag_core_template_fingerprint = Self::embedded_rag_agent_core_fingerprint();
+        let guideline_template_fingerprint = Self::embedded_guideline_fingerprint();
 
         // .agentCompany/knowledge-base/ — AGENTS.md 7-5 링크와 경로를 일치시킨다.
         // B/C 배포 사용자도 소스 레포 없이 동일한 구조를 갖는다.
@@ -704,7 +755,10 @@ impl RuntimeRepository for LocalRuntimeRepository {
         let config = json!({
             "sourceGuidelinePath": guideline_source_label,
             "kbMirrorPath": kb_target_path,
+            "kbTemplateFingerprint": kb_template_fingerprint,
             "ragAgentCoreMirrorPath": rag_core_target_path,
+            "ragCoreTemplateFingerprint": rag_core_template_fingerprint,
+            "guidelineTemplateFingerprint": guideline_template_fingerprint,
             "docsBootstrapMode": docs_bootstrap_mode,
             "ragEngineHomeInstallPath": rag_engine_home_install_path,
             "ragEngineHomeInstallVersion": RUNTIME_VERSION,
@@ -759,6 +813,64 @@ impl RuntimeRepository for LocalRuntimeRepository {
         }
 
         Ok(())
+    }
+
+    async fn sync_workspace_templates_if_needed(
+        &self,
+        workdir: PathBuf,
+    ) -> Result<bool, ApplicationError> {
+        let paths = self.resolve_paths(workdir.clone());
+        if !paths.company_dir.exists() {
+            return Ok(false);
+        }
+
+        let expected_kb_fingerprint = Self::embedded_knowledge_base_fingerprint();
+        let expected_rag_core_fingerprint = Self::embedded_rag_agent_core_fingerprint();
+        let expected_guideline_fingerprint = Self::embedded_guideline_fingerprint();
+
+        let config_value = match self.read_json_optional(&paths.config_path).await {
+            Ok(value) => value,
+            Err(error) => {
+                warn!(
+                    "workspace template sync: config parse/read failed, fallback to auto-sync (workdir={}, error={})",
+                    workdir.to_string_lossy(),
+                    error
+                );
+                None
+            }
+        };
+
+        let mut requires_sync = true;
+        if let Some(config) = config_value {
+            let runtime_version = config
+                .get("runtimeVersion")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let kb_fingerprint = config
+                .get("kbTemplateFingerprint")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let rag_core_fingerprint = config
+                .get("ragCoreTemplateFingerprint")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let guideline_fingerprint = config
+                .get("guidelineTemplateFingerprint")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+
+            requires_sync = runtime_version != RUNTIME_VERSION
+                || kb_fingerprint != expected_kb_fingerprint
+                || rag_core_fingerprint != expected_rag_core_fingerprint
+                || guideline_fingerprint != expected_guideline_fingerprint;
+        }
+
+        if !requires_sync {
+            return Ok(false);
+        }
+
+        self.init_workspace(workdir, ResetMode::None).await?;
+        Ok(true)
     }
 
     async fn workspace_exists(&self, workdir: &Path) -> bool {

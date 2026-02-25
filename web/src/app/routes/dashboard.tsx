@@ -309,6 +309,8 @@ function buildStageDirectiveTemplate(
     return `[PLAN] ${title}
 - workId: ${workRef}
 - 현재상태: ${status}
+- 수정 대상 파일 경로(예상): web/src/... , mcp-server/src/...
+- 테스트/검증 명령(예상): npm -C web run -s typecheck, cargo test -q -p mcp-server
 - 목표/범위/비범위를 확정하고 DoD 3개를 명시해줘.
 - 리스크(low/high)와 승인 필요 조건을 함께 보고해줘.`;
   }
@@ -316,6 +318,8 @@ function buildStageDirectiveTemplate(
   if (stage === "WORK") {
     return `[WORK] ${title}
 - workId: ${workRef}
+- 수정 대상 파일 경로(필수): <path1>, <path2>
+- 테스트/검증 명령(필수): <command1>, <command2>
 - 실제 구현/수정 작업을 진행하고 변경 파일 목록을 보고해줘.
 - 실행한 검증 명령과 결과를 증빙으로 남겨줘.
 - 차단 이슈가 있으면 원인/대안/요청사항을 명확히 보고해줘.`;
@@ -324,6 +328,8 @@ function buildStageDirectiveTemplate(
   if (stage === "REVIEW") {
     return `[REVIEW] ${title}
 - workId: ${workRef}
+- 검토 대상 수정 파일 경로(필수): <path1>, <path2>
+- 재검증 명령(필수): <command1>, <command2>
 - 변경 결과를 품질/회귀/리스크 관점으로 검토해줘.
 - 승인 가능 여부와 필요한 추가작업을 분리해서 보고해줘.
 - 승인 시 COMPOUND에 남길 표준 자산 항목을 제안해줘.`;
@@ -331,6 +337,8 @@ function buildStageDirectiveTemplate(
 
   return `[COMPOUND] ${title}
 - workId: ${workRef}
+- 후속 WORK 수정 대상 파일 경로(필수): <path1>, <path2>
+- 후속 WORK 테스트/검증 명령(필수): <command1>, <command2>
 - 이번 사이클의 핵심 결과를 재사용 가능한 가이드로 정리해줘.
 - 반복 방지 액션 1개와 다음 사이클 입력 1개를 제안해줘.`;
 }
@@ -2780,7 +2788,11 @@ export function DashboardPage() {
             className="ceo-directive-textarea"
             value={directiveInstruction}
             onChange={(event) => setDirectiveInstruction(event.target.value)}
-            placeholder={"에이전트들에게 지시를 내려보세요\n예: 결제 이탈률 20% 개선 실행 사이클을 시작해줘"}
+            placeholder={`[WORK] 결제 이탈률 개선
+- workId: new-work
+- 수정 대상 파일 경로(필수): web/src/..., mcp-server/src/...
+- 테스트/검증 명령(필수): npm -C web run -s typecheck, cargo test -q -p mcp-server
+- 목표/DoD: 전환율 +20%, 회귀 0건`}
             rows={3}
           />
           <div className="ceo-directive-row">

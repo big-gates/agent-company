@@ -178,6 +178,13 @@ pub trait RuntimeRepository: Send + Sync {
         workdir: PathBuf,
         reset: ResetMode,
     ) -> Result<(), ApplicationError>;
+    /// 런타임 템플릿(knowledge-base, rag-agent-core, AGENTS.md) 버전/지문을 검사해
+    /// 현재 바이너리와 불일치하면 데이터 유지 모드(ResetMode::None)로 자동 동기화한다.
+    /// 반환값: 실제 동기화가 수행되면 true, 이미 최신이면 false.
+    async fn sync_workspace_templates_if_needed(
+        &self,
+        workdir: PathBuf,
+    ) -> Result<bool, ApplicationError>;
     async fn workspace_exists(&self, workdir: &Path) -> bool;
     async fn read_tasks(&self, paths: &RuntimePaths) -> Result<Vec<WorkTask>, ApplicationError>;
     async fn write_tasks(

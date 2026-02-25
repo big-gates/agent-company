@@ -463,6 +463,11 @@ export function RuntimeControlPanel({
     initMutation.mutate({ workdir: activeWorkdir, resetMode: mode });
   };
 
+  const handleTemplateSync = () => {
+    if (!hasWorkdir) return;
+    initMutation.mutate({ workdir: activeWorkdir, resetMode: "none" });
+  };
+
   return (
     <section className={cn("section-card runtime-control-panel", className)}>
       <div className="runtime-header">
@@ -504,6 +509,14 @@ export function RuntimeControlPanel({
             onClick={handleInitialize}
           >
             초기화
+          </button>
+          <button
+            className="button secondary"
+            disabled={!hasWorkdir || !isInitialized || isMutating}
+            onClick={handleTemplateSync}
+            title="작업 데이터는 유지하고 .agentCompany 템플릿 문서만 최신 버전으로 동기화합니다."
+          >
+            업데이트 동기화(데이터 유지)
           </button>
         </div>
 

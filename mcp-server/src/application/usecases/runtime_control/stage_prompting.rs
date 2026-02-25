@@ -79,13 +79,12 @@ DoD:\n\
 3) 산출물 문서(계획서·리뷰 보고서·통합 결과 등)는 outputDir에 저장하세요.\n\
 {cycle_end_commit_instruction}\
 4) .agentCompany/state, .agentCompany/logs, .agentCompany/tasks 파일을 직접 보정하지 마세요.\n\
-5) WORK 완료 근거는 아래 중 하나를 반드시 충족하세요.\n\
-   - 프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경\n\
-   - 코드 변경이 불필요한 과업이면 outputDir 하위 산출물 파일 1개 이상 변경\n\
+5) WORK 완료 근거는 반드시 아래를 충족하세요.\n\
+   - 프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경(artifact-only 금지)\n\
 6) 마지막 응답은 반드시 아래 형식으로 작성하세요.\n\
 - 변경 요약\n\
-- 변경 파일 목록\n\
-- 실행/검증 명령과 결과\n\
+- 변경 파일 목록(파일 경로 명시 필수)\n\
+- 실행/검증 명령과 결과(성공/실패 포함)\n\
 - 남은 리스크",
         work_id = task.work_id,
         role = agent.role_name,

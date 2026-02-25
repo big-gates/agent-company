@@ -2887,6 +2887,22 @@ impl RuntimeControlService {
                     .to_string(),
             ));
         }
+
+        if self
+            .repository
+            .sync_workspace_templates_if_needed(normalized.clone())
+            .await?
+        {
+            let workdir_string = normalized.to_string_lossy().to_string();
+            push_log_message(
+                &self.push_tx,
+                &workdir_string,
+                "stdout",
+                "[workspace-sync] 런타임 템플릿 업데이트를 감지해 .agentCompany 문서를 자동 동기화했습니다 (data preserved).",
+            );
+            self.trigger_rag_reindex_for_domain(normalized.clone(), None);
+        }
+
         self.ensure_fixed_chief_agent(&runtime_key).await?;
         let tasks = self.repository.read_tasks(&paths).await?;
         let guideline_path = runtime_guideline_path_for_paths(&paths);
@@ -7307,31 +7323,31 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                     merged_artifact_paths.into_iter().collect::<Vec<_>>();
                                 merged_artifact_paths.sort();
 
-                                if new_source_paths.is_empty() && merged_artifact_paths.is_empty() {
+                                if new_source_paths.is_empty() {
                                     let runtime_summary =
                                         summarize_paths(&new_runtime_internal_paths, 6);
-                                    failed_agent_id = selected_agents_snapshot
-                                        .first()
-                                        .map(|agent| agent.id.clone());
-                                    failed_reason = Some(format!(
-                                        "프로젝트 소스 변경(.agentCompany/ 밖) 또는 outputDir 산출물 변경이 감지되지 않았습니다. 신규 내부 상태 변경: {}",
-                                        runtime_summary
-                                    ));
-                                } else if new_source_paths.is_empty() {
-                                    let summary = summarize_paths(&merged_artifact_paths, 8);
+                                    let artifact_summary =
+                                        summarize_paths(&merged_artifact_paths, 8);
                                     for agent in &selected_agents_snapshot {
                                         push_agent_stream_message(
                                             &args.push_tx,
                                             &workdir_string,
                                             &agent.id,
                                             "work-change-verifier",
-                                            "system",
+                                            "stderr",
                                             format!(
-                                                "WORK 비코드 결과 확인(오케스트레이션): output artifact changes={}",
-                                                summary
+                                                "WORK 결과 반려(오케스트레이션): 프로젝트 소스 변경(.agentCompany/ 밖) 1개 이상이 필수입니다. output artifact changes={}, 신규 내부 상태 변경={}",
+                                                artifact_summary, runtime_summary
                                             ),
                                         );
                                     }
+                                    failed_agent_id = selected_agents_snapshot
+                                        .first()
+                                        .map(|agent| agent.id.clone());
+                                    failed_reason = Some(format!(
+                                        "프로젝트 소스 변경(.agentCompany/ 밖) 1개 이상이 필요합니다. output artifact changes={}, 신규 내부 상태 변경={}",
+                                        artifact_summary, runtime_summary
+                                    ));
                                 } else {
                                     let summary = summarize_paths(&new_source_paths, 8);
                                     for agent in &selected_agents_snapshot {
@@ -7345,30 +7361,25 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                         );
                                     }
                                 }
-                            } else if !output_artifact_changes.is_empty() {
+                            } else {
                                 let summary = summarize_paths(&output_artifact_changes, 8);
+                                failed_agent_id =
+                                    selected_agents_snapshot.first().map(|agent| agent.id.clone());
+                                failed_reason = Some(format!(
+                                    "WORK는 프로젝트 소스 파일 변경이 필수지만 git 상태를 읽지 못했습니다. output artifact changes={}",
+                                    summary
+                                ));
                                 for agent in &selected_agents_snapshot {
                                     push_agent_stream_message(
                                         &args.push_tx,
                                         &workdir_string,
                                         &agent.id,
                                         "work-change-verifier",
-                                        "system",
+                                        "stderr",
                                         format!(
-                                            "WORK 비코드 결과 확인(오케스트레이션): output artifact changes={}",
+                                            "WORK 결과 반려(오케스트레이션): 소스 변경 검증에 필요한 git 상태를 읽지 못했습니다. output artifact changes={}",
                                             summary
                                         ),
-                                    );
-                                }
-                            } else {
-                                for agent in &selected_agents_snapshot {
-                                    push_agent_stream_message(
-                                        &args.push_tx,
-                                        &workdir_string,
-                                        &agent.id,
-                                        "work-change-verifier",
-                                        "system",
-                                        "WORK 소스 변경 검증을 건너뜀(오케스트레이션): git 상태를 읽지 못했습니다.",
                                     );
                                 }
                             }

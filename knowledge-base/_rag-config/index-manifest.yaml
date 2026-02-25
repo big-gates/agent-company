@@ -210,6 +210,16 @@ index_entries:
     path: "knowledge-base/operations/ceo-command-orchestration.md"
     tags: ["ceo", "command", "orchestration", "directive", "delegation"]
 
+  - id: "ops-auto-failure-recovery-guide"
+    domain: "operations"
+    path: "knowledge-base/operations/auto-failure-recovery-operations-guide.md"
+    tags: ["operations", "recovery", "runbook", "readjust", "blocked", "runtime-stop"]
+
+  - id: "ops-kpi-pipeline-schedule"
+    domain: "operations"
+    path: "knowledge-base/operations/kpi-pipeline-connection-schedule.md"
+    tags: ["operations", "kpi", "pipeline", "milestone", "approval", "dashboard"]
+
   # ── technical 도메인 ──────────────────────────────
   - id: "tech-architecture"
     domain: "technical"
@@ -263,6 +273,11 @@ index_entries:
     domain: "technical"
     path: "knowledge-base/technical/frontend-ux.md"
     tags: ["ux", "frontend", "design", "user-experience"]
+
+  - id: "tech-advanced-option-ux-copy"
+    domain: "technical"
+    path: "knowledge-base/technical/advanced-option-entry-ux-copy.md"
+    tags: ["ux", "frontend", "advanced-option", "copy", "governed", "approval"]
 
   - id: "tech-design-system"
     domain: "technical"
@@ -379,12 +394,12 @@ index_entries:
 # 통계 요약
 # ──────────────────────────────────────────────────────
 stats:
-  total_documents: 48
+  total_documents: 51
   by_domain:
     agents: 13
     governance: 12
-    operations: 3
-    technical: 17
+    operations: 5
+    technical: 18
     rag_pipeline: 3
     history: 6
   last_built: null    # 인덱스 빌드 시 자동 업데이트

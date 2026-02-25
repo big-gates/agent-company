@@ -288,57 +288,41 @@ pub(super) async fn execute_auto_stage_command(
         };
 
     let Some((before_paths, before_fingerprints)) = pre_worktree_snapshot else {
-        if !output_artifact_changes.is_empty() {
-            super::push_agent_stream_message(
-                push_tx,
-                &workdir_string,
-                &selected_agent.id,
-                "work-change-verifier",
-                "system",
-                format!(
-                    "WORK 비코드 결과 확인: output artifact changes={}",
-                    summarize_paths(&output_artifact_changes, 8)
-                ),
-            );
-            return outcome;
-        }
-
+        let artifact_summary = summarize_paths(&output_artifact_changes, 8);
         super::push_agent_stream_message(
             push_tx,
             &workdir_string,
             &selected_agent.id,
             "work-change-verifier",
-            "system",
-            "WORK 소스 변경 검증을 건너뜀: git 상태를 읽지 못했습니다.",
+            "stderr",
+            format!(
+                "WORK 결과 반려: 소스 변경 검증에 필요한 git 실행 전 상태를 읽지 못했습니다. output artifact changes={}",
+                artifact_summary
+            ),
         );
-        return outcome;
+        return super::CommandExecutionOutcome::failed(
+            "WORK는 프로젝트 소스 파일 변경이 필수지만 git 상태를 읽지 못해 검증에 실패했습니다."
+                .to_string(),
+        );
     };
 
     let Some(after_paths) = read_git_changed_paths(&workdir_path).await else {
-        if !output_artifact_changes.is_empty() {
-            super::push_agent_stream_message(
-                push_tx,
-                &workdir_string,
-                &selected_agent.id,
-                "work-change-verifier",
-                "system",
-                format!(
-                    "WORK 비코드 결과 확인: output artifact changes={}",
-                    summarize_paths(&output_artifact_changes, 8)
-                ),
-            );
-            return outcome;
-        }
-
+        let artifact_summary = summarize_paths(&output_artifact_changes, 8);
         super::push_agent_stream_message(
             push_tx,
             &workdir_string,
             &selected_agent.id,
             "work-change-verifier",
-            "system",
-            "WORK 소스 변경 검증을 건너뜀: 실행 후 git 상태를 읽지 못했습니다.",
+            "stderr",
+            format!(
+                "WORK 결과 반려: 소스 변경 검증에 필요한 git 실행 후 상태를 읽지 못했습니다. output artifact changes={}",
+                artifact_summary
+            ),
         );
-        return outcome;
+        return super::CommandExecutionOutcome::failed(
+            "WORK는 프로젝트 소스 파일 변경이 필수지만 git 상태를 읽지 못해 검증에 실패했습니다."
+                .to_string(),
+        );
     };
 
     let (new_source_paths, new_artifact_paths, new_runtime_internal_paths) =
@@ -355,8 +339,9 @@ pub(super) async fn execute_auto_stage_command(
     let mut all_artifact_paths = all_artifact_paths.into_iter().collect::<Vec<_>>();
     all_artifact_paths.sort();
 
-    if new_source_paths.is_empty() && all_artifact_paths.is_empty() {
+    if new_source_paths.is_empty() {
         let runtime_summary = summarize_paths(&new_runtime_internal_paths, 6);
+        let artifact_summary = summarize_paths(&all_artifact_paths, 8);
         super::push_agent_stream_message(
             push_tx,
             &workdir_string,
@@ -364,29 +349,15 @@ pub(super) async fn execute_auto_stage_command(
             "work-change-verifier",
             "stderr",
             format!(
-                "WORK 결과 반려: 프로젝트 소스 변경(.agentCompany/ 밖) 또는 outputDir 산출물 변경이 감지되지 않았습니다. \
-신규 내부 상태 변경: {}",
-                runtime_summary
+                "WORK 결과 반려: 프로젝트 소스 변경(.agentCompany/ 밖) 1개 이상이 필수입니다. \
+output artifact changes={}, 신규 내부 상태 변경={}",
+                artifact_summary, runtime_summary
             ),
         );
         return super::CommandExecutionOutcome::failed(
-            "유효한 WORK 결과 변경(소스 또는 산출물)이 감지되지 않았습니다.".to_string(),
+            "유효한 WORK 소스 변경이 감지되지 않았습니다. 프로젝트 소스 파일 1개 이상을 수정하세요."
+                .to_string(),
         );
-    }
-
-    if new_source_paths.is_empty() {
-        super::push_agent_stream_message(
-            push_tx,
-            &workdir_string,
-            &selected_agent.id,
-            "work-change-verifier",
-            "system",
-            format!(
-                "WORK 비코드 결과 확인: output artifact changes={}",
-                summarize_paths(&all_artifact_paths, 8)
-            ),
-        );
-        return outcome;
     }
 
     super::push_agent_stream_message(
