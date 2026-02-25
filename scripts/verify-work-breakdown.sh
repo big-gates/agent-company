@@ -21,6 +21,20 @@ USAGE
 SCRIPT_DIR="$(resolve_script_dir "${BASH_SOURCE[0]}")"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
+resolve_workspace_host_root() {
+  local candidate="$1"
+  while [[ "$candidate" != "/" ]]; do
+    if [[ -d "$candidate/.agentCompany/work" ]]; then
+      echo "$candidate"
+      return 0
+    fi
+    candidate="$(dirname "$candidate")"
+  done
+  echo "$ROOT_DIR"
+}
+
+WORKSPACE_HOST_ROOT="$(resolve_workspace_host_root "$ROOT_DIR")"
+
 WORK_ID=""
 ORIGIN_WORK_ID=""
 OUTPUT_DIR=""
@@ -63,6 +77,7 @@ if [[ "$OUTPUT_DIR" != /* ]]; then
 fi
 
 TARGET_FILE="$OUTPUT_DIR/work-breakdown.md"
+PLAN_GLOB_DIR="$WORKSPACE_HOST_ROOT/.agentCompany/work/$WORK_ID/plan"
 
 require_file() {
   local target="$1"
@@ -83,6 +98,42 @@ require_match() {
     exit 1
   fi
   echo "[PASS] $label"
+}
+
+extract_backticked_path() {
+  local pattern="$1"
+  local target="$2"
+  local label="$3"
+  local line
+  local extracted
+
+  line="$(rg -n "$pattern" "$target" | head -n 1 || true)"
+  if [[ -z "$line" ]]; then
+    echo "[FAIL] $label line not found in $target" >&2
+    exit 1
+  fi
+
+  extracted="$(printf '%s\n' "$line" | sed -E 's/^[0-9]+:.*`([^`]+)`.*$/\1/')"
+  if [[ -z "$extracted" || "$extracted" == "$line" ]]; then
+    echo "[FAIL] $label path extraction failed from: $line" >&2
+    exit 1
+  fi
+
+  echo "$extracted"
+}
+
+require_plan_reference_path() {
+  local path="$1"
+  local expected_suffix="$2"
+  local label="$3"
+  local expected_prefix="$WORKSPACE_HOST_ROOT/.agentCompany/work/$WORK_ID/plan/"
+
+  if [[ "$path" != "$expected_prefix"*"/$expected_suffix" ]]; then
+    echo "[FAIL] $label path is out of expected plan scope: $path" >&2
+    exit 1
+  fi
+
+  require_file "$path" "$label exists"
 }
 
 first_match_line() {
@@ -160,6 +211,11 @@ require_lock_spec() {
 }
 
 require_file "$TARGET_FILE" "work breakdown exists"
+if [[ ! -d "$PLAN_GLOB_DIR" ]]; then
+  echo "[FAIL] plan directory missing: $PLAN_GLOB_DIR" >&2
+  exit 1
+fi
+echo "[PASS] plan directory exists"
 
 require_match "$WORK_ID" "$TARGET_FILE" "work breakdown references current work id"
 require_match "$ORIGIN_WORK_ID" "$TARGET_FILE" "work breakdown references origin work id"
@@ -191,6 +247,18 @@ require_match '^5\. lead 최종 통합 및 WORK 완료 판정' "$TARGET_FILE" "w
 require_match '기준선 문서 경로' "$TARGET_FILE" "work breakdown baseline document path section"
 require_match ".agentCompany/work/$WORK_ID/plan/.*/chief-brief\\.md" "$TARGET_FILE" "work breakdown references chief brief path"
 require_match ".agentCompany/work/$WORK_ID/plan/.*/execution-plan\\.md" "$TARGET_FILE" "work breakdown references execution plan path"
+
+CHIEF_BRIEF_PATH="$(extract_backticked_path ".agentCompany/work/$WORK_ID/plan/.*/chief-brief\\.md" "$TARGET_FILE" "work breakdown chief brief path")"
+EXECUTION_PLAN_PATH="$(extract_backticked_path ".agentCompany/work/$WORK_ID/plan/.*/execution-plan\\.md" "$TARGET_FILE" "work breakdown execution plan path")"
+require_plan_reference_path "$CHIEF_BRIEF_PATH" "chief-brief.md" "chief brief reference"
+require_plan_reference_path "$EXECUTION_PLAN_PATH" "execution-plan.md" "execution plan reference"
+require_match '\| Status \| `approved` \|' "$CHIEF_BRIEF_PATH" "chief brief approved status"
+require_match '\| Work ID \| `'"$WORK_ID"'` \|' "$EXECUTION_PLAN_PATH" "execution plan references current work id"
+require_match '\| Origin Work ID \| `'"$ORIGIN_WORK_ID"'` \|' "$EXECUTION_PLAN_PATH" "execution plan references origin work id"
+require_match 'WS-FU2.*`implementation-engineer`' "$EXECUTION_PLAN_PATH" "execution plan WS-FU2 owner matches breakdown"
+require_match 'WS-FU2.*lead-member-execution\.md.*verification-log\.md' "$EXECUTION_PLAN_PATH" "execution plan WS-FU2 deliverables match breakdown"
+require_match 'WS-FU3.*`implementation-engineer`, `data-analyst`' "$EXECUTION_PLAN_PATH" "execution plan WS-FU3 owner matches breakdown"
+require_match 'WS-FU3.*lead-member-review\.md.*dashboard-status-update\.md' "$EXECUTION_PLAN_PATH" "execution plan WS-FU3 deliverables match breakdown"
 require_order '^1\. chief 기준선 문서 재확인' '^2\. WS-FU1 산출물 작성' "$TARGET_FILE" "execution order step1->step2"
 require_order '^2\. WS-FU1 산출물 작성' "$WS_FU2_STEP3_PATTERN" "$TARGET_FILE" "execution order step2->step3"
 require_order "$WS_FU2_STEP3_PATTERN" '^4\. WS-FU3 리뷰 완료/위임 근거 패킷 통합' "$TARGET_FILE" "execution order step3->step4"
