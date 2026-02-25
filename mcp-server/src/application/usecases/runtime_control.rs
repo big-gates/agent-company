@@ -369,7 +369,7 @@ const CODE_CHANGE_CONTEXT_HINTS: [&str; 10] = [
     "feature",
     "bug",
 ];
-const CODE_CHANGE_ACTION_HINTS: [&str; 19] = [
+const CODE_CHANGE_ACTION_HINTS: [&str; 20] = [
     "수정",
     "변경",
     "구현",
@@ -389,13 +389,15 @@ const CODE_CHANGE_ACTION_HINTS: [&str; 19] = [
     "patch",
     "업데이트",
     "update",
+    "해결",
 ];
-const CODE_CHANGE_POLICY_ONLY_HINTS: [&str; 6] = [
+const CODE_CHANGE_POLICY_ONLY_HINTS: [&str; 7] = [
     "코드 변경형 작업만 허용",
     "코드 변경형 작업만 진행",
     "코드 변경 작업만 허용",
     "코드 변경만 허용",
     "code-change-only",
+    "code change-only",
     "code change only",
 ];
 const ARTIFACT_FOCUSED_HINTS: [&str; 22] = [
@@ -4958,10 +4960,175 @@ fn contains_any_hint(normalized: &str, hints: &[&str]) -> bool {
     hints.iter().any(|hint| normalized.contains(hint))
 }
 
+#[derive(Debug, Clone)]
+struct AlnumTokenSpan {
+    token: String,
+    start: usize,
+    end: usize,
+}
+
+fn tokenize_alnum_with_spans(value: &str) -> Vec<AlnumTokenSpan> {
+    let chars = value.chars().collect::<Vec<_>>();
+    let mut tokens = Vec::new();
+    let mut index = 0usize;
+
+    while index < chars.len() {
+        if chars[index].is_alphanumeric() {
+            let start = index;
+            while index < chars.len() && chars[index].is_alphanumeric() {
+                index += 1;
+            }
+            let token = chars[start..index].iter().collect::<String>();
+            if !token.is_empty() {
+                tokens.push(AlnumTokenSpan {
+                    token,
+                    start,
+                    end: index,
+                });
+            }
+            continue;
+        }
+        index += 1;
+    }
+
+    tokens
+}
+
+fn tokenize_alnum(value: &str) -> Vec<String> {
+    tokenize_alnum_with_spans(value)
+        .into_iter()
+        .map(|span| span.token)
+        .collect()
+}
+
+fn compact_alnum_chars(value: &str) -> Vec<char> {
+    value.chars().filter(|ch| ch.is_alphanumeric()).collect()
+}
+
+fn compact_alnum_chars_with_indices(value: &str) -> (Vec<char>, Vec<usize>) {
+    let chars = value.chars().collect::<Vec<_>>();
+    let mut compact_chars = Vec::new();
+    let mut compact_indices = Vec::new();
+
+    for (index, ch) in chars.into_iter().enumerate() {
+        if ch.is_alphanumeric() {
+            compact_chars.push(ch);
+            compact_indices.push(index);
+        }
+    }
+
+    (compact_chars, compact_indices)
+}
+
+fn contains_compact_hint(normalized: &str, hints: &[&str]) -> bool {
+    let compact_normalized = compact_alnum_chars(normalized);
+    if compact_normalized.is_empty() {
+        return false;
+    }
+
+    hints.iter().any(|hint| {
+        let compact_hint = compact_alnum_chars(&hint.to_lowercase());
+        if compact_hint.is_empty() || compact_hint.len() > compact_normalized.len() {
+            return false;
+        }
+
+        compact_normalized
+            .windows(compact_hint.len())
+            .any(|window| window == compact_hint.as_slice())
+    })
+}
+
+fn policy_token_matches(token: &str, hint_token: &str) -> bool {
+    token == hint_token || token.starts_with(hint_token)
+}
+
+fn contains_policy_only_hint(normalized: &str) -> bool {
+    if contains_any_hint(normalized, &CODE_CHANGE_POLICY_ONLY_HINTS)
+        || contains_compact_hint(normalized, &CODE_CHANGE_POLICY_ONLY_HINTS)
+    {
+        return true;
+    }
+
+    let normalized_tokens = tokenize_alnum_with_spans(normalized);
+    if normalized_tokens.is_empty() {
+        return false;
+    }
+
+    CODE_CHANGE_POLICY_ONLY_HINTS.iter().any(|hint| {
+        let hint_tokens = tokenize_alnum(&hint.to_lowercase());
+        if hint_tokens.is_empty() || hint_tokens.len() > normalized_tokens.len() {
+            return false;
+        }
+
+        normalized_tokens.windows(hint_tokens.len()).any(|window| {
+            window
+                .iter()
+                .zip(hint_tokens.iter())
+                .all(|(token, hint_token)| policy_token_matches(&token.token, hint_token))
+        })
+    })
+}
+
 fn strip_policy_only_hints(normalized: &str) -> String {
-    CODE_CHANGE_POLICY_ONLY_HINTS
+    let direct_replaced = CODE_CHANGE_POLICY_ONLY_HINTS
         .iter()
-        .fold(normalized.to_string(), |acc, hint| acc.replace(hint, " "))
+        .fold(normalized.to_string(), |acc, hint| acc.replace(hint, " "));
+
+    let spans = tokenize_alnum_with_spans(&direct_replaced);
+    if spans.is_empty() {
+        return direct_replaced;
+    }
+
+    let mut sanitized_chars = direct_replaced.chars().collect::<Vec<_>>();
+    for hint in CODE_CHANGE_POLICY_ONLY_HINTS {
+        let hint_tokens = tokenize_alnum(&hint.to_lowercase());
+        if hint_tokens.is_empty() || hint_tokens.len() > spans.len() {
+            continue;
+        }
+
+        for window_start in 0..=spans.len() - hint_tokens.len() {
+            let window = &spans[window_start..window_start + hint_tokens.len()];
+            let matched = window
+                .iter()
+                .zip(hint_tokens.iter())
+                .all(|(token, hint_token)| policy_token_matches(&token.token, hint_token));
+
+            if !matched {
+                continue;
+            }
+
+            let start = window.first().map(|token| token.start).unwrap_or(0);
+            let end = window.last().map(|token| token.end).unwrap_or(start);
+            for ch in sanitized_chars[start..end].iter_mut() {
+                *ch = ' ';
+            }
+        }
+    }
+
+    let (compact_chars, compact_index_map) = compact_alnum_chars_with_indices(&direct_replaced);
+    if !compact_chars.is_empty() {
+        for hint in CODE_CHANGE_POLICY_ONLY_HINTS {
+            let compact_hint = compact_alnum_chars(&hint.to_lowercase());
+            if compact_hint.is_empty() || compact_hint.len() > compact_chars.len() {
+                continue;
+            }
+
+            for window_start in 0..=compact_chars.len() - compact_hint.len() {
+                let window_end = window_start + compact_hint.len();
+                if &compact_chars[window_start..window_end] != compact_hint.as_slice() {
+                    continue;
+                }
+
+                let start = compact_index_map[window_start];
+                let end = compact_index_map[window_end - 1] + 1;
+                for ch in sanitized_chars[start..end].iter_mut() {
+                    *ch = ' ';
+                }
+            }
+        }
+    }
+
+    sanitized_chars.into_iter().collect()
 }
 
 fn validate_code_change_only_directive(instruction: &str) -> Result<(), ApplicationError> {
@@ -4994,7 +5161,7 @@ fn validate_code_change_only_directive(instruction: &str) -> Result<(), Applicat
         &normalized_without_policy_only_hints,
         &CODE_CHANGE_ACTION_HINTS,
     );
-    let has_policy_only_language = contains_any_hint(&normalized, &CODE_CHANGE_POLICY_ONLY_HINTS);
+    let has_policy_only_language = contains_policy_only_hint(&normalized);
     let has_artifact_focused_language = contains_any_hint(&normalized, &ARTIFACT_FOCUSED_HINTS);
     let has_artifact_only_override = contains_any_hint(&normalized, &ARTIFACT_ONLY_OVERRIDE_HINTS);
     let policy_only_without_concrete_code_scope = has_policy_only_language
@@ -9995,10 +10162,66 @@ mod tests {
     }
 
     #[test]
+    fn code_change_only_directive_validation_rejects_follow_up_request_without_code_scope_for_latest_origin()
+     {
+        let result = validate_code_change_only_directive(
+            "후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-47059e85-1-20260225-183154048)",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
     fn code_change_only_directive_validation_rejects_policy_with_artifact_scope_without_change_action()
      {
         let result = validate_code_change_only_directive(
             "이번 사이클부터 코드 변경형 작업만 허용한다. mcp-server/src/application/usecases/runtime_control.rs 관련 문서를 정리해 주세요.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_rejects_hyphenated_policy_with_artifact_scope_without_change_action()
+     {
+        let result = validate_code_change_only_directive(
+            "후속 작업 진행 요청: 이번 사이클부터 코드-변경형 작업만 허용한다. mcp-server/src/application/usecases/runtime_control.rs 관련 문서를 정리해 주세요.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_rejects_compact_policy_only_instruction_without_concrete_scope()
+     {
+        let result = validate_code_change_only_directive(
+            "후속작업진행요청:이번사이클부터코드변경형작업만허용한다.(related:work-47059e85-1-20260225-183154048)",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_rejects_compact_policy_with_artifact_scope_without_change_action()
+     {
+        let result = validate_code_change_only_directive(
+            "후속작업진행요청:이번사이클부터코드변경형작업만허용한다.mcp-server/src/application/usecases/runtime_control.rs관련문서를정리해주세요.",
         );
         match result {
             Err(ApplicationError::Validation(message)) => {
@@ -10034,6 +10257,30 @@ mod tests {
     }
 
     #[test]
+    fn code_change_only_directive_validation_allows_hyphenated_policy_with_concrete_scope() {
+        let result = validate_code_change_only_directive(
+            "후속 작업 진행 요청: 이번 사이클부터 코드-변경형 작업만 허용한다. mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 테스트를 추가해 주세요.",
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_compact_policy_with_concrete_scope() {
+        let result = validate_code_change_only_directive(
+            "후속작업진행요청:이번사이클부터코드변경형작업만허용한다.mcp-server/src/application/usecases/runtime_control.rs파일을수정하고테스트를추가해주세요.",
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_latest_follow_up_with_concrete_scope() {
+        let result = validate_code_change_only_directive(
+            "후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 테스트를 추가해 주세요. (related: work-47059e85-1-20260225-183154048)",
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
     fn code_change_only_directive_validation_allows_explicit_scope_with_patch_and_artifact_terms() {
         let result = validate_code_change_only_directive(
             "web/src/app/routes/dashboard.tsx 파일을 patch하고 outputDir 보고서를 정리해 주세요.",
@@ -10061,6 +10308,14 @@ mod tests {
     fn code_change_only_directive_validation_allows_context_with_change_action() {
         let result =
             validate_code_change_only_directive("백엔드 버그를 수정해서 API 오류를 해결해 주세요.");
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_resolve_action_with_explicit_scope() {
+        let result = validate_code_change_only_directive(
+            "mcp-server/src/application/usecases/runtime_control.rs 컴파일 오류를 해결하고 회귀 테스트를 정리해 주세요.",
+        );
         assert!(result.is_ok());
     }
 
