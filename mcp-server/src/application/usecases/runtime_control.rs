@@ -5000,12 +5000,66 @@ fn tokenize_alnum(value: &str) -> Vec<String> {
         .collect()
 }
 
+fn collapse_alnum_chars(value: &str) -> Vec<char> {
+    value.chars().filter(|ch| ch.is_alphanumeric()).collect()
+}
+
+fn collapse_alnum_with_positions(value: &str) -> (Vec<char>, Vec<usize>) {
+    let mut collapsed = Vec::new();
+    let mut positions = Vec::new();
+
+    for (index, ch) in value.chars().enumerate() {
+        if ch.is_alphanumeric() {
+            collapsed.push(ch);
+            positions.push(index);
+        }
+    }
+
+    (collapsed, positions)
+}
+
+fn contains_collapsed_sequence(haystack: &[char], needle: &[char]) -> bool {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return false;
+    }
+
+    haystack.windows(needle.len()).any(|window| window == needle)
+}
+
+fn collapsed_match_ranges(haystack: &[char], needle: &[char]) -> Vec<(usize, usize)> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return Vec::new();
+    }
+
+    haystack
+        .windows(needle.len())
+        .enumerate()
+        .filter_map(|(start, window)| {
+            if window == needle {
+                Some((start, start + needle.len()))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 fn policy_token_matches(token: &str, hint_token: &str) -> bool {
     token == hint_token || token.starts_with(hint_token)
 }
 
 fn contains_policy_only_hint(normalized: &str) -> bool {
     if contains_any_hint(normalized, &CODE_CHANGE_POLICY_ONLY_HINTS) {
+        return true;
+    }
+
+    let collapsed_normalized = collapse_alnum_chars(normalized);
+    if !collapsed_normalized.is_empty()
+        && CODE_CHANGE_POLICY_ONLY_HINTS.iter().any(|hint| {
+            let collapsed_hint = collapse_alnum_chars(&hint.to_lowercase());
+            contains_collapsed_sequence(&collapsed_normalized, &collapsed_hint)
+        })
+    {
         return true;
     }
 
@@ -5061,6 +5115,28 @@ fn strip_policy_only_hints(normalized: &str) -> String {
             let end = window.last().map(|token| token.end).unwrap_or(start);
             for ch in sanitized_chars[start..end].iter_mut() {
                 *ch = ' ';
+            }
+        }
+    }
+
+    let (collapsed_chars, collapsed_positions) = collapse_alnum_with_positions(&direct_replaced);
+    if !collapsed_chars.is_empty() {
+        for hint in CODE_CHANGE_POLICY_ONLY_HINTS {
+            let collapsed_hint = collapse_alnum_chars(&hint.to_lowercase());
+            if collapsed_hint.is_empty() {
+                continue;
+            }
+
+            for (collapsed_start, collapsed_end) in
+                collapsed_match_ranges(&collapsed_chars, &collapsed_hint)
+            {
+                let start = collapsed_positions[collapsed_start];
+                let end = collapsed_positions[collapsed_end - 1] + 1;
+                for ch in sanitized_chars[start..end].iter_mut() {
+                    if ch.is_alphanumeric() {
+                        *ch = ' ';
+                    }
+                }
             }
         }
     }
@@ -10141,6 +10217,20 @@ mod tests {
     }
 
     #[test]
+    fn code_change_only_directive_validation_rejects_compact_policy_with_scope_without_change_action()
+    {
+        let result = validate_code_change_only_directive(
+            "후속 작업 진행 요청: 이번 사이클부터 코드변경형 작업만허용한다. mcp-server/src/application/usecases/runtime_control.rs 파일 상태를 확인해 주세요.",
+        );
+        match result {
+            Err(ApplicationError::Validation(message)) => {
+                assert!(message.contains("코드 변경형 작업만 허용"));
+            }
+            other => panic!("expected validation error, got {:?}", other),
+        }
+    }
+
+    #[test]
     fn code_change_only_directive_validation_allows_code_scope_with_artifact_reporting() {
         let result = validate_code_change_only_directive(
             "mcp-server/src/application/usecases/runtime_control.rs 코드를 수정하고 검증 보고서를 outputDir에 정리해 주세요.",
@@ -10169,6 +10259,14 @@ mod tests {
     fn code_change_only_directive_validation_allows_hyphenated_policy_with_concrete_scope() {
         let result = validate_code_change_only_directive(
             "후속 작업 진행 요청: 이번 사이클부터 코드-변경형 작업만 허용한다. mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 테스트를 추가해 주세요.",
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_compact_policy_with_concrete_scope() {
+        let result = validate_code_change_only_directive(
+            "후속 작업 진행 요청: 이번 사이클부터 코드변경형 작업만허용한다. mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 테스트를 추가해 주세요.",
         );
         assert!(result.is_ok());
     }
