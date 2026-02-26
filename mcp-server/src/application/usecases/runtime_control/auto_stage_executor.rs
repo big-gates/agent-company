@@ -4110,7 +4110,7 @@ mod tests {
     use super::{
         classify_changed_paths_by_fingerprints, collect_forbidden_template_source_paths,
         collect_out_of_scope_source_paths, compute_target_file_hit_ratio, detect_failure_kind,
-        parse_reason_codes,
+        parse_reason_codes, tagged_failure, RuntimeFailureKind,
     };
     use std::collections::HashMap;
 
@@ -4186,6 +4186,31 @@ mod tests {
     }
 
     #[test]
+    fn collect_out_of_scope_source_paths_detects_runtime_control_web_deviation() {
+        let changed = vec![
+            "mcp-server/src/application/usecases/runtime_control.rs".to_string(),
+            "web/src/features/runtime-control/api/runtime-api.ts".to_string(),
+            "web/src/features/runtime-control/model/runtime-types.ts".to_string(),
+        ];
+        let scope = vec![
+            "mcp-server/src/application/dto/runtime.rs".to_string(),
+            "mcp-server/src/application/usecases/runtime_control.rs".to_string(),
+            "mcp-server/src/application/usecases/runtime_control/auto_stage_executor.rs"
+                .to_string(),
+            "mcp-server/src/application/usecases/runtime_control/reporting.rs".to_string(),
+        ];
+
+        let out = collect_out_of_scope_source_paths(&changed, &scope);
+        assert_eq!(
+            out,
+            vec![
+                "web/src/features/runtime-control/api/runtime-api.ts".to_string(),
+                "web/src/features/runtime-control/model/runtime-types.ts".to_string()
+            ]
+        );
+    }
+
+    #[test]
     fn detect_failure_kind_recognizes_scope_and_verification_markers() {
         assert_eq!(
             detect_failure_kind(
@@ -4237,6 +4262,17 @@ mod tests {
             reason_codes,
             vec!["FollowUpDirectiveSubmitFailed".to_string()]
         );
+    }
+
+    #[test]
+    fn tagged_failure_preserves_scope_violation_reason_code() {
+        let reason = tagged_failure(
+            RuntimeFailureKind::ScopeViolation,
+            "targetFiles 범위를 벗어난 변경 감지. outOfScope=web/src/features/runtime-control/api/runtime-api.ts",
+        );
+        let reason_codes = parse_reason_codes(&reason);
+        assert!(reason.contains("failureKind=ScopeViolation"));
+        assert_eq!(reason_codes, vec!["ScopeViolation".to_string()]);
     }
 
     #[test]
