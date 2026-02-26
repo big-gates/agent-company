@@ -25,51 +25,20 @@ pub(super) async fn ensure_work_agents_from_plan(
     push_tx: &broadcast::Sender<WsPushEvent>,
     repository: &dyn RuntimeRepository,
 ) -> HashSet<String> {
-    // 1. plan/ 디렉토리에서 execution-plan.md 탐색
-    let plan_dir = paths
-        .company_dir
-        .join("work")
-        .join(active_work_id)
-        .join("plan");
-    let Some(plan_content) = read_execution_plan(&plan_dir).await else {
-        return HashSet::new();
-    };
-
-    // 2. Workstream 테이블에서 Owner role 추출
-    let required_roles = parse_workstream_owners(&plan_content)
-        .into_iter()
-        .map(|raw| normalise_role_name(&raw))
-        .filter(|role| !role.is_empty())
-        .collect::<Vec<_>>();
+    let required_roles = load_required_roles_from_execution_plan(paths, active_work_id).await;
     let required_role_set: HashSet<String> = required_roles.iter().cloned().collect();
     if required_roles.is_empty() {
         return required_role_set;
     }
 
-    // 3. 기존 role_name 집합
-    let existing_roles: std::collections::HashSet<String> =
-        agents.iter().map(|a| a.role_name.to_lowercase()).collect();
-
-    // 4. reports_to 기본값 결정 (lead 우선, 없으면 chief)
-    let chief_id = agents
-        .iter()
-        .find(|a| a.org_level == "chief")
-        .map(|a| a.id.clone());
-    let existing_lead_id = agents
-        .iter()
-        .find(|a| a.org_level == "lead")
-        .map(|a| a.id.clone());
+    let existing_roles = collect_existing_roles(agents);
+    let chief_id = find_first_agent_id_by_level(agents, "chief");
+    let existing_lead_id = find_first_agent_id_by_level(agents, "lead");
     let Some(parent_id) = existing_lead_id.clone().or_else(|| chief_id.clone()) else {
         return required_role_set;
     };
 
-    // 5. 신규 에이전트에 사용할 type (chief 제외 기존 에이전트에서 상속)
-    let default_type = agents
-        .iter()
-        .find(|a| a.org_level != "chief")
-        .or_else(|| agents.first())
-        .map(|a| a.r#type.clone())
-        .unwrap_or_else(|| "claude".to_string());
+    let default_type = resolve_default_agent_type(agents);
 
     let kb_roles_dir = paths
         .company_dir
@@ -79,116 +48,36 @@ pub(super) async fn ensure_work_agents_from_plan(
 
     let mut newly_created: Vec<RuntimeUserAgent> = Vec::new();
 
-    // 6. AUTO-LEAD: 워크스트림이 2개 이상이지만 lead가 없으면 delivery-lead 자동 생성.
-    //    멤버들은 이 lead에게 reporting하므로 올바른 계층(chief→lead→members)이 형성된다.
-    let effective_member_parent_id =
-        if required_roles.len() >= 2 && existing_lead_id.is_none() {
-            let lead_id = uuid::Uuid::new_v4().to_string();
-            let lead_agent = RuntimeUserAgent {
-                id: lead_id.clone(),
-                r#type: default_type.clone(),
-                display_name: "Tech Lead (auto)".to_string(),
-                persona_summary:
-                    "워크스트림 분할·멤버 위임을 담당하는 자동 생성 lead".to_string(),
-                org_level: "lead".to_string(),
-                role_name: "delivery-lead".to_string(),
-                primary_goal:
-                    "execution-plan.md를 기반으로 work-breakdown.md를 작성하고 각 멤버에게 파일 범위를 위임한다."
-                        .to_string(),
-                reports_to: chief_id.clone(),
-                created_at: Utc::now().to_rfc3339(),
-                tone: None,
-                strengths: vec![],
-                limitations: vec![],
-                primary_kpis: vec![],
-            };
-            push_log_message(
-                push_tx,
-                workdir_key,
-                "stdout",
-                &format!(
-                    "[work-agent-provisioner] 워크스트림 {}개 감지 → lead 없음 \
-→ delivery-lead 자동 생성 (id={} type={} reportsTo={})",
-                    required_roles.len(),
-                    lead_id,
-                    default_type,
-                    chief_id.as_deref().unwrap_or("none")
-                ),
-            );
-            newly_created.push(lead_agent);
-            lead_id
-        } else {
-            parent_id.clone()
-        };
+    let effective_member_parent_id = resolve_effective_member_parent_id(
+        &required_roles,
+        existing_lead_id.as_deref(),
+        parent_id.as_str(),
+        chief_id.as_deref(),
+        default_type.as_str(),
+        workdir_key,
+        push_tx,
+        &mut newly_created,
+    );
 
-    for role_name in &required_roles {
-        let role_name = role_name.to_string();
-
-        // delivery-lead / chief 계열은 이미 별도 에이전트로 처리됨
-        if role_name.contains("lead") || role_name.contains("chief") {
-            continue;
-        }
-        if existing_roles.contains(&role_name) {
-            continue;
-        }
-        // 이번 루프에서 이미 생성한 role 중복 방지
-        if newly_created.iter().any(|a| a.role_name == role_name) {
-            continue;
-        }
-
-        let profile = load_role_profile(&kb_roles_dir, &role_name).await;
-
-        // member 이외 org_level이 파싱되면 skip
-        if profile.org_level != "member" {
-            continue;
-        }
-
-        let new_agent = RuntimeUserAgent {
-            id: uuid::Uuid::new_v4().to_string(),
-            r#type: default_type.clone(),
-            display_name: format!("{} (auto)", profile.display_name),
-            persona_summary: profile.persona_summary.clone(),
-            org_level: profile.org_level.clone(),
-            role_name: role_name.clone(),
-            primary_goal: profile.primary_goal.clone(),
-            reports_to: Some(effective_member_parent_id.clone()),
-            created_at: Utc::now().to_rfc3339(),
-            tone: None,
-            strengths: vec![],
-            limitations: vec![],
-            primary_kpis: vec![],
-        };
-
-        let log_msg = format!(
-            "[work-agent-provisioner] 미등록 role '{}' → 에이전트 자동 생성 (id={} type={} reportsTo={})",
-            role_name, new_agent.id, new_agent.r#type, effective_member_parent_id
-        );
-        push_log_message(push_tx, workdir_key, "stdout", &log_msg);
-
-        newly_created.push(new_agent);
-    }
+    let member_agents = build_missing_member_agents(
+        &required_roles,
+        &existing_roles,
+        &newly_created,
+        kb_roles_dir.as_path(),
+        default_type.as_str(),
+        effective_member_parent_id.as_str(),
+        workdir_key,
+        push_tx,
+    )
+    .await;
+    newly_created.extend(member_agents);
 
     if newly_created.is_empty() {
         return required_role_set;
     }
 
-    // 6. 메모리 목록 업데이트
     agents.extend(newly_created.clone());
-
-    // 7. agents.json 영구 저장
-    let Ok(mut user_agents) = repository.read_user_agents().await else {
-        return required_role_set;
-    };
-    let bucket = user_agents
-        .workdirs
-        .entry(workdir_key.to_string())
-        .or_default();
-    for new_agent in &newly_created {
-        if !bucket.iter().any(|a| a.role_name == new_agent.role_name) {
-            bucket.push(new_agent.clone());
-        }
-    }
-    let _ = repository.write_user_agents(&user_agents).await;
+    persist_new_agents(repository, workdir_key, &newly_created).await;
 
     required_role_set
 }
@@ -211,6 +100,181 @@ async fn read_execution_plan(plan_dir: &Path) -> Option<String> {
         }
     }
     None
+}
+
+async fn load_required_roles_from_execution_plan(
+    paths: &RuntimePaths,
+    active_work_id: &str,
+) -> Vec<String> {
+    let plan_dir = paths
+        .company_dir
+        .join("work")
+        .join(active_work_id)
+        .join("plan");
+    let Some(plan_content) = read_execution_plan(&plan_dir).await else {
+        return Vec::new();
+    };
+    parse_workstream_owners(&plan_content)
+        .into_iter()
+        .map(|raw| normalise_role_name(&raw))
+        .filter(|role| !role.is_empty())
+        .collect()
+}
+
+fn collect_existing_roles(agents: &[RuntimeUserAgent]) -> HashSet<String> {
+    agents
+        .iter()
+        .map(|agent| agent.role_name.to_lowercase())
+        .collect()
+}
+
+fn find_first_agent_id_by_level(agents: &[RuntimeUserAgent], org_level: &str) -> Option<String> {
+    agents
+        .iter()
+        .find(|agent| agent.org_level == org_level)
+        .map(|agent| agent.id.clone())
+}
+
+fn resolve_default_agent_type(agents: &[RuntimeUserAgent]) -> String {
+    agents
+        .iter()
+        .find(|agent| agent.org_level != "chief")
+        .or_else(|| agents.first())
+        .map(|agent| agent.r#type.clone())
+        .unwrap_or_else(|| "claude".to_string())
+}
+
+fn resolve_effective_member_parent_id(
+    required_roles: &[String],
+    existing_lead_id: Option<&str>,
+    fallback_parent_id: &str,
+    chief_id: Option<&str>,
+    default_type: &str,
+    workdir_key: &str,
+    push_tx: &broadcast::Sender<WsPushEvent>,
+    newly_created: &mut Vec<RuntimeUserAgent>,
+) -> String {
+    if required_roles.len() < 2 || existing_lead_id.is_some() {
+        return fallback_parent_id.to_string();
+    }
+
+    let lead_id = uuid::Uuid::new_v4().to_string();
+    let lead_agent = RuntimeUserAgent {
+        id: lead_id.clone(),
+        r#type: default_type.to_string(),
+        display_name: "Tech Lead (auto)".to_string(),
+        persona_summary: "워크스트림 분할·멤버 위임을 담당하는 자동 생성 lead".to_string(),
+        org_level: "lead".to_string(),
+        role_name: "delivery-lead".to_string(),
+        primary_goal:
+            "execution-plan.md를 기반으로 work-breakdown.md를 작성하고 각 멤버에게 파일 범위를 위임한다."
+                .to_string(),
+        reports_to: chief_id.map(str::to_string),
+        created_at: Utc::now().to_rfc3339(),
+        tone: None,
+        strengths: vec![],
+        limitations: vec![],
+        primary_kpis: vec![],
+    };
+    push_log_message(
+        push_tx,
+        workdir_key,
+        "stdout",
+        &format!(
+            "[work-agent-provisioner] 워크스트림 {}개 감지 → lead 없음 \
+→ delivery-lead 자동 생성 (id={} type={} reportsTo={})",
+            required_roles.len(),
+            lead_id,
+            default_type,
+            chief_id.unwrap_or("none")
+        ),
+    );
+    newly_created.push(lead_agent);
+    lead_id
+}
+
+async fn build_missing_member_agents(
+    required_roles: &[String],
+    existing_roles: &HashSet<String>,
+    newly_created: &[RuntimeUserAgent],
+    kb_roles_dir: &Path,
+    default_type: &str,
+    member_parent_id: &str,
+    workdir_key: &str,
+    push_tx: &broadcast::Sender<WsPushEvent>,
+) -> Vec<RuntimeUserAgent> {
+    let mut planned_roles = newly_created
+        .iter()
+        .map(|agent| agent.role_name.clone())
+        .collect::<HashSet<_>>();
+    let mut output = Vec::<RuntimeUserAgent>::new();
+
+    for role_name in required_roles {
+        if role_name.contains("lead") || role_name.contains("chief") {
+            continue;
+        }
+        if existing_roles.contains(role_name) || planned_roles.contains(role_name) {
+            continue;
+        }
+
+        let profile = load_role_profile(kb_roles_dir, role_name).await;
+        if profile.org_level != "member" {
+            continue;
+        }
+
+        let new_agent = RuntimeUserAgent {
+            id: uuid::Uuid::new_v4().to_string(),
+            r#type: default_type.to_string(),
+            display_name: format!("{} (auto)", profile.display_name),
+            persona_summary: profile.persona_summary.clone(),
+            org_level: profile.org_level.clone(),
+            role_name: role_name.clone(),
+            primary_goal: profile.primary_goal.clone(),
+            reports_to: Some(member_parent_id.to_string()),
+            created_at: Utc::now().to_rfc3339(),
+            tone: None,
+            strengths: vec![],
+            limitations: vec![],
+            primary_kpis: vec![],
+        };
+        push_log_message(
+            push_tx,
+            workdir_key,
+            "stdout",
+            &format!(
+                "[work-agent-provisioner] 미등록 role '{}' → 에이전트 자동 생성 (id={} type={} reportsTo={})",
+                role_name, new_agent.id, new_agent.r#type, member_parent_id
+            ),
+        );
+
+        planned_roles.insert(role_name.clone());
+        output.push(new_agent);
+    }
+
+    output
+}
+
+async fn persist_new_agents(
+    repository: &dyn RuntimeRepository,
+    workdir_key: &str,
+    new_agents: &[RuntimeUserAgent],
+) {
+    let Ok(mut user_agents) = repository.read_user_agents().await else {
+        return;
+    };
+    let bucket = user_agents
+        .workdirs
+        .entry(workdir_key.to_string())
+        .or_default();
+    for new_agent in new_agents {
+        if !bucket
+            .iter()
+            .any(|agent| agent.role_name == new_agent.role_name)
+        {
+            bucket.push(new_agent.clone());
+        }
+    }
+    let _ = repository.write_user_agents(&user_agents).await;
 }
 
 /// execution-plan.md의 Workstream 테이블 Owner 열 값을 추출한다.
@@ -440,6 +504,7 @@ async fn scaffold_role_doc(role_name: &str, kb_roles_dir: &Path) -> RoleProfile 
 
     let role_file = kb_roles_dir.join(format!("{}.md", role_name));
     let _ = tokio::fs::write(&role_file, &content).await;
+    ensure_role_manifest_entry(kb_roles_dir, role_name).await;
 
     RoleProfile {
         display_name,
@@ -447,6 +512,43 @@ async fn scaffold_role_doc(role_name: &str, kb_roles_dir: &Path) -> RoleProfile 
         persona_summary: format!("{} 역할 수행", role_name),
         primary_goal: format!("chief/lead 지시에 따라 {} 담당 범위를 구현한다.", role_name),
     }
+}
+
+async fn ensure_role_manifest_entry(kb_roles_dir: &Path, role_name: &str) {
+    let Some(kb_root) = kb_roles_dir.parent().and_then(|path| path.parent()) else {
+        return;
+    };
+    let manifest_path = kb_root.join("_rag-config").join("index-manifest.yaml");
+    let Ok(mut manifest) = tokio::fs::read_to_string(&manifest_path).await else {
+        return;
+    };
+
+    let role_doc_path = format!("knowledge-base/agents/roles/{}.md", role_name);
+    let role_path_line = format!("path: \"{}\"", role_doc_path);
+    if manifest.contains(&role_path_line) {
+        return;
+    }
+
+    let mut tags = vec!["role".to_string(), role_name.to_string()];
+    tags.extend(
+        role_name
+            .split('-')
+            .filter(|segment| !segment.is_empty())
+            .map(str::to_string),
+    );
+    tags.sort();
+    tags.dedup();
+    let tags_literal = tags
+        .iter()
+        .map(|tag| format!("\"{}\"", tag))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let entry = format!(
+        "\n  - id: \"role-{role_name}\"\n    domain: \"agents\"\n    subdomain: \"roles\"\n    path: \"{role_doc_path}\"\n    tags: [{tags_literal}]\n"
+    );
+    manifest.push_str(&entry);
+    let _ = tokio::fs::write(&manifest_path, manifest).await;
 }
 
 /// role-name 문자열을 Display Name으로 변환한다. (kebab-case → Title Case)
@@ -489,7 +591,8 @@ struct RoleProfile {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_workstream_owners;
+    use super::{ensure_role_manifest_entry, parse_workstream_owners};
+    use tokio::fs;
 
     #[test]
     fn parse_workstream_owners_supports_bullet_owner_lines_with_multi_roles() {
@@ -525,5 +628,38 @@ mod tests {
                 "telemetry-member".to_string(),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn ensure_role_manifest_entry_appends_once() {
+        let temp_root = std::env::temp_dir().join(format!(
+            "workstream-agent-manifest-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let roles_dir = temp_root.join("knowledge-base/agents/roles");
+        let rag_config_dir = temp_root.join("knowledge-base/_rag-config");
+        fs::create_dir_all(&roles_dir).await.unwrap();
+        fs::create_dir_all(&rag_config_dir).await.unwrap();
+
+        let manifest_path = rag_config_dir.join("index-manifest.yaml");
+        let manifest_seed = r#"version: "1.0"
+index_entries:
+  - id: "role-existing"
+    domain: "agents"
+    subdomain: "roles"
+    path: "knowledge-base/agents/roles/existing.md"
+    tags: ["role", "existing"]
+"#;
+        fs::write(&manifest_path, manifest_seed).await.unwrap();
+
+        ensure_role_manifest_entry(&roles_dir, "runtime-audit-member").await;
+        ensure_role_manifest_entry(&roles_dir, "runtime-audit-member").await;
+
+        let updated = fs::read_to_string(&manifest_path).await.unwrap();
+        let needle = "path: \"knowledge-base/agents/roles/runtime-audit-member.md\"";
+        assert!(updated.contains(needle));
+        assert_eq!(updated.matches(needle).count(), 1);
+
+        let _ = fs::remove_dir_all(&temp_root).await;
     }
 }

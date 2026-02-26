@@ -19,12 +19,63 @@ enum WorkExecutionMode {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub(super) struct WorkMemberScoringPolicy {
+    pub(super) base_implementation_profile_bonus: i32,
+    pub(super) backend_match_bonus: i32,
+    pub(super) backend_fallback_bonus: i32,
+    pub(super) rag_match_bonus: i32,
+    pub(super) rag_fallback_bonus: i32,
+    pub(super) frontend_match_bonus: i32,
+    pub(super) frontend_fallback_bonus: i32,
+    pub(super) quality_match_bonus: i32,
+    pub(super) quality_fallback_bonus: i32,
+    pub(super) high_risk_bonus: i32,
+}
+
+impl WorkMemberScoringPolicy {
+    fn sanitized(self) -> Self {
+        Self {
+            base_implementation_profile_bonus: self.base_implementation_profile_bonus.max(0),
+            backend_match_bonus: self.backend_match_bonus.max(0),
+            backend_fallback_bonus: self.backend_fallback_bonus.max(0),
+            rag_match_bonus: self.rag_match_bonus.max(0),
+            rag_fallback_bonus: self.rag_fallback_bonus.max(0),
+            frontend_match_bonus: self.frontend_match_bonus.max(0),
+            frontend_fallback_bonus: self.frontend_fallback_bonus.max(0),
+            quality_match_bonus: self.quality_match_bonus.max(0),
+            quality_fallback_bonus: self.quality_fallback_bonus.max(0),
+            high_risk_bonus: self.high_risk_bonus.max(0),
+        }
+    }
+}
+
+impl Default for WorkMemberScoringPolicy {
+    fn default() -> Self {
+        Self {
+            // 기존 하드코딩 점수를 정책값으로 승격:
+            // implementation/profile=+2, 도메인 매치=+6, 비매치 fallback=+1, high-risk=+2
+            base_implementation_profile_bonus: 2,
+            backend_match_bonus: 6,
+            backend_fallback_bonus: 1,
+            rag_match_bonus: 6,
+            rag_fallback_bonus: 1,
+            frontend_match_bonus: 6,
+            frontend_fallback_bonus: 1,
+            quality_match_bonus: 4,
+            quality_fallback_bonus: 1,
+            high_risk_bonus: 2,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
 pub(super) struct WorkRoutingPolicy {
     pub(super) multi_target_files_threshold: usize,
     pub(super) multi_domain_threshold: usize,
     pub(super) multi_required_roles_threshold: usize,
     pub(super) multi_low_risk_member_limit: usize,
     pub(super) multi_high_risk_member_limit: usize,
+    pub(super) scoring: WorkMemberScoringPolicy,
 }
 
 impl WorkRoutingPolicy {
@@ -35,6 +86,7 @@ impl WorkRoutingPolicy {
             multi_required_roles_threshold: self.multi_required_roles_threshold.max(1),
             multi_low_risk_member_limit: self.multi_low_risk_member_limit.max(1),
             multi_high_risk_member_limit: self.multi_high_risk_member_limit.max(1),
+            scoring: self.scoring.sanitized(),
         }
     }
 }
@@ -387,6 +439,7 @@ pub(super) fn resolve_stage_executors(
         .map(|agent| agent.id.clone())
         .unwrap_or_else(|| primary.id.clone());
     let group_root_id = resolve_group_root_id(&assignee_id, reports_to);
+    let routing_policy = routing_policy.sanitized();
 
     // lead 유무와 관계없이 같은 chief 그룹에 속한 member를 모두 후보로 삼는다.
     // (lead에게 직접 보고하는 member만 선택하면, chief 직속 member나
@@ -406,15 +459,14 @@ pub(super) fn resolve_stage_executors(
             .collect::<Vec<_>>();
     }
     member_candidates.sort_by(|left, right| {
-        let left_score = score_member_for_work_task(left, active_task);
-        let right_score = score_member_for_work_task(right, active_task);
+        let left_score = score_member_for_work_task(left, active_task, &routing_policy.scoring);
+        let right_score = score_member_for_work_task(right, active_task, &routing_policy.scoring);
         right_score
             .cmp(&left_score)
             .then(left.display_name.cmp(&right.display_name))
             .then(left.id.cmp(&right.id))
     });
 
-    let routing_policy = routing_policy.sanitized();
     let requested_mode = requested_work_execution_mode(active_task);
     let use_multi_member = match requested_mode {
         WorkExecutionMode::Single => false,
@@ -601,7 +653,11 @@ fn count_target_scope_domains(target_files: &[String]) -> usize {
     domains.len()
 }
 
-fn score_member_for_work_task(member: &RuntimeUserAgent, task: &WorkTask) -> i32 {
+fn score_member_for_work_task(
+    member: &RuntimeUserAgent,
+    task: &WorkTask,
+    scoring: &WorkMemberScoringPolicy,
+) -> i32 {
     let task_context = format!(
         "{} {} {}",
         task.title.to_lowercase(),
@@ -620,7 +676,7 @@ fn score_member_for_work_task(member: &RuntimeUserAgent, task: &WorkTask) -> i32
         || member_profile.contains("backend")
         || member_profile.contains("engineer")
     {
-        score += 2;
+        score += scoring.base_implementation_profile_bonus;
     }
 
     if has_any_keyword(
@@ -648,9 +704,9 @@ fn score_member_for_work_task(member: &RuntimeUserAgent, task: &WorkTask) -> i32
                 "platform",
             ],
         ) {
-            score += 6;
+            score += scoring.backend_match_bonus;
         } else {
-            score += 1;
+            score += scoring.backend_fallback_bonus;
         }
     }
 
@@ -679,9 +735,9 @@ fn score_member_for_work_task(member: &RuntimeUserAgent, task: &WorkTask) -> i32
                 "analyst",
             ],
         ) {
-            score += 6;
+            score += scoring.rag_match_bonus;
         } else {
-            score += 1;
+            score += scoring.rag_fallback_bonus;
         }
     }
 
@@ -690,9 +746,9 @@ fn score_member_for_work_task(member: &RuntimeUserAgent, task: &WorkTask) -> i32
         &["ui", "ux", "frontend", "dashboard", "디자인", "화면"],
     ) {
         if has_any_keyword(&member_profile, &["frontend", "ui", "ux", "design", "web"]) {
-            score += 6;
+            score += scoring.frontend_match_bonus;
         } else {
-            score += 1;
+            score += scoring.frontend_fallback_bonus;
         }
     }
 
@@ -704,14 +760,14 @@ fn score_member_for_work_task(member: &RuntimeUserAgent, task: &WorkTask) -> i32
             &member_profile,
             &["qa", "review", "quality", "risk", "test"],
         ) {
-            score += 4;
+            score += scoring.quality_match_bonus;
         } else {
-            score += 1;
+            score += scoring.quality_fallback_bonus;
         }
     }
 
     if normalize_task_risk(task) == RISK_LEVEL_HIGH {
-        score += 2;
+        score += scoring.high_risk_bonus;
     }
 
     score
@@ -745,6 +801,7 @@ pub(super) struct WorkExecutionPlan {
 pub(super) fn build_work_execution_plan(
     selected_agents: &[RuntimeUserAgent],
     task: &WorkTask,
+    routing_policy: WorkRoutingPolicy,
 ) -> WorkExecutionPlan {
     let lead = selected_agents
         .iter()
@@ -756,9 +813,10 @@ pub(super) fn build_work_execution_plan(
         .filter(|agent| agent.org_level == "member")
         .cloned()
         .collect::<Vec<_>>();
+    let scoring = routing_policy.sanitized().scoring;
     members.sort_by(|left, right| {
-        let left_score = score_member_for_work_task(left, task);
-        let right_score = score_member_for_work_task(right, task);
+        let left_score = score_member_for_work_task(left, task, &scoring);
+        let right_score = score_member_for_work_task(right, task, &scoring);
         right_score
             .cmp(&left_score)
             .then(left.display_name.cmp(&right.display_name))

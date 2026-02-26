@@ -1,4 +1,8 @@
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use chrono::Utc;
 use serde_json::{Value, json};
@@ -14,6 +18,11 @@ use crate::application::{
     errors::ApplicationError,
     ports::outbound::RuntimePaths,
 };
+
+const METRICS_TRIM_CHECK_INTERVAL_MIN: usize = 32;
+const METRICS_TRIM_CHECK_INTERVAL_MAX: usize = 512;
+const METRICS_TRIM_BYTES_PER_ENTRY_ESTIMATE: u64 = 480;
+static METRICS_APPEND_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 pub(super) async fn trim_ndjson_file(
     path: &Path,
@@ -36,6 +45,31 @@ pub(super) async fn trim_ndjson_file(
     Ok(())
 }
 
+fn metrics_trim_check_interval(max_entries: usize) -> usize {
+    (max_entries / 40).clamp(
+        METRICS_TRIM_CHECK_INTERVAL_MIN,
+        METRICS_TRIM_CHECK_INTERVAL_MAX,
+    )
+}
+
+async fn should_trim_metrics_file(path: &Path, max_entries: usize) -> bool {
+    if max_entries == 0 {
+        return false;
+    }
+    let append_count = METRICS_APPEND_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
+    let interval = metrics_trim_check_interval(max_entries);
+    if append_count % interval != 0 {
+        return false;
+    }
+
+    let Ok(metadata) = fs::metadata(path).await else {
+        return false;
+    };
+    let estimated_limit =
+        (max_entries as u64).saturating_mul(METRICS_TRIM_BYTES_PER_ENTRY_ESTIMATE);
+    metadata.len() > estimated_limit
+}
+
 pub(super) async fn append_metrics_event(
     paths: &RuntimePaths,
     event: Value,
@@ -55,7 +89,9 @@ pub(super) async fn append_metrics_event(
     file.write_all(encoded.as_bytes()).await?;
     file.write_all(b"\n").await?;
     file.flush().await?;
-    trim_ndjson_file(&metrics_path, max_entries).await?;
+    if should_trim_metrics_file(&metrics_path, max_entries).await {
+        trim_ndjson_file(&metrics_path, max_entries).await?;
+    }
     Ok(())
 }
 

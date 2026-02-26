@@ -23,6 +23,7 @@ pub(super) fn build_auto_stage_command(
     plan_context: Option<&str>,
     retry_context: Option<&str>,
     project_context: Option<&str>,
+    context_diagnostics: Option<&str>,
 ) -> String {
     let profile = agent_instruction_profile(agent.org_level.as_str(), stage);
     let compacted_title = compact_title(task.title.as_str(), profile.max_title_chars);
@@ -101,6 +102,16 @@ pub(super) fn build_auto_stage_command(
         .filter(|value| !value.is_empty())
         .map(|value| format!("\n{value}\n"))
         .unwrap_or_default();
+    let context_diagnostics_block = context_diagnostics
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            format!(
+                "Context Load Diagnostics (fallback applied):\n{}\n\n",
+                value
+            )
+        })
+        .unwrap_or_default();
 
     let work_role_instruction = build_work_role_instruction(stage, agent, task);
     let cycle_end_commit_instruction = build_cycle_end_commit_instruction(stage);
@@ -168,6 +179,7 @@ Non-Goals:\n\
 {retry_context_block}\
 \n\
 [참고 컨텍스트]{project_context_block}\
+{context_diagnostics_block}\
 RAG Context Excerpt (role/stage):\n\
 {rag_context_block}\n\
 \n\
@@ -206,6 +218,7 @@ Repository Code Context (target-files):\n\
         retry_context_block = retry_context_block,
         stage_instructions = stage_instructions,
         project_context_block = project_context_block,
+        context_diagnostics_block = context_diagnostics_block,
     )
 }
 
@@ -309,7 +322,31 @@ fn build_work_role_instruction(stage: &str, agent: &RuntimeUserAgent, task: &Wor
 - 파일 잠금 전략(동일 파일 동시 수정 금지)을 명시하고 순서를 선언하세요.\n\
 - 직접 코드 수정은 기본적으로 지양하고, 멤버에게 파일 경계 기준으로 위임하세요.\n\
 - 예외적으로 직접 수정이 필요할 때만 최소 변경(가급적 단일 파일/핵심 라인)으로 처리하고 근거를 outputDir에 남기세요.\n\
-- outputDir에 `work-breakdown.md`(담당 범위), `member-handoff.md`(위임 지시), `verification-plan.md`(검증 명령) 3개를 우선 작성하세요.",
+- outputDir에 `work-breakdown.md`, `member-handoff.md`, `verification-plan.md` 3개를 우선 작성하고 **아래 고정 포맷을 그대로 준수**하세요.\n\
+- `work-breakdown.md` 필수 포맷:\n\
+  # Work Breakdown\n\
+  ## Scope Matrix\n\
+  | Role | Target Files | Task | DoD |\n\
+  |---|---|---|---|\n\
+  | `<role-name>` | `path/a`, `path/b` | 구현 내용 1문장 | 검증 가능한 완료 조건 |\n\
+  ## File Lock Strategy\n\
+  - 잠금 순서와 충돌 회피 규칙\n\
+- `member-handoff.md` 필수 포맷:\n\
+  # Member Handoff\n\
+  ## Delegation Matrix\n\
+  | To(Role) | Input Files | Change Instructions | Verification |\n\
+  |---|---|---|---|\n\
+  | `<role-name>` | `path/a` | 수정 지시 1~2문장 | 실행할 명령 |\n\
+  ## Escalation Rules\n\
+  - 충돌/블로커 발생 시 보고 경로\n\
+- `verification-plan.md` 필수 포맷:\n\
+  # Verification Plan\n\
+  ## Command Matrix\n\
+  | Command | Scope | Expected Signal | Owner |\n\
+  |---|---|---|---|\n\
+  | `cargo test --quiet` | `mcp-server/...` | `exit=0` | `<role-name>` |\n\
+  ## Failure Handling\n\
+  - 실패 시 재현 절차와 수정 우선순위",
                 plan_dir = plan_dir,
             )
         }
@@ -404,12 +441,16 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
 
         assert!(command.contains("lead의 1차 임무는 분해/위임/검증 계획 수립입니다."));
         assert!(command.contains("직접 코드 수정은 기본적으로 지양"));
         assert!(command.contains("work-breakdown.md"));
         assert!(command.contains("member-handoff.md"));
+        assert!(command.contains("# Work Breakdown"));
+        assert!(command.contains("## Delegation Matrix"));
+        assert!(command.contains("# Verification Plan"));
         assert!(command.contains("RAG Context Excerpt"));
     }
 
@@ -426,6 +467,7 @@ mod tests {
             "governed",
             "policy-hash",
             ".agentCompany/work/work-abc/work/chief-1",
+            None,
             None,
             None,
             None,
@@ -452,6 +494,7 @@ mod tests {
             Some("실행 계획 내용 여기"),
             None,
             None,
+            None,
         );
 
         assert!(command.contains("[PLAN Stage Output"));
@@ -472,6 +515,7 @@ mod tests {
             None,
             Some("소스 변경 없음"),
             None,
+            None,
         );
 
         assert!(command.contains("[재시도 컨텍스트"));
@@ -489,6 +533,7 @@ mod tests {
             ".agentCompany/work/work-abc/work/chief-1",
             None,
             Some("### mcp-server/src/main.rs\n1: fn main() {}"),
+            None,
             None,
             None,
             None,

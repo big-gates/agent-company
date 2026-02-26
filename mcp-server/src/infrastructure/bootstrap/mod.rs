@@ -62,6 +62,24 @@ pub fn build_app(config: &AppConfig) -> BootstrapResult {
                 .work_multi_required_roles_threshold,
             work_multi_low_risk_member_limit: runtime_defaults.work_multi_low_risk_member_limit,
             work_multi_high_risk_member_limit: runtime_defaults.work_multi_high_risk_member_limit,
+            work_member_score_base_implementation_bonus: runtime_defaults
+                .work_member_score_base_implementation_bonus,
+            work_member_score_backend_match_bonus: runtime_defaults
+                .work_member_score_backend_match_bonus,
+            work_member_score_backend_fallback_bonus: runtime_defaults
+                .work_member_score_backend_fallback_bonus,
+            work_member_score_rag_match_bonus: runtime_defaults.work_member_score_rag_match_bonus,
+            work_member_score_rag_fallback_bonus: runtime_defaults
+                .work_member_score_rag_fallback_bonus,
+            work_member_score_frontend_match_bonus: runtime_defaults
+                .work_member_score_frontend_match_bonus,
+            work_member_score_frontend_fallback_bonus: runtime_defaults
+                .work_member_score_frontend_fallback_bonus,
+            work_member_score_quality_match_bonus: runtime_defaults
+                .work_member_score_quality_match_bonus,
+            work_member_score_quality_fallback_bonus: runtime_defaults
+                .work_member_score_quality_fallback_bonus,
+            work_member_score_high_risk_bonus: runtime_defaults.work_member_score_high_risk_bonus,
             work_target_file_hit_ratio_threshold: runtime_defaults
                 .work_target_file_hit_ratio_threshold,
         },

@@ -113,10 +113,10 @@ pub(super) struct RuntimeWorktreeInfo {
 async fn read_plan_stage_context(
     workdir: &Path,
     work_id: &str,
-    _agent: &RuntimeUserAgent,
+    agent: &RuntimeUserAgent,
 ) -> Option<String> {
-    // P0-B: 모든 에이전트 서브디렉토리를 탐색해 execution-plan.md / chief-brief.md 를 수집한다.
-    // (이전 코드는 현재 에이전트 ID 디렉토리만 탐색해서 chief 이외 에이전트가 WORK를 맡을 때 탐색 실패)
+    // lead/member는 chief PLAN 산출물(execution-plan.md, chief-brief.md)만 필요하므로
+    // 먼저 후보 디렉토리를 우선 탐색하고, 찾지 못하면 fallback으로만 plan 하위를 순회한다.
     const CHAR_LIMIT: usize = 8_000;
     const PRIORITY_FILES: &[&str] = &["execution-plan.md", "chief-brief.md"];
 
@@ -126,44 +126,77 @@ async fn read_plan_stage_context(
         .join(work_id)
         .join("plan");
 
-    // 모든 에이전트 서브디렉토리를 정렬 수집
-    let mut agent_dirs: Vec<PathBuf> = Vec::new();
-    if let Ok(mut entries) = fs::read_dir(&plan_parent).await {
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            if let Ok(ft) = entry.file_type().await {
-                if ft.is_dir() {
-                    agent_dirs.push(entry.path());
-                }
-            }
-        }
+    let mut candidate_dirs = Vec::<PathBuf>::new();
+    candidate_dirs.push(plan_parent.join(agent.id.as_str()));
+    if let Some(parent_id) = agent
+        .reports_to
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .filter(|value| *value != agent.id.as_str())
+    {
+        candidate_dirs.push(plan_parent.join(parent_id));
     }
-    agent_dirs.sort();
+    candidate_dirs.dedup();
 
-    let mut all_content = String::new();
-    for agent_dir in &agent_dirs {
-        for fname in PRIORITY_FILES {
-            let candidate = agent_dir.join(fname);
-            if let Ok(content) = fs::read_to_string(&candidate).await {
-                let trimmed = content.trim();
-                if !trimmed.is_empty() {
-                    if !all_content.is_empty() {
-                        all_content.push_str("\n\n---\n\n");
-                    }
-                    all_content.push_str(trimmed);
-                    if all_content.chars().count() >= CHAR_LIMIT {
-                        let chars: String = all_content.chars().take(CHAR_LIMIT).collect();
-                        return Some(chars);
-                    }
-                }
-            }
+    for dir in &candidate_dirs {
+        if let Some(content) =
+            read_plan_context_from_agent_dir(dir, PRIORITY_FILES, CHAR_LIMIT).await
+        {
+            return Some(content);
         }
     }
 
-    if all_content.is_empty() {
-        None
-    } else {
-        Some(all_content)
+    // chief 본인 실행 시에는 본인/상위 후보에서 발견되지 않으면 fallback 순회하지 않는다.
+    if agent.org_level == "chief" {
+        return None;
     }
+
+    let Ok(mut entries) = fs::read_dir(&plan_parent).await else {
+        return None;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let Ok(file_type) = entry.file_type().await else {
+            continue;
+        };
+        if !file_type.is_dir() {
+            continue;
+        }
+        if let Some(content) =
+            read_plan_context_from_agent_dir(&entry.path(), PRIORITY_FILES, CHAR_LIMIT).await
+        {
+            return Some(content);
+        }
+    }
+
+    None
+}
+
+async fn read_plan_context_from_agent_dir(
+    agent_dir: &Path,
+    priority_files: &[&str],
+    char_limit: usize,
+) -> Option<String> {
+    let mut combined = String::new();
+    for file_name in priority_files {
+        let candidate = agent_dir.join(file_name);
+        let Ok(content) = fs::read_to_string(&candidate).await else {
+            continue;
+        };
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !combined.is_empty() {
+            combined.push_str("\n\n---\n\n");
+        }
+        combined.push_str(trimmed);
+    }
+
+    if combined.is_empty() {
+        return None;
+    }
+
+    Some(truncate_with_ellipsis(&combined, char_limit))
 }
 
 fn normalize_path_value(raw: &str) -> String {
@@ -584,7 +617,10 @@ async fn build_repo_code_context_excerpt(
 
 /// init_workspace 시 저장된 project-context.json을 우선 사용하고,
 /// 없으면 ad-hoc으로 config 파일을 직접 읽어 검증 명령을 추론한다.
-async fn infer_default_verification_commands(task: &WorkTask, workdir: &Path) -> Vec<String> {
+async fn infer_default_verification_commands(
+    task: &WorkTask,
+    workdir: &Path,
+) -> VerificationResolution {
     let abs_targets: Vec<PathBuf> = task
         .target_files
         .iter()
@@ -594,26 +630,53 @@ async fn infer_default_verification_commands(task: &WorkTask, workdir: &Path) ->
         })
         .collect();
 
+    let mut diagnostics = Vec::<String>::new();
+    if abs_targets.is_empty() {
+        diagnostics.push(
+            "targetFiles가 비어 있어 검증 명령을 추론할 수 없습니다. directive 필드를 확인하세요."
+                .to_string(),
+        );
+        return VerificationResolution {
+            commands: Vec::new(),
+            diagnostics,
+        };
+    }
+
     // 1순위: init 시 저장된 project-context.json 활용
     if let Some(ctx) = project_analyzer::load_project_context(workdir).await {
         let commands = ctx.infer_verification_commands(&abs_targets, workdir);
         if !commands.is_empty() {
-            return commands;
+            return VerificationResolution {
+                commands,
+                diagnostics,
+            };
         }
+        diagnostics.push(
+            "project-context.json 기반 추론에서 명령을 찾지 못해 config fallback으로 전환했습니다."
+                .to_string(),
+        );
+    } else {
+        diagnostics.push(
+            "project-context.json을 불러오지 못해 config fallback으로 전환했습니다.".to_string(),
+        );
     }
 
     // 2순위 (fallback): ad-hoc config 파일 분석
     let mut commands: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
+    let mut cache = VerificationInferenceCache::default();
 
     if abs_targets
         .iter()
         .any(|p| p.extension().is_some_and(|e| e == "rs"))
     {
-        if let Some(cmd) = infer_cargo_command(workdir, &abs_targets).await {
+        let (candidate, reason) = infer_cargo_command(workdir, &abs_targets, &mut cache).await;
+        if let Some(cmd) = candidate {
             if seen.insert(cmd.clone()) {
                 commands.push(cmd);
             }
+        } else if let Some(reason) = reason {
+            diagnostics.push(reason);
         }
     }
 
@@ -623,10 +686,13 @@ async fn infer_default_verification_commands(task: &WorkTask, workdir: &Path) ->
             Some("ts" | "tsx" | "js" | "jsx" | "css" | "vue" | "svelte")
         )
     }) {
-        if let Some(cmd) = infer_npm_command(workdir, &abs_targets).await {
+        let (candidate, reason) = infer_npm_command(workdir, &abs_targets, &mut cache).await;
+        if let Some(cmd) = candidate {
             if seen.insert(cmd.clone()) {
                 commands.push(cmd);
             }
+        } else if let Some(reason) = reason {
+            diagnostics.push(reason);
         }
     }
 
@@ -634,17 +700,44 @@ async fn infer_default_verification_commands(task: &WorkTask, workdir: &Path) ->
         .iter()
         .any(|p| p.extension().is_some_and(|e| e == "py"))
     {
-        if let Some(cmd) = infer_pytest_command(workdir, &abs_targets).await {
+        let (candidate, reason) = infer_pytest_command(workdir, &abs_targets, &mut cache).await;
+        if let Some(cmd) = candidate {
             if seen.insert(cmd.clone()) {
                 commands.push(cmd);
             }
+        } else if let Some(reason) = reason {
+            diagnostics.push(reason);
         }
     }
 
-    commands
+    if commands.is_empty() && diagnostics.is_empty() {
+        diagnostics.push(
+            "targetFiles에 대해 지원되는 검증 규칙(.rs/.ts/.js/.py)을 찾지 못했습니다.".to_string(),
+        );
+    }
+
+    VerificationResolution {
+        commands,
+        diagnostics,
+    }
 }
 
-async fn resolve_work_verification_commands(task: &WorkTask, workdir: &Path) -> Vec<String> {
+#[derive(Debug, Default)]
+struct VerificationResolution {
+    commands: Vec<String>,
+    diagnostics: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+struct VerificationInferenceCache {
+    nearest_configs: HashMap<String, Vec<PathBuf>>,
+    file_contents: HashMap<PathBuf, Option<String>>,
+}
+
+async fn resolve_work_verification_commands(
+    task: &WorkTask,
+    workdir: &Path,
+) -> VerificationResolution {
     if !task.verification_commands.is_empty() {
         let mut commands = Vec::<String>::new();
         let mut seen = HashSet::<String>::new();
@@ -661,7 +754,10 @@ async fn resolve_work_verification_commands(task: &WorkTask, workdir: &Path) -> 
             }
         }
         if !commands.is_empty() {
-            return commands;
+            return VerificationResolution {
+                commands,
+                diagnostics: Vec::new(),
+            };
         }
     }
     infer_default_verification_commands(task, workdir).await
@@ -669,114 +765,186 @@ async fn resolve_work_verification_commands(task: &WorkTask, workdir: &Path) -> 
 
 /// target 파일에서 위로 올라가며 가장 가까운 Cargo.toml을 찾고,
 /// 패키지 이름을 읽어 `cargo test --quiet -p <name>` 명령을 반환한다.
-async fn infer_cargo_command(workdir: &Path, abs_targets: &[PathBuf]) -> Option<String> {
+async fn infer_cargo_command(
+    workdir: &Path,
+    abs_targets: &[PathBuf],
+    cache: &mut VerificationInferenceCache,
+) -> (Option<String>, Option<String>) {
     let root_cargo = workdir.join("Cargo.toml");
-    let root_content = fs::read_to_string(&root_cargo).await.ok()?;
+    let Some(root_content) = read_cached_file(cache, &root_cargo).await else {
+        return (
+            None,
+            Some("Rust 파일 감지됐지만 루트 Cargo.toml을 찾지 못했습니다.".to_string()),
+        );
+    };
     let is_workspace = root_content.contains("[workspace]");
 
     if !is_workspace {
         if let Some(name) = extract_toml_package_name(&root_content) {
-            return Some(format!("cargo test --quiet -p {}", name));
+            return (Some(format!("cargo test --quiet -p {}", name)), None);
         }
-        return Some("cargo test --quiet".to_string());
+        return (Some("cargo test --quiet".to_string()), None);
     }
 
     // workspace: target 파일 위로 올라가며 member Cargo.toml 탐색
     let mut found_packages: Vec<String> = Vec::new();
-    let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
-    for target in abs_targets {
-        let mut dir = match target.parent() {
-            Some(p) => p.to_path_buf(),
-            None => continue,
+    let cargo_paths =
+        find_nearest_config_files_cached(workdir, abs_targets, "Cargo.toml", cache).await;
+    for member_cargo in cargo_paths {
+        if member_cargo == root_cargo {
+            continue;
+        }
+        let Some(content) = read_cached_file(cache, &member_cargo).await else {
+            continue;
         };
-        loop {
-            if dir == workdir || !dir.starts_with(workdir) {
-                break;
-            }
-            if seen_dirs.insert(dir.clone()) {
-                let member_cargo = dir.join("Cargo.toml");
-                if let Ok(content) = fs::read_to_string(&member_cargo).await {
-                    if !content.contains("workspace = true") {
-                        if let Some(name) = extract_toml_package_name(&content) {
-                            if !found_packages.contains(&name) {
-                                found_packages.push(name);
-                            }
-                        }
-                    }
-                }
-            }
-            match dir.parent() {
-                Some(p) => dir = p.to_path_buf(),
-                None => break,
-            }
+        if content.contains("workspace = true") {
+            continue;
+        }
+        if let Some(name) = extract_toml_package_name(&content)
+            && !found_packages.contains(&name)
+        {
+            found_packages.push(name);
         }
     }
 
     if found_packages.is_empty() {
-        Some("cargo test --quiet --workspace".to_string())
+        (Some("cargo test --quiet --workspace".to_string()), None)
     } else if found_packages.len() == 1 {
-        Some(format!("cargo test --quiet -p {}", found_packages[0]))
+        (
+            Some(format!("cargo test --quiet -p {}", found_packages[0])),
+            None,
+        )
     } else {
-        Some("cargo test --quiet --workspace".to_string())
+        (Some("cargo test --quiet --workspace".to_string()), None)
     }
 }
 
 /// target 파일에서 위로 올라가며 가장 가까운 package.json을 찾고,
 /// scripts 섹션에서 typecheck/test 스크립트를 읽어 npm 명령을 반환한다.
-async fn infer_npm_command(workdir: &Path, abs_targets: &[PathBuf]) -> Option<String> {
-    let pkg_paths = find_nearest_config_files(workdir, abs_targets, "package.json").await;
+async fn infer_npm_command(
+    workdir: &Path,
+    abs_targets: &[PathBuf],
+    cache: &mut VerificationInferenceCache,
+) -> (Option<String>, Option<String>) {
+    let pkg_paths =
+        find_nearest_config_files_cached(workdir, abs_targets, "package.json", cache).await;
+    if pkg_paths.is_empty() {
+        return (
+            None,
+            Some("TS/JS 파일 감지됐지만 가까운 package.json을 찾지 못했습니다.".to_string()),
+        );
+    }
+
+    let mut parse_error_count = 0usize;
     for pkg_path in &pkg_paths {
-        let Ok(content) = fs::read_to_string(pkg_path).await else {
+        let Some(content) = read_cached_file(cache, pkg_path).await else {
             continue;
         };
-        // `"<script>":` 패턴으로 우선순위 순 탐색 (JSON 파서 없이 string 검색)
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&content) else {
+            parse_error_count += 1;
+            continue;
+        };
+        let scripts = parsed.get("scripts").and_then(serde_json::Value::as_object);
         let script = ["typecheck", "type-check", "tsc", "check", "test"]
             .iter()
-            .find(|&&s| {
-                content.contains(&format!("\"{}\":", s))
-                    || content.contains(&format!("\"{}\" :", s))
-            })
+            .find(|name| scripts.is_some_and(|values| values.contains_key(**name)))
             .copied();
 
         let Some(script_name) = script else { continue };
 
         let pkg_dir = pkg_path.parent().unwrap_or(workdir);
-        let rel = pkg_dir.strip_prefix(workdir).ok()?;
+        let Some(rel) = pkg_dir.strip_prefix(workdir).ok() else {
+            continue;
+        };
         let rel_str = rel.to_string_lossy();
-        return Some(if rel_str.is_empty() {
-            format!("npm run {}", script_name)
-        } else {
-            format!("npm -C {} run {}", rel_str, script_name)
-        });
+        return (
+            Some(if rel_str.is_empty() {
+                format!("npm run {}", script_name)
+            } else {
+                format!("npm -C {} run {}", rel_str, script_name)
+            }),
+            None,
+        );
     }
-    None
+
+    if parse_error_count > 0 {
+        return (
+            None,
+            Some("package.json JSON 파싱 실패로 npm 검증 명령을 추론하지 못했습니다.".to_string()),
+        );
+    }
+    (
+        None,
+        Some("package.json은 찾았지만 scripts.typecheck/check/test 항목이 없습니다.".to_string()),
+    )
 }
 
 /// target 파일에서 위로 올라가며 pyproject.toml / pytest.ini 등을 찾고
 /// pytest 명령을 반환한다.
-async fn infer_pytest_command(workdir: &Path, abs_targets: &[PathBuf]) -> Option<String> {
+async fn infer_pytest_command(
+    workdir: &Path,
+    abs_targets: &[PathBuf],
+    cache: &mut VerificationInferenceCache,
+) -> (Option<String>, Option<String>) {
     for config_name in ["pyproject.toml", "pytest.ini", "setup.cfg", "setup.py"] {
-        let found = find_nearest_config_files(workdir, abs_targets, config_name).await;
+        let found =
+            find_nearest_config_files_cached(workdir, abs_targets, config_name, cache).await;
         if let Some(cfg_path) = found.into_iter().next() {
             let cfg_dir = cfg_path.parent().unwrap_or(workdir);
-            let rel = cfg_dir.strip_prefix(workdir).ok()?;
+            let Some(rel) = cfg_dir.strip_prefix(workdir).ok() else {
+                continue;
+            };
             let rel_str = rel.to_string_lossy();
-            return Some(if rel_str.is_empty() {
-                "python -m pytest --tb=short -q".to_string()
-            } else {
-                format!("python -m pytest {} --tb=short -q", rel_str)
-            });
+            return (
+                Some(if rel_str.is_empty() {
+                    "python -m pytest --tb=short -q".to_string()
+                } else {
+                    format!("python -m pytest {} --tb=short -q", rel_str)
+                }),
+                None,
+            );
         }
     }
-    Some("python -m pytest --tb=short -q".to_string())
+    (
+        None,
+        Some("Python 파일 감지됐지만 pyproject.toml/pytest.ini/setup.cfg/setup.py를 찾지 못했습니다.".to_string()),
+    )
+}
+
+async fn read_cached_file(cache: &mut VerificationInferenceCache, path: &Path) -> Option<String> {
+    if let Some(cached) = cache.file_contents.get(path) {
+        return cached.clone();
+    }
+
+    let loaded = fs::read_to_string(path).await.ok();
+    cache
+        .file_contents
+        .insert(path.to_path_buf(), loaded.clone());
+    loaded
+}
+
+fn build_config_lookup_cache_key(abs_targets: &[PathBuf], config_name: &str) -> String {
+    let mut normalized_targets = abs_targets
+        .iter()
+        .map(|path| path.to_string_lossy().to_string())
+        .collect::<Vec<_>>();
+    normalized_targets.sort();
+    normalized_targets.dedup();
+    format!("{}::{}", config_name, normalized_targets.join("|"))
 }
 
 /// target 파일들 각각에서 위로 올라가며 config_name 파일을 탐색한다. workdir 경계를 넘지 않는다.
-async fn find_nearest_config_files(
+async fn find_nearest_config_files_cached(
     workdir: &Path,
     abs_targets: &[PathBuf],
     config_name: &str,
+    cache: &mut VerificationInferenceCache,
 ) -> Vec<PathBuf> {
+    let cache_key = build_config_lookup_cache_key(abs_targets, config_name);
+    if let Some(cached) = cache.nearest_configs.get(&cache_key) {
+        return cached.clone();
+    }
+
     let mut result: Vec<PathBuf> = Vec::new();
     let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
     for target in abs_targets {
@@ -803,6 +971,7 @@ async fn find_nearest_config_files(
             }
         }
     }
+    cache.nearest_configs.insert(cache_key, result.clone());
     result
 }
 
@@ -842,11 +1011,20 @@ pub(super) async fn run_work_verification_commands(
     task: &WorkTask,
     timeout_ms: u64,
 ) -> Result<(), String> {
-    let verification_commands = resolve_work_verification_commands(task, execution_root).await;
+    let verification_resolution = resolve_work_verification_commands(task, execution_root).await;
+    let verification_commands = verification_resolution.commands;
     if verification_commands.is_empty() {
+        let detail = if verification_resolution.diagnostics.is_empty() {
+            "검증 명령을 확인할 수 없습니다.".to_string()
+        } else {
+            format!(
+                "검증 명령을 확인할 수 없습니다. 원인: {}",
+                verification_resolution.diagnostics.join(" | ")
+            )
+        };
         return Err(tagged_failure(
             RuntimeFailureKind::VerificationCommandMissing,
-            "검증 명령을 확인할 수 없습니다.",
+            &detail,
         ));
     }
 
@@ -924,6 +1102,60 @@ fn build_retry_context(reason: &str, failure_kind: RuntimeFailureKind) -> String
         truncate_with_ellipsis(reason, 320),
         failure_kind.retry_guide()
     )
+}
+
+fn build_context_load_diagnostics(
+    stage: &str,
+    task: &WorkTask,
+    rag_excerpt: Option<&str>,
+    code_context_excerpt: Option<&str>,
+    plan_context: Option<&str>,
+    project_context_summary: Option<&str>,
+) -> Vec<String> {
+    let mut diagnostics = Vec::<String>::new();
+    if rag_excerpt
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .is_none()
+    {
+        diagnostics.push(
+            "RAG context excerpt 누락: role/stage 검색 결과가 없거나 로드에 실패했습니다."
+                .to_string(),
+        );
+    }
+    if !task.target_files.is_empty()
+        && code_context_excerpt
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
+    {
+        diagnostics.push(
+            "Repository code excerpt 누락: targetFiles 경로 매칭 또는 파일 읽기에 실패했습니다."
+                .to_string(),
+        );
+    }
+    if (stage == "WORK" || stage == "REVIEW")
+        && plan_context
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
+    {
+        diagnostics.push(
+            "PLAN context 누락: .agentCompany/work/<workId>/plan/*/execution-plan.md 또는 chief-brief.md를 찾지 못했습니다."
+                .to_string(),
+        );
+    }
+    if project_context_summary
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .is_none()
+    {
+        diagnostics.push(
+            "project-context.json 누락: init_workspace 프로젝트 분석 결과를 읽지 못했습니다."
+                .to_string(),
+        );
+    }
+    diagnostics
 }
 
 fn missing_task_structured_fields(task: &WorkTask) -> Vec<&'static str> {
@@ -1053,6 +1285,32 @@ pub(super) async fn execute_auto_stage_command(
     let project_context_summary = project_analyzer::load_project_context(&workdir_path)
         .await
         .map(|ctx| ctx.to_prompt_summary());
+    let context_load_diagnostics = build_context_load_diagnostics(
+        stage,
+        active_task,
+        rag_excerpt.as_deref(),
+        code_context_excerpt.as_deref(),
+        plan_context.as_deref(),
+        project_context_summary.as_deref(),
+    );
+    let context_diagnostics_prompt = if context_load_diagnostics.is_empty() {
+        None
+    } else {
+        Some(format!("- {}", context_load_diagnostics.join("\n- ")))
+    };
+    if !context_load_diagnostics.is_empty() {
+        super::push_agent_stream_message(
+            push_tx,
+            &workdir_string,
+            &selected_agent.id,
+            &init_request_id,
+            "system",
+            format!(
+                "컨텍스트 일부 누락(degraded mode): {}",
+                context_load_diagnostics.join(" | ")
+            ),
+        );
+    }
 
     let pre_worktree_snapshot = {
         if let Some(paths) = read_git_changed_paths(&workdir_path).await {
@@ -1120,6 +1378,7 @@ pub(super) async fn execute_auto_stage_command(
             plan_context.as_deref(),
             retry_context.as_deref(),
             project_context_summary.as_deref(),
+            context_diagnostics_prompt.as_deref(),
         );
         let command_with_language = build_agent_instruction(
             &raw_command,

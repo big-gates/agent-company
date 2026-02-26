@@ -44,10 +44,11 @@ use self::follow_up::{
     task_requires_runtime_control_split_backlog_gate,
 };
 use self::organization_routing::{
-    WorkRoutingPolicy, build_effective_reports_to_map, build_org_chart_groups,
-    build_work_execution_plan, find_first_agent, infer_org_level_from_role_name,
-    org_level_priority, resolve_group_root_id, resolve_stage_executors, resolve_team_lead_id,
-    sorted_agent_refs, summarize_work_execution_plan,
+    WorkMemberScoringPolicy, WorkRoutingPolicy, build_effective_reports_to_map,
+    build_org_chart_groups, build_work_execution_plan, find_first_agent,
+    infer_org_level_from_role_name, org_level_priority, resolve_group_root_id,
+    resolve_stage_executors, resolve_team_lead_id, sorted_agent_refs,
+    summarize_work_execution_plan,
 };
 use self::policy::{
     ApprovalRuleDef, OPERATING_MODE_GOVERNED, OPERATING_MODE_SILICON_VALLEY, OPERATING_MODES,
@@ -135,6 +136,17 @@ pub struct RuntimeConfig {
     pub work_multi_low_risk_member_limit: usize,
     /// WORK 멀티 실행 시 high risk member 수
     pub work_multi_high_risk_member_limit: usize,
+    /// WORK member 라우팅 스코어 가중치 (설정 가능)
+    pub work_member_score_base_implementation_bonus: i32,
+    pub work_member_score_backend_match_bonus: i32,
+    pub work_member_score_backend_fallback_bonus: i32,
+    pub work_member_score_rag_match_bonus: i32,
+    pub work_member_score_rag_fallback_bonus: i32,
+    pub work_member_score_frontend_match_bonus: i32,
+    pub work_member_score_frontend_fallback_bonus: i32,
+    pub work_member_score_quality_match_bonus: i32,
+    pub work_member_score_quality_fallback_bonus: i32,
+    pub work_member_score_high_risk_bonus: i32,
     /// WORK 완료 판정: target_files 적중률 하한 (0.0~1.0)
     pub work_target_file_hit_ratio_threshold: f64,
 }
@@ -195,6 +207,76 @@ impl Default for RuntimeConfig {
             .and_then(|v| v.parse::<usize>().ok())
             .filter(|v| *v > 0)
             .unwrap_or(3),
+            work_member_score_base_implementation_bonus: std::env::var(
+                "AGENT_COMPANY_WORK_MEMBER_SCORE_BASE_IMPLEMENTATION_BONUS",
+            )
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(2)
+            .max(0),
+            work_member_score_backend_match_bonus: std::env::var(
+                "AGENT_COMPANY_WORK_MEMBER_SCORE_BACKEND_MATCH_BONUS",
+            )
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(6)
+            .max(0),
+            work_member_score_backend_fallback_bonus: std::env::var(
+                "AGENT_COMPANY_WORK_MEMBER_SCORE_BACKEND_FALLBACK_BONUS",
+            )
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(1)
+            .max(0),
+            work_member_score_rag_match_bonus: std::env::var(
+                "AGENT_COMPANY_WORK_MEMBER_SCORE_RAG_MATCH_BONUS",
+            )
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(6)
+            .max(0),
+            work_member_score_rag_fallback_bonus: std::env::var(
+                "AGENT_COMPANY_WORK_MEMBER_SCORE_RAG_FALLBACK_BONUS",
+            )
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(1)
+            .max(0),
+            work_member_score_frontend_match_bonus: std::env::var(
+                "AGENT_COMPANY_WORK_MEMBER_SCORE_FRONTEND_MATCH_BONUS",
+            )
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(6)
+            .max(0),
+            work_member_score_frontend_fallback_bonus: std::env::var(
+                "AGENT_COMPANY_WORK_MEMBER_SCORE_FRONTEND_FALLBACK_BONUS",
+            )
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(1)
+            .max(0),
+            work_member_score_quality_match_bonus: std::env::var(
+                "AGENT_COMPANY_WORK_MEMBER_SCORE_QUALITY_MATCH_BONUS",
+            )
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(4)
+            .max(0),
+            work_member_score_quality_fallback_bonus: std::env::var(
+                "AGENT_COMPANY_WORK_MEMBER_SCORE_QUALITY_FALLBACK_BONUS",
+            )
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(1)
+            .max(0),
+            work_member_score_high_risk_bonus: std::env::var(
+                "AGENT_COMPANY_WORK_MEMBER_SCORE_HIGH_RISK_BONUS",
+            )
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(2)
+            .max(0),
             work_target_file_hit_ratio_threshold: std::env::var(
                 "AGENT_COMPANY_WORK_TARGET_FILE_HIT_RATIO_THRESHOLD",
             )
@@ -9793,6 +9875,26 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         .work_multi_required_roles_threshold,
                     multi_low_risk_member_limit: args.config.work_multi_low_risk_member_limit,
                     multi_high_risk_member_limit: args.config.work_multi_high_risk_member_limit,
+                    scoring: WorkMemberScoringPolicy {
+                        base_implementation_profile_bonus: args
+                            .config
+                            .work_member_score_base_implementation_bonus,
+                        backend_match_bonus: args.config.work_member_score_backend_match_bonus,
+                        backend_fallback_bonus: args
+                            .config
+                            .work_member_score_backend_fallback_bonus,
+                        rag_match_bonus: args.config.work_member_score_rag_match_bonus,
+                        rag_fallback_bonus: args.config.work_member_score_rag_fallback_bonus,
+                        frontend_match_bonus: args.config.work_member_score_frontend_match_bonus,
+                        frontend_fallback_bonus: args
+                            .config
+                            .work_member_score_frontend_fallback_bonus,
+                        quality_match_bonus: args.config.work_member_score_quality_match_bonus,
+                        quality_fallback_bonus: args
+                            .config
+                            .work_member_score_quality_fallback_bonus,
+                        high_risk_bonus: args.config.work_member_score_high_risk_bonus,
+                    },
                 };
                 let selected_agents = match resolve_stage_executors(
                     stage,
@@ -10100,8 +10202,11 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             &task_snapshot.work_id,
                         )
                         .await;
-                        let work_plan =
-                            build_work_execution_plan(&selected_agents_snapshot, &task_snapshot);
+                        let work_plan = build_work_execution_plan(
+                            &selected_agents_snapshot,
+                            &task_snapshot,
+                            routing_policy,
+                        );
                         let plan_summary = summarize_work_execution_plan(&work_plan);
                         let orchestrator_line = format!(
                             "[{}] [work-orchestrator] {} {}",

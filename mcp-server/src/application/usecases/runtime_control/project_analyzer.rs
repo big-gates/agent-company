@@ -4,12 +4,15 @@
 /// `.agentCompany/project-context.json`에 저장한다.
 /// 이후 verification command 추론, PLAN 프롬프트 등에서 이 파일을 읽어 사용한다.
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
+    sync::OnceLock,
+    time::SystemTime,
 };
 
 use serde::{Deserialize, Serialize};
-use tokio::fs;
+use serde_json::Value;
+use tokio::{fs, sync::Mutex};
 
 pub const CONTEXT_FILE_PATH: &str = ".agentCompany/project-context.json";
 
@@ -131,14 +134,18 @@ impl ProjectContext {
 
         for node in &self.node {
             let scripts_str = {
-            let mut keys: Vec<&str> = node.scripts.keys().map(|k| k.as_str()).collect();
-            keys.sort();
-            keys.join(", ")
-        };
+                let mut keys: Vec<&str> = node.scripts.keys().map(|k| k.as_str()).collect();
+                keys.sort();
+                keys.join(", ")
+            };
             parts.push(format!(
                 "### Node 패키지: `{}` (경로: {})\n  사용 가능한 scripts: [{}]{}",
                 node.name,
-                if node.path.is_empty() { "." } else { &node.path },
+                if node.path.is_empty() {
+                    "."
+                } else {
+                    &node.path
+                },
                 if scripts_str.is_empty() {
                     "(없음)".to_string()
                 } else {
@@ -362,7 +369,9 @@ async fn scan_top_level_tree(workdir: &Path) -> Vec<String> {
         if name.starts_with('.') || IGNORED_DIRS.contains(&name.as_str()) {
             continue;
         }
-        let Ok(ft) = entry.file_type().await else { continue };
+        let Ok(ft) = entry.file_type().await else {
+            continue;
+        };
         if ft.is_dir() {
             entries.push((name, entry.path()));
         }
@@ -538,9 +547,9 @@ fn extract_toml_package_name(content: &str) -> Option<String> {
 async fn find_node_packages(workdir: &Path) -> Vec<NodePackage> {
     let mut packages = Vec::new();
     // (디렉토리, depth) 큐
-    let mut queue: Vec<(PathBuf, usize)> = vec![(workdir.to_path_buf(), 0)];
+    let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::from([(workdir.to_path_buf(), 0)]);
 
-    while let Some((dir, depth)) = queue.pop() {
+    while let Some((dir, depth)) = queue.pop_front() {
         if depth > 3 {
             continue;
         }
@@ -550,7 +559,9 @@ async fn find_node_packages(workdir: &Path) -> Vec<NodePackage> {
             // 이 패키지 디렉토리 내부는 더 이상 탐색하지 않는다
             continue;
         }
-        let Ok(mut entries) = fs::read_dir(&dir).await else { continue };
+        let Ok(mut entries) = fs::read_dir(&dir).await else {
+            continue;
+        };
         while let Ok(Some(entry)) = entries.next_entry().await {
             let name = entry.file_name().to_string_lossy().to_string();
             if IGNORED_DIRS.contains(&name.as_str()) || name.starts_with('.') {
@@ -558,7 +569,7 @@ async fn find_node_packages(workdir: &Path) -> Vec<NodePackage> {
             }
             if let Ok(ft) = entry.file_type().await {
                 if ft.is_dir() {
-                    queue.push((entry.path(), depth + 1));
+                    queue.push_back((entry.path(), depth + 1));
                 }
             }
         }
@@ -571,17 +582,24 @@ fn parse_node_package(workdir: &Path, dir: &Path, content: &str) -> NodePackage 
         .strip_prefix(workdir)
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_default();
+    let parsed = serde_json::from_str::<Value>(content).ok();
 
-    let name = extract_json_string_field(content, "name").unwrap_or_else(|| {
-        if path.is_empty() {
-            "root".to_string()
-        } else {
-            path.clone()
-        }
-    });
+    let name = parsed
+        .as_ref()
+        .and_then(|value| extract_json_string_field(value, "name"))
+        .unwrap_or_else(|| {
+            if path.is_empty() {
+                "root".to_string()
+            } else {
+                path.clone()
+            }
+        });
 
-    let scripts = extract_json_scripts(content);
-    let framework = detect_node_framework(content);
+    let scripts = parsed
+        .as_ref()
+        .map(extract_json_scripts)
+        .unwrap_or_default();
+    let framework = detect_node_framework(parsed.as_ref(), content);
 
     NodePackage {
         path,
@@ -591,103 +609,67 @@ fn parse_node_package(workdir: &Path, dir: &Path, content: &str) -> NodePackage 
     }
 }
 
-fn extract_json_string_field(content: &str, field: &str) -> Option<String> {
-    let pattern = format!("\"{field}\"");
-    let pos = content.find(&pattern)?;
-    let after = &content[pos + pattern.len()..];
-    let colon_pos = after.find(':')?;
-    let val_start = after[colon_pos + 1..].trim_start();
-    if val_start.starts_with('"') {
-        let inner = &val_start[1..];
-        let end = inner.find('"')?;
-        Some(inner[..end].to_string())
-    } else {
-        None
-    }
+fn extract_json_string_field(value: &Value, field: &str) -> Option<String> {
+    value
+        .get(field)
+        .and_then(Value::as_str)
+        .map(|raw| raw.to_string())
 }
 
-fn extract_json_scripts(content: &str) -> HashMap<String, String> {
-    let mut scripts = HashMap::new();
-    let Some(scripts_start) = content.find("\"scripts\"") else {
-        return scripts;
-    };
-    let after = &content[scripts_start + 9..];
-    let Some(brace_start) = after.find('{') else {
-        return scripts;
-    };
-    let inner = &after[brace_start + 1..];
-
-    // 중괄호 매칭으로 scripts 블록 끝 찾기
-    let mut depth = 1usize;
-    let mut end = 0;
-    for (i, c) in inner.char_indices() {
-        match c {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    end = i;
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    let block = &inner[..end];
-
-    // "key": "value" 쌍 파싱 (JSON 파서 없이 간단 파싱)
-    let mut s = block;
-    while let Some(key_start) = s.find('"') {
-        s = &s[key_start + 1..];
-        let Some(key_end) = s.find('"') else { break };
-        let key = s[..key_end].to_string();
-        s = &s[key_end + 1..];
-
-        let Some(colon) = s.find(':') else { break };
-        s = s[colon + 1..].trim_start();
-
-        if s.starts_with('"') {
-            s = &s[1..];
-            // 이스케이프된 따옴표(\") 처리
-            let mut val = String::new();
-            let mut chars = s.char_indices();
-            let mut consumed = 0;
-            while let Some((i, c)) = chars.next() {
-                if c == '\\' {
-                    if let Some((_, nc)) = chars.next() {
-                        val.push(nc);
-                    }
-                } else if c == '"' {
-                    consumed = i + 1;
-                    break;
-                } else {
-                    val.push(c);
-                }
-            }
-            scripts.insert(key, val);
-            s = &s[consumed..];
-        }
-    }
-    scripts
+fn extract_json_scripts(value: &Value) -> HashMap<String, String> {
+    value
+        .get("scripts")
+        .and_then(Value::as_object)
+        .map(|scripts| {
+            scripts
+                .iter()
+                .filter_map(|(name, command)| {
+                    command
+                        .as_str()
+                        .map(|command_text| (name.clone(), command_text.to_string()))
+                })
+                .collect::<HashMap<String, String>>()
+        })
+        .unwrap_or_default()
 }
 
-fn detect_node_framework(content: &str) -> Option<String> {
+fn has_package_dependency(value: &Value, dep_name: &str) -> bool {
+    const DEP_FIELDS: [&str; 4] = [
+        "dependencies",
+        "devDependencies",
+        "peerDependencies",
+        "optionalDependencies",
+    ];
+    DEP_FIELDS.iter().any(|field| {
+        value
+            .get(field)
+            .and_then(Value::as_object)
+            .is_some_and(|deps| deps.contains_key(dep_name))
+    })
+}
+
+fn detect_node_framework(package_json: Option<&Value>, content: &str) -> Option<String> {
+    let has_dep = |name: &str| {
+        package_json.is_some_and(|value| has_package_dependency(value, name))
+            || content.contains(&format!("\"{name}\""))
+    };
+
     let mut fw: Vec<&str> = Vec::new();
-    if content.contains("\"next\"") || content.contains("\"next\": ") {
+    if has_dep("next") {
         fw.push("Next.js");
-    } else if content.contains("\"react\"") {
+    } else if has_dep("react") {
         fw.push("React");
     }
-    if content.contains("\"vite\"") {
+    if has_dep("vite") {
         fw.push("Vite");
     }
-    if content.contains("\"vue\"") {
+    if has_dep("vue") {
         fw.push("Vue");
     }
-    if content.contains("\"nuxt\"") {
+    if has_dep("nuxt") {
         fw.push("Nuxt");
     }
-    if content.contains("\"svelte\"") {
+    if has_dep("svelte") {
         fw.push("Svelte");
     }
     if fw.is_empty() {
@@ -704,9 +686,9 @@ fn detect_node_framework(content: &str) -> Option<String> {
 /// workdir 아래의 Python 패키지를 BFS로 탐색 (최대 depth 3)
 async fn find_python_packages(workdir: &Path) -> Vec<PythonPackage> {
     let mut packages = Vec::new();
-    let mut queue: Vec<(PathBuf, usize)> = vec![(workdir.to_path_buf(), 0)];
+    let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::from([(workdir.to_path_buf(), 0)]);
 
-    while let Some((dir, depth)) = queue.pop() {
+    while let Some((dir, depth)) = queue.pop_front() {
         if depth > 3 {
             continue;
         }
@@ -738,7 +720,9 @@ async fn find_python_packages(workdir: &Path) -> Vec<PythonPackage> {
             continue; // 이 패키지 내부는 더 이상 탐색하지 않는다
         }
 
-        let Ok(mut entries) = fs::read_dir(&dir).await else { continue };
+        let Ok(mut entries) = fs::read_dir(&dir).await else {
+            continue;
+        };
         while let Ok(Some(entry)) = entries.next_entry().await {
             let name = entry.file_name().to_string_lossy().to_string();
             if IGNORED_DIRS.contains(&name.as_str()) || name.starts_with('.') {
@@ -746,7 +730,7 @@ async fn find_python_packages(workdir: &Path) -> Vec<PythonPackage> {
             }
             if let Ok(ft) = entry.file_type().await {
                 if ft.is_dir() {
-                    queue.push((entry.path(), depth + 1));
+                    queue.push_back((entry.path(), depth + 1));
                 }
             }
         }
@@ -775,11 +759,98 @@ pub async fn save_project_context(workdir: &Path, ctx: &ProjectContext) -> std::
     }
     let json = serde_json::to_string_pretty(ctx)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-    fs::write(&path, json).await
+    fs::write(&path, json).await?;
+    project_context_cache().lock().await.remove(&path);
+    Ok(())
+}
+
+#[derive(Clone, Debug)]
+struct ProjectContextCacheEntry {
+    modified_at: Option<SystemTime>,
+    value: Option<ProjectContext>,
+}
+
+fn project_context_cache() -> &'static Mutex<HashMap<PathBuf, ProjectContextCacheEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, ProjectContextCacheEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 pub async fn load_project_context(workdir: &Path) -> Option<ProjectContext> {
     let path = workdir.join(CONTEXT_FILE_PATH);
-    let content = fs::read_to_string(&path).await.ok()?;
-    serde_json::from_str(&content).ok()
+    let metadata = match fs::metadata(&path).await {
+        Ok(value) => value,
+        Err(_) => {
+            project_context_cache().lock().await.remove(&path);
+            return None;
+        }
+    };
+    let modified_at = metadata.modified().ok();
+
+    {
+        let cache = project_context_cache().lock().await;
+        if let Some(entry) = cache.get(&path)
+            && entry.modified_at == modified_at
+        {
+            return entry.value.clone();
+        }
+    }
+
+    let loaded = fs::read_to_string(&path)
+        .await
+        .ok()
+        .and_then(|content| serde_json::from_str(&content).ok());
+
+    project_context_cache().lock().await.insert(
+        path,
+        ProjectContextCacheEntry {
+            modified_at,
+            value: loaded.clone(),
+        },
+    );
+
+    loaded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_node_package;
+    use std::path::Path;
+
+    #[test]
+    fn parse_node_package_uses_top_level_name_only() {
+        let workdir = Path::new("/tmp/work");
+        let dir = Path::new("/tmp/work/web");
+        let content = r#"{
+            "scripts": {
+                "name": "nested-name-should-not-be-used",
+                "test": "echo ok"
+            },
+            "dependencies": {
+                "react": "^18.0.0"
+            }
+        }"#;
+
+        let pkg = parse_node_package(workdir, dir, content);
+        assert_eq!(pkg.name, "web");
+        assert_eq!(pkg.scripts.get("test").map(String::as_str), Some("echo ok"));
+    }
+
+    #[test]
+    fn parse_node_package_handles_escaped_json_strings() {
+        let workdir = Path::new("/tmp/work");
+        let dir = Path::new("/tmp/work");
+        let content = r#"{
+            "name": "demo \"agent\"",
+            "scripts": {
+                "test": "node -e \"console.log(\\\"ok\\\")\""
+            }
+        }"#;
+
+        let pkg = parse_node_package(workdir, dir, content);
+        assert_eq!(pkg.name, "demo \"agent\"");
+        assert_eq!(
+            pkg.scripts.get("test").map(String::as_str),
+            Some("node -e \"console.log(\\\"ok\\\")\"")
+        );
+    }
 }
