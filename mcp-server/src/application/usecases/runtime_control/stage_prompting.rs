@@ -22,6 +22,7 @@ pub(super) fn build_auto_stage_command(
     code_excerpt: Option<&str>,
     plan_context: Option<&str>,
     retry_context: Option<&str>,
+    project_context: Option<&str>,
 ) -> String {
     let profile = agent_instruction_profile(agent.org_level.as_str(), stage);
     let compacted_title = compact_title(task.title.as_str(), profile.max_title_chars);
@@ -94,6 +95,13 @@ pub(super) fn build_auto_stage_command(
         .map(|value| value.to_string())
         .unwrap_or_else(|| "관련 코드 컨텍스트 없음".to_string());
 
+    // 프로젝트 구조 컨텍스트 블록 (init 시 분석된 결과)
+    let project_context_block = project_context
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| format!("\n{value}\n"))
+        .unwrap_or_default();
+
     let work_role_instruction = build_work_role_instruction(stage, agent, task);
     let cycle_end_commit_instruction = build_cycle_end_commit_instruction(stage);
     let work_role_instruction_block = if work_role_instruction.is_empty() {
@@ -159,7 +167,7 @@ Non-Goals:\n\
 {non_goals_lines}\n\
 {retry_context_block}\
 \n\
-[참고 컨텍스트]\n\
+[참고 컨텍스트]{project_context_block}\
 RAG Context Excerpt (role/stage):\n\
 {rag_context_block}\n\
 \n\
@@ -197,6 +205,7 @@ Repository Code Context (target-files):\n\
         plan_context_block = plan_context_block,
         retry_context_block = retry_context_block,
         stage_instructions = stage_instructions,
+        project_context_block = project_context_block,
     )
 }
 
@@ -224,9 +233,9 @@ fn build_stage_instructions(
    작업이 독립적인 두 영역으로 분리 가능하면 아래 표를 포함하세요 (단일 영역이면 생략 가능):\n\
    | Workstream | Owner | 파일 범위 |\n\
    |---|---|---|\n\
-   | WS-1 프론트엔드 | `frontend-member` | web/src/ |\n\
-   | WS-2 백엔드 | `backend-member` | mcp-server/src/ |\n\
-   Owner는 소문자 kebab-case role 이름이어야 합니다 (예: frontend-member, backend-member).\n\
+   | WS-1 [영역명] | `[역할]-member` | [실제 디렉토리 경로]/ |\n\
+   | WS-2 [영역명] | `[역할]-member` | [실제 디렉토리 경로]/ |\n\
+   Owner는 소문자 kebab-case role 이름이어야 하며 git ls-files로 확인한 실제 경로를 기반으로 작성하세요.\n\
 4) PLAN 단계에서 소스 파일을 수정하면 안 됩니다. 계획 수립만 하고 산출물은 outputDir에만 저장하세요.\n\
 5) git ls-files 결과에 없는 경로를 기록하면 WORK 단계가 실패합니다. 실제 존재하는 경로만 사용하세요.\n\
 6) 마지막 응답은 반드시 아래 형식으로 작성하세요.\n\
@@ -393,6 +402,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
 
         assert!(command.contains("lead의 1차 임무는 분해/위임/검증 계획 수립입니다."));
@@ -419,6 +429,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
 
         let goal_pos = command.find("테스트 목표").unwrap_or(usize::MAX);
@@ -439,6 +450,7 @@ mod tests {
             None,
             Some("실행 계획 내용 여기"),
             None,
+            None,
         );
 
         assert!(command.contains("[PLAN Stage Output"));
@@ -458,6 +470,7 @@ mod tests {
             None,
             None,
             Some("소스 변경 없음"),
+            None,
         );
 
         assert!(command.contains("[재시도 컨텍스트"));
@@ -475,6 +488,7 @@ mod tests {
             ".agentCompany/work/work-abc/work/chief-1",
             None,
             Some("### mcp-server/src/main.rs\n1: fn main() {}"),
+            None,
             None,
             None,
         );

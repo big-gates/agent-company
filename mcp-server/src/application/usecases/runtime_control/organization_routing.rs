@@ -459,16 +459,14 @@ fn select_member_candidates(
             }
 
             if prioritized.is_empty() {
+                // required roles와 일치하는 에이전트가 없으면 일반 fallback 사용
                 fallback.truncate(member_limit);
                 return fallback;
             }
 
-            let remain = member_limit.saturating_sub(prioritized.len());
-            if remain > 0 {
-                fallback.truncate(remain);
-                prioritized.extend(fallback);
-            }
-            prioritized.truncate(member_limit);
+            // required_work_roles가 지정된 경우:
+            // 1. prioritized 전원 실행 (member_limit으로 자르지 않음 — chief가 명시한 workstream 수 존중)
+            // 2. fallback(과거 작업에서 생성된 무관한 auto 에이전트 등)은 추가하지 않음
             return prioritized;
         }
     }

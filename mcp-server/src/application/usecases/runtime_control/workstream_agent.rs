@@ -51,12 +51,15 @@ pub(super) async fn ensure_work_agents_from_plan(
         agents.iter().map(|a| a.role_name.to_lowercase()).collect();
 
     // 4. reports_to 기본값 결정 (lead 우선, 없으면 chief)
-    let parent_id = agents
+    let chief_id = agents
+        .iter()
+        .find(|a| a.org_level == "chief")
+        .map(|a| a.id.clone());
+    let existing_lead_id = agents
         .iter()
         .find(|a| a.org_level == "lead")
-        .or_else(|| agents.iter().find(|a| a.org_level == "chief"))
         .map(|a| a.id.clone());
-    let Some(parent_id) = parent_id else {
+    let Some(parent_id) = existing_lead_id.clone().or_else(|| chief_id.clone()) else {
         return required_role_set;
     };
 
@@ -75,6 +78,48 @@ pub(super) async fn ensure_work_agents_from_plan(
         .join("roles");
 
     let mut newly_created: Vec<RuntimeUserAgent> = Vec::new();
+
+    // 6. AUTO-LEAD: 워크스트림이 2개 이상이지만 lead가 없으면 delivery-lead 자동 생성.
+    //    멤버들은 이 lead에게 reporting하므로 올바른 계층(chief→lead→members)이 형성된다.
+    let effective_member_parent_id =
+        if required_roles.len() >= 2 && existing_lead_id.is_none() {
+            let lead_id = uuid::Uuid::new_v4().to_string();
+            let lead_agent = RuntimeUserAgent {
+                id: lead_id.clone(),
+                r#type: default_type.clone(),
+                display_name: "Tech Lead (auto)".to_string(),
+                persona_summary:
+                    "워크스트림 분할·멤버 위임을 담당하는 자동 생성 lead".to_string(),
+                org_level: "lead".to_string(),
+                role_name: "delivery-lead".to_string(),
+                primary_goal:
+                    "execution-plan.md를 기반으로 work-breakdown.md를 작성하고 각 멤버에게 파일 범위를 위임한다."
+                        .to_string(),
+                reports_to: chief_id.clone(),
+                created_at: Utc::now().to_rfc3339(),
+                tone: None,
+                strengths: vec![],
+                limitations: vec![],
+                primary_kpis: vec![],
+            };
+            push_log_message(
+                push_tx,
+                workdir_key,
+                "stdout",
+                &format!(
+                    "[work-agent-provisioner] 워크스트림 {}개 감지 → lead 없음 \
+→ delivery-lead 자동 생성 (id={} type={} reportsTo={})",
+                    required_roles.len(),
+                    lead_id,
+                    default_type,
+                    chief_id.as_deref().unwrap_or("none")
+                ),
+            );
+            newly_created.push(lead_agent);
+            lead_id
+        } else {
+            parent_id.clone()
+        };
 
     for role_name in &required_roles {
         let role_name = role_name.to_string();
@@ -106,7 +151,7 @@ pub(super) async fn ensure_work_agents_from_plan(
             org_level: profile.org_level.clone(),
             role_name: role_name.clone(),
             primary_goal: profile.primary_goal.clone(),
-            reports_to: Some(parent_id.clone()),
+            reports_to: Some(effective_member_parent_id.clone()),
             created_at: Utc::now().to_rfc3339(),
             tone: None,
             strengths: vec![],
@@ -116,7 +161,7 @@ pub(super) async fn ensure_work_agents_from_plan(
 
         let log_msg = format!(
             "[work-agent-provisioner] 미등록 role '{}' → 에이전트 자동 생성 (id={} type={} reportsTo={})",
-            role_name, new_agent.id, new_agent.r#type, parent_id
+            role_name, new_agent.id, new_agent.r#type, effective_member_parent_id
         );
         push_log_message(push_tx, workdir_key, "stdout", &log_msg);
 

@@ -29,6 +29,7 @@ mod directive_routing;
 mod follow_up;
 mod organization_routing;
 mod policy;
+mod project_analyzer;
 mod rag_context;
 mod reporting;
 mod runtime_environment;
@@ -2647,6 +2648,7 @@ impl RuntimeControlService {
             .init_workspace(normalized.clone(), reset)
             .await?;
         self.ensure_fixed_chief_agent(&normalized_key).await?;
+        self.trigger_project_context_analysis(normalized.clone());
         self.trigger_rag_reindex_on_init(normalized.clone());
         self.start(normalized_key).await
     }
@@ -2707,6 +2709,27 @@ impl RuntimeControlService {
         self.repository.write_user_agents(&settings).await?;
         self.broadcast_org_chart_message(workdir_key).await;
         Ok(())
+    }
+
+    fn trigger_project_context_analysis(&self, workdir: PathBuf) {
+        tokio::spawn(async move {
+            let ctx = project_analyzer::analyze_project(&workdir).await;
+            match project_analyzer::save_project_context(&workdir, &ctx).await {
+                Ok(_) => {
+                    info!(
+                        "project context analyzed: root={}, languages=[{}], rust={}, node={}, python={}",
+                        ctx.project_root,
+                        ctx.languages.join(", "),
+                        ctx.rust.as_ref().map(|r| r.members.len()).unwrap_or(0),
+                        ctx.node.len(),
+                        ctx.python.len(),
+                    );
+                }
+                Err(e) => {
+                    warn!("project context save failed: {e}");
+                }
+            }
+        });
     }
 
     fn trigger_rag_reindex_on_init(&self, workdir: PathBuf) {

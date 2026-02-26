@@ -22,6 +22,8 @@ use crate::{
     },
 };
 
+use super::project_analyzer;
+
 const RUNTIME_STDOUT_CAPTURE_FILE: &str = "_runtime-stream.log";
 const FORBIDDEN_TEMPLATE_SOURCE_PREFIXES: [&str; 2] = ["knowledge-base/", "rag-agent-core/"];
 const WORKTREE_ROOT_DIR: &str = ".agentCompany/worktrees";
@@ -262,47 +264,69 @@ async fn build_repo_code_context_excerpt(
     Some(truncate_with_ellipsis(&blocks.join("\n\n"), max_chars))
 }
 
-fn infer_default_verification_commands(task: &WorkTask) -> Vec<String> {
-    let normalized_paths = task
+/// init_workspace 시 저장된 project-context.json을 우선 사용하고,
+/// 없으면 ad-hoc으로 config 파일을 직접 읽어 검증 명령을 추론한다.
+async fn infer_default_verification_commands(task: &WorkTask, workdir: &Path) -> Vec<String> {
+    let abs_targets: Vec<PathBuf> = task
         .target_files
         .iter()
-        .map(|value| normalize_path_value(value).to_lowercase())
-        .collect::<Vec<_>>();
-    let has_backend_scope = normalized_paths.iter().any(|path| {
-        path.contains("mcp-server/")
-            || path.ends_with(".rs")
-            || path.contains(".rs")
-            || path.contains("/api/")
-    });
-    let has_frontend_scope = normalized_paths.iter().any(|path| {
-        path.contains("web/")
-            || path.ends_with(".ts")
-            || path.ends_with(".tsx")
-            || path.contains(".ts")
-            || path.contains(".tsx")
-            || path.contains(".css")
-    });
-    let has_rag_scope = normalized_paths
-        .iter()
-        .any(|path| path.contains("rag-engine/") || path.contains("knowledge-base/"));
+        .map(|f| {
+            let p = PathBuf::from(f.as_str());
+            if p.is_absolute() { p } else { workdir.join(&p) }
+        })
+        .collect();
 
-    let mut commands = Vec::<String>::new();
-    if has_backend_scope {
-        commands.push("cargo test --quiet -p mcp-server".to_string());
+    // 1순위: init 시 저장된 project-context.json 활용
+    if let Some(ctx) = project_analyzer::load_project_context(workdir).await {
+        let commands = ctx.infer_verification_commands(&abs_targets, workdir);
+        if !commands.is_empty() {
+            return commands;
+        }
     }
-    if has_frontend_scope {
-        commands.push("npm -C web run -s typecheck".to_string());
+
+    // 2순위 (fallback): ad-hoc config 파일 분석
+    let mut commands: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    if abs_targets
+        .iter()
+        .any(|p| p.extension().is_some_and(|e| e == "rs"))
+    {
+        if let Some(cmd) = infer_cargo_command(workdir, &abs_targets).await {
+            if seen.insert(cmd.clone()) {
+                commands.push(cmd);
+            }
+        }
     }
-    if has_rag_scope {
-        commands.push("uv run --project rag-engine rag-engine/cli.py status".to_string());
+
+    if abs_targets.iter().any(|p| {
+        matches!(
+            p.extension().and_then(|e| e.to_str()),
+            Some("ts" | "tsx" | "js" | "jsx" | "css" | "vue" | "svelte")
+        )
+    }) {
+        if let Some(cmd) = infer_npm_command(workdir, &abs_targets).await {
+            if seen.insert(cmd.clone()) {
+                commands.push(cmd);
+            }
+        }
     }
-    if commands.is_empty() {
-        commands.push("cargo test --quiet -p mcp-server".to_string());
+
+    if abs_targets
+        .iter()
+        .any(|p| p.extension().is_some_and(|e| e == "py"))
+    {
+        if let Some(cmd) = infer_pytest_command(workdir, &abs_targets).await {
+            if seen.insert(cmd.clone()) {
+                commands.push(cmd);
+            }
+        }
     }
+
     commands
 }
 
-fn resolve_work_verification_commands(task: &WorkTask) -> Vec<String> {
+async fn resolve_work_verification_commands(task: &WorkTask, workdir: &Path) -> Vec<String> {
     if !task.verification_commands.is_empty() {
         let mut commands = Vec::<String>::new();
         let mut seen = HashSet::<String>::new();
@@ -322,7 +346,173 @@ fn resolve_work_verification_commands(task: &WorkTask) -> Vec<String> {
             return commands;
         }
     }
-    infer_default_verification_commands(task)
+    infer_default_verification_commands(task, workdir).await
+}
+
+/// target 파일에서 위로 올라가며 가장 가까운 Cargo.toml을 찾고,
+/// 패키지 이름을 읽어 `cargo test --quiet -p <name>` 명령을 반환한다.
+async fn infer_cargo_command(workdir: &Path, abs_targets: &[PathBuf]) -> Option<String> {
+    let root_cargo = workdir.join("Cargo.toml");
+    let root_content = fs::read_to_string(&root_cargo).await.ok()?;
+    let is_workspace = root_content.contains("[workspace]");
+
+    if !is_workspace {
+        if let Some(name) = extract_toml_package_name(&root_content) {
+            return Some(format!("cargo test --quiet -p {}", name));
+        }
+        return Some("cargo test --quiet".to_string());
+    }
+
+    // workspace: target 파일 위로 올라가며 member Cargo.toml 탐색
+    let mut found_packages: Vec<String> = Vec::new();
+    let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
+    for target in abs_targets {
+        let mut dir = match target.parent() {
+            Some(p) => p.to_path_buf(),
+            None => continue,
+        };
+        loop {
+            if dir == workdir || !dir.starts_with(workdir) {
+                break;
+            }
+            if seen_dirs.insert(dir.clone()) {
+                let member_cargo = dir.join("Cargo.toml");
+                if let Ok(content) = fs::read_to_string(&member_cargo).await {
+                    if !content.contains("workspace = true") {
+                        if let Some(name) = extract_toml_package_name(&content) {
+                            if !found_packages.contains(&name) {
+                                found_packages.push(name);
+                            }
+                        }
+                    }
+                }
+            }
+            match dir.parent() {
+                Some(p) => dir = p.to_path_buf(),
+                None => break,
+            }
+        }
+    }
+
+    if found_packages.is_empty() {
+        Some("cargo test --quiet --workspace".to_string())
+    } else if found_packages.len() == 1 {
+        Some(format!("cargo test --quiet -p {}", found_packages[0]))
+    } else {
+        Some("cargo test --quiet --workspace".to_string())
+    }
+}
+
+/// target 파일에서 위로 올라가며 가장 가까운 package.json을 찾고,
+/// scripts 섹션에서 typecheck/test 스크립트를 읽어 npm 명령을 반환한다.
+async fn infer_npm_command(workdir: &Path, abs_targets: &[PathBuf]) -> Option<String> {
+    let pkg_paths = find_nearest_config_files(workdir, abs_targets, "package.json").await;
+    for pkg_path in &pkg_paths {
+        let Ok(content) = fs::read_to_string(pkg_path).await else {
+            continue;
+        };
+        // `"<script>":` 패턴으로 우선순위 순 탐색 (JSON 파서 없이 string 검색)
+        let script = ["typecheck", "type-check", "tsc", "check", "test"]
+            .iter()
+            .find(|&&s| {
+                content.contains(&format!("\"{}\":", s))
+                    || content.contains(&format!("\"{}\" :", s))
+            })
+            .copied();
+
+        let Some(script_name) = script else { continue };
+
+        let pkg_dir = pkg_path.parent().unwrap_or(workdir);
+        let rel = pkg_dir.strip_prefix(workdir).ok()?;
+        let rel_str = rel.to_string_lossy();
+        return Some(if rel_str.is_empty() {
+            format!("npm run {}", script_name)
+        } else {
+            format!("npm -C {} run {}", rel_str, script_name)
+        });
+    }
+    None
+}
+
+/// target 파일에서 위로 올라가며 pyproject.toml / pytest.ini 등을 찾고
+/// pytest 명령을 반환한다.
+async fn infer_pytest_command(workdir: &Path, abs_targets: &[PathBuf]) -> Option<String> {
+    for config_name in ["pyproject.toml", "pytest.ini", "setup.cfg", "setup.py"] {
+        let found = find_nearest_config_files(workdir, abs_targets, config_name).await;
+        if let Some(cfg_path) = found.into_iter().next() {
+            let cfg_dir = cfg_path.parent().unwrap_or(workdir);
+            let rel = cfg_dir.strip_prefix(workdir).ok()?;
+            let rel_str = rel.to_string_lossy();
+            return Some(if rel_str.is_empty() {
+                "python -m pytest --tb=short -q".to_string()
+            } else {
+                format!("python -m pytest {} --tb=short -q", rel_str)
+            });
+        }
+    }
+    Some("python -m pytest --tb=short -q".to_string())
+}
+
+/// target 파일들 각각에서 위로 올라가며 config_name 파일을 탐색한다. workdir 경계를 넘지 않는다.
+async fn find_nearest_config_files(
+    workdir: &Path,
+    abs_targets: &[PathBuf],
+    config_name: &str,
+) -> Vec<PathBuf> {
+    let mut result: Vec<PathBuf> = Vec::new();
+    let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
+    for target in abs_targets {
+        let mut dir = match target.parent() {
+            Some(p) => p.to_path_buf(),
+            None => continue,
+        };
+        loop {
+            if seen_dirs.insert(dir.clone()) {
+                let candidate = dir.join(config_name);
+                if candidate.exists() {
+                    if !result.contains(&candidate) {
+                        result.push(candidate);
+                    }
+                    break;
+                }
+            }
+            if dir == workdir || !dir.starts_with(workdir) {
+                break;
+            }
+            match dir.parent() {
+                Some(p) => dir = p.to_path_buf(),
+                None => break,
+            }
+        }
+    }
+    result
+}
+
+/// Cargo.toml에서 [package] 섹션의 name 필드를 추출한다.
+fn extract_toml_package_name(content: &str) -> Option<String> {
+    let mut in_package = false;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed == "[package]" {
+            in_package = true;
+            continue;
+        }
+        if trimmed.starts_with('[') {
+            in_package = false;
+            continue;
+        }
+        if in_package {
+            if let Some(rest) = trimmed.strip_prefix("name") {
+                if let Some(rest) = rest.trim().strip_prefix('=') {
+                    let name = rest.trim().trim_matches('"').trim_matches('\'').trim();
+                    if !name.is_empty() {
+                        return Some(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 pub(super) async fn run_work_verification_commands(
@@ -334,7 +524,7 @@ pub(super) async fn run_work_verification_commands(
     task: &WorkTask,
     timeout_ms: u64,
 ) -> Result<(), String> {
-    let verification_commands = resolve_work_verification_commands(task);
+    let verification_commands = resolve_work_verification_commands(task, execution_root).await;
     if verification_commands.is_empty() {
         return Err(
             "failureKind=VerificationCommandMissing 검증 명령을 확인할 수 없습니다.".to_string(),
@@ -525,6 +715,11 @@ pub(super) async fn execute_auto_stage_command(
     let code_context_excerpt =
         build_repo_code_context_excerpt(&workdir_path, active_task, 3, 5_000).await;
 
+    // 프로젝트 구조 컨텍스트 (init 시 저장된 project-context.json)
+    let project_context_summary = project_analyzer::load_project_context(&workdir_path)
+        .await
+        .map(|ctx| ctx.to_prompt_summary());
+
     let pre_worktree_snapshot = {
         if let Some(paths) = read_git_changed_paths(&workdir_path).await {
             let fingerprints = read_git_changed_path_fingerprints(&workdir_path, &paths).await;
@@ -590,6 +785,7 @@ pub(super) async fn execute_auto_stage_command(
             code_context_excerpt.as_deref(),
             plan_context.as_deref(),
             retry_context.as_deref(),
+            project_context_summary.as_deref(),
         );
         let command_with_language = build_agent_instruction(
             &raw_command,
