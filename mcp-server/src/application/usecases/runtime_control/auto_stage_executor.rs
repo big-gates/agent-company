@@ -98,6 +98,343 @@ async fn read_plan_stage_context(
     }
 }
 
+fn normalize_path_value(raw: &str) -> String {
+    raw.trim()
+        .trim_matches(|ch: char| matches!(ch, '`' | '"' | '\''))
+        .replace('\\', "/")
+}
+
+fn normalize_target_scope_patterns(values: &[String]) -> Vec<String> {
+    values
+        .iter()
+        .map(|value| normalize_path_value(value))
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>()
+}
+
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let p = pattern.chars().collect::<Vec<_>>();
+    let t = text.chars().collect::<Vec<_>>();
+    let mut dp = vec![vec![false; t.len() + 1]; p.len() + 1];
+    dp[0][0] = true;
+
+    for i in 1..=p.len() {
+        if p[i - 1] == '*' {
+            dp[i][0] = dp[i - 1][0];
+        }
+    }
+
+    for i in 1..=p.len() {
+        for j in 1..=t.len() {
+            if p[i - 1] == '*' {
+                dp[i][j] = dp[i - 1][j] || dp[i][j - 1];
+            } else if p[i - 1] == '?' || p[i - 1] == t[j - 1] {
+                dp[i][j] = dp[i - 1][j - 1];
+            }
+        }
+    }
+
+    dp[p.len()][t.len()]
+}
+
+fn path_matches_target_scope(path: &str, pattern: &str) -> bool {
+    let normalized_path = normalize_path_value(path);
+    let normalized_pattern = normalize_path_value(pattern)
+        .replace("**", "*")
+        .trim_end_matches('/')
+        .to_string();
+    if normalized_pattern.is_empty() {
+        return false;
+    }
+
+    if !normalized_pattern.contains('*') && !normalized_pattern.contains('?') {
+        if normalized_path == normalized_pattern {
+            return true;
+        }
+        return normalized_path.starts_with(&format!("{}/", normalized_pattern));
+    }
+
+    wildcard_match(&normalized_pattern, &normalized_path)
+}
+
+pub(super) fn collect_out_of_scope_source_paths(
+    source_paths: &[String],
+    target_patterns: &[String],
+) -> Vec<String> {
+    let normalized_patterns = normalize_target_scope_patterns(target_patterns);
+    if normalized_patterns.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out_of_scope = source_paths
+        .iter()
+        .filter(|path| {
+            let normalized_path = normalize_path_value(path);
+            !normalized_patterns
+                .iter()
+                .any(|pattern| path_matches_target_scope(&normalized_path, pattern))
+        })
+        .map(|path| normalize_path_value(path))
+        .collect::<Vec<_>>();
+    out_of_scope.sort();
+    out_of_scope.dedup();
+    out_of_scope
+}
+
+async fn read_git_tracked_files(workdir: &Path) -> Vec<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(workdir)
+        .args(["ls-files", "--cached"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .await;
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(normalize_path_value)
+        .collect()
+}
+
+async fn build_repo_code_context_excerpt(
+    workdir: &Path,
+    task: &WorkTask,
+    max_files: usize,
+    max_chars: usize,
+) -> Option<String> {
+    let patterns = normalize_target_scope_patterns(&task.target_files);
+    if patterns.is_empty() || max_files == 0 || max_chars == 0 {
+        return None;
+    }
+
+    let tracked = read_git_tracked_files(workdir).await;
+    if tracked.is_empty() {
+        return None;
+    }
+
+    let mut selected_paths = tracked
+        .into_iter()
+        .filter(|path| {
+            patterns
+                .iter()
+                .any(|pattern| path_matches_target_scope(path, pattern))
+        })
+        .take(max_files)
+        .collect::<Vec<_>>();
+    selected_paths.sort();
+    selected_paths.dedup();
+    if selected_paths.is_empty() {
+        return None;
+    }
+
+    let mut blocks = Vec::<String>::new();
+    for relative_path in selected_paths {
+        let full_path = workdir.join(&relative_path);
+        let Ok(content) = fs::read_to_string(&full_path).await else {
+            continue;
+        };
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let snippet = trimmed
+            .lines()
+            .take(80)
+            .enumerate()
+            .map(|(index, line)| format!("{:>3}: {}", index + 1, truncate_with_ellipsis(line, 180)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        blocks.push(format!("### {}\n{}", relative_path, snippet));
+    }
+
+    if blocks.is_empty() {
+        return None;
+    }
+
+    Some(truncate_with_ellipsis(&blocks.join("\n\n"), max_chars))
+}
+
+fn infer_default_verification_commands(task: &WorkTask) -> Vec<String> {
+    let normalized_paths = task
+        .target_files
+        .iter()
+        .map(|value| normalize_path_value(value).to_lowercase())
+        .collect::<Vec<_>>();
+    let has_backend_scope = normalized_paths.iter().any(|path| {
+        path.contains("mcp-server/")
+            || path.ends_with(".rs")
+            || path.contains(".rs")
+            || path.contains("/api/")
+    });
+    let has_frontend_scope = normalized_paths.iter().any(|path| {
+        path.contains("web/")
+            || path.ends_with(".ts")
+            || path.ends_with(".tsx")
+            || path.contains(".ts")
+            || path.contains(".tsx")
+            || path.contains(".css")
+    });
+    let has_rag_scope = normalized_paths
+        .iter()
+        .any(|path| path.contains("rag-engine/") || path.contains("knowledge-base/"));
+
+    let mut commands = Vec::<String>::new();
+    if has_backend_scope {
+        commands.push("cargo test --quiet -p mcp-server".to_string());
+    }
+    if has_frontend_scope {
+        commands.push("npm -C web run -s typecheck".to_string());
+    }
+    if has_rag_scope {
+        commands.push("uv run --project rag-engine rag-engine/cli.py status".to_string());
+    }
+    if commands.is_empty() {
+        commands.push("cargo test --quiet -p mcp-server".to_string());
+    }
+    commands
+}
+
+fn resolve_work_verification_commands(task: &WorkTask) -> Vec<String> {
+    if !task.verification_commands.is_empty() {
+        let mut commands = Vec::<String>::new();
+        let mut seen = HashSet::<String>::new();
+        for value in task
+            .verification_commands
+            .iter()
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty())
+            .map(|value| truncate_with_ellipsis(value, 240))
+        {
+            let key = value.to_lowercase();
+            if seen.insert(key) {
+                commands.push(value);
+            }
+        }
+        if !commands.is_empty() {
+            return commands;
+        }
+    }
+    infer_default_verification_commands(task)
+}
+
+pub(super) async fn run_work_verification_commands(
+    push_tx: &broadcast::Sender<super::WsPushEvent>,
+    workdir_string: &str,
+    selected_agent: &RuntimeUserAgent,
+    request_id: &str,
+    execution_root: &Path,
+    task: &WorkTask,
+    timeout_ms: u64,
+) -> Result<(), String> {
+    let verification_commands = resolve_work_verification_commands(task);
+    if verification_commands.is_empty() {
+        return Err(
+            "failureKind=VerificationCommandMissing 검증 명령을 확인할 수 없습니다.".to_string(),
+        );
+    }
+
+    for command in verification_commands {
+        super::push_agent_stream_message(
+            push_tx,
+            workdir_string,
+            &selected_agent.id,
+            request_id,
+            "system",
+            format!("검증 실행 시작: {}", command),
+        );
+
+        let child = Command::new("/bin/sh")
+            .arg("-lc")
+            .arg(&command)
+            .current_dir(execution_root)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let Ok(child) = child else {
+            return Err(format!(
+                "failureKind=VerificationCommandSpawnFailed 검증 명령 실행 준비 실패: {}",
+                command
+            ));
+        };
+
+        let timeout_limit = timeout_ms.min(15 * 60 * 1000).max(30_000);
+        let output = tokio::time::timeout(
+            std::time::Duration::from_millis(timeout_limit),
+            child.wait_with_output(),
+        )
+        .await;
+        let Ok(output) = output else {
+            return Err(format!(
+                "failureKind=VerificationCommandTimeout 검증 타임아웃: {}",
+                command
+            ));
+        };
+        let Ok(output) = output else {
+            return Err(format!(
+                "failureKind=VerificationCommandFailed 검증 명령 실행 실패: {}",
+                command
+            ));
+        };
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let detail = truncate_with_ellipsis(stderr.trim(), 240);
+            return Err(format!(
+                "failureKind=VerificationCommandFailed command=`{}` detail={}",
+                command, detail
+            ));
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stdout_summary = truncate_with_ellipsis(stdout.trim(), 180);
+        super::push_agent_stream_message(
+            push_tx,
+            workdir_string,
+            &selected_agent.id,
+            request_id,
+            "system",
+            format!("검증 통과: {} ({})", command, stdout_summary),
+        );
+    }
+
+    Ok(())
+}
+
+fn retry_guide_for_failure_kind(kind: &str) -> &'static str {
+    match kind {
+        "ScopeViolation" => {
+            "target files 목록을 재확인하고 범위 밖 변경 파일은 되돌린 뒤 다시 실행하세요."
+        }
+        "VerificationCommandFailed" | "VerificationCommandTimeout" => {
+            "검증 명령 실패 원인을 먼저 수정한 뒤 동일 명령을 재실행해 통과를 확인하세요."
+        }
+        "ArtifactOnly" => {
+            "outputDir 문서만 수정하지 말고 프로젝트 소스 파일(.agentCompany/ 밖)을 실제로 변경하세요."
+        }
+        "PlanArtifactMissing" => {
+            "outputDir에 execution-plan.md를 작성하고 실제 파일 경로를 명시하세요."
+        }
+        _ => "실패 원인을 해결한 뒤 동일 stage를 다시 실행하세요.",
+    }
+}
+
+fn build_retry_context(reason: &str, failure_kind: &str) -> String {
+    format!(
+        "failureKind={}\nreason={}\nretryGuide={}",
+        failure_kind,
+        truncate_with_ellipsis(reason, 320),
+        retry_guide_for_failure_kind(failure_kind)
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn execute_auto_stage_command(
     push_tx: &broadcast::Sender<super::WsPushEvent>,
@@ -185,6 +522,8 @@ pub(super) async fn execute_auto_stage_command(
     } else {
         None
     };
+    let code_context_excerpt =
+        build_repo_code_context_excerpt(&workdir_path, active_task, 3, 5_000).await;
 
     let pre_worktree_snapshot = {
         if let Some(paths) = read_git_changed_paths(&workdir_path).await {
@@ -248,6 +587,7 @@ pub(super) async fn execute_auto_stage_command(
             policy_hash,
             &output_dir_str,
             rag_excerpt.as_deref(),
+            code_context_excerpt.as_deref(),
             plan_context.as_deref(),
             retry_context.as_deref(),
         );
@@ -397,7 +737,11 @@ pub(super) async fn execute_auto_stage_command(
                 stage,
                 active_task.work_id,
                 selected_agent.id,
-                if outcome.is_success() { "success" } else { "failed" },
+                if outcome.is_success() {
+                    "success"
+                } else {
+                    "failed"
+                },
                 stage_duration_ms,
                 attempt + 1,
                 max_attempts,
@@ -410,7 +754,6 @@ pub(super) async fn execute_auto_stage_command(
                 .message()
                 .map(|m| m.to_string())
                 .unwrap_or_else(|| "CLI 실행 실패".to_string());
-            // P4: 실패 원인 분류 로깅
             let failure_kind = detect_failure_kind(&reason);
             super::push_agent_stream_message(
                 push_tx,
@@ -426,7 +769,7 @@ pub(super) async fn execute_auto_stage_command(
                     max_attempts,
                 ),
             );
-            retry_context = Some(truncate_with_ellipsis(&reason, 400));
+            retry_context = Some(build_retry_context(&reason, failure_kind));
             last_outcome = outcome;
             continue 'attempt_loop;
         }
@@ -455,7 +798,7 @@ pub(super) async fn execute_auto_stage_command(
                     "자동 실행 중 git 브랜치 변경이 감지되었습니다 ({} -> {}).",
                     before_branch, after_branch_label
                 ));
-                retry_context = Some(reason);
+                retry_context = Some(build_retry_context(&reason, "BranchChanged"));
                 last_outcome = failed;
                 continue 'attempt_loop;
             }
@@ -495,7 +838,7 @@ pub(super) async fn execute_auto_stage_command(
                     ),
                 );
                 let failed = super::CommandExecutionOutcome::failed(reason.clone());
-                retry_context = Some(reason);
+                retry_context = Some(build_retry_context(&reason, "ForbiddenTemplate"));
                 last_outcome = failed;
                 continue 'attempt_loop;
             }
@@ -522,7 +865,7 @@ pub(super) async fn execute_auto_stage_command(
                         reason
                     ),
                 );
-                retry_context = Some(reason.clone());
+                retry_context = Some(build_retry_context(&reason, "PlanArtifactMissing"));
                 last_outcome =
                     super::CommandExecutionOutcome::failed("PlanArtifactMissing".to_string());
                 continue 'attempt_loop;
@@ -538,18 +881,18 @@ pub(super) async fn execute_auto_stage_command(
         // --- WORK source-change enforcement ---
         let post_worktree_paths = post_worktree_paths_after_check;
 
-        let output_artifact_changes =
-            if let Some(before_output_artifact_snapshot) = pre_output_artifact_snapshot.as_ref() {
-                let after_output_artifact_snapshot =
-                    read_work_output_artifact_fingerprints(&workdir_path, &active_task.work_id)
-                        .await;
-                classify_changed_paths_by_fingerprints(
-                    before_output_artifact_snapshot,
-                    &after_output_artifact_snapshot,
-                )
-            } else {
-                Vec::new()
-            };
+        let output_artifact_changes = if let Some(before_output_artifact_snapshot) =
+            pre_output_artifact_snapshot.as_ref()
+        {
+            let after_output_artifact_snapshot =
+                read_work_output_artifact_fingerprints(&workdir_path, &active_task.work_id).await;
+            classify_changed_paths_by_fingerprints(
+                before_output_artifact_snapshot,
+                &after_output_artifact_snapshot,
+            )
+        } else {
+            Vec::new()
+        };
 
         let Some((before_paths, before_fingerprints)) = pre_worktree_snapshot.as_ref() else {
             let artifact_summary = summarize_paths(&output_artifact_changes, 8);
@@ -649,7 +992,7 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
                 "유효한 WORK 소스 변경이 감지되지 않았습니다. 프로젝트 소스 파일 1개 이상을 수정하세요."
                     .to_string(),
             );
-            retry_context = Some(reason);
+            retry_context = Some(build_retry_context(&reason, "ArtifactOnly"));
             last_outcome = failed;
             continue 'attempt_loop;
         }
@@ -676,7 +1019,62 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
                 "루트 템플릿 경로는 수정할 수 없습니다. outputDir 또는 .agentCompany/knowledge-base를 사용하세요. 감지된 변경={}",
                 forbidden_summary
             ));
-            retry_context = Some(reason);
+            retry_context = Some(build_retry_context(&reason, "ForbiddenTemplate"));
+            last_outcome = failed;
+            continue 'attempt_loop;
+        }
+
+        let out_of_scope_paths =
+            collect_out_of_scope_source_paths(&all_source_paths, &active_task.target_files);
+        if !out_of_scope_paths.is_empty() {
+            let out_of_scope_summary = summarize_paths(&out_of_scope_paths, 8);
+            let scope_summary = summarize_paths(&active_task.target_files, 8);
+            let reason = format!(
+                "targetFiles 범위 밖 소스 변경 감지. outOfScope={} allowedScope={}",
+                out_of_scope_summary, scope_summary
+            );
+            super::push_agent_stream_message(
+                push_tx,
+                &workdir_string,
+                &selected_agent.id,
+                "work-scope-verifier",
+                "stderr",
+                format!(
+                    "WORK 결과 반려: failureKind=ScopeViolation outOfScope={} allowedScope={}",
+                    out_of_scope_summary, scope_summary
+                ),
+            );
+            let failed = super::CommandExecutionOutcome::failed(format!(
+                "failureKind=ScopeViolation targetFiles 범위를 벗어난 변경이 감지되었습니다: {}",
+                out_of_scope_summary
+            ));
+            retry_context = Some(build_retry_context(&reason, "ScopeViolation"));
+            last_outcome = failed;
+            continue 'attempt_loop;
+        }
+
+        if let Err(reason) = run_work_verification_commands(
+            push_tx,
+            &workdir_string,
+            selected_agent,
+            "verification-gate",
+            &workdir_path,
+            active_task,
+            timeout_ms,
+        )
+        .await
+        {
+            super::push_agent_stream_message(
+                push_tx,
+                &workdir_string,
+                &selected_agent.id,
+                "verification-gate",
+                "stderr",
+                format!("WORK 결과 반려: {}", reason),
+            );
+            let failure_kind = detect_failure_kind(&reason);
+            let failed = super::CommandExecutionOutcome::failed(reason.clone());
+            retry_context = Some(build_retry_context(&reason, failure_kind));
             last_outcome = failed;
             continue 'attempt_loop;
         }
@@ -687,13 +1085,55 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
             &selected_agent.id,
             "work-change-verifier",
             "system",
-            format!("WORK 소스 변경 확인: {}", summarize_paths(&all_source_paths, 8)),
+            format!(
+                "WORK 소스 변경 확인: {}",
+                summarize_paths(&all_source_paths, 8)
+            ),
         );
+
+        // P7: correctFileModified 계측 — target_files 중 실제 수정된 비율을 metrics.ndjson에 기록
+        let correct_ratio =
+            compute_correct_file_modified_ratio(&active_task.target_files, &all_source_paths);
+        let _ = super::reporting::append_work_file_accuracy_metric(
+            paths,
+            &workdir_string,
+            &active_task.work_id,
+            &selected_agent.id,
+            &selected_agent.org_level,
+            correct_ratio,
+            active_task.target_files.len(),
+            all_source_paths.len(),
+            metrics_max_entries,
+        )
+        .await;
 
         return outcome;
     }
 
     last_outcome
+}
+
+/// P7: target_files 중 실제 수정된 소스 파일 비율 계산 (0.0 ~ 1.0).
+/// target_files가 비어 있으면 측정 불가이므로 1.0 반환.
+fn compute_correct_file_modified_ratio(
+    target_files: &[String],
+    changed_source_paths: &[String],
+) -> f64 {
+    if target_files.is_empty() {
+        return 1.0;
+    }
+    let hit_count = target_files
+        .iter()
+        .filter(|target| {
+            changed_source_paths.iter().any(|changed| {
+                // 정확 일치 또는 suffix 매칭 (상대/절대경로 차이 허용)
+                changed == target.as_str()
+                    || changed.ends_with(target.as_str())
+                    || target.ends_with(changed.as_str())
+            })
+        })
+        .count();
+    hit_count as f64 / target_files.len() as f64
 }
 
 pub(super) async fn read_work_output_artifact_fingerprints(
@@ -1969,11 +2409,21 @@ fn is_forbidden_template_source_path(path: &str) -> bool {
 
 /// P4: 실패 메시지에서 원인 종류를 분류한다.
 fn detect_failure_kind(reason: &str) -> &'static str {
-    if reason.contains("PlanArtifactMissing") || reason.contains("execution-plan.md") {
+    if reason.contains("failureKind=ScopeViolation") || reason.contains("범위 밖") {
+        "ScopeViolation"
+    } else if reason.contains("failureKind=VerificationCommandFailed")
+        || reason.contains("failureKind=VerificationCommandSpawnFailed")
+        || reason.contains("failureKind=VerificationCommandTimeout")
+    {
+        "VerificationCommandFailed"
+    } else if reason.contains("PlanArtifactMissing") || reason.contains("execution-plan.md") {
         "PlanArtifactMissing"
     } else if reason.contains("브랜치 변경") {
         "BranchChanged"
-    } else if reason.contains("루트 템플릿") || reason.contains("knowledge-base/") || reason.contains("rag-agent-core/") {
+    } else if reason.contains("루트 템플릿")
+        || reason.contains("knowledge-base/")
+        || reason.contains("rag-agent-core/")
+    {
         "ForbiddenTemplate"
     } else if reason.contains("소스 파일") && reason.contains("artifact") {
         "ArtifactOnly"
@@ -1988,7 +2438,10 @@ fn detect_failure_kind(reason: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_changed_paths_by_fingerprints, collect_forbidden_template_source_paths};
+    use super::{
+        classify_changed_paths_by_fingerprints, collect_forbidden_template_source_paths,
+        collect_out_of_scope_source_paths, detect_failure_kind,
+    };
     use std::collections::HashMap;
 
     #[test]
@@ -2044,6 +2497,33 @@ mod tests {
                 "knowledge-base/technical/ops.md".to_string(),
                 "rag-agent-core/context-model/query-patterns.md".to_string()
             ]
+        );
+    }
+
+    #[test]
+    fn collect_out_of_scope_source_paths_matches_glob_and_exact_paths() {
+        let changed = vec![
+            "web/src/app/routes/dashboard.tsx".to_string(),
+            "mcp-server/src/application/usecases/runtime_control.rs".to_string(),
+            "README.md".to_string(),
+        ];
+        let scope = vec![
+            "web/src/**".to_string(),
+            "mcp-server/src/application/usecases/runtime_control.rs".to_string(),
+        ];
+        let out = collect_out_of_scope_source_paths(&changed, &scope);
+        assert_eq!(out, vec!["README.md".to_string()]);
+    }
+
+    #[test]
+    fn detect_failure_kind_recognizes_scope_and_verification_markers() {
+        assert_eq!(
+            detect_failure_kind("failureKind=ScopeViolation targetFiles 범위를 벗어난 변경"),
+            "ScopeViolation"
+        );
+        assert_eq!(
+            detect_failure_kind("failureKind=VerificationCommandFailed command=`cargo test`"),
+            "VerificationCommandFailed"
         );
     }
 }

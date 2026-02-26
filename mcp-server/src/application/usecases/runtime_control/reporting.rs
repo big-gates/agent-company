@@ -59,6 +59,36 @@ pub(super) async fn append_metrics_event(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn append_work_file_accuracy_metric(
+    paths: &RuntimePaths,
+    workdir: &str,
+    work_id: &str,
+    agent_id: &str,
+    org_level: &str,
+    correct_file_ratio: f64,
+    target_files_count: usize,
+    changed_source_count: usize,
+    max_entries: usize,
+) -> Result<(), ApplicationError> {
+    append_metrics_event(
+        paths,
+        json!({
+            "eventType": "work.file_accuracy",
+            "timestamp": Utc::now().to_rfc3339(),
+            "workdir": workdir,
+            "workId": work_id,
+            "agent": agent_id,
+            "orgLevel": org_level,
+            "correctFileRatio": correct_file_ratio,
+            "targetFilesCount": target_files_count,
+            "changedSourceCount": changed_source_count,
+        }),
+        max_entries,
+    )
+    .await
+}
+
 pub(super) fn estimate_input_tokens(content: &str) -> usize {
     let trimmed = content.trim();
     if trimmed.is_empty() {

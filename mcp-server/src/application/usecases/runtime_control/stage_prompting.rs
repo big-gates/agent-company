@@ -19,6 +19,7 @@ pub(super) fn build_auto_stage_command(
     policy_hash: &str,
     output_dir: &str,
     rag_excerpt: Option<&str>,
+    code_excerpt: Option<&str>,
     plan_context: Option<&str>,
     retry_context: Option<&str>,
 ) -> String {
@@ -87,6 +88,11 @@ pub(super) fn build_auto_stage_command(
         .filter(|value| !value.is_empty())
         .map(|value| value.to_string())
         .unwrap_or_else(|| "조회 결과 없음".to_string());
+    let code_context_block = code_excerpt
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "관련 코드 컨텍스트 없음".to_string());
 
     let work_role_instruction = build_work_role_instruction(stage, agent, task);
     let cycle_end_commit_instruction = build_cycle_end_commit_instruction(stage);
@@ -121,7 +127,8 @@ pub(super) fn build_auto_stage_command(
         .unwrap_or_default();
 
     // P0-A + P0-B: stage별 맞춤 지시 (PLAN은 git ls-files 기반 파일 탐색 강제)
-    let stage_instructions = build_stage_instructions(stage, output_dir, cycle_end_commit_instruction);
+    let stage_instructions =
+        build_stage_instructions(stage, output_dir, cycle_end_commit_instruction);
 
     format!(
         "Virtual AI Agent Company 자동 실행 지시.\n\
@@ -155,6 +162,9 @@ Non-Goals:\n\
 [참고 컨텍스트]\n\
 RAG Context Excerpt (role/stage):\n\
 {rag_context_block}\n\
+\n\
+Repository Code Context (target-files):\n\
+{code_context_block}\n\
 {work_role_instruction_block}\
 \n\
 [실행 규칙]\n\
@@ -179,6 +189,7 @@ RAG Context Excerpt (role/stage):\n\
         non_goals_lines = non_goals_lines,
         dod_lines = dod_lines,
         rag_context_block = rag_context_block,
+        code_context_block = code_context_block,
         collaboration_instruction = collaboration_instruction,
         required_outputs = required_outputs,
         reporting_hint = reporting_hint,
@@ -194,7 +205,11 @@ RAG Context Excerpt (role/stage):\n\
 /// - WORK: 소스 파일 변경 필수 + artifact-only 금지
 /// - COMPOUND: 통합 + 커밋 포함
 /// - 나머지 (REVIEW 등): 범용 지시
-fn build_stage_instructions(stage: &str, output_dir: &str, cycle_end_commit_instruction: &str) -> String {
+fn build_stage_instructions(
+    stage: &str,
+    output_dir: &str,
+    cycle_end_commit_instruction: &str,
+) -> String {
     match stage {
         "PLAN" => format!(
             "1) 먼저 `git ls-files | grep -E '\\.(rs|tsx?|ts|py|json|toml|yaml|yml|md|css)$'` 를 실행해 \
@@ -205,12 +220,20 @@ fn build_stage_instructions(stage: &str, output_dir: &str, cycle_end_commit_inst
    - `실제/경로/파일.확장자` — 변경 이유 (1줄)\n\
    ## 검증 명령\n\
    - `실행 가능한 검증 명령`\n\
+   ## Workstream\n\
+   작업이 독립적인 두 영역으로 분리 가능하면 아래 표를 포함하세요 (단일 영역이면 생략 가능):\n\
+   | Workstream | Owner | 파일 범위 |\n\
+   |---|---|---|\n\
+   | WS-1 프론트엔드 | `frontend-member` | web/src/ |\n\
+   | WS-2 백엔드 | `backend-member` | mcp-server/src/ |\n\
+   Owner는 소문자 kebab-case role 이름이어야 합니다 (예: frontend-member, backend-member).\n\
 4) PLAN 단계에서 소스 파일을 수정하면 안 됩니다. 계획 수립만 하고 산출물은 outputDir에만 저장하세요.\n\
 5) git ls-files 결과에 없는 경로를 기록하면 WORK 단계가 실패합니다. 실제 존재하는 경로만 사용하세요.\n\
 6) 마지막 응답은 반드시 아래 형식으로 작성하세요.\n\
 - 분석 요약\n\
 - 수정 예정 파일 목록(git ls-files로 확인된 실제 경로)\n\
 - 검증 계획\n\
+- Workstream 표 (분리 가능한 경우)\n\
 - 예상 리스크",
             output_dir = output_dir,
         ),
@@ -245,7 +268,8 @@ fn build_stage_instructions(stage: &str, output_dir: &str, cycle_end_commit_inst
             output_dir = output_dir,
             cycle_end_commit = cycle_end_commit_instruction,
         ),
-        _ => format!(  // REVIEW, ADDITIONAL_WORK 등
+        _ => format!(
+            // REVIEW, ADDITIONAL_WORK 등
             "1) 현재 workdir에서 제목과 DoD에 따라 작업을 수행하세요.\n\
 2) 필요한 검증 명령을 실행하세요.\n\
 3) 산출물 문서는 outputDir({output_dir})에 저장하세요.\n\
@@ -368,6 +392,7 @@ mod tests {
             Some("Lead는 work-breakdown 기반으로 멤버 위임을 우선한다."),
             None,
             None,
+            None,
         );
 
         assert!(command.contains("lead의 1차 임무는 분해/위임/검증 계획 수립입니다."));
@@ -393,6 +418,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
 
         let goal_pos = command.find("테스트 목표").unwrap_or(usize::MAX);
@@ -409,6 +435,7 @@ mod tests {
             "governed",
             "policy-hash",
             ".agentCompany/work/work-abc/work/chief-1",
+            None,
             None,
             Some("실행 계획 내용 여기"),
             None,
@@ -429,10 +456,30 @@ mod tests {
             ".agentCompany/work/work-abc/work/chief-1",
             None,
             None,
+            None,
             Some("소스 변경 없음"),
         );
 
         assert!(command.contains("[재시도 컨텍스트"));
         assert!(command.contains("소스 변경 없음"));
+    }
+
+    #[test]
+    fn code_context_block_injected_when_provided() {
+        let command = build_auto_stage_command(
+            &sample_task(),
+            "WORK",
+            &sample_agent("chief"),
+            "governed",
+            "policy-hash",
+            ".agentCompany/work/work-abc/work/chief-1",
+            None,
+            Some("### mcp-server/src/main.rs\n1: fn main() {}"),
+            None,
+            None,
+        );
+
+        assert!(command.contains("Repository Code Context"));
+        assert!(command.contains("mcp-server/src/main.rs"));
     }
 }

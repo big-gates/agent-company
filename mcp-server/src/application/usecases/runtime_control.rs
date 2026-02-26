@@ -77,15 +77,15 @@ use crate::{
                 RuntimeAgentMessageResponse, RuntimeAgentStreamPayload, RuntimeApprovalRuleItem,
                 RuntimeApprovalValidateApprover, RuntimeApprovalValidateResponse,
                 RuntimeCommandResponse, RuntimeDirectiveDraftResponse, RuntimeDirectiveResponse,
-                RuntimeErrorPayload,
-                RuntimeExecutionSettingsRequest, RuntimeExecutionSettingsResponse,
-                RuntimeLogPayload, RuntimeMetricsResponse, RuntimeOperatingModeResponse,
-                RuntimeOrgChartNodeItem, RuntimeOrgChartResponse, RuntimeProvidersResponse,
-                RuntimeScalingDecisionItem, RuntimeScalingLeadStatus, RuntimeScalingMembersStatus,
-                RuntimeScalingPolicyItem, RuntimeScalingPolicyResponse,
-                RuntimeScalingPolicySaveResponse, RuntimeScalingReconcileResponse,
-                RuntimeScalingSocketPayload, RuntimeScalingStatusResponse, RuntimeSettingsResponse,
-                RuntimeSnapshot, RuntimeUserApprovalResponse, RuntimeWorktreeDeleteResponse,
+                RuntimeErrorPayload, RuntimeExecutionSettingsRequest,
+                RuntimeExecutionSettingsResponse, RuntimeLogPayload, RuntimeMetricsResponse,
+                RuntimeOperatingModeResponse, RuntimeOrgChartNodeItem, RuntimeOrgChartResponse,
+                RuntimeProvidersResponse, RuntimeScalingDecisionItem, RuntimeScalingLeadStatus,
+                RuntimeScalingMembersStatus, RuntimeScalingPolicyItem,
+                RuntimeScalingPolicyResponse, RuntimeScalingPolicySaveResponse,
+                RuntimeScalingReconcileResponse, RuntimeScalingSocketPayload,
+                RuntimeScalingStatusResponse, RuntimeSettingsResponse, RuntimeSnapshot,
+                RuntimeUserApprovalResponse, RuntimeWorktreeDeleteResponse,
                 RuntimeWorktreeItemResponse, RuntimeWorktreesResponse,
             },
         },
@@ -1772,7 +1772,8 @@ impl RuntimeControlService {
             &normalized_risk_level,
             &file_candidates,
         );
-        let draft_instruction = merge_instruction_with_structured_fields(&raw_instruction, &draft_fields);
+        let draft_instruction =
+            merge_instruction_with_structured_fields(&raw_instruction, &draft_fields);
         validate_code_change_only_directive(&draft_instruction)?;
 
         Ok(RuntimeDirectiveDraftResponse {
@@ -1844,7 +1845,8 @@ impl RuntimeControlService {
             initial_task_title.clone()
         };
         let directive_dod = build_directive_based_dod(&structured_fields, follow_up_policy_repeat);
-        let structured_fields_for_record = (!structured_fields.is_empty()).then_some(structured_fields.clone());
+        let structured_fields_for_record =
+            (!structured_fields.is_empty()).then_some(structured_fields.clone());
         let normalized_priority = normalize_priority(&priority)?;
         let normalized_risk_level = normalize_risk_level(Some(risk_level))?;
         let normalized_issued_by = normalize_agent_field(&issued_by, "issuedBy")?;
@@ -5145,10 +5147,9 @@ fn parse_structured_directive_kv_line(line: &str) -> Option<(String, String)> {
 
     let mut stripped = trimmed;
     loop {
-        let normalized =
-            strip_markdown_checkbox_prefix(strip_ordered_list_prefix(strip_unordered_list_prefix(
-                stripped,
-            )));
+        let normalized = strip_markdown_checkbox_prefix(strip_ordered_list_prefix(
+            strip_unordered_list_prefix(stripped),
+        ));
         if normalized == stripped {
             break;
         }
@@ -5376,11 +5377,10 @@ fn parse_directive_structured_fields(
             }
         }
 
-        let normalized_line =
-            strip_markdown_checkbox_prefix(strip_ordered_list_prefix(strip_unordered_list_prefix(
-                trimmed,
-            )))
-            .trim();
+        let normalized_line = strip_markdown_checkbox_prefix(strip_ordered_list_prefix(
+            strip_unordered_list_prefix(trimmed),
+        ))
+        .trim();
         if normalized_line.is_empty() {
             continue;
         }
@@ -5530,9 +5530,31 @@ fn infer_simple_mode_target_files(instruction: &str, file_candidates: &[String])
     if !file_candidates.is_empty() {
         // Extract meaningful tokens from instruction (words 3+ chars, skip common stop words)
         let stop_words = [
-            "the", "and", "for", "with", "that", "this", "from", "into",
-            "해서", "하고", "하면", "에서", "으로", "를", "을", "의", "이", "가",
-            "하다", "한다", "했다", "하세요", "합니다", "있다", "있는",
+            "the",
+            "and",
+            "for",
+            "with",
+            "that",
+            "this",
+            "from",
+            "into",
+            "해서",
+            "하고",
+            "하면",
+            "에서",
+            "으로",
+            "를",
+            "을",
+            "의",
+            "이",
+            "가",
+            "하다",
+            "한다",
+            "했다",
+            "하세요",
+            "합니다",
+            "있다",
+            "있는",
         ];
         let tokens: Vec<&str> = normalized
             .split(|ch: char| !ch.is_alphanumeric() && ch != '-' && ch != '_' && ch != '.')
@@ -5676,15 +5698,40 @@ fn build_simple_mode_structured_fields(
     {
         let title = build_task_title_from_instruction(instruction);
         let normalized = instruction.to_lowercase();
-        let bug_tokens = ["bug", "fix", "오류", "버그", "에러", "error", "crash", "실패", "broken"];
-        let feature_tokens = ["feature", "add", "implement", "추가", "기능", "구현", "신규", "new"];
-        let refactor_tokens = ["refactor", "cleanup", "리팩토링", "정리", "개선", "optimize", "최적화"];
+        let bug_tokens = [
+            "bug", "fix", "오류", "버그", "에러", "error", "crash", "실패", "broken",
+        ];
+        let feature_tokens = [
+            "feature",
+            "add",
+            "implement",
+            "추가",
+            "기능",
+            "구현",
+            "신규",
+            "new",
+        ];
+        let refactor_tokens = [
+            "refactor",
+            "cleanup",
+            "리팩토링",
+            "정리",
+            "개선",
+            "optimize",
+            "최적화",
+        ];
         let generated_goal = if contains_any_token(&normalized, &bug_tokens) {
-            format!("{} — 버그 재현 및 근본 원인 수정 후 테스트 통과까지 완료한다.", title)
+            format!(
+                "{} — 버그 재현 및 근본 원인 수정 후 테스트 통과까지 완료한다.",
+                title
+            )
         } else if contains_any_token(&normalized, &feature_tokens) {
             format!("{} — 기능 구현 후 빌드·타입체크 통과까지 완료한다.", title)
         } else if contains_any_token(&normalized, &refactor_tokens) {
-            format!("{} — 리팩토링 후 기존 테스트 통과 및 동작 보존까지 완료한다.", title)
+            format!(
+                "{} — 리팩토링 후 기존 테스트 통과 및 동작 보존까지 완료한다.",
+                title
+            )
         } else {
             "요청한 기능/버그 수정을 코드 변경과 검증으로 완료한다.".to_string()
         };
@@ -5722,7 +5769,12 @@ fn merge_instruction_with_structured_fields(
 ) -> String {
     let mut lines = vec![instruction.trim().to_string()];
 
-    if let Some(goal) = fields.goal.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+    if let Some(goal) = fields
+        .goal
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
         lines.push(format!("goal: {}", truncate_with_ellipsis(goal, 220)));
     }
     if !fields.target_files.is_empty() {
@@ -5747,7 +5799,11 @@ fn merge_instruction_with_structured_fields(
     lines.join("\n")
 }
 
-fn summarize_structured_field_list(values: &[String], max_items: usize, max_chars: usize) -> String {
+fn summarize_structured_field_list(
+    values: &[String],
+    max_items: usize,
+    max_chars: usize,
+) -> String {
     values
         .iter()
         .take(max_items)
@@ -5765,7 +5821,8 @@ fn enforce_feature_development_structured_fields(
         .map(|value| value.trim().is_empty())
         .unwrap_or(true)
     {
-        fields.goal = Some("반복 정책 문구 정리가 아닌 실제 기능 개발 결과를 완료한다.".to_string());
+        fields.goal =
+            Some("반복 정책 문구 정리가 아닌 실제 기능 개발 결과를 완료한다.".to_string());
     }
     if fields.target_files.is_empty() {
         fields.target_files = vec!["mcp-server/src/**".to_string(), "web/src/**".to_string()];
@@ -5792,14 +5849,19 @@ fn enforce_feature_development_structured_fields(
     fields
 }
 
-fn build_directive_based_dod(fields: &DirectiveStructuredFields, force_feature_conversion: bool) -> Vec<String> {
+fn build_directive_based_dod(
+    fields: &DirectiveStructuredFields,
+    force_feature_conversion: bool,
+) -> Vec<String> {
     let mut dod = Vec::<String>::new();
 
-    if let Some(goal) = fields.goal.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
-        dod.push(format!(
-            "목표 달성: {}",
-            truncate_with_ellipsis(goal, 140)
-        ));
+    if let Some(goal) = fields
+        .goal
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        dod.push(format!("목표 달성: {}", truncate_with_ellipsis(goal, 140)));
     }
 
     if !fields.target_files.is_empty() {
@@ -5973,8 +6035,7 @@ fn find_repeated_follow_up_directive_id(
         .filter(|directive| is_follow_up_instruction(&directive.instruction))
         .filter(|directive| {
             if let Some(related_work_id) = related.as_deref() {
-                return extract_related_work_id_from_instruction(&directive.instruction)
-                    .as_deref()
+                return extract_related_work_id_from_instruction(&directive.instruction).as_deref()
                     == Some(related_work_id);
             }
             true
@@ -6188,10 +6249,9 @@ fn parse_code_change_field_line(line: &str) -> Option<(String, String)> {
 
     let mut stripped = trimmed;
     loop {
-        let normalized =
-            strip_markdown_checkbox_prefix(strip_ordered_list_prefix(strip_unordered_list_prefix(
-                stripped,
-            )));
+        let normalized = strip_markdown_checkbox_prefix(strip_ordered_list_prefix(
+            strip_unordered_list_prefix(stripped),
+        ));
         if normalized == stripped {
             break;
         }
@@ -6679,11 +6739,7 @@ fn resolve_cli_args(
         // 인수 순서: [extra_args..., --system, <system>, prompt]
         // append_provider_extra_args가 splice(0..0)으로 앞에 삽입하므로
         // 먼저 [--system, <system>, prompt] 를 만들고 extra_args를 앞에 삽입한다.
-        let mut args = vec![
-            "--system".to_string(),
-            system_prompt,
-            trimmed.to_string(),
-        ];
+        let mut args = vec!["--system".to_string(), system_prompt, trimmed.to_string()];
         append_provider_extra_args(provider_binary, execution_settings, &mut args)?;
         return Ok(args);
     }
@@ -6927,6 +6983,34 @@ fn summarize_paths(paths: &[String], max_items: usize) -> String {
 
 fn collect_forbidden_template_source_paths(paths: &[String]) -> Vec<String> {
     auto_stage_executor::collect_forbidden_template_source_paths(paths)
+}
+
+fn collect_out_of_scope_source_paths(
+    source_paths: &[String],
+    target_patterns: &[String],
+) -> Vec<String> {
+    auto_stage_executor::collect_out_of_scope_source_paths(source_paths, target_patterns)
+}
+
+async fn run_work_verification_commands(
+    push_tx: &broadcast::Sender<WsPushEvent>,
+    workdir_string: &str,
+    selected_agent: &RuntimeUserAgent,
+    request_id: &str,
+    execution_root: &Path,
+    task: &WorkTask,
+    timeout_ms: u64,
+) -> Result<(), String> {
+    auto_stage_executor::run_work_verification_commands(
+        push_tx,
+        workdir_string,
+        selected_agent,
+        request_id,
+        execution_root,
+        task,
+        timeout_ms,
+    )
+    .await
 }
 
 fn is_active_directive_status_for_follow_up(status: &str) -> bool {
@@ -10076,16 +10160,107 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                             forbidden_summary
                                         ));
                                     } else {
-                                        let summary = summarize_paths(&merged_source_paths, 8);
-                                        for agent in &selected_agents_snapshot {
-                                            push_agent_stream_message(
-                                                &args.push_tx,
-                                                &workdir_string,
-                                                &agent.id,
-                                                "work-change-verifier",
-                                                "system",
-                                                format!("WORK 소스 변경 확인(오케스트레이션): {}", summary),
-                                            );
+                                        let out_of_scope_paths = collect_out_of_scope_source_paths(
+                                            &merged_source_paths,
+                                            &task_snapshot.target_files,
+                                        );
+                                        if !out_of_scope_paths.is_empty() {
+                                            let out_of_scope_summary =
+                                                summarize_paths(&out_of_scope_paths, 8);
+                                            let scope_summary =
+                                                summarize_paths(&task_snapshot.target_files, 8);
+                                            failed_agent_id = selected_agents_snapshot
+                                                .first()
+                                                .map(|agent| agent.id.clone());
+                                            failed_reason = Some(format!(
+                                                "failureKind=ScopeViolation targetFiles 범위를 벗어난 변경 감지. outOfScope={} allowedScope={}",
+                                                out_of_scope_summary, scope_summary
+                                            ));
+                                            for agent in &selected_agents_snapshot {
+                                                push_agent_stream_message(
+                                                    &args.push_tx,
+                                                    &workdir_string,
+                                                    &agent.id,
+                                                    "work-scope-verifier",
+                                                    "stderr",
+                                                    format!(
+                                                        "WORK 결과 반려(오케스트레이션): failureKind=ScopeViolation outOfScope={} allowedScope={}",
+                                                        out_of_scope_summary, scope_summary
+                                                    ),
+                                                );
+                                            }
+                                        } else {
+                                            let verifier_agent = selected_agents_snapshot
+                                                .first()
+                                                .cloned()
+                                                .or_else(|| {
+                                                    work_plan
+                                                        .lead
+                                                        .clone()
+                                                        .or_else(|| work_plan.members.first().cloned())
+                                                });
+                                            if let Some(verifier_agent) = verifier_agent {
+                                                let verification_timeout_ms =
+                                                    resolve_cli_timeout_ms(&execution_settings);
+                                                if let Err(reason) = run_work_verification_commands(
+                                                    &args.push_tx,
+                                                    &workdir_string,
+                                                    &verifier_agent,
+                                                    "work-verification-gate",
+                                                    execution_git_root,
+                                                    &task_snapshot,
+                                                    verification_timeout_ms,
+                                                )
+                                                .await
+                                                {
+                                                    failed_agent_id = Some(verifier_agent.id.clone());
+                                                    failed_reason = Some(reason.clone());
+                                                    for agent in &selected_agents_snapshot {
+                                                        push_agent_stream_message(
+                                                            &args.push_tx,
+                                                            &workdir_string,
+                                                            &agent.id,
+                                                            "work-verification-gate",
+                                                            "stderr",
+                                                            format!(
+                                                                "WORK 결과 반려(오케스트레이션): {}",
+                                                                reason
+                                                            ),
+                                                        );
+                                                    }
+                                                } else {
+                                                    let summary =
+                                                        summarize_paths(&merged_source_paths, 8);
+                                                    for agent in &selected_agents_snapshot {
+                                                        push_agent_stream_message(
+                                                            &args.push_tx,
+                                                            &workdir_string,
+                                                            &agent.id,
+                                                            "work-change-verifier",
+                                                            "system",
+                                                            format!(
+                                                                "WORK 소스 변경 확인(오케스트레이션): {}",
+                                                                summary
+                                                            ),
+                                                        );
+                                                    }
+                                                }
+                                            } else {
+                                                let summary = summarize_paths(&merged_source_paths, 8);
+                                                for agent in &selected_agents_snapshot {
+                                                    push_agent_stream_message(
+                                                        &args.push_tx,
+                                                        &workdir_string,
+                                                        &agent.id,
+                                                        "work-change-verifier",
+                                                        "system",
+                                                        format!(
+                                                            "WORK 소스 변경 확인(오케스트레이션): {}",
+                                                            summary
+                                                        ),
+                                                    );
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -10144,19 +10319,107 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                             );
                                         }
                                     } else {
-                                        let summary = summarize_paths(&merged_source_paths, 8);
-                                        for agent in &selected_agents_snapshot {
-                                            push_agent_stream_message(
-                                                &args.push_tx,
-                                                &workdir_string,
-                                                &agent.id,
-                                                "work-change-verifier",
-                                                "system",
-                                                format!(
-                                                    "WORK 소스 변경 확인(오케스트레이션, commit fallback): {}",
-                                                    summary
-                                                ),
-                                            );
+                                        let out_of_scope_paths = collect_out_of_scope_source_paths(
+                                            &merged_source_paths,
+                                            &task_snapshot.target_files,
+                                        );
+                                        if !out_of_scope_paths.is_empty() {
+                                            let out_of_scope_summary =
+                                                summarize_paths(&out_of_scope_paths, 8);
+                                            let scope_summary =
+                                                summarize_paths(&task_snapshot.target_files, 8);
+                                            failed_agent_id = selected_agents_snapshot
+                                                .first()
+                                                .map(|agent| agent.id.clone());
+                                            failed_reason = Some(format!(
+                                                "failureKind=ScopeViolation targetFiles 범위를 벗어난 변경 감지. outOfScope={} allowedScope={}",
+                                                out_of_scope_summary, scope_summary
+                                            ));
+                                            for agent in &selected_agents_snapshot {
+                                                push_agent_stream_message(
+                                                    &args.push_tx,
+                                                    &workdir_string,
+                                                    &agent.id,
+                                                    "work-scope-verifier",
+                                                    "stderr",
+                                                    format!(
+                                                        "WORK 결과 반려(오케스트레이션): failureKind=ScopeViolation outOfScope={} allowedScope={}",
+                                                        out_of_scope_summary, scope_summary
+                                                    ),
+                                                );
+                                            }
+                                        } else {
+                                            let verifier_agent = selected_agents_snapshot
+                                                .first()
+                                                .cloned()
+                                                .or_else(|| {
+                                                    work_plan
+                                                        .lead
+                                                        .clone()
+                                                        .or_else(|| work_plan.members.first().cloned())
+                                                });
+                                            if let Some(verifier_agent) = verifier_agent {
+                                                let verification_timeout_ms =
+                                                    resolve_cli_timeout_ms(&execution_settings);
+                                                if let Err(reason) = run_work_verification_commands(
+                                                    &args.push_tx,
+                                                    &workdir_string,
+                                                    &verifier_agent,
+                                                    "work-verification-gate",
+                                                    execution_git_root,
+                                                    &task_snapshot,
+                                                    verification_timeout_ms,
+                                                )
+                                                .await
+                                                {
+                                                    failed_agent_id = Some(verifier_agent.id.clone());
+                                                    failed_reason = Some(reason.clone());
+                                                    for agent in &selected_agents_snapshot {
+                                                        push_agent_stream_message(
+                                                            &args.push_tx,
+                                                            &workdir_string,
+                                                            &agent.id,
+                                                            "work-verification-gate",
+                                                            "stderr",
+                                                            format!(
+                                                                "WORK 결과 반려(오케스트레이션): {}",
+                                                                reason
+                                                            ),
+                                                        );
+                                                    }
+                                                } else {
+                                                    let summary =
+                                                        summarize_paths(&merged_source_paths, 8);
+                                                    for agent in &selected_agents_snapshot {
+                                                        push_agent_stream_message(
+                                                            &args.push_tx,
+                                                            &workdir_string,
+                                                            &agent.id,
+                                                            "work-change-verifier",
+                                                            "system",
+                                                            format!(
+                                                                "WORK 소스 변경 확인(오케스트레이션, commit fallback): {}",
+                                                                summary
+                                                            ),
+                                                        );
+                                                    }
+                                                }
+                                            } else {
+                                                let summary = summarize_paths(&merged_source_paths, 8);
+                                                for agent in &selected_agents_snapshot {
+                                                    push_agent_stream_message(
+                                                        &args.push_tx,
+                                                        &workdir_string,
+                                                        &agent.id,
+                                                        "work-change-verifier",
+                                                        "system",
+                                                        format!(
+                                                            "WORK 소스 변경 확인(오케스트레이션, commit fallback): {}",
+                                                            summary
+                                                        ),
+                                                    );
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -11232,9 +11495,12 @@ mod tests {
     #[test]
     fn simple_mode_structured_fields_auto_populate_scope_and_verification() {
         let raw_instruction = "대시보드 승인 대기 UX를 개선하고 runtime API 응답 오류를 수정해줘";
-        let parsed =
-            parse_directive_structured_fields(raw_instruction, "승인 대기 UX 개선 및 API 오류 수정");
-        let (draft, notices) = build_simple_mode_structured_fields(parsed, raw_instruction, "low", &[]);
+        let parsed = parse_directive_structured_fields(
+            raw_instruction,
+            "승인 대기 UX 개선 및 API 오류 수정",
+        );
+        let (draft, notices) =
+            build_simple_mode_structured_fields(parsed, raw_instruction, "low", &[]);
 
         assert!(!draft.target_files.is_empty());
         assert!(!draft.verification_commands.is_empty());
@@ -11718,8 +11984,7 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_allows_title_with_parenthesized_number_scope_colon()
-    {
+    fn code_change_only_directive_validation_allows_title_with_parenthesized_number_scope_colon() {
         let result = validate_code_change_only_directive(
             "title=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b2552a91-1-20260225-190438202)\n- (1) [x] scope: mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 테스트를 추가해 주세요.",
         );
@@ -12299,8 +12564,8 @@ mod tests {
     }
 
     #[test]
-    fn code_change_only_directive_validation_rejects_english_policy_only_phrase_without_concrete_scope(
-    ) {
+    fn code_change_only_directive_validation_rejects_english_policy_only_phrase_without_concrete_scope()
+     {
         let result = validate_code_change_only_directive(
             "Only code changes are allowed. 코드를 수정해 주세요.",
         );
@@ -12315,7 +12580,7 @@ mod tests {
 
     #[test]
     fn code_change_only_directive_validation_allows_english_policy_only_phrase_with_concrete_scope()
-     {
+    {
         let result = validate_code_change_only_directive(
             "Only code changes are allowed. mcp-server/src/application/usecases/runtime_control.rs 파일을 수정해 주세요.",
         );

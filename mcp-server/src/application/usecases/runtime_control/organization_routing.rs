@@ -359,16 +359,6 @@ pub(super) fn resolve_stage_executors(
         .unwrap_or_else(|| primary.id.clone());
     let group_root_id = resolve_group_root_id(&assignee_id, reports_to);
 
-    let mut selected = Vec::<RuntimeUserAgent>::new();
-
-    if let Some(lead) = find_first_agent(agents, |agent| {
-        agent.org_level == "lead" && resolve_group_root_id(&agent.id, reports_to) == group_root_id
-    }) {
-        selected.push(lead);
-    } else if let Some(lead) = find_first_agent(agents, |agent| agent.org_level == "lead") {
-        selected.push(lead);
-    }
-
     // lead 유무와 관계없이 같은 chief 그룹에 속한 member를 모두 후보로 삼는다.
     // (lead에게 직접 보고하는 member만 선택하면, chief 직속 member나
     //  다른 계층의 member가 WORK에서 제외되는 문제 방지)
@@ -394,11 +384,58 @@ pub(super) fn resolve_stage_executors(
             .then(left.display_name.cmp(&right.display_name))
             .then(left.id.cmp(&right.id))
     });
+
+    let use_multi_member = should_use_multi_member_work_execution(active_task, required_work_roles);
+    if !use_multi_member {
+        let selected_members = select_member_candidates(member_candidates, 1, required_work_roles);
+        if let Some(member) = selected_members.into_iter().next() {
+            return Ok(vec![member]);
+        }
+        return Ok(vec![primary]);
+    }
+
+    let mut selected = Vec::<RuntimeUserAgent>::new();
+    if let Some(lead) = find_first_agent(agents, |agent| {
+        agent.org_level == "lead" && resolve_group_root_id(&agent.id, reports_to) == group_root_id
+    }) {
+        selected.push(lead);
+    } else if let Some(lead) = find_first_agent(agents, |agent| agent.org_level == "lead") {
+        selected.push(lead);
+    }
+
     let member_limit = if normalize_task_risk(active_task) == RISK_LEVEL_HIGH {
         3
     } else {
         2
     };
+    selected.extend(select_member_candidates(
+        member_candidates,
+        member_limit,
+        required_work_roles,
+    ));
+    if primary.org_level == "lead" || primary.org_level == "member" {
+        selected.push(primary);
+    }
+
+    let deduped = dedupe_agents(selected);
+    if deduped.is_empty() {
+        return Err(ApplicationError::Validation(
+            "WORK 단계 실행자를 결정하지 못했습니다. chief를 제외한 lead/member를 확인해 주세요."
+                .to_string(),
+        ));
+    }
+
+    Ok(deduped)
+}
+
+fn select_member_candidates(
+    mut member_candidates: Vec<RuntimeUserAgent>,
+    member_limit: usize,
+    required_work_roles: Option<&HashSet<String>>,
+) -> Vec<RuntimeUserAgent> {
+    if member_limit == 0 || member_candidates.is_empty() {
+        return Vec::new();
+    }
 
     if let Some(required_roles) = required_work_roles {
         let mut normalized_required_roles = required_roles
@@ -422,28 +459,25 @@ pub(super) fn resolve_stage_executors(
             }
 
             if prioritized.is_empty() {
-                member_candidates = fallback;
-                member_candidates.truncate(member_limit);
-            } else {
-                let remain = member_limit.saturating_sub(prioritized.len());
-                if remain > 0 {
-                    fallback.truncate(remain);
-                    prioritized.extend(fallback);
-                }
-                member_candidates = prioritized;
+                fallback.truncate(member_limit);
+                return fallback;
             }
-        } else {
-            member_candidates.truncate(member_limit);
+
+            let remain = member_limit.saturating_sub(prioritized.len());
+            if remain > 0 {
+                fallback.truncate(remain);
+                prioritized.extend(fallback);
+            }
+            prioritized.truncate(member_limit);
+            return prioritized;
         }
-    } else {
-        member_candidates.truncate(member_limit);
     }
 
-    selected.extend(member_candidates);
-    if primary.org_level == "lead" || primary.org_level == "member" {
-        selected.push(primary);
-    }
+    member_candidates.truncate(member_limit);
+    member_candidates
+}
 
+fn dedupe_agents(selected: Vec<RuntimeUserAgent>) -> Vec<RuntimeUserAgent> {
     let mut deduped = Vec::<RuntimeUserAgent>::new();
     let mut seen = HashSet::<String>::new();
     for agent in selected {
@@ -451,15 +485,70 @@ pub(super) fn resolve_stage_executors(
             deduped.push(agent);
         }
     }
+    deduped
+}
 
-    if deduped.is_empty() {
-        return Err(ApplicationError::Validation(
-            "WORK 단계 실행자를 결정하지 못했습니다. chief를 제외한 lead/member를 확인해 주세요."
-                .to_string(),
-        ));
+fn should_use_multi_member_work_execution(
+    active_task: &WorkTask,
+    required_work_roles: Option<&HashSet<String>>,
+) -> bool {
+    if normalize_task_risk(active_task) == RISK_LEVEL_HIGH {
+        return true;
+    }
+    if active_task.work_id.contains("-readjust-") {
+        return true;
+    }
+    if active_task.target_files.len() >= 4 {
+        return true;
+    }
+    if count_target_scope_domains(&active_task.target_files) >= 2 {
+        return true;
     }
 
-    Ok(deduped)
+    let Some(required_roles) = required_work_roles else {
+        return false;
+    };
+    let normalized_required_roles = required_roles
+        .iter()
+        .map(|value| normalize_work_role_name(value))
+        .filter(|value| !value.is_empty())
+        .filter(|role| !role.contains("lead") && !role.contains("chief"))
+        .collect::<HashSet<_>>();
+    normalized_required_roles.len() >= 2
+}
+
+fn count_target_scope_domains(target_files: &[String]) -> usize {
+    let mut domains = HashSet::<&'static str>::new();
+    for value in target_files {
+        let normalized = value.trim().to_lowercase();
+        if normalized.is_empty() {
+            continue;
+        }
+        if normalized.contains("web/src/")
+            || normalized.ends_with(".tsx")
+            || normalized.ends_with(".ts")
+            || normalized.ends_with(".css")
+        {
+            domains.insert("frontend");
+            continue;
+        }
+        if normalized.contains("mcp-server/src/")
+            || normalized.ends_with(".rs")
+            || normalized.contains("/api/")
+        {
+            domains.insert("backend");
+            continue;
+        }
+        if normalized.contains("rag-engine/")
+            || normalized.contains("knowledge-base/")
+            || normalized.contains("rag/")
+        {
+            domains.insert("rag");
+            continue;
+        }
+        domains.insert("other");
+    }
+    domains.len()
 }
 
 fn score_member_for_work_task(member: &RuntimeUserAgent, task: &WorkTask) -> i32 {
