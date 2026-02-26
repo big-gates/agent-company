@@ -105,6 +105,79 @@ impl RuntimeFailureKind {
     }
 }
 
+fn normalize_reason_token(raw: &str) -> String {
+    raw.chars()
+        .filter(|value| value.is_ascii_alphanumeric())
+        .map(|value| value.to_ascii_lowercase())
+        .collect::<String>()
+}
+
+fn normalize_failure_kind_value(raw: &str) -> Option<RuntimeFailureKind> {
+    match normalize_reason_token(raw).as_str() {
+        "directivefieldmissing" => Some(RuntimeFailureKind::DirectiveFieldMissing),
+        "planartifactmissing" => Some(RuntimeFailureKind::PlanArtifactMissing),
+        "leadhandoffinvalid" => Some(RuntimeFailureKind::LeadHandoffInvalid),
+        "ragcontextmissing" | "ragmissing" | "ragcontextexpectedmissing" => {
+            Some(RuntimeFailureKind::RagContextMissing)
+        }
+        "branchchanged" | "branchdrift" => Some(RuntimeFailureKind::BranchChanged),
+        "forbiddentemplate" => Some(RuntimeFailureKind::ForbiddenTemplate),
+        "artifactonly" => Some(RuntimeFailureKind::ArtifactOnly),
+        "scopeviolation" => Some(RuntimeFailureKind::ScopeViolation),
+        "targetfilecoveragelow" => Some(RuntimeFailureKind::TargetFileCoverageLow),
+        "verificationcommandmissing" => Some(RuntimeFailureKind::VerificationCommandMissing),
+        "verificationcommandspawnfailed" => {
+            Some(RuntimeFailureKind::VerificationCommandSpawnFailed)
+        }
+        "verificationcommandtimeout" => Some(RuntimeFailureKind::VerificationCommandTimeout),
+        "verificationcommandfailed" => Some(RuntimeFailureKind::VerificationCommandFailed),
+        "unknown" => Some(RuntimeFailureKind::Unknown),
+        _ => None,
+    }
+}
+
+fn normalize_reason_code_value(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|ch: char| matches!(ch, '`' | '"' | '\''));
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if let Some(kind) = normalize_failure_kind_value(trimmed) {
+        return Some(kind.as_str().to_string());
+    }
+
+    let normalized = normalize_reason_token(trimmed);
+    let canonical = match normalized.as_str() {
+        "codecontextmissing" | "codemissing" => "CodeContextMissing",
+        "plancontextmissing" | "planmissing" => "PlanContextMissing",
+        "projectcontextmissing" | "projectmissing" => "ProjectContextMissing",
+        "outofscopepath" => "OutOfScopePath",
+        "targetfilesempty" => "TargetFilesEmpty",
+        "projectcontextnomatch" => "ProjectContextNoMatch",
+        "rustcargotomlmissing" => "RustCargoTomlMissing",
+        "nodepackagejsonmissing" => "NodePackageJsonMissing",
+        "nodepackagejsonparseerror" => "NodePackageJsonParseError",
+        "nodescriptsmissing" => "NodeScriptsMissing",
+        "pythonconfigmissing" => "PythonConfigMissing",
+        "unsupportedtargetextensions" => "UnsupportedTargetExtensions",
+        _ => trimmed,
+    };
+    Some(canonical.to_string())
+}
+
+fn parse_failure_kind(reason: &str) -> Option<RuntimeFailureKind> {
+    let marker = "failureKind=";
+    let index = reason.find(marker)?;
+    let suffix = &reason[index + marker.len()..];
+    let token_end = suffix
+        .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'))
+        .unwrap_or(suffix.len());
+    let token = suffix[..token_end].trim();
+    normalize_failure_kind_value(token)
+}
+
 fn parse_reason_codes(reason: &str) -> Vec<String> {
     let marker = "reasonCodes=[";
     let Some(index) = reason.find(marker) else {
@@ -118,34 +191,59 @@ fn parse_reason_codes(reason: &str) -> Vec<String> {
     let mut seen = HashSet::<String>::new();
     suffix[..end_index]
         .split(',')
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
+        .filter_map(normalize_reason_code_value)
         .filter(|value| seen.insert(value.clone()))
         .collect::<Vec<_>>()
 }
 
-fn attach_reason_codes(reason: &str, extra_codes: &[String]) -> String {
-    if extra_codes.is_empty() || reason.contains("reasonCodes=[") {
+fn upsert_reason_codes(reason: &str, reason_codes: &[String]) -> String {
+    if reason_codes.is_empty() {
         return reason.trim().to_string();
     }
-
-    let mut seen = HashSet::<String>::new();
-    let codes = extra_codes
-        .iter()
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-        .filter_map(|value| {
-            let normalized = value.to_string();
-            seen.insert(normalized.clone()).then_some(normalized)
-        })
-        .collect::<Vec<_>>();
-
-    if codes.is_empty() {
-        reason.trim().to_string()
-    } else {
-        format!("{} reasonCodes=[{}]", reason.trim(), codes.join(","))
+    let marker = "reasonCodes=[";
+    let trimmed = reason.trim();
+    if let Some(start) = trimmed.find(marker) {
+        let code_start = start + marker.len();
+        if let Some(relative_end) = trimmed[code_start..].find(']') {
+            let code_end = code_start + relative_end;
+            return format!(
+                "{}{}{}",
+                &trimmed[..code_start],
+                reason_codes.join(","),
+                &trimmed[code_end..]
+            );
+        }
     }
+    format!("{trimmed} reasonCodes=[{}]", reason_codes.join(","))
+}
+
+fn attach_reason_codes(reason: &str, extra_codes: &[String]) -> String {
+    let mut seen = HashSet::<String>::new();
+    let mut codes = parse_reason_codes(reason);
+    for value in extra_codes
+        .iter()
+        .filter_map(|value| normalize_reason_code_value(value))
+    {
+        if !codes.contains(&value) {
+            codes.push(value);
+        }
+    }
+    let normalized = codes
+        .into_iter()
+        .filter(|value| seen.insert(value.clone()))
+        .collect::<Vec<_>>();
+    upsert_reason_codes(reason, &normalized)
+}
+
+fn strip_failure_kind_prefix(reason: &str) -> String {
+    let trimmed = reason.trim();
+    let Some(suffix) = trimmed.strip_prefix("failureKind=") else {
+        return trimmed.to_string();
+    };
+    let token_end = suffix
+        .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'))
+        .unwrap_or(suffix.len());
+    suffix[token_end..].trim_start().to_string()
 }
 
 fn tagged_failure(kind: RuntimeFailureKind, detail: &str) -> String {
@@ -153,12 +251,19 @@ fn tagged_failure(kind: RuntimeFailureKind, detail: &str) -> String {
     if reason_codes.is_empty() {
         reason_codes.push(kind.as_str().to_string());
     }
-    format!(
-        "failureKind={} reasonCodes=[{}] {}",
-        kind.as_str(),
-        reason_codes.join(","),
-        detail.trim()
-    )
+    if !reason_codes.iter().any(|value| value == kind.as_str()) {
+        reason_codes.insert(0, kind.as_str().to_string());
+    }
+    let normalized_detail = strip_failure_kind_prefix(&attach_reason_codes(detail, &reason_codes));
+    if normalized_detail.is_empty() {
+        format!(
+            "failureKind={} reasonCodes=[{}]",
+            kind.as_str(),
+            reason_codes.join(",")
+        )
+    } else {
+        format!("failureKind={} {}", kind.as_str(), normalized_detail)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1736,9 +1841,14 @@ pub(super) async fn execute_auto_stage_command(
         plan_context.as_deref(),
         project_context_summary.as_deref(),
     );
+    let initial_context_reason_codes = context_load_diagnostics
+        .iter()
+        .map(|item| item.code.as_str().to_string())
+        .collect::<Vec<_>>();
 
     let mut recovery_actions = Vec::<String>::new();
     let mut recovered_codes = Vec::<String>::new();
+    let mut rag_reindex_attempted = false;
     let needs_recovery = context_load_diagnostics.iter().any(|item| {
         matches!(
             item.code,
@@ -1762,58 +1872,58 @@ pub(super) async fn execute_auto_stage_command(
         .await;
         if !should_attempt {
             recovery_actions.push(format!(
-                "RAG reindex 생략(cooldown {}s 남음)",
+                "RAG reindex cooldown {}s 감지: RagContextMissing 자동복구 정책으로 이번 실행에서 1회 강제 재시도",
                 cooldown_remaining
             ));
-        } else {
-            super::push_agent_stream_message(
-                push_tx,
-                &workdir_string,
-                &selected_agent.id,
-                &init_request_id,
-                "system",
-                "컨텍스트 자동 복구: RAG 인덱스 재생성 후 1회 재조회합니다.".to_string(),
-            );
-            match super::rag_context::reindex_rag_knowledge_base(
-                rag_engine_root,
-                workdir,
-                &paths.company_dir,
-            )
-            .await
-            {
-                Ok(summary) => {
-                    recovery_actions.push(format!(
-                        "RAG reindex 성공: {}",
-                        truncate_with_ellipsis(&summary, 200)
-                    ));
-                    rag_excerpt = super::rag_context::search_rag_context_excerpt(
-                        rag_engine_root,
-                        workdir,
-                        &paths.company_dir,
-                        stage,
-                        selected_agent.org_level.as_str(),
-                        active_task,
-                    )
-                    .await;
-                    if rag_excerpt
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                        .is_some()
-                    {
-                        recovered_codes.push(
-                            ContextDegradedReasonCode::RagContextMissing
-                                .as_str()
-                                .to_string(),
-                        );
-                    }
+        }
+        rag_reindex_attempted = true;
+        super::push_agent_stream_message(
+            push_tx,
+            &workdir_string,
+            &selected_agent.id,
+            &init_request_id,
+            "system",
+            "컨텍스트 자동 복구: RAG 인덱스 재생성 후 1회 재조회합니다.".to_string(),
+        );
+        match super::rag_context::reindex_rag_knowledge_base(
+            rag_engine_root,
+            workdir,
+            &paths.company_dir,
+        )
+        .await
+        {
+            Ok(summary) => {
+                recovery_actions.push(format!(
+                    "RAG reindex 성공: {}",
+                    truncate_with_ellipsis(&summary, 200)
+                ));
+                rag_excerpt = super::rag_context::search_rag_context_excerpt(
+                    rag_engine_root,
+                    workdir,
+                    &paths.company_dir,
+                    stage,
+                    selected_agent.org_level.as_str(),
+                    active_task,
+                )
+                .await;
+                if rag_excerpt
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .is_some()
+                {
+                    recovered_codes.push(
+                        ContextDegradedReasonCode::RagContextMissing
+                            .as_str()
+                            .to_string(),
+                    );
                 }
-                Err(err) => {
-                    recovery_actions.push(format!(
-                        "RAG reindex 실패: {}",
-                        truncate_with_ellipsis(err.as_str(), 200)
-                    ));
-                }
+            }
+            Err(err) => {
+                recovery_actions.push(format!(
+                    "RAG reindex 실패: {}",
+                    truncate_with_ellipsis(err.as_str(), 200)
+                ));
             }
         }
     }
@@ -1872,6 +1982,8 @@ pub(super) async fn execute_auto_stage_command(
                 "stage": stage,
                 "agent": selected_agent.id.as_str(),
                 "orgLevel": selected_agent.org_level.as_str(),
+                "reasonCodes": initial_context_reason_codes.clone(),
+                "ragReindexAttempted": rag_reindex_attempted,
                 "actions": recovery_actions.clone(),
                 "recoveredReasonCodes": recovered_codes.clone(),
             }),
@@ -3908,41 +4020,45 @@ fn is_forbidden_template_source_path(path: &str) -> bool {
 
 /// P4: 실패 메시지에서 원인 종류를 분류한다.
 fn detect_failure_kind(reason: &str) -> RuntimeFailureKind {
-    if reason.contains("failureKind=RagContextMissing")
-        || reason.contains("reasonCodes=[RagContextMissing")
+    if let Some(kind) = parse_failure_kind(reason) {
+        return kind;
+    }
+    for reason_code in parse_reason_codes(reason) {
+        if let Some(kind) = normalize_failure_kind_value(&reason_code) {
+            return kind;
+        }
+    }
+
+    let lowered = reason.to_lowercase();
+    if lowered.contains("rag context") && (lowered.contains("누락") || lowered.contains("비어"))
     {
         RuntimeFailureKind::RagContextMissing
-    } else if reason.contains("failureKind=ScopeViolation") || reason.contains("범위 밖") {
+    } else if lowered.contains("범위 밖") || lowered.contains("outofscope") {
         RuntimeFailureKind::ScopeViolation
-    } else if reason.contains("failureKind=TargetFileCoverageLow") || reason.contains("적중률 미달")
-    {
+    } else if lowered.contains("적중률 미달") {
         RuntimeFailureKind::TargetFileCoverageLow
-    } else if reason.contains("failureKind=LeadHandoffInvalid")
-        || reason.to_lowercase().contains("lead handoff")
-    {
-        RuntimeFailureKind::LeadHandoffInvalid
-    } else if reason.contains("failureKind=DirectiveFieldMissing")
-        || reason.contains("structured fields 누락")
-    {
-        RuntimeFailureKind::DirectiveFieldMissing
-    } else if reason.contains("failureKind=VerificationCommandMissing") {
+    } else if lowered.contains("검증 명령을 확인할 수 없습니다") {
         RuntimeFailureKind::VerificationCommandMissing
-    } else if reason.contains("failureKind=VerificationCommandSpawnFailed") {
+    } else if lowered.contains("검증 명령 실행 준비 실패") {
         RuntimeFailureKind::VerificationCommandSpawnFailed
-    } else if reason.contains("failureKind=VerificationCommandTimeout") {
+    } else if lowered.contains("검증 타임아웃") {
         RuntimeFailureKind::VerificationCommandTimeout
-    } else if reason.contains("failureKind=VerificationCommandFailed") {
+    } else if lowered.contains("검증 명령 실행 실패") || lowered.contains("검증 실패") {
         RuntimeFailureKind::VerificationCommandFailed
-    } else if reason.contains("PlanArtifactMissing") || reason.contains("execution-plan.md") {
+    } else if lowered.contains("lead handoff") {
+        RuntimeFailureKind::LeadHandoffInvalid
+    } else if lowered.contains("structured fields 누락") {
+        RuntimeFailureKind::DirectiveFieldMissing
+    } else if lowered.contains("execution-plan.md") {
         RuntimeFailureKind::PlanArtifactMissing
-    } else if reason.contains("브랜치 변경") {
+    } else if lowered.contains("브랜치 변경") || lowered.contains("branch changed") {
         RuntimeFailureKind::BranchChanged
-    } else if reason.contains("루트 템플릿")
-        || reason.contains("knowledge-base/")
-        || reason.contains("rag-agent-core/")
+    } else if lowered.contains("루트 템플릿")
+        || lowered.contains("knowledge-base/")
+        || lowered.contains("rag-agent-core/")
     {
         RuntimeFailureKind::ForbiddenTemplate
-    } else if reason.contains("소스 파일") && reason.contains("artifact") {
+    } else if lowered.contains("소스 파일") && lowered.contains("artifact") {
         RuntimeFailureKind::ArtifactOnly
     } else {
         RuntimeFailureKind::Unknown
@@ -3954,6 +4070,7 @@ mod tests {
     use super::{
         classify_changed_paths_by_fingerprints, collect_forbidden_template_source_paths,
         collect_out_of_scope_source_paths, compute_target_file_hit_ratio, detect_failure_kind,
+        parse_reason_codes,
     };
     use std::collections::HashMap;
 
@@ -4047,6 +4164,28 @@ mod tests {
         assert_eq!(
             detect_failure_kind("failureKind=LeadHandoffInvalid work-breakdown.md 필수 포맷 누락"),
             super::RuntimeFailureKind::LeadHandoffInvalid
+        );
+        assert_eq!(
+            detect_failure_kind("failureKind=verification_command_failed detail=exit=1"),
+            super::RuntimeFailureKind::VerificationCommandFailed
+        );
+        assert_eq!(
+            detect_failure_kind("reasonCodes=[ragmissing] context 누락"),
+            super::RuntimeFailureKind::RagContextMissing
+        );
+    }
+
+    #[test]
+    fn parse_reason_codes_normalizes_aliases_and_deduplicates() {
+        let reason =
+            "검증 실패 reasonCodes=[ragmissing,RagContextMissing,out_of_scope_path] detail=...";
+        let reason_codes = parse_reason_codes(reason);
+        assert_eq!(
+            reason_codes,
+            vec![
+                "RagContextMissing".to_string(),
+                "OutOfScopePath".to_string()
+            ]
         );
     }
 
