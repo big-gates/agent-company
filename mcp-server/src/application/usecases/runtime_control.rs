@@ -5684,16 +5684,71 @@ fn parse_structured_directive_kv_line(line: &str) -> Option<(String, String)> {
 }
 
 fn split_structured_directive_values(raw: &str) -> Vec<String> {
-    raw.split(|ch| matches!(ch, '\n' | ',' | ';' | '|'))
-        .map(strip_instruction_list_prefix)
-        .map(|value| {
-            value
-                .trim()
-                .trim_matches(|ch: char| matches!(ch, '`' | '"' | '\''))
-                .to_string()
-        })
-        .filter(|value| !value.is_empty())
-        .collect()
+    let mut values = Vec::<String>::new();
+    let mut current = String::new();
+    let mut chars = raw.chars().peekable();
+    let mut in_single_quote = false;
+    let mut in_double_quote = false;
+    let mut escaped_in_double_quote = false;
+
+    while let Some(ch) = chars.next() {
+        if escaped_in_double_quote {
+            current.push(ch);
+            escaped_in_double_quote = false;
+            continue;
+        }
+
+        match ch {
+            '\\' if in_double_quote => {
+                current.push(ch);
+                escaped_in_double_quote = true;
+            }
+            '\'' if !in_double_quote => {
+                in_single_quote = !in_single_quote;
+                current.push(ch);
+            }
+            '"' if !in_single_quote => {
+                in_double_quote = !in_double_quote;
+                current.push(ch);
+            }
+            '\n' | ',' | ';' if !in_single_quote && !in_double_quote => {
+                push_split_structured_value(&mut values, &current);
+                current.clear();
+            }
+            '|' if !in_single_quote
+                && !in_double_quote
+                && should_split_structured_pipe(&current, chars.peek().copied()) =>
+            {
+                push_split_structured_value(&mut values, &current);
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+
+    push_split_structured_value(&mut values, &current);
+    values
+}
+
+fn should_split_structured_pipe(current: &str, next: Option<char>) -> bool {
+    let prev_is_whitespace = current
+        .chars()
+        .last()
+        .map(|ch| ch.is_whitespace())
+        .unwrap_or(true);
+    let next_is_whitespace = next.map(|ch| ch.is_whitespace()).unwrap_or(true);
+    prev_is_whitespace || next_is_whitespace
+}
+
+fn push_split_structured_value(values: &mut Vec<String>, raw: &str) {
+    let normalized = strip_instruction_list_prefix(raw)
+        .trim()
+        .trim_matches(|ch: char| matches!(ch, '`' | '"' | '\''))
+        .trim()
+        .to_string();
+    if !normalized.is_empty() {
+        values.push(normalized);
+    }
 }
 
 fn push_unique_structured_value(
@@ -12301,6 +12356,32 @@ mod tests {
             "대시보드 개선",
         );
         assert_eq!(parsed.work_execution_mode.as_deref(), Some("single"));
+    }
+
+    #[test]
+    fn parse_directive_structured_fields_preserves_regex_pipe_in_verification_command() {
+        let parsed = parse_directive_structured_fields(
+            "goal: 벤치 명령 정합성 점검\ntargetFiles: README.md\nverificationCommands: rg -n \"run-task|benchmark|minRuns\" README.md scripts .github/workflows mcp-server/src\nnonGoals: docs-only 금지",
+            "벤치 명령 정합성 점검",
+        );
+        assert_eq!(parsed.verification_commands.len(), 1);
+        assert!(
+            parsed.verification_commands[0].contains("run-task|benchmark|minRuns"),
+            "verification command should keep regex alternation: {:?}",
+            parsed.verification_commands
+        );
+    }
+
+    #[test]
+    fn parse_directive_structured_fields_supports_pipe_separator_with_whitespace() {
+        let parsed = parse_directive_structured_fields(
+            "goal: 스코프 분할\ntargetFiles: mcp-server/src/** | web/src/**\nverificationCommands: cargo test -q -p mcp-server\nnonGoals: docs-only 금지",
+            "스코프 분할",
+        );
+        assert_eq!(
+            parsed.target_files,
+            vec!["mcp-server/src/**".to_string(), "web/src/**".to_string()]
+        );
     }
 
     #[test]
