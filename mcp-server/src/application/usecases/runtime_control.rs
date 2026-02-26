@@ -24,6 +24,7 @@ mod agent_docs;
 mod approval;
 mod archive;
 mod auto_stage_executor;
+mod bounded_contexts;
 mod command_execution;
 mod directive_routing;
 mod follow_up;
@@ -39,6 +40,7 @@ mod stage_prompting;
 mod workstream_agent;
 
 use self::agent_docs::sync_agent_knowledge_docs;
+use self::bounded_contexts::{aggregate_directive_status, policy_distance, sanitize_policy_item};
 use self::directive_routing::resolve_directive_target_chiefs;
 use self::follow_up::{
     build_compound_follow_up_suggestion, follow_up_directive_marker,
@@ -766,35 +768,16 @@ fn runtime_member_score_policy_from_config(config: &RuntimeConfig) -> RuntimeMem
 }
 
 fn sanitize_member_score_policy(
-    mut policy: RuntimeMemberScorePolicyItem,
+    policy: RuntimeMemberScorePolicyItem,
 ) -> RuntimeMemberScorePolicyItem {
-    policy.base_implementation_profile_bonus = policy.base_implementation_profile_bonus.max(0);
-    policy.backend_match_bonus = policy.backend_match_bonus.max(0);
-    policy.backend_fallback_bonus = policy.backend_fallback_bonus.max(0);
-    policy.rag_match_bonus = policy.rag_match_bonus.max(0);
-    policy.rag_fallback_bonus = policy.rag_fallback_bonus.max(0);
-    policy.frontend_match_bonus = policy.frontend_match_bonus.max(0);
-    policy.frontend_fallback_bonus = policy.frontend_fallback_bonus.max(0);
-    policy.quality_match_bonus = policy.quality_match_bonus.max(0);
-    policy.quality_fallback_bonus = policy.quality_fallback_bonus.max(0);
-    policy.high_risk_bonus = policy.high_risk_bonus.max(0);
-    policy
+    sanitize_policy_item(policy)
 }
 
 fn member_score_policy_distance(
     left: &RuntimeMemberScorePolicyItem,
     right: &RuntimeMemberScorePolicyItem,
 ) -> i32 {
-    (left.base_implementation_profile_bonus - right.base_implementation_profile_bonus).abs()
-        + (left.backend_match_bonus - right.backend_match_bonus).abs()
-        + (left.backend_fallback_bonus - right.backend_fallback_bonus).abs()
-        + (left.rag_match_bonus - right.rag_match_bonus).abs()
-        + (left.rag_fallback_bonus - right.rag_fallback_bonus).abs()
-        + (left.frontend_match_bonus - right.frontend_match_bonus).abs()
-        + (left.frontend_fallback_bonus - right.frontend_fallback_bonus).abs()
-        + (left.quality_match_bonus - right.quality_match_bonus).abs()
-        + (left.quality_fallback_bonus - right.quality_fallback_bonus).abs()
-        + (left.high_risk_bonus - right.high_risk_bonus).abs()
+    policy_distance(left, right)
 }
 
 #[derive(Debug, Clone)]
@@ -3628,74 +3611,33 @@ impl RuntimeControlService {
         let normalized = normalize_workdir(&workdir)?;
         let paths = self.repository.resolve_paths(normalized.clone());
         let tasks = self.repository.read_tasks(&paths).await?;
-        let directive_tasks = tasks
-            .iter()
-            .filter(|task| task.directive_id.as_deref() == Some(directive_id.as_str()))
-            .collect::<Vec<_>>();
-        if directive_tasks.is_empty() {
-            return Err(ApplicationError::NotFound(format!(
-                "directive를 찾을 수 없습니다: {}",
-                directive_id
-            )));
-        }
-
-        let task_count = directive_tasks.len();
-        let completed_tasks = directive_tasks
-            .iter()
-            .filter(|task| is_done_task_status(&task.status))
-            .count();
-        let blocked_tasks = directive_tasks
-            .iter()
-            .filter(|task| task.status.trim().eq_ignore_ascii_case("blocked"))
-            .count();
-        let active_tasks = task_count.saturating_sub(completed_tasks + blocked_tasks);
-        let terminal = blocked_tasks > 0 || completed_tasks == task_count;
-        let status = if blocked_tasks > 0 {
-            "blocked"
-        } else if completed_tasks == task_count {
-            "completed"
-        } else if active_tasks > 0 {
-            "running"
-        } else {
-            "pending"
-        }
-        .to_string();
-
-        let work_ids = directive_tasks
-            .iter()
-            .map(|task| task.work_id.clone())
-            .collect::<Vec<_>>();
-        let work_id_set = work_ids.iter().cloned().collect::<HashSet<_>>();
-        let related_events = self
+        let events = self
             .repository
             .read_events_tail(&paths, 2_000)
             .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|event| work_id_set.contains(event.work_id.as_str()))
-            .collect::<Vec<_>>();
-        let last_stage = related_events.last().map(|event| event.stage.clone());
-        let blocked_reason = related_events
-            .iter()
-            .rev()
-            .find(|event| event.stage.trim().eq_ignore_ascii_case("BLOCKED"))
-            .map(|event| event.message.clone())
-            .filter(|value| !value.trim().is_empty());
+            .unwrap_or_default();
+        let aggregated = aggregate_directive_status(directive_id.as_str(), &tasks, &events)
+            .ok_or_else(|| {
+                ApplicationError::NotFound(format!(
+                    "directive를 찾을 수 없습니다: {}",
+                    directive_id
+                ))
+            })?;
 
         Ok(RuntimeDirectiveStatusResponse {
             ok: true,
             request_id: format!("directive-status-{}", uuid::Uuid::new_v4()),
             workdir: normalized.to_string_lossy().to_string(),
             directive_id,
-            status,
-            terminal,
-            task_count,
-            completed_tasks,
-            blocked_tasks,
-            active_tasks,
-            work_ids,
-            last_stage,
-            blocked_reason,
+            status: aggregated.status,
+            terminal: aggregated.terminal,
+            task_count: aggregated.task_count,
+            completed_tasks: aggregated.completed_tasks,
+            blocked_tasks: aggregated.blocked_tasks,
+            active_tasks: aggregated.active_tasks,
+            work_ids: aggregated.work_ids,
+            last_stage: aggregated.last_stage,
+            blocked_reason: aggregated.blocked_reason,
         })
     }
 
