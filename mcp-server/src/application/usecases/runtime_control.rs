@@ -123,6 +123,8 @@ pub struct RuntimeConfig {
     pub metrics_max_entries: usize,
     pub rag_engine_root: Option<PathBuf>,
     pub rag_reindex_on_init: bool,
+    /// 프로젝트 컨텍스트 자동 재분석 주기 (초). 0 이면 비활성화.
+    pub project_context_refresh_interval_sec: u64,
 }
 
 impl Default for RuntimeConfig {
@@ -142,6 +144,12 @@ impl Default for RuntimeConfig {
                 .max(140),
             rag_engine_root: None,
             rag_reindex_on_init: false,
+            project_context_refresh_interval_sec: std::env::var(
+                "AGENT_COMPANY_PROJECT_CONTEXT_REFRESH_SEC",
+            )
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(300), // 기본 5분
         }
     }
 }
@@ -8153,6 +8161,8 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
     let mut pending_worktree_sessions =
         HashMap::<String, auto_stage_executor::RuntimeWorktreeSession>::new();
     let mut stop_rx = args.stop_rx;
+    // 프로젝트 컨텍스트 주기 분석: 루프 시작 시 즉시 분석된 것으로 간주 (init 시 이미 실행됨)
+    let mut last_project_context_at = std::time::Instant::now();
 
     push_stdout(
         &args.logs,
@@ -8269,6 +8279,30 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                 )
                 .await;
             } => {
+                // 프로젝트 컨텍스트 주기 재분석
+                let refresh_interval = args.config.project_context_refresh_interval_sec;
+                if refresh_interval > 0
+                    && last_project_context_at.elapsed().as_secs() >= refresh_interval
+                {
+                    last_project_context_at = std::time::Instant::now();
+                    let ctx_workdir = args.workdir.clone();
+                    tokio::spawn(async move {
+                        let ctx = project_analyzer::analyze_project(&ctx_workdir).await;
+                        match project_analyzer::save_project_context(&ctx_workdir, &ctx).await {
+                            Ok(_) => {
+                                info!(
+                                    "project context refreshed: root={}, languages=[{}]",
+                                    ctx.project_root,
+                                    ctx.languages.join(", ")
+                                );
+                            }
+                            Err(e) => {
+                                warn!("project context refresh save failed: {e}");
+                            }
+                        }
+                    });
+                }
+
                 let now = Utc::now().to_rfc3339();
                 let (operating_mode, policy_hash) = match read_runtime_policy_context(&args.paths).await
                 {

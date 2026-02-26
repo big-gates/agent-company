@@ -53,6 +53,8 @@ pub fn build_app(config: &AppConfig) -> BootstrapResult {
             metrics_max_entries: config.metrics_max_entries,
             rag_engine_root: config.rag_engine_root.clone(),
             rag_reindex_on_init: config.rag_reindex_on_init,
+            project_context_refresh_interval_sec: RuntimeConfig::default()
+                .project_context_refresh_interval_sec,
         },
     ));
 
