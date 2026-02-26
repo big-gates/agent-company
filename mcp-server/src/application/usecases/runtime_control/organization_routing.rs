@@ -68,7 +68,7 @@ impl Default for WorkMemberScoringPolicy {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct WorkRoutingPolicy {
     pub(super) multi_target_files_threshold: usize,
     pub(super) multi_domain_threshold: usize,
@@ -76,6 +76,9 @@ pub(super) struct WorkRoutingPolicy {
     pub(super) multi_low_risk_member_limit: usize,
     pub(super) multi_high_risk_member_limit: usize,
     pub(super) scoring: WorkMemberScoringPolicy,
+    /// experience_store에서 계산된 에이전트별 보너스 (Phase 7)
+    /// key: agent_id, value: clamp(-15, +15) 점수
+    pub(super) experience_bonus_by_agent_id: HashMap<String, i32>,
 }
 
 impl WorkRoutingPolicy {
@@ -87,6 +90,7 @@ impl WorkRoutingPolicy {
             multi_low_risk_member_limit: self.multi_low_risk_member_limit.max(1),
             multi_high_risk_member_limit: self.multi_high_risk_member_limit.max(1),
             scoring: self.scoring.sanitized(),
+            experience_bonus_by_agent_id: self.experience_bonus_by_agent_id,
         }
     }
 }
@@ -459,8 +463,18 @@ pub(super) fn resolve_stage_executors(
             .collect::<Vec<_>>();
     }
     member_candidates.sort_by(|left, right| {
-        let left_score = score_member_for_work_task(left, active_task, &routing_policy.scoring);
-        let right_score = score_member_for_work_task(right, active_task, &routing_policy.scoring);
+        let left_score = score_member_for_work_task(
+            left,
+            active_task,
+            &routing_policy.scoring,
+            &routing_policy.experience_bonus_by_agent_id,
+        );
+        let right_score = score_member_for_work_task(
+            right,
+            active_task,
+            &routing_policy.scoring,
+            &routing_policy.experience_bonus_by_agent_id,
+        );
         right_score
             .cmp(&left_score)
             .then(left.display_name.cmp(&right.display_name))
@@ -472,7 +486,7 @@ pub(super) fn resolve_stage_executors(
         WorkExecutionMode::Single => false,
         WorkExecutionMode::Multi => true,
         WorkExecutionMode::Auto => {
-            should_use_multi_member_work_execution(active_task, required_work_roles, routing_policy)
+            should_use_multi_member_work_execution(active_task, required_work_roles, routing_policy.clone())
         }
     };
     if !use_multi_member {
@@ -657,6 +671,7 @@ fn score_member_for_work_task(
     member: &RuntimeUserAgent,
     task: &WorkTask,
     scoring: &WorkMemberScoringPolicy,
+    experience_bonus_by_agent_id: &HashMap<String, i32>,
 ) -> i32 {
     let task_context = format!(
         "{} {} {}",
@@ -770,6 +785,12 @@ fn score_member_for_work_task(
         score += scoring.high_risk_bonus;
     }
 
+    // Phase 7: experience-based bonus (에피소드 3개 미만 에이전트는 0)
+    score += experience_bonus_by_agent_id
+        .get(&member.id)
+        .copied()
+        .unwrap_or(0);
+
     score
 }
 
@@ -813,10 +834,12 @@ pub(super) fn build_work_execution_plan(
         .filter(|agent| agent.org_level == "member")
         .cloned()
         .collect::<Vec<_>>();
-    let scoring = routing_policy.sanitized().scoring;
+    let sanitized = routing_policy.sanitized();
+    let scoring = sanitized.scoring;
+    let exp_bonus = &sanitized.experience_bonus_by_agent_id;
     members.sort_by(|left, right| {
-        let left_score = score_member_for_work_task(left, task, &scoring);
-        let right_score = score_member_for_work_task(right, task, &scoring);
+        let left_score = score_member_for_work_task(left, task, &scoring, exp_bonus);
+        let right_score = score_member_for_work_task(right, task, &scoring, exp_bonus);
         right_score
             .cmp(&left_score)
             .then(left.display_name.cmp(&right.display_name))

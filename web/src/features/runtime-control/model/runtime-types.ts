@@ -69,12 +69,21 @@ export type EpisodeSummary = {
   createdAt: string;
 };
 
+export type AgentExperienceSummary = {
+  agentId: string;
+  episodeCount: number;
+  avgFileAccuracy: number;
+  successRate: number;
+  experienceScore: number;
+};
+
 export type ExperienceStats = {
   totalEpisodes: number;
   avgFileAccuracy: number | null;
   recentAccuracyTrend: number[];
   topInsights: string[];
   recentEpisodes: EpisodeSummary[];
+  topAgents: AgentExperienceSummary[];
 };
 
 export type RuntimeSnapshot = {

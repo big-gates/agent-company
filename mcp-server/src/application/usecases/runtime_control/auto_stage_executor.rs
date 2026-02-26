@@ -1873,6 +1873,20 @@ pub(super) async fn execute_auto_stage_command(
         None
     };
 
+    // PLAN 단계에서 같은 directive의 과거 실행 이력을 로드한다 (Phase 6).
+    let directive_history_str: Option<String> = if stage == "PLAN" {
+        if let Some(directive_id) = active_task.directive_id.as_deref() {
+            let hist =
+                super::experience_store::load_episodes_by_directive(workdir, directive_id, 3)
+                    .await;
+            format_directive_history_block(&hist)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     // 프로젝트 구조 컨텍스트 (init 시 저장된 project-context.json)
     let mut project_context_summary = project_analyzer::load_project_context(&workdir_path)
         .await
@@ -2174,6 +2188,7 @@ pub(super) async fn execute_auto_stage_command(
             project_context_summary.as_deref(),
             context_diagnostics_prompt.as_deref(),
             past_insights_str.as_deref(),
+            directive_history_str.as_deref(),
         );
         let command_with_language = build_agent_instruction(
             &raw_command,
@@ -2791,6 +2806,37 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
         .await;
 
         return outcome;
+    }
+
+    // 모든 시도 소진 후 실패 — 실패 EpisodeRecord를 백그라운드로 저장한다.
+    // (반성 엔진은 다음 CYCLE_END에서 recent_episodes를 통해 이 에피소드를 포함하여 분석한다.)
+    if !last_outcome.is_success() {
+        let fail_reason = last_outcome
+            .message()
+            .unwrap_or("max_attempts 소진")
+            .to_string();
+        let ep_workdir = workdir.to_path_buf();
+        let ep_work_id = active_task.work_id.clone();
+        let ep_title = active_task.title.clone();
+        let ep_assignee = active_task.assignee.clone();
+        let ep_directive_id = active_task.directive_id.clone();
+        tokio::spawn(async move {
+            let episode = super::experience_store::EpisodeRecord {
+                work_id: ep_work_id,
+                directive_id: ep_directive_id,
+                task_title: ep_title,
+                assignee: ep_assignee,
+                outcome: super::experience_store::EpisodeOutcome::Failed {
+                    reason: fail_reason,
+                },
+                file_accuracy: None,
+                verification_passed: Some(false),
+                insights: Vec::new(),
+                kb_patches: Vec::new(),
+                created_at: chrono::Utc::now().to_rfc3339(),
+            };
+            let _ = super::experience_store::save_episode(&ep_workdir, &episode).await;
+        });
     }
 
     last_outcome
@@ -4133,6 +4179,39 @@ fn format_past_insights_block(
         return None;
     }
     let joined = bullets.join("\n");
+    Some(truncate_with_ellipsis(&joined, 500).to_string())
+}
+
+/// 같은 directive의 과거 실행 이력을 형식화한다 (Phase 6).
+/// - 에피소드가 없으면 None 반환
+/// - 총 500자 상한 적용
+fn format_directive_history_block(
+    episodes: &[super::experience_store::EpisodeRecord],
+) -> Option<String> {
+    if episodes.is_empty() {
+        return None;
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for (i, ep) in episodes.iter().enumerate() {
+        let acc = ep
+            .file_accuracy
+            .map(|f| format!("{:.0}%", f * 100.0))
+            .unwrap_or_else(|| "측정없음".to_string());
+        let first_insight = ep
+            .insights
+            .first()
+            .map(|s| format!("\n  교훈: {}", truncate_with_ellipsis(s.trim(), 120)))
+            .unwrap_or_default();
+        lines.push(format!(
+            "• 시도 {} ({}) — 결과: {} | 정확도: {}{}",
+            i + 1,
+            ep.work_id,
+            ep.outcome,
+            acc,
+            first_insight,
+        ));
+    }
+    let joined = lines.join("\n");
     Some(truncate_with_ellipsis(&joined, 500).to_string())
 }
 

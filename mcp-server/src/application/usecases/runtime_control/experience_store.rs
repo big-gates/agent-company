@@ -14,12 +14,28 @@ const EXPERIENCE_STORE_DIR: &str = "experience-store";
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) enum EpisodeOutcome {
     Success,
+    Failed { reason: String },
+}
+
+impl EpisodeOutcome {
+    pub(super) fn is_success(&self) -> bool {
+        matches!(self, EpisodeOutcome::Success)
+    }
 }
 
 impl std::fmt::Display for EpisodeOutcome {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             EpisodeOutcome::Success => write!(f, "Success"),
+            EpisodeOutcome::Failed { reason } => {
+                // tagged_failure 형식 "failureKind=XYZ" 에서 kind 추출
+                let kind = reason
+                    .split_whitespace()
+                    .find(|tok| tok.starts_with("failureKind="))
+                    .and_then(|tok| tok.strip_prefix("failureKind="))
+                    .unwrap_or("Unknown");
+                write!(f, "Failed({kind})")
+            }
         }
     }
 }
@@ -143,6 +159,84 @@ pub(super) async fn update_episode_insights(
     let encoded = serde_json::to_string_pretty(&record)?;
     fs::write(&path, format!("{encoded}\n")).await?;
     Ok(())
+}
+
+/// directive_id 기반으로 연결된 에피소드를 최신순 N개 반환한다 (Phase 6).
+pub(super) async fn load_episodes_by_directive(
+    workdir: &Path,
+    directive_id: &str,
+    limit: usize,
+) -> Vec<EpisodeRecord> {
+    let all = load_recent_episodes(workdir, 200).await;
+    all.into_iter()
+        .filter(|ep| ep.directive_id.as_deref() == Some(directive_id))
+        .take(limit)
+        .collect()
+}
+
+/// 에이전트별 경험 통계 (Phase 7).
+#[derive(Debug, Clone)]
+pub(super) struct AgentExperienceSummary {
+    pub agent_id: String,
+    pub episode_count: usize,
+    pub avg_file_accuracy: f64,
+    pub success_rate: f64,
+    /// clamp(-15, +15) — member scoring 보너스로 직접 사용
+    pub experience_score: i32,
+}
+
+/// 에이전트 목록에 대해 최근 lookback개 에피소드에서 통계를 계산한다.
+pub(super) async fn summarize_agent_experience(
+    workdir: &Path,
+    agent_ids: &[String],
+    lookback: usize,
+) -> std::collections::HashMap<String, AgentExperienceSummary> {
+    let episodes = load_recent_episodes(workdir, lookback).await;
+    let mut map: std::collections::HashMap<String, AgentExperienceSummary> =
+        std::collections::HashMap::new();
+
+    for ep in &episodes {
+        if !agent_ids.contains(&ep.assignee) {
+            continue;
+        }
+        let entry = map.entry(ep.assignee.clone()).or_insert(AgentExperienceSummary {
+            agent_id: ep.assignee.clone(),
+            episode_count: 0,
+            avg_file_accuracy: 0.0,
+            success_rate: 0.0,
+            experience_score: 0,
+        });
+        entry.episode_count += 1;
+        if let Some(acc) = ep.file_accuracy {
+            // 누적 평균 갱신 (Welford 방식)
+            let n = entry.episode_count as f64;
+            entry.avg_file_accuracy += (acc - entry.avg_file_accuracy) / n;
+        }
+        if ep.outcome.is_success() {
+            // 성공률 갱신 (누적)
+            let n = entry.episode_count as f64;
+            entry.success_rate += (1.0 - entry.success_rate) / n;
+        } else {
+            let n = entry.episode_count as f64;
+            entry.success_rate += (0.0 - entry.success_rate) / n;
+        }
+    }
+
+    // 에피소드가 3개 미만인 에이전트는 보너스 미적용 (데이터 부족)
+    for summary in map.values_mut() {
+        if summary.episode_count < 3 {
+            summary.experience_score = 0;
+            continue;
+        }
+        // score = avg_accuracy*10 + success_rate*5 - failed_rate*5  → clamp(-15, +15)
+        let failed_rate = 1.0 - summary.success_rate;
+        let raw = summary.avg_file_accuracy * 10.0
+            + summary.success_rate * 5.0
+            - failed_rate * 5.0;
+        summary.experience_score = (raw.round() as i32).clamp(-15, 15);
+    }
+
+    map
 }
 
 /// metrics.ndjson에서 해당 work_id의 최신 work.file_accuracy 값을 읽는다.

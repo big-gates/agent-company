@@ -842,10 +842,21 @@ pub struct RuntimeEpisodeSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RuntimeAgentExperienceSummary {
+    pub agent_id: String,
+    pub episode_count: usize,
+    pub avg_file_accuracy: f64,
+    pub success_rate: f64,
+    pub experience_score: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RuntimeExperienceStatsResponse {
     pub total_episodes: usize,
     pub avg_file_accuracy: Option<f64>,
     pub recent_accuracy_trend: Vec<f64>,
     pub top_insights: Vec<String>,
     pub recent_episodes: Vec<RuntimeEpisodeSummary>,
+    pub top_agents: Vec<RuntimeAgentExperienceSummary>,
 }

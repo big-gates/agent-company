@@ -3812,7 +3812,9 @@ impl RuntimeControlService {
         workdir: String,
     ) -> Result<crate::application::dto::runtime::RuntimeExperienceStatsResponse, ApplicationError>
     {
-        use crate::application::dto::runtime::{RuntimeEpisodeSummary, RuntimeExperienceStatsResponse};
+        use crate::application::dto::runtime::{
+            RuntimeAgentExperienceSummary, RuntimeEpisodeSummary, RuntimeExperienceStatsResponse,
+        };
 
         let normalized = normalize_workdir(&workdir)?;
         let workdir_path = std::path::Path::new(&normalized);
@@ -3876,12 +3878,52 @@ impl RuntimeControlService {
             })
             .collect();
 
+        // 에이전트별 경험 요약 (member 에이전트 대상, 경험 점수 높은 순)
+        let top_agents: Vec<RuntimeAgentExperienceSummary> = {
+            let key = normalized.to_string_lossy().to_string();
+            let member_ids: Vec<String> = self
+                .repository
+                .read_user_agents()
+                .await
+                .ok()
+                .and_then(|s| s.workdirs.get(&key).cloned())
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|a| a.org_level == "member")
+                .map(|a| a.id)
+                .collect();
+
+            if member_ids.is_empty() {
+                Vec::new()
+            } else {
+                let mut summaries: Vec<RuntimeAgentExperienceSummary> =
+                    experience_store::summarize_agent_experience(workdir_path, &member_ids, 30)
+                        .await
+                        .into_values()
+                        .map(|s| RuntimeAgentExperienceSummary {
+                            agent_id: s.agent_id,
+                            episode_count: s.episode_count,
+                            avg_file_accuracy: s.avg_file_accuracy,
+                            success_rate: s.success_rate,
+                            experience_score: s.experience_score,
+                        })
+                        .collect();
+                summaries.sort_by(|a, b| {
+                    b.experience_score
+                        .cmp(&a.experience_score)
+                        .then(a.agent_id.cmp(&b.agent_id))
+                });
+                summaries
+            }
+        };
+
         Ok(RuntimeExperienceStatsResponse {
             total_episodes,
             avg_file_accuracy,
             recent_accuracy_trend,
             top_insights,
             recent_episodes,
+            top_agents,
         })
     }
 
@@ -9216,6 +9258,9 @@ async fn run_experience_and_reflection(args: ExperienceReflectionSpawnArgs) {
             push_tx: push_tx.clone(),
             workdir_string: workdir_string.clone(),
             logs: logs.clone(),
+            failure_kind: None,
+            retry_count: 0,
+            verification_excerpt: None,
         })
         .await;
 
@@ -11001,6 +11046,28 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         ))
                     }
                 };
+                // Phase 7: 경험 기반 멤버 보너스 계산 (WORK 단계 라우팅에만 실질 효과)
+                let experience_bonus_by_agent_id: HashMap<String, i32> = {
+                    let member_ids: Vec<String> = agents
+                        .iter()
+                        .filter(|a| a.org_level == "member")
+                        .map(|a| a.id.clone())
+                        .collect();
+                    if member_ids.is_empty() {
+                        HashMap::new()
+                    } else {
+                        let summaries = experience_store::summarize_agent_experience(
+                            &args.workdir,
+                            &member_ids,
+                            20,
+                        )
+                        .await;
+                        summaries
+                            .into_iter()
+                            .map(|(id, summary)| (id, summary.experience_score))
+                            .collect()
+                    }
+                };
                 let routing_policy = WorkRoutingPolicy {
                     multi_target_files_threshold: args.config.work_multi_target_files_threshold,
                     multi_domain_threshold: args.config.work_multi_domain_threshold,
@@ -11024,6 +11091,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             .quality_fallback_bonus,
                         high_risk_bonus: effective_member_score_policy.high_risk_bonus,
                     },
+                    experience_bonus_by_agent_id,
                 };
                 let selected_agents = match resolve_stage_executors(
                     stage,
@@ -11036,7 +11104,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     } else {
                         None
                     },
-                    routing_policy,
+                    routing_policy.clone(),
                 ) {
                     Ok(value) => value,
                     Err(err) => {

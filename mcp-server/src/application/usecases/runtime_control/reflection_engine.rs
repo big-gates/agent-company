@@ -21,25 +21,19 @@ pub(super) struct ReflectionArgs {
     pub push_tx: broadcast::Sender<WsPushEvent>,
     pub workdir_string: String,
     pub logs: Arc<RwLock<LogBuffers>>,
+    /// WORK 최종 실패 시 사용된 failure_kind (예: "ArtifactOnly")
+    pub failure_kind: Option<String>,
+    /// 총 재시도 횟수
+    pub retry_count: u32,
+    /// 마지막 검증 명령 출력 (500자 상한)
+    pub verification_excerpt: Option<String>,
 }
 
 /// CYCLE_END 직후 백그라운드에서 호출되어 반성문을 생성·저장한다.
 /// 실패 시 로그만 남기고 사이클 진행을 블로킹하지 않는다.
 pub(super) async fn run_reflection_pass(args: ReflectionArgs) -> Option<(String, Vec<String>)> {
-    let ReflectionArgs {
-        work_id,
-        task_title: _,
-        episode,
-        recent_episodes,
-        workdir,
-        company_dir: _,
-        rag_engine_root: _,
-        push_tx,
-        workdir_string,
-        logs,
-    } = args;
-
-    let prompt = build_reflection_prompt(&episode, &recent_episodes);
+    let prompt = build_reflection_prompt(&args.episode, &args.recent_episodes, &args);
+    let is_failure = !args.episode.outcome.is_success();
 
     // Claude API → CLI → 템플릿 순으로 시도
     let reflection_content = 'reflect: {
@@ -47,38 +41,39 @@ pub(super) async fn run_reflection_pass(args: ReflectionArgs) -> Option<(String,
         if let Ok(api_key) = std::env::var("ANTHROPIC_API_KEY")
             && !api_key.trim().is_empty()
         {
-            match reflect_with_claude_api(&api_key, &prompt, &work_id).await {
+            match reflect_with_claude_api(&api_key, &prompt, &args.work_id, is_failure).await {
                 Ok(content) => {
-                    let msg = format!("[reflection] Claude API 완료: {}", work_id);
-                    push_log(&push_tx, &workdir_string, &logs, "stdout", &msg).await;
+                    let msg = format!("[reflection] Claude API 완료: {}", args.work_id);
+                    push_log(&args.push_tx, &args.workdir_string, &args.logs, "stdout", &msg).await;
                     break 'reflect content;
                 }
                 Err(err) => {
                     let msg = format!("[reflection] Claude API 실패, CLI 시도: {}", err);
-                    push_log(&push_tx, &workdir_string, &logs, "stderr", &msg).await;
+                    push_log(&args.push_tx, &args.workdir_string, &args.logs, "stderr", &msg).await;
                 }
             }
         }
 
         // 2) claude CLI
-        match reflect_with_claude_cli(&prompt, &work_id).await {
+        match reflect_with_claude_cli(&prompt, &args.work_id).await {
             Ok(content) => {
-                let msg = format!("[reflection] Claude CLI 완료: {}", work_id);
-                push_log(&push_tx, &workdir_string, &logs, "stdout", &msg).await;
+                let msg = format!("[reflection] Claude CLI 완료: {}", args.work_id);
+                push_log(&args.push_tx, &args.workdir_string, &args.logs, "stdout", &msg).await;
                 break 'reflect content;
             }
             Err(err) => {
                 let msg = format!("[reflection] Claude CLI 실패, 템플릿 사용: {}", err);
-                push_log(&push_tx, &workdir_string, &logs, "stderr", &msg).await;
+                push_log(&args.push_tx, &args.workdir_string, &args.logs, "stderr", &msg).await;
             }
         }
 
         // 3) 템플릿 폴백
-        build_template_reflection(&episode, &work_id)
+        build_template_reflection(&args.episode, &args.work_id)
     };
 
     // learned-patterns/ 에 저장
-    let patterns_dir = workdir
+    let patterns_dir = args
+        .workdir
         .join(".agentCompany")
         .join("knowledge-base")
         .join("history")
@@ -86,17 +81,17 @@ pub(super) async fn run_reflection_pass(args: ReflectionArgs) -> Option<(String,
 
     if let Err(err) = fs::create_dir_all(&patterns_dir).await {
         let msg = format!("[reflection] learned-patterns 디렉토리 생성 실패: {}", err);
-        push_log(&push_tx, &workdir_string, &logs, "stderr", &msg).await;
+        push_log(&args.push_tx, &args.workdir_string, &args.logs, "stderr", &msg).await;
         return None;
     }
 
     let timestamp_slug = Utc::now().format("%Y%m%d-%H%M%S%3f").to_string();
-    let file_name = format!("{}-{}-reflection.md", timestamp_slug, work_id);
+    let file_name = format!("{}-{}-reflection.md", timestamp_slug, args.work_id);
     let reflection_path = patterns_dir.join(&file_name);
 
     if let Err(err) = fs::write(&reflection_path, &reflection_content).await {
         let msg = format!("[reflection] 저장 실패: {}", err);
-        push_log(&push_tx, &workdir_string, &logs, "stderr", &msg).await;
+        push_log(&args.push_tx, &args.workdir_string, &args.logs, "stderr", &msg).await;
         return None;
     }
 
@@ -104,7 +99,7 @@ pub(super) async fn run_reflection_pass(args: ReflectionArgs) -> Option<(String,
         "[reflection] 완료: .agentCompany/knowledge-base/history/learned-patterns/{}",
         file_name
     );
-    push_log(&push_tx, &workdir_string, &logs, "stdout", &saved_msg).await;
+    push_log(&args.push_tx, &args.workdir_string, &args.logs, "stdout", &saved_msg).await;
 
     let kb_patch_rel = format!(
         ".agentCompany/knowledge-base/history/learned-patterns/{}",
@@ -121,7 +116,7 @@ pub(super) async fn run_reflection_pass(args: ReflectionArgs) -> Option<(String,
 // 내부 헬퍼 함수들
 // ──────────────────────────────────────────────────────────────────────────────
 
-fn build_reflection_prompt(episode: &EpisodeRecord, recent: &[EpisodeRecord]) -> String {
+fn build_reflection_prompt(episode: &EpisodeRecord, recent: &[EpisodeRecord], args: &ReflectionArgs) -> String {
     let file_accuracy_str = episode
         .file_accuracy
         .map(|f| format!("{:.1}%", f * 100.0))
@@ -139,33 +134,56 @@ fn build_reflection_prompt(episode: &EpisodeRecord, recent: &[EpisodeRecord]) ->
                     .map(|f| format!("{:.1}%", f * 100.0))
                     .unwrap_or_else(|| "없음".to_string());
                 format!(
-                    "{}. [{}] {} — 결과: {} | 파일 정확도: {}",
+                    "{}. [{}] {} — 결과: {} | 파일 정확도: {} | 교훈 수: {}",
                     i + 1,
                     ep.work_id,
                     ep.task_title,
                     ep.outcome,
-                    acc
+                    acc,
+                    ep.insights.len(),
                 )
             })
             .collect::<Vec<_>>()
             .join("\n")
     };
 
+    // 실패 상세 섹션 (있을 때만)
+    let failure_section = if !episode.outcome.is_success() {
+        let kind = args.failure_kind.as_deref().unwrap_or("Unknown");
+        let retries = args.retry_count;
+        let verif = args
+            .verification_excerpt
+            .as_deref()
+            .map(|v| format!("\n- 마지막 검증 출력:\n```\n{}\n```", v))
+            .unwrap_or_default();
+        format!(
+            "\n## 실패 상세\n- failure_kind: {}\n- 재시도 횟수: {}{}\n",
+            kind, retries, verif
+        )
+    } else {
+        String::new()
+    };
+
+    let is_failure = !episode.outcome.is_success();
+    let improvement_count = if is_failure { "3~5" } else { "3" };
+
     format!(
         "당신은 AI 에이전트 시스템의 학습 기록 담당자입니다.\n\
          방금 완료된 사이클을 분석하고, 다음 사이클을 위한 구체적 교훈을 작성하세요.\n\n\
          ## 이번 사이클\n\
          - 작업: {} ({})\n\
-         - 결과: {} | 파일 정확도: {}\n\n\
+         - 결과: {} | 파일 정확도: {}\
+         {}\n\
          ## 최근 {}개 사이클 요약\n\
          {}\n\n\
          ---\n\
          다음 마크다운 형식으로 한국어로 작성하세요:\n\n\
          ## 이번 사이클 분석\n\
-         (성공/실패 원인, 2~4문장)\n\n\
+         (성공/실패 원인, 2~4문장. 실패인 경우 failure_kind 원인을 반드시 언급)\n\n\
          ## 패턴 발견\n\
          (최근 사이클과 공통 패턴이 있다면. 없으면 \"반복 패턴 없음\")\n\n\
          ## 다음 사이클 개선 제안\n\
+         {}개 항목, 각 [구체적 액션]: 형식으로 작성\n\
          1. [구체적 액션]: ...\n\
          2. [구체적 액션]: ...\n\
          3. [구체적 액션]: ...",
@@ -173,8 +191,10 @@ fn build_reflection_prompt(episode: &EpisodeRecord, recent: &[EpisodeRecord]) ->
         episode.work_id,
         episode.outcome,
         file_accuracy_str,
+        failure_section,
         recent.len(),
         recent_summary,
+        improvement_count,
     )
 }
 
@@ -182,11 +202,14 @@ async fn reflect_with_claude_api(
     api_key: &str,
     prompt: &str,
     work_id: &str,
+    is_failure: bool,
 ) -> Result<String, String> {
     let client = reqwest::Client::new();
+    // 실패 에피소드는 더 많은 분석이 필요하므로 max_tokens 증가
+    let max_tokens = if is_failure { 1500u64 } else { 1024u64 };
     let body = serde_json::json!({
         "model": "claude-haiku-4-5-20251001",
-        "max_tokens": 1024,
+        "max_tokens": max_tokens,
         "messages": [{"role": "user", "content": prompt}]
     });
 
