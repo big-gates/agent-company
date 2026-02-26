@@ -546,6 +546,46 @@ pub struct RuntimeStageInputTokenCalibrationSummaryItem {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RuntimeContextWarningItem {
+    pub timestamp: String,
+    pub stage: String,
+    pub agent: String,
+    #[serde(default)]
+    pub reason_codes: Vec<String>,
+    #[serde(default)]
+    pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeMemberScorePolicyItem {
+    pub base_implementation_profile_bonus: i32,
+    pub backend_match_bonus: i32,
+    pub backend_fallback_bonus: i32,
+    pub rag_match_bonus: i32,
+    pub rag_fallback_bonus: i32,
+    pub frontend_match_bonus: i32,
+    pub frontend_fallback_bonus: i32,
+    pub quality_match_bonus: i32,
+    pub quality_fallback_bonus: i32,
+    pub high_risk_bonus: i32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeMemberScoreTuningSummary {
+    pub sample_count: usize,
+    pub blocked_rate: f64,
+    pub avg_file_accuracy: f64,
+    pub rework_rate: f64,
+    pub confidence: String,
+    pub recommendation_reason: String,
+    pub current: RuntimeMemberScorePolicyItem,
+    pub recommended: RuntimeMemberScorePolicyItem,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RuntimeMetricsResponse {
     pub workdir: String,
     pub count: usize,
@@ -554,6 +594,10 @@ pub struct RuntimeMetricsResponse {
     pub stage_input_tokens: Vec<RuntimeStageInputTokenSummaryItem>,
     #[serde(default)]
     pub stage_token_calibration: Vec<RuntimeStageInputTokenCalibrationSummaryItem>,
+    #[serde(default)]
+    pub context_warnings: Vec<RuntimeContextWarningItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member_score_tuning: Option<RuntimeMemberScoreTuningSummary>,
     pub events: Vec<Value>,
 }
 

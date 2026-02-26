@@ -136,11 +136,28 @@ python3 scripts/benchmark-runtime-ab.py \
   --dataset scripts/benchmark-tasks.sample.json \
   --baseline-cmd "./scripts/agent-company run-task --mode baseline --instruction '{instruction}' --timeout {timeout_sec}" \
   --candidate-cmd "./scripts/agent-company run-task --mode candidate --instruction '{instruction}' --timeout {timeout_sec}" \
-  --runs-per-task 3
+  --runs-per-task 3 \
+  --regression-gate \
+  --gate-min-runs 30
 ```
 
 - 결과물: `.agentCompany/benchmarks/ab-<timestamp>/summary.json`, `summary.md`, `runs.ndjson`, `logs/*`
 - KPI: 성공률, First-pass 성공률, Median Time-to-Green, Blocked Rate(by reason), 제품 코드 변경 비율, 사용자 개입 횟수
+- 회귀 게이트: `regressionGate` 섹션에 기준/체크 결과를 기록하고, `--fail-on-regression` 사용 시 실패 코드를 반환한다.
+
+야간 자동 실행(회귀 게이트 포함):
+
+```bash
+export RUNTIME_BENCH_BASELINE_CMD="./scripts/agent-company run-task --mode baseline --instruction '{instruction}' --timeout {timeout_sec}"
+export RUNTIME_BENCH_CANDIDATE_CMD="./scripts/agent-company run-task --mode candidate --instruction '{instruction}' --timeout {timeout_sec}"
+./scripts/nightly-runtime-benchmark.sh
+```
+
+GitHub Actions(`.github/workflows/runtime-nightly-benchmark.yml`)를 사용하면 매일 UTC 18:00에 실행된다.
+아래 secrets를 저장해야 한다.
+
+- `RUNTIME_BENCH_BASELINE_CMD`
+- `RUNTIME_BENCH_CANDIDATE_CMD`
 
 ## 핵심 문서
 

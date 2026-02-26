@@ -5,7 +5,11 @@ use tokio::sync::broadcast;
 
 use crate::application::ports::outbound::{RuntimePaths, RuntimeRepository, RuntimeUserAgent};
 
-use super::{WsPushEvent, push_log_message};
+use super::{
+    WsPushEvent,
+    knowledge_manifest::{ManifestEntrySpec, ensure_index_manifest_entry},
+    push_log_message,
+};
 
 // ──────────────────────────────────────────────────────────────────────────────
 // 공개 진입점
@@ -519,15 +523,6 @@ async fn ensure_role_manifest_entry(kb_roles_dir: &Path, role_name: &str) {
         return;
     };
     let manifest_path = kb_root.join("_rag-config").join("index-manifest.yaml");
-    let Ok(mut manifest) = tokio::fs::read_to_string(&manifest_path).await else {
-        return;
-    };
-
-    let role_doc_path = format!("knowledge-base/agents/roles/{}.md", role_name);
-    let role_path_line = format!("path: \"{}\"", role_doc_path);
-    if manifest.contains(&role_path_line) {
-        return;
-    }
 
     let mut tags = vec!["role".to_string(), role_name.to_string()];
     tags.extend(
@@ -538,17 +533,20 @@ async fn ensure_role_manifest_entry(kb_roles_dir: &Path, role_name: &str) {
     );
     tags.sort();
     tags.dedup();
-    let tags_literal = tags
-        .iter()
-        .map(|tag| format!("\"{}\"", tag))
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    let entry = format!(
-        "\n  - id: \"role-{role_name}\"\n    domain: \"agents\"\n    subdomain: \"roles\"\n    path: \"{role_doc_path}\"\n    tags: [{tags_literal}]\n"
-    );
-    manifest.push_str(&entry);
-    let _ = tokio::fs::write(&manifest_path, manifest).await;
+    let entry_id = format!("role-{role_name}");
+    let relative_path = format!("agents/roles/{role_name}.md");
+    let _ = ensure_index_manifest_entry(
+        &manifest_path,
+        ManifestEntrySpec {
+            entry_id: entry_id.as_str(),
+            domain: "agents",
+            subdomain: Some("roles"),
+            relative_path: relative_path.as_str(),
+            tags: &tags,
+            insert_before_marker: None,
+        },
+    )
+    .await;
 }
 
 /// role-name 문자열을 Display Name으로 변환한다. (kebab-case → Title Case)

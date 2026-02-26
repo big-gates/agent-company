@@ -364,6 +364,13 @@ type StageInboxItem = {
 
 type BlockedReasonCode =
   | "structured-fields-missing"
+  | "lead-handoff-invalid"
+  | "verification-command-missing"
+  | "verification-target-files-empty"
+  | "verification-rust-config-missing"
+  | "verification-node-config-missing"
+  | "verification-node-scripts-missing"
+  | "verification-python-config-missing"
   | "work-source-missing"
   | "template-path-forbidden"
   | "git-state-unavailable"
@@ -698,6 +705,30 @@ function classifyBlockedReason(item: StageInboxItem): BlockedReasonCode {
   ) {
     return "structured-fields-missing";
   }
+  if (normalizedReason.includes("failurekind=leadhandoffinvalid")) {
+    return "lead-handoff-invalid";
+  }
+  if (normalizedReason.includes("failurekind=verificationcommandmissing")) {
+    if (normalizedReason.includes("targetfilesempty")) {
+      return "verification-target-files-empty";
+    }
+    if (normalizedReason.includes("rustcargotomlmissing")) {
+      return "verification-rust-config-missing";
+    }
+    if (
+      normalizedReason.includes("nodepackagejsonmissing") ||
+      normalizedReason.includes("nodepackagejsonparseerror")
+    ) {
+      return "verification-node-config-missing";
+    }
+    if (normalizedReason.includes("nodescriptsmissing")) {
+      return "verification-node-scripts-missing";
+    }
+    if (normalizedReason.includes("pythonconfigmissing")) {
+      return "verification-python-config-missing";
+    }
+    return "verification-command-missing";
+  }
 
   if (normalizedSource === "approval-gate-user") {
     return "approval-user-final";
@@ -860,6 +891,168 @@ function buildBlockedGuide(item: StageInboxItem): BlockedGuide {
         [
           "누락 없이 전달할 필드: transitionKey, fromStage, toStage, requiresUserApproval",
           "필드 보강 이벤트 생성 후 승인 재검증을 실행해줘.",
+        ],
+      ),
+    };
+  }
+
+  if (reasonCode === "lead-handoff-invalid") {
+    return {
+      typeLabel: "Lead 핸드오프 포맷 오류",
+      headline: "lead 산출물 포맷이 표준과 달라 멤버 실행이 차단됐습니다.",
+      businessCause:
+        "member 파싱 안정성을 위해 lead 산출물 3종(work-breakdown/member-handoff/verification-plan)에 필수 섹션/표가 없으면 WORK가 중단됩니다.",
+      reasonSummary,
+      actions: [
+        "work-breakdown.md: Scope Matrix, File Lock Strategy 섹션을 채웁니다.",
+        "member-handoff.md: Delegation Matrix, Escalation Rules 섹션을 채웁니다.",
+        "verification-plan.md: Command Matrix, Failure Handling 섹션을 채웁니다.",
+      ],
+      directiveTemplate: buildBlockedDirectiveTemplate(
+        "Lead 핸드오프 문서 보강",
+        workTitle,
+        item,
+        transitionLabel,
+        reasonSummary,
+        [
+          "outputDir의 work-breakdown/member-handoff/verification-plan 3개 문서를 표준 포맷으로 보강",
+          "각 문서의 필수 섹션/표 헤더를 포함",
+          "보강 후 WORK 재실행",
+        ],
+      ),
+    };
+  }
+
+  if (reasonCode === "verification-command-missing") {
+    return {
+      typeLabel: "검증 명령 추론 실패",
+      headline: "실행 가능한 검증 명령을 찾지 못해 WORK가 차단됐습니다.",
+      businessCause:
+        "targetFiles와 프로젝트 설정(Cargo.toml/package.json/pytest 설정) 기반으로 검증 명령을 만들지 못하면 품질 게이트를 통과할 수 없습니다.",
+      reasonSummary,
+      actions: [
+        "directive의 verificationCommands를 직접 명시합니다.",
+        "targetFiles 경로와 언어별 설정 파일 존재 여부를 확인합니다.",
+        "명령을 수동 실행해 통과를 확인한 뒤 재시도합니다.",
+      ],
+      directiveTemplate: buildBlockedDirectiveTemplate(
+        "검증 명령 수동 지정",
+        workTitle,
+        item,
+        transitionLabel,
+        reasonSummary,
+        [
+          "verificationCommands(필수): <command1>, <command2>",
+          "targetFiles(필수): <path1>, <path2>",
+          "명령 실행 결과 첨부 후 WORK 재실행",
+        ],
+      ),
+    };
+  }
+
+  if (reasonCode === "verification-target-files-empty") {
+    return {
+      typeLabel: "targetFiles 누락",
+      headline: "검증 명령 추론에 필요한 targetFiles가 비어 있습니다.",
+      businessCause:
+        "targetFiles가 없으면 스코프 기반 검증 명령을 만들 수 없어 WORK 단계가 차단됩니다.",
+      reasonSummary,
+      actions: [
+        "수정 대상 파일 경로를 targetFiles에 반드시 입력합니다.",
+        "glob 대신 실제 경로 기준으로 작성합니다.",
+        "verificationCommands도 함께 명시해 재시도합니다.",
+      ],
+      directiveTemplate: buildBlockedDirectiveTemplate(
+        "targetFiles/검증 명령 보강",
+        workTitle,
+        item,
+        transitionLabel,
+        reasonSummary,
+        [
+          "targetFiles(필수): <path1>, <path2>",
+          "verificationCommands(필수): <command1>, <command2>",
+          "보강 후 WORK 재실행",
+        ],
+      ),
+    };
+  }
+
+  if (reasonCode === "verification-rust-config-missing") {
+    return {
+      typeLabel: "Rust 검증 설정 누락",
+      headline: "Rust 파일이 감지됐지만 Cargo.toml을 찾지 못했습니다.",
+      businessCause:
+        "Rust 타겟 변경 시 Cargo.toml 기반 검증 명령이 필요하며, 설정 파일 부재 시 자동 검증이 불가능합니다.",
+      reasonSummary,
+      actions: [
+        "작업 루트 또는 타겟 상위 경로에 Cargo.toml 존재 여부를 확인합니다.",
+        "필요 시 verificationCommands에 `cargo test ...`를 직접 지정합니다.",
+        "경로/명령 수정 후 재실행합니다.",
+      ],
+      directiveTemplate: buildBlockedDirectiveTemplate(
+        "Rust 검증 경로 정정",
+        workTitle,
+        item,
+        transitionLabel,
+        reasonSummary,
+        [
+          "Rust targetFiles 경로와 Cargo.toml 위치 점검",
+          "verificationCommands에 cargo test 명령 수동 지정",
+          "재실행 후 결과 보고",
+        ],
+      ),
+    };
+  }
+
+  if (reasonCode === "verification-node-config-missing" || reasonCode === "verification-node-scripts-missing") {
+    return {
+      typeLabel: "Node 검증 설정 누락",
+      headline: "Node 검증 스크립트를 찾지 못해 WORK가 차단됐습니다.",
+      businessCause:
+        "package.json 또는 scripts(typecheck/check/test)가 없으면 자동 검증 명령을 구성할 수 없습니다.",
+      reasonSummary,
+      actions: [
+        "타겟 경로 상위의 package.json 존재 여부를 확인합니다.",
+        "scripts에 typecheck/check/test 중 하나를 정의합니다.",
+        "verificationCommands를 수동 지정해 즉시 실행합니다.",
+      ],
+      directiveTemplate: buildBlockedDirectiveTemplate(
+        "Node 검증 스크립트 보강",
+        workTitle,
+        item,
+        transitionLabel,
+        reasonSummary,
+        [
+          "package.json scripts(typecheck/check/test) 점검",
+          "verificationCommands 수동 지정",
+          "명령 실행 결과 포함해 WORK 재실행",
+        ],
+      ),
+    };
+  }
+
+  if (reasonCode === "verification-python-config-missing") {
+    return {
+      typeLabel: "Python 검증 설정 누락",
+      headline: "Python 검증 설정을 찾지 못해 WORK가 차단됐습니다.",
+      businessCause:
+        "pyproject.toml/pytest.ini 등 pytest 실행 근거가 없으면 자동 검증 명령을 안전하게 만들 수 없습니다.",
+      reasonSummary,
+      actions: [
+        "pyproject.toml 또는 pytest 설정 파일 존재 여부를 확인합니다.",
+        "verificationCommands에 pytest 명령을 수동 지정합니다.",
+        "명령 실행 결과를 첨부해 재실행합니다.",
+      ],
+      directiveTemplate: buildBlockedDirectiveTemplate(
+        "Python 검증 명령 지정",
+        workTitle,
+        item,
+        transitionLabel,
+        reasonSummary,
+        [
+          "pytest 설정 파일 위치 확인",
+          "verificationCommands에 python -m pytest ... 지정",
+          "실행 결과 첨부 후 WORK 재실행",
         ],
       ),
     };
@@ -2087,6 +2280,9 @@ export function DashboardPage() {
   const stageInputTokenSummaries = runtimeMetricsQuery.data?.stageInputTokens ?? [];
   const stageTokenCalibrationSummaries =
     runtimeMetricsQuery.data?.stageTokenCalibration ?? [];
+  const contextWarnings = runtimeMetricsQuery.data?.contextWarnings ?? [];
+  const latestContextWarning = contextWarnings[0];
+  const memberScoreTuning = runtimeMetricsQuery.data?.memberScoreTuning;
 
   const reportWorkdirOptions = useMemo(
     () =>
@@ -4135,6 +4331,13 @@ export function DashboardPage() {
               {completedTaskCount}
             </strong>
           </div>
+          <div className="ceo-kpi-divider" />
+          <div className="ceo-kpi-item">
+            <span>컨텍스트 경고</span>
+            <strong style={{ color: contextWarnings.length > 0 ? "#f59e0b" : "#94a3b8" }}>
+              {contextWarnings.length}
+            </strong>
+          </div>
         </div>
 
         <section
@@ -4192,6 +4395,34 @@ export function DashboardPage() {
               ))}
             </div>
           )}
+          {contextWarnings.length > 0 && (
+            <div
+              style={{
+                marginTop: "10px",
+                padding: "10px 12px",
+                borderRadius: "10px",
+                border: "1px solid rgba(245, 158, 11, 0.38)",
+                background: "rgba(120, 53, 15, 0.22)",
+              }}
+            >
+              <div style={{ fontSize: "12px", color: "#fbbf24", fontWeight: 700 }}>
+                Context Degraded Warning
+              </div>
+              <div style={{ fontSize: "11px", color: "#fde68a", marginTop: "4px" }}>
+                최근 경고 {contextWarnings.length}건
+                {latestContextWarning
+                  ? ` · stage=${latestContextWarning.stage || "unknown"} · agent=${latestContextWarning.agent || "unknown"}`
+                  : ""}
+              </div>
+              {latestContextWarning && latestContextWarning.reasons.length > 0 && (
+                <ul style={{ margin: "8px 0 0", paddingLeft: "18px", color: "#fde68a", fontSize: "11px" }}>
+                  {latestContextWarning.reasons.slice(0, 3).map((reason, index) => (
+                    <li key={`context-warning-reason-${index}`}>{reason}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
           <div
             style={{
               marginTop: "10px",
@@ -4243,6 +4474,54 @@ export function DashboardPage() {
                     </div>
                   </article>
                 ))}
+              </div>
+            )}
+          </div>
+          <div
+            style={{
+              marginTop: "10px",
+              paddingTop: "10px",
+              borderTop: "1px solid rgba(148, 163, 184, 0.18)",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                marginBottom: "8px",
+              }}
+            >
+              <strong style={{ fontSize: "12px", color: "#e2e8f0" }}>
+                Member Score Auto-Tuning
+              </strong>
+              <span style={{ fontSize: "11px", color: "#94a3b8" }}>
+                {memberScoreTuning
+                  ? `samples=${memberScoreTuning.sampleCount} · confidence=${memberScoreTuning.confidence}`
+                  : "수집 대기"}
+              </span>
+            </div>
+            {!memberScoreTuning ? (
+              <p className="ceo-feedback-meta" style={{ margin: 0 }}>
+                WORK 성공/차단 메트릭이 쌓이면 member scoring 가중치 추천이 표시됩니다.
+              </p>
+            ) : (
+              <div style={{ display: "grid", gap: "6px" }}>
+                <p className="ceo-feedback-meta" style={{ margin: 0 }}>
+                  blockedRate={memberScoreTuning.blockedRate.toFixed(2)} · accuracy=
+                  {memberScoreTuning.avgFileAccuracy.toFixed(2)} · reworkRate=
+                  {memberScoreTuning.reworkRate.toFixed(2)}
+                </p>
+                <p style={{ margin: 0, fontSize: "11px", color: "#cbd5e1" }}>
+                  {memberScoreTuning.recommendationReason}
+                </p>
+                <p style={{ margin: 0, fontSize: "11px", color: "#93c5fd" }}>
+                  recommended: backendMatch={memberScoreTuning.recommended.backendMatchBonus}, ragMatch=
+                  {memberScoreTuning.recommended.ragMatchBonus}, frontendMatch=
+                  {memberScoreTuning.recommended.frontendMatchBonus}, qualityMatch=
+                  {memberScoreTuning.recommended.qualityMatchBonus}, highRisk=
+                  {memberScoreTuning.recommended.highRiskBonus}
+                </p>
               </div>
             )}
           </div>

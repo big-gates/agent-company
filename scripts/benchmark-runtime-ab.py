@@ -66,6 +66,32 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--repo-root", default=".")
     parser.add_argument("--output-dir", default="")
     parser.add_argument("--keep-worktrees", action="store_true")
+    parser.add_argument(
+        "--regression-gate",
+        action="store_true",
+        help="Evaluate candidate regression against baseline using KPI thresholds.",
+    )
+    parser.add_argument(
+        "--fail-on-regression",
+        action="store_true",
+        help="Exit with code 2 if regression gate fails.",
+    )
+    parser.add_argument(
+        "--gate-min-runs",
+        type=int,
+        default=30,
+        help="Minimum runs required per variant for regression gate.",
+    )
+    parser.add_argument("--gate-max-success-rate-drop", type=float, default=0.0)
+    parser.add_argument("--gate-max-first-pass-drop", type=float, default=0.0)
+    parser.add_argument("--gate-max-blocked-rate-increase", type=float, default=0.0)
+    parser.add_argument(
+        "--gate-max-median-time-increase-ratio",
+        type=float,
+        default=0.0,
+        help="Allowed increase ratio (candidate-baseline)/baseline for median time.",
+    )
+    parser.add_argument("--gate-max-user-interventions-increase", type=float, default=0.0)
     return parser.parse_args()
 
 
@@ -239,6 +265,107 @@ def pick_winner(baseline: dict[str, Any], candidate: dict[str, Any]) -> str:
     return "baseline"
 
 
+def evaluate_regression_gate(
+    baseline: dict[str, Any],
+    candidate: dict[str, Any],
+    gate_min_runs: int,
+    max_success_rate_drop: float,
+    max_first_pass_drop: float,
+    max_blocked_rate_increase: float,
+    max_median_time_increase_ratio: float,
+    max_user_interventions_increase: float,
+) -> dict[str, Any]:
+    checks: list[dict[str, Any]] = []
+
+    baseline_runs = int(baseline.get("totalRuns", 0))
+    candidate_runs = int(candidate.get("totalRuns", 0))
+    checks.append(
+        {
+            "name": "min_runs",
+            "ok": baseline_runs >= gate_min_runs and candidate_runs >= gate_min_runs,
+            "baselineRuns": baseline_runs,
+            "candidateRuns": candidate_runs,
+            "requiredMinRuns": gate_min_runs,
+        }
+    )
+
+    success_drop = float(baseline["taskSuccessRate"]) - float(candidate["taskSuccessRate"])
+    checks.append(
+        {
+            "name": "task_success_rate_drop",
+            "ok": success_drop <= max_success_rate_drop,
+            "actualDrop": round(success_drop, 6),
+            "allowedDrop": max_success_rate_drop,
+        }
+    )
+
+    first_pass_drop = float(baseline["firstPassSuccessRate"]) - float(candidate["firstPassSuccessRate"])
+    checks.append(
+        {
+            "name": "first_pass_success_drop",
+            "ok": first_pass_drop <= max_first_pass_drop,
+            "actualDrop": round(first_pass_drop, 6),
+            "allowedDrop": max_first_pass_drop,
+        }
+    )
+
+    blocked_increase = float(candidate["blockedRate"]) - float(baseline["blockedRate"])
+    checks.append(
+        {
+            "name": "blocked_rate_increase",
+            "ok": blocked_increase <= max_blocked_rate_increase,
+            "actualIncrease": round(blocked_increase, 6),
+            "allowedIncrease": max_blocked_rate_increase,
+        }
+    )
+
+    baseline_time = float(baseline["medianTimeToGreenSec"])
+    candidate_time = float(candidate["medianTimeToGreenSec"])
+    if baseline_time <= 0 and candidate_time <= 0:
+        time_increase_ratio = 0.0
+    elif baseline_time <= 0 and candidate_time > 0:
+        time_increase_ratio = float("inf")
+    else:
+        time_increase_ratio = (candidate_time - baseline_time) / baseline_time
+    checks.append(
+        {
+            "name": "median_time_increase_ratio",
+            "ok": time_increase_ratio <= max_median_time_increase_ratio,
+            "actualIncreaseRatio": (
+                "inf" if time_increase_ratio == float("inf") else round(time_increase_ratio, 6)
+            ),
+            "allowedIncreaseRatio": max_median_time_increase_ratio,
+        }
+    )
+
+    user_intervention_increase = float(candidate["avgUserInterventions"]) - float(
+        baseline["avgUserInterventions"]
+    )
+    checks.append(
+        {
+            "name": "user_intervention_increase",
+            "ok": user_intervention_increase <= max_user_interventions_increase,
+            "actualIncrease": round(user_intervention_increase, 6),
+            "allowedIncrease": max_user_interventions_increase,
+        }
+    )
+
+    passed = all(check["ok"] for check in checks)
+    return {
+        "enabled": True,
+        "passed": passed,
+        "checks": checks,
+        "thresholds": {
+            "minRuns": gate_min_runs,
+            "maxSuccessRateDrop": max_success_rate_drop,
+            "maxFirstPassDrop": max_first_pass_drop,
+            "maxBlockedRateIncrease": max_blocked_rate_increase,
+            "maxMedianTimeIncreaseRatio": max_median_time_increase_ratio,
+            "maxUserInterventionsIncrease": max_user_interventions_increase,
+        },
+    }
+
+
 def main() -> int:
     args = parse_args()
     repo_root = Path(args.repo_root).resolve()
@@ -306,6 +433,21 @@ def main() -> int:
         baseline_summary = summarize_variant(baseline_results, args.runs_per_task)
         candidate_summary = summarize_variant(candidate_results, args.runs_per_task)
 
+        regression_gate = None
+        if args.regression_gate or args.fail_on_regression:
+            regression_gate = evaluate_regression_gate(
+                baseline_summary,
+                candidate_summary,
+                gate_min_runs=max(1, int(args.gate_min_runs)),
+                max_success_rate_drop=float(args.gate_max_success_rate_drop),
+                max_first_pass_drop=float(args.gate_max_first_pass_drop),
+                max_blocked_rate_increase=float(args.gate_max_blocked_rate_increase),
+                max_median_time_increase_ratio=float(args.gate_max_median_time_increase_ratio),
+                max_user_interventions_increase=float(
+                    args.gate_max_user_interventions_increase
+                ),
+            )
+
         report = {
             "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "datasetPath": str(Path(args.dataset).resolve()),
@@ -316,6 +458,7 @@ def main() -> int:
                 "candidate": candidate_summary,
             },
             "winner": pick_winner(baseline_summary, candidate_summary),
+            "regressionGate": regression_gate,
         }
         (output_dir / "summary.json").write_text(
             json.dumps(report, ensure_ascii=False, indent=2),
@@ -349,12 +492,30 @@ def main() -> int:
             f"- baseline: `{baseline_summary['blockedByReason']}`",
             f"- candidate: `{candidate_summary['blockedByReason']}`",
         ]
+        if regression_gate is not None:
+            summary_md.extend(
+                [
+                    "",
+                    "## Regression Gate",
+                    f"- enabled: `{regression_gate['enabled']}`",
+                    f"- passed: `{regression_gate['passed']}`",
+                    f"- min runs/variant: `{regression_gate['thresholds']['minRuns']}`",
+                ]
+            )
+            for check in regression_gate["checks"]:
+                summary_md.append(
+                    f"- check `{check['name']}`: `{'ok' if check['ok'] else 'fail'}`"
+                )
         (output_dir / "summary.md").write_text("\n".join(summary_md), encoding="utf-8")
     finally:
         if not args.keep_worktrees:
             for variant_dir in temp_root.glob("*/*/run-*"):
                 remove_worktree(repo_root, variant_dir)
             shutil.rmtree(temp_root, ignore_errors=True)
+
+    if args.fail_on_regression and report.get("regressionGate"):
+        if not report["regressionGate"]["passed"]:
+            return 2
 
     return 0
 

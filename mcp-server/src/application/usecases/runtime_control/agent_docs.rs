@@ -7,13 +7,14 @@ use crate::application::{
     ports::outbound::{RuntimePaths, RuntimeUserAgent},
 };
 
-use super::policy::fnv1a64_hex;
+use super::{
+    knowledge_manifest::{ManifestEntrySpec, ensure_index_manifest_entry},
+    policy::fnv1a64_hex,
+};
 
 const AGENT_DOCS_DOMAIN: &str = "agents";
 const AGENT_DOCS_SUBDOMAIN_PERSONAS: &str = "personas";
 const AGENT_DOCS_SUBDOMAIN_ROLES: &str = "roles";
-const AGENT_DOCS_MANIFEST_STATS_MARKER: &str =
-    "\n# ──────────────────────────────────────────────────────\n# 통계 요약";
 
 fn to_kebab_case(value: &str) -> String {
     let mut slug = String::new();
@@ -175,46 +176,6 @@ async fn write_text_if_changed(path: &Path, content: &str) -> Result<bool, Appli
     Ok(true)
 }
 
-async fn ensure_index_manifest_entry(
-    manifest_path: &Path,
-    entry_id: &str,
-    subdomain: &str,
-    relative_path: &str,
-    tags: &[String],
-) -> Result<bool, ApplicationError> {
-    if !manifest_path.exists() {
-        return Ok(false);
-    }
-
-    let raw = fs::read_to_string(manifest_path).await?;
-    let path_value = format!("knowledge-base/{relative_path}");
-    let path_marker = format!("path: \"{path_value}\"");
-    if raw.contains(&path_marker) {
-        return Ok(false);
-    }
-
-    let tags_line = tags
-        .iter()
-        .map(|tag| format!("\"{}\"", tag))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let entry = format!(
-        "  - id: \"{entry_id}\"\n    domain: \"{AGENT_DOCS_DOMAIN}\"\n    subdomain: \"{subdomain}\"\n    path: \"{path_value}\"\n    tags: [{tags_line}]"
-    );
-
-    let next = if let Some(index) = raw.find(AGENT_DOCS_MANIFEST_STATS_MARKER) {
-        let head = raw[..index].trim_end_matches('\n');
-        let tail = &raw[index..];
-        format!("{head}\n\n{entry}\n{tail}")
-    } else {
-        let head = raw.trim_end_matches('\n');
-        format!("{head}\n\n{entry}\n")
-    };
-
-    fs::write(manifest_path, next).await?;
-    Ok(true)
-}
-
 pub(super) async fn sync_agent_knowledge_docs(
     paths: &RuntimePaths,
     agent: &RuntimeUserAgent,
@@ -244,21 +205,31 @@ pub(super) async fn sync_agent_knowledge_docs(
         agent.org_level.clone(),
         "auto-generated".to_string(),
     ];
+    let persona_entry_id = format!("persona-{persona_slug}");
+    let role_entry_id = format!("role-{role_slug}");
 
     changed |= ensure_index_manifest_entry(
         &manifest_path,
-        &format!("persona-{persona_slug}"),
-        AGENT_DOCS_SUBDOMAIN_PERSONAS,
-        &persona_relative,
-        &persona_tags,
+        ManifestEntrySpec {
+            entry_id: persona_entry_id.as_str(),
+            domain: AGENT_DOCS_DOMAIN,
+            subdomain: Some(AGENT_DOCS_SUBDOMAIN_PERSONAS),
+            relative_path: &persona_relative,
+            tags: &persona_tags,
+            insert_before_marker: None,
+        },
     )
     .await?;
     changed |= ensure_index_manifest_entry(
         &manifest_path,
-        &format!("role-{role_slug}"),
-        AGENT_DOCS_SUBDOMAIN_ROLES,
-        &role_relative,
-        &role_tags,
+        ManifestEntrySpec {
+            entry_id: role_entry_id.as_str(),
+            domain: AGENT_DOCS_DOMAIN,
+            subdomain: Some(AGENT_DOCS_SUBDOMAIN_ROLES),
+            relative_path: &role_relative,
+            tags: &role_tags,
+            insert_before_marker: None,
+        },
     )
     .await?;
 

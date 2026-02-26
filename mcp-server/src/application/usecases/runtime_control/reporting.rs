@@ -13,6 +13,7 @@ use tokio::{
 
 use crate::application::{
     dto::runtime::{
+        RuntimeContextWarningItem, RuntimeMemberScorePolicyItem, RuntimeMemberScoreTuningSummary,
         RuntimeStageInputTokenCalibrationSummaryItem, RuntimeStageInputTokenSummaryItem,
     },
     errors::ApplicationError,
@@ -397,6 +398,225 @@ pub(super) fn summarize_stage_input_token_calibration(
     summaries
 }
 
+pub(super) fn summarize_context_warnings(
+    events: &[Value],
+    limit: usize,
+) -> Vec<RuntimeContextWarningItem> {
+    let safe_limit = limit.max(1).min(100);
+    let mut warnings = events
+        .iter()
+        .filter(|event| {
+            event
+                .get("eventType")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                == "context.degraded"
+        })
+        .map(|event| RuntimeContextWarningItem {
+            timestamp: event
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            stage: event
+                .get("stage")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            agent: event
+                .get("agent")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            reason_codes: event
+                .get("reasonCodes")
+                .and_then(Value::as_array)
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
+            reasons: event
+                .get("reasons")
+                .and_then(Value::as_array)
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
+        })
+        .collect::<Vec<_>>();
+
+    warnings.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+    warnings.truncate(safe_limit);
+    warnings
+}
+
+fn mean_f64(values: &[f64]) -> f64 {
+    if values.is_empty() {
+        0.0
+    } else {
+        values.iter().sum::<f64>() / values.len() as f64
+    }
+}
+
+fn parse_failure_kind(event: &Value) -> String {
+    if let Some(value) = event.get("failureKind").and_then(Value::as_str) {
+        return value.to_string();
+    }
+    let reason = event
+        .get("reason")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if let Some(index) = reason.find("failureKind=") {
+        let suffix = &reason[index + "failureKind=".len()..];
+        let kind = suffix
+            .chars()
+            .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+            .collect::<String>();
+        return kind;
+    }
+    String::new()
+}
+
+pub(super) fn summarize_member_score_tuning(
+    events: &[Value],
+    current_policy: RuntimeMemberScorePolicyItem,
+) -> RuntimeMemberScoreTuningSummary {
+    let mut file_accuracy_samples = Vec::<f64>::new();
+    let mut work_ids = std::collections::HashSet::<String>::new();
+    let mut rework_work_ids = std::collections::HashSet::<String>::new();
+    let mut blocked_work_samples = 0usize;
+
+    for event in events {
+        let event_type = event
+            .get("eventType")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if event_type == "work.file_accuracy"
+            && event
+                .get("orgLevel")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                == "member"
+        {
+            if let Some(ratio) = event.get("correctFileRatio").and_then(Value::as_f64) {
+                file_accuracy_samples.push(ratio.clamp(0.0, 1.0));
+            }
+            if let Some(work_id) = event.get("workId").and_then(Value::as_str) {
+                let normalized = work_id.trim().to_string();
+                if !normalized.is_empty() {
+                    if normalized.contains("-readjust-") {
+                        rework_work_ids.insert(normalized.clone());
+                    }
+                    work_ids.insert(normalized);
+                }
+            }
+            continue;
+        }
+
+        if event_type == "stage.execution.blocked"
+            && event
+                .get("stage")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                == "WORK"
+        {
+            let failure_kind = parse_failure_kind(event);
+            if matches!(
+                failure_kind.as_str(),
+                "ScopeViolation"
+                    | "TargetFileCoverageLow"
+                    | "VerificationCommandMissing"
+                    | "VerificationCommandFailed"
+                    | "VerificationCommandTimeout"
+                    | "VerificationCommandSpawnFailed"
+            ) {
+                blocked_work_samples += 1;
+            }
+            if let Some(work_id) = event.get("workId").and_then(Value::as_str) {
+                let normalized = work_id.trim().to_string();
+                if !normalized.is_empty() {
+                    if normalized.contains("-readjust-") {
+                        rework_work_ids.insert(normalized.clone());
+                    }
+                    work_ids.insert(normalized);
+                }
+            }
+        }
+    }
+
+    let avg_file_accuracy = mean_f64(&file_accuracy_samples);
+    let sample_count = file_accuracy_samples.len() + blocked_work_samples;
+    let blocked_rate = if sample_count == 0 {
+        0.0
+    } else {
+        blocked_work_samples as f64 / sample_count as f64
+    };
+    let rework_rate = if work_ids.is_empty() {
+        0.0
+    } else {
+        rework_work_ids.len() as f64 / work_ids.len() as f64
+    };
+
+    let mut recommended = current_policy.clone();
+    let mut reasons = Vec::<String>::new();
+
+    if blocked_rate >= 0.35 {
+        recommended.backend_fallback_bonus = (recommended.backend_fallback_bonus - 1).max(0);
+        recommended.rag_fallback_bonus = (recommended.rag_fallback_bonus - 1).max(0);
+        recommended.frontend_fallback_bonus = (recommended.frontend_fallback_bonus - 1).max(0);
+        recommended.quality_match_bonus += 1;
+        reasons.push(
+            "WORK 차단률이 높아 fallback 보너스를 낮추고 quality match를 강화했습니다.".to_string(),
+        );
+    } else if blocked_rate <= 0.1 && avg_file_accuracy >= 0.85 && sample_count >= 12 {
+        recommended.backend_match_bonus += 1;
+        recommended.rag_match_bonus += 1;
+        recommended.frontend_match_bonus += 1;
+        recommended.quality_fallback_bonus = (recommended.quality_fallback_bonus - 1).max(0);
+        reasons.push("정확도/안정성이 높아 도메인 match 보너스를 소폭 상향했습니다.".to_string());
+    }
+
+    if rework_rate >= 0.25 {
+        recommended.high_risk_bonus += 1;
+        recommended.quality_match_bonus += 1;
+        reasons.push("재작업 비율이 높아 high-risk/quality 가중치를 강화했습니다.".to_string());
+    }
+
+    let confidence = if sample_count >= 30 {
+        "high"
+    } else if sample_count >= 12 {
+        "medium"
+    } else {
+        "low"
+    }
+    .to_string();
+
+    let recommendation_reason = if reasons.is_empty() {
+        "샘플을 더 수집한 뒤 조정하는 것이 안전합니다.".to_string()
+    } else {
+        reasons.join(" / ")
+    };
+
+    RuntimeMemberScoreTuningSummary {
+        sample_count,
+        blocked_rate,
+        avg_file_accuracy,
+        rework_rate,
+        confidence,
+        recommendation_reason,
+        current: current_policy,
+        recommended,
+    }
+}
+
 pub(super) fn extract_provider_usage_input_tokens(line: &str) -> Option<usize> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
@@ -564,8 +784,9 @@ fn stage_sort_key(stage: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::{
-        extract_provider_usage_input_tokens, summarize_stage_input_token_calibration,
-        summarize_stage_input_tokens,
+        RuntimeMemberScorePolicyItem, extract_provider_usage_input_tokens,
+        summarize_context_warnings, summarize_member_score_tuning,
+        summarize_stage_input_token_calibration, summarize_stage_input_tokens,
     };
     use serde_json::json;
 
@@ -640,5 +861,42 @@ mod tests {
         assert_eq!(summaries[0].samples, 2);
         assert!((summaries[0].p50_scale - 1.1).abs() < f64::EPSILON);
         assert!((summaries[0].p95_scale - 1.4).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn summarize_context_warnings_filters_degraded_events_only() {
+        let events = vec![
+            json!({"eventType":"context.degraded","timestamp":"2026-01-01T00:00:01Z","stage":"WORK","agent":"lead-1","reasonCodes":["RagMissing"],"reasons":["rag 없음"]}),
+            json!({"eventType":"stage.input.tokens","stage":"WORK","inputTokens":120}),
+            json!({"eventType":"context.degraded","timestamp":"2026-01-01T00:00:02Z","stage":"REVIEW","agent":"chief-1","reasonCodes":["PlanMissing"],"reasons":["plan 없음"]}),
+        ];
+        let warnings = summarize_context_warnings(&events, 10);
+        assert_eq!(warnings.len(), 2);
+        assert_eq!(warnings[0].stage, "REVIEW");
+        assert_eq!(warnings[1].stage, "WORK");
+    }
+
+    #[test]
+    fn summarize_member_score_tuning_applies_high_blocked_adjustment() {
+        let events = vec![
+            json!({"eventType":"stage.execution.blocked","stage":"WORK","failureKind":"ScopeViolation","workId":"work-1"}),
+            json!({"eventType":"stage.execution.blocked","stage":"WORK","failureKind":"TargetFileCoverageLow","workId":"work-2"}),
+            json!({"eventType":"work.file_accuracy","orgLevel":"member","correctFileRatio":0.4,"workId":"work-3"}),
+        ];
+        let current = RuntimeMemberScorePolicyItem {
+            base_implementation_profile_bonus: 2,
+            backend_match_bonus: 6,
+            backend_fallback_bonus: 1,
+            rag_match_bonus: 6,
+            rag_fallback_bonus: 1,
+            frontend_match_bonus: 6,
+            frontend_fallback_bonus: 1,
+            quality_match_bonus: 4,
+            quality_fallback_bonus: 1,
+            high_risk_bonus: 2,
+        };
+        let summary = summarize_member_score_tuning(&events, current);
+        assert!(summary.blocked_rate > 0.6);
+        assert!(summary.recommended.quality_match_bonus >= 5);
     }
 }

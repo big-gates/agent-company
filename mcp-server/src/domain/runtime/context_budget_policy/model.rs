@@ -25,8 +25,7 @@ pub enum RuntimeOrgLevel {
     Member,
 }
 
-impl RuntimeOrgLevel {
-}
+impl RuntimeOrgLevel {}
 
 pub fn resolve_org_level(value: &str) -> RuntimeOrgLevel {
     match value.trim().to_ascii_lowercase().as_str() {

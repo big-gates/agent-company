@@ -29,3 +29,9 @@ impl From<serde_json::Error> for ApplicationError {
         Self::Serialization(value.to_string())
     }
 }
+
+impl From<serde_yaml::Error> for ApplicationError {
+    fn from(value: serde_yaml::Error) -> Self {
+        Self::Serialization(value.to_string())
+    }
+}

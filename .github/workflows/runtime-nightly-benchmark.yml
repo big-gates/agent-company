@@ -1,0 +1,78 @@
+name: runtime-nightly-benchmark
+
+on:
+  schedule:
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+    inputs:
+      runs_per_task:
+        description: "Runs per task"
+        required: false
+        default: "3"
+      timeout_sec:
+        description: "Per-run timeout (sec)"
+        required: false
+        default: "900"
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      RUNTIME_BENCH_DATASET: scripts/benchmark-tasks.sample.json
+      RUNTIME_BENCH_RUNS_PER_TASK: ${{ inputs.runs_per_task || '3' }}
+      RUNTIME_BENCH_TIMEOUT_SEC: ${{ inputs.timeout_sec || '900' }}
+      RUNTIME_BENCH_GATE_MIN_RUNS: "30"
+      RUNTIME_BENCH_BASELINE_CMD: ${{ secrets.RUNTIME_BENCH_BASELINE_CMD }}
+      RUNTIME_BENCH_CANDIDATE_CMD: ${{ secrets.RUNTIME_BENCH_CANDIDATE_CMD }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Validate benchmark command secrets
+        run: |
+          set -euo pipefail
+          if [[ -z "${RUNTIME_BENCH_BASELINE_CMD:-}" ]]; then
+            echo "Missing secret: RUNTIME_BENCH_BASELINE_CMD" >&2
+            exit 1
+          fi
+          if [[ -z "${RUNTIME_BENCH_CANDIDATE_CMD:-}" ]]; then
+            echo "Missing secret: RUNTIME_BENCH_CANDIDATE_CMD" >&2
+            exit 1
+          fi
+
+      - name: Run nightly runtime benchmark
+        id: run_benchmark
+        run: |
+          set +e
+          ./scripts/nightly-runtime-benchmark.sh > /tmp/runtime-nightly.log 2>&1
+          EXIT_CODE=$?
+          cat /tmp/runtime-nightly.log
+          OUTPUT_DIR="$(grep '^OUTPUT_DIR=' /tmp/runtime-nightly.log | tail -n1 | cut -d= -f2-)"
+          if [[ -z "$OUTPUT_DIR" ]]; then
+            OUTPUT_DIR="$(ls -1dt .agentCompany/benchmarks/nightly-* 2>/dev/null | head -n1 || true)"
+          fi
+          echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+          echo "output_dir=$OUTPUT_DIR" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Upload benchmark artifacts
+        if: always() && steps.run_benchmark.outputs.output_dir != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-nightly-benchmark-${{ github.run_id }}
+          path: |
+            ${{ steps.run_benchmark.outputs.output_dir }}/summary.json
+            ${{ steps.run_benchmark.outputs.output_dir }}/summary.md
+            ${{ steps.run_benchmark.outputs.output_dir }}/runs.ndjson
+            ${{ steps.run_benchmark.outputs.output_dir }}/logs
+          if-no-files-found: warn
+
+      - name: Enforce regression gate
+        if: steps.run_benchmark.outputs.exit_code != '0'
+        run: exit ${{ steps.run_benchmark.outputs.exit_code }}

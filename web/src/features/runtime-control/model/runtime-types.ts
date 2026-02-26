@@ -226,6 +226,45 @@ export type RuntimeMetricsResponse = {
     latestScale: number;
     avgAbsErrorTokens: number;
   }>;
+  contextWarnings: Array<{
+    timestamp: string;
+    stage: string;
+    agent: string;
+    reasonCodes: string[];
+    reasons: string[];
+  }>;
+  memberScoreTuning?: {
+    sampleCount: number;
+    blockedRate: number;
+    avgFileAccuracy: number;
+    reworkRate: number;
+    confidence: string;
+    recommendationReason: string;
+    current: {
+      baseImplementationProfileBonus: number;
+      backendMatchBonus: number;
+      backendFallbackBonus: number;
+      ragMatchBonus: number;
+      ragFallbackBonus: number;
+      frontendMatchBonus: number;
+      frontendFallbackBonus: number;
+      qualityMatchBonus: number;
+      qualityFallbackBonus: number;
+      highRiskBonus: number;
+    };
+    recommended: {
+      baseImplementationProfileBonus: number;
+      backendMatchBonus: number;
+      backendFallbackBonus: number;
+      ragMatchBonus: number;
+      ragFallbackBonus: number;
+      frontendMatchBonus: number;
+      frontendFallbackBonus: number;
+      qualityMatchBonus: number;
+      qualityFallbackBonus: number;
+      highRiskBonus: number;
+    };
+  };
   events: Array<Record<string, unknown>>;
 };
 

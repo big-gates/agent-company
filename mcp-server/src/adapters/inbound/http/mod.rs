@@ -17,9 +17,9 @@ use crate::{
             RuntimeApprovalValidateResponse, RuntimeCommandCancelRequest, RuntimeCommandRequest,
             RuntimeCommandResponse, RuntimeCreateAgentRequest, RuntimeCycleReportResponse,
             RuntimeDirectiveDraftRequest, RuntimeDirectiveDraftResponse, RuntimeDirectiveRequest,
-            RuntimeDirectiveResponse, RuntimeMetricsResponse,
-            RuntimeOperatingModeRequest, RuntimeOperatingModeResponse, RuntimeOrgChartResponse,
-            RuntimeProvidersResponse, RuntimeSaveAgentLayoutRequest, RuntimeScalingPolicyRequest,
+            RuntimeDirectiveResponse, RuntimeMetricsResponse, RuntimeOperatingModeRequest,
+            RuntimeOperatingModeResponse, RuntimeOrgChartResponse, RuntimeProvidersResponse,
+            RuntimeSaveAgentLayoutRequest, RuntimeScalingPolicyRequest,
             RuntimeScalingPolicyResponse, RuntimeScalingPolicySaveResponse,
             RuntimeScalingReconcileRequest, RuntimeScalingReconcileResponse,
             RuntimeScalingStatusResponse, RuntimeSettingsRequest, RuntimeSettingsResponse,
@@ -54,7 +54,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/runtime/metrics", get(runtime_metrics))
         .route("/api/runtime/agent-guidelines", get(agent_guidelines))
         .route("/api/runtime/org-chart", get(org_chart))
-        .route("/api/runtime/directives/draft", post(create_directive_draft))
+        .route(
+            "/api/runtime/directives/draft",
+            post(create_directive_draft),
+        )
         .route("/api/runtime/directives", post(create_directive))
         .route(
             "/api/runtime/scaling/policy",
@@ -316,7 +319,12 @@ async fn create_directive_draft(
     let instruction = extract_required_string(request.instruction, "instruction을 지정해 주세요.")?;
     let response = state
         .runtime_service
-        .draft_directive(workdir, instruction, request.operating_mode, request.risk_level)
+        .draft_directive(
+            workdir,
+            instruction,
+            request.operating_mode,
+            request.risk_level,
+        )
         .await?;
     Ok(Json(response))
 }

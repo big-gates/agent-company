@@ -7,7 +7,7 @@ use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::OnceLock,
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 use serde::{Deserialize, Serialize};
@@ -768,6 +768,7 @@ pub async fn save_project_context(workdir: &Path, ctx: &ProjectContext) -> std::
 struct ProjectContextCacheEntry {
     modified_at: Option<SystemTime>,
     value: Option<ProjectContext>,
+    last_accessed_at: Instant,
 }
 
 fn project_context_cache() -> &'static Mutex<HashMap<PathBuf, ProjectContextCacheEntry>> {
@@ -775,8 +776,38 @@ fn project_context_cache() -> &'static Mutex<HashMap<PathBuf, ProjectContextCach
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+const PROJECT_CONTEXT_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+const PROJECT_CONTEXT_CACHE_MAX_ENTRIES: usize = 64;
+
+fn prune_project_context_cache(
+    cache: &mut HashMap<PathBuf, ProjectContextCacheEntry>,
+    now: Instant,
+) {
+    cache.retain(|_, entry| {
+        now.saturating_duration_since(entry.last_accessed_at) <= PROJECT_CONTEXT_CACHE_TTL
+    });
+
+    if cache.len() <= PROJECT_CONTEXT_CACHE_MAX_ENTRIES {
+        return;
+    }
+
+    let mut entries = cache
+        .iter()
+        .map(|(path, entry)| (path.clone(), entry.last_accessed_at))
+        .collect::<Vec<_>>();
+    entries.sort_by_key(|(_, accessed_at)| *accessed_at);
+
+    let overflow = entries
+        .len()
+        .saturating_sub(PROJECT_CONTEXT_CACHE_MAX_ENTRIES);
+    for (path, _) in entries.into_iter().take(overflow) {
+        cache.remove(&path);
+    }
+}
+
 pub async fn load_project_context(workdir: &Path) -> Option<ProjectContext> {
     let path = workdir.join(CONTEXT_FILE_PATH);
+    let now = Instant::now();
     let metadata = match fs::metadata(&path).await {
         Ok(value) => value,
         Err(_) => {
@@ -787,10 +818,12 @@ pub async fn load_project_context(workdir: &Path) -> Option<ProjectContext> {
     let modified_at = metadata.modified().ok();
 
     {
-        let cache = project_context_cache().lock().await;
-        if let Some(entry) = cache.get(&path)
+        let mut cache = project_context_cache().lock().await;
+        prune_project_context_cache(&mut cache, now);
+        if let Some(entry) = cache.get_mut(&path)
             && entry.modified_at == modified_at
         {
+            entry.last_accessed_at = now;
             return entry.value.clone();
         }
     }
@@ -800,13 +833,18 @@ pub async fn load_project_context(workdir: &Path) -> Option<ProjectContext> {
         .ok()
         .and_then(|content| serde_json::from_str(&content).ok());
 
-    project_context_cache().lock().await.insert(
-        path,
-        ProjectContextCacheEntry {
-            modified_at,
-            value: loaded.clone(),
-        },
-    );
+    {
+        let mut cache = project_context_cache().lock().await;
+        cache.insert(
+            path,
+            ProjectContextCacheEntry {
+                modified_at,
+                value: loaded.clone(),
+                last_accessed_at: now,
+            },
+        );
+        prune_project_context_cache(&mut cache, now);
+    }
 
     loaded
 }

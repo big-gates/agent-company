@@ -27,6 +27,7 @@ mod auto_stage_executor;
 mod command_execution;
 mod directive_routing;
 mod follow_up;
+mod knowledge_manifest;
 mod organization_routing;
 mod policy;
 mod project_analyzer;
@@ -63,7 +64,10 @@ use self::rag_context::{
     RagStageContext, build_llm_guideline_excerpt_with_rag, build_template_stage_message_with_rag,
     reindex_rag_history_domain,
 };
-use self::reporting::{summarize_stage_input_token_calibration, summarize_stage_input_tokens};
+use self::reporting::{
+    summarize_context_warnings, summarize_member_score_tuning,
+    summarize_stage_input_token_calibration, summarize_stage_input_tokens,
+};
 use self::runtime_environment::{
     discover_rag_engine_root_runtime, format_exit_status_detail, is_binary_installed,
     resolve_rag_reindex_mode_runtime, resolve_uv_binary_runtime, should_emit_rag_progress_line,
@@ -80,10 +84,10 @@ use crate::{
                 RuntimeApprovalValidateApprover, RuntimeApprovalValidateResponse,
                 RuntimeCommandResponse, RuntimeDirectiveDraftResponse, RuntimeDirectiveResponse,
                 RuntimeErrorPayload, RuntimeExecutionSettingsRequest,
-                RuntimeExecutionSettingsResponse, RuntimeLogPayload, RuntimeMetricsResponse,
-                RuntimeOperatingModeResponse, RuntimeOrgChartNodeItem, RuntimeOrgChartResponse,
-                RuntimeProvidersResponse, RuntimeScalingDecisionItem, RuntimeScalingLeadStatus,
-                RuntimeScalingMembersStatus, RuntimeScalingPolicyItem,
+                RuntimeExecutionSettingsResponse, RuntimeLogPayload, RuntimeMemberScorePolicyItem,
+                RuntimeMetricsResponse, RuntimeOperatingModeResponse, RuntimeOrgChartNodeItem,
+                RuntimeOrgChartResponse, RuntimeProvidersResponse, RuntimeScalingDecisionItem,
+                RuntimeScalingLeadStatus, RuntimeScalingMembersStatus, RuntimeScalingPolicyItem,
                 RuntimeScalingPolicyResponse, RuntimeScalingPolicySaveResponse,
                 RuntimeScalingReconcileResponse, RuntimeScalingSocketPayload,
                 RuntimeScalingStatusResponse, RuntimeSettingsResponse, RuntimeSnapshot,
@@ -1025,12 +1029,31 @@ impl RuntimeControlService {
         let source_path = paths.company_dir.join("logs").join("metrics.ndjson");
 
         if !source_path.exists() {
+            let current_scoring_policy = RuntimeMemberScorePolicyItem {
+                base_implementation_profile_bonus: self
+                    .config
+                    .work_member_score_base_implementation_bonus,
+                backend_match_bonus: self.config.work_member_score_backend_match_bonus,
+                backend_fallback_bonus: self.config.work_member_score_backend_fallback_bonus,
+                rag_match_bonus: self.config.work_member_score_rag_match_bonus,
+                rag_fallback_bonus: self.config.work_member_score_rag_fallback_bonus,
+                frontend_match_bonus: self.config.work_member_score_frontend_match_bonus,
+                frontend_fallback_bonus: self.config.work_member_score_frontend_fallback_bonus,
+                quality_match_bonus: self.config.work_member_score_quality_match_bonus,
+                quality_fallback_bonus: self.config.work_member_score_quality_fallback_bonus,
+                high_risk_bonus: self.config.work_member_score_high_risk_bonus,
+            };
             return Ok(RuntimeMetricsResponse {
                 workdir: normalized.to_string_lossy().to_string(),
                 count: 0,
                 source_path: source_path.to_string_lossy().to_string(),
                 stage_input_tokens: vec![],
                 stage_token_calibration: vec![],
+                context_warnings: vec![],
+                member_score_tuning: Some(summarize_member_score_tuning(
+                    &[],
+                    current_scoring_policy,
+                )),
                 events: vec![],
             });
         }
@@ -1053,6 +1076,25 @@ impl RuntimeControlService {
         let selected = events[start..].to_vec();
         let stage_input_tokens = summarize_stage_input_tokens(&selected);
         let stage_token_calibration = summarize_stage_input_token_calibration(&selected);
+        let context_warnings = summarize_context_warnings(&selected, 24);
+        let current_scoring_policy = RuntimeMemberScorePolicyItem {
+            base_implementation_profile_bonus: self
+                .config
+                .work_member_score_base_implementation_bonus,
+            backend_match_bonus: self.config.work_member_score_backend_match_bonus,
+            backend_fallback_bonus: self.config.work_member_score_backend_fallback_bonus,
+            rag_match_bonus: self.config.work_member_score_rag_match_bonus,
+            rag_fallback_bonus: self.config.work_member_score_rag_fallback_bonus,
+            frontend_match_bonus: self.config.work_member_score_frontend_match_bonus,
+            frontend_fallback_bonus: self.config.work_member_score_frontend_fallback_bonus,
+            quality_match_bonus: self.config.work_member_score_quality_match_bonus,
+            quality_fallback_bonus: self.config.work_member_score_quality_fallback_bonus,
+            high_risk_bonus: self.config.work_member_score_high_risk_bonus,
+        };
+        let member_score_tuning = Some(summarize_member_score_tuning(
+            &selected,
+            current_scoring_policy,
+        ));
 
         Ok(RuntimeMetricsResponse {
             workdir: normalized.to_string_lossy().to_string(),
@@ -1060,6 +1102,8 @@ impl RuntimeControlService {
             source_path: source_path.to_string_lossy().to_string(),
             stage_input_tokens,
             stage_token_calibration,
+            context_warnings,
+            member_score_tuning,
             events: selected,
         })
     }
@@ -4606,6 +4650,34 @@ fn infer_failed_stage_from_blocked_reason(reason: &str) -> Option<&'static str> 
     }
 
     None
+}
+
+fn extract_failure_kind_from_reason(reason: &str) -> Option<String> {
+    let marker = "failureKind=";
+    let index = reason.find(marker)?;
+    let suffix = &reason[index + marker.len()..];
+    let value = suffix
+        .chars()
+        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+        .collect::<String>();
+    if value.is_empty() { None } else { Some(value) }
+}
+
+fn extract_reason_codes_from_reason(reason: &str) -> Vec<String> {
+    let marker = "reasonCodes=[";
+    let Some(index) = reason.find(marker) else {
+        return Vec::new();
+    };
+    let suffix = &reason[index + marker.len()..];
+    let Some(end_index) = suffix.find(']') else {
+        return Vec::new();
+    };
+    suffix[..end_index]
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .collect::<Vec<_>>()
 }
 
 fn infer_failed_stage_from_blocked_event(event: &RuntimeEvent) -> Option<&'static str> {
@@ -11506,6 +11578,11 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 .repository
                                 .write_live_state(&args.paths, &blocked_live_state)
                                 .await;
+                            let failure_kind =
+                                extract_failure_kind_from_reason(reason).unwrap_or_else(|| {
+                                    "Unknown".to_string()
+                                });
+                            let reason_codes = extract_reason_codes_from_reason(reason);
                             let _ = append_metrics_event(
                                 &args.paths,
                                 json!({
@@ -11520,6 +11597,8 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                     "blockedType": "stage-cli-failure",
                                     "stage": stage_execution_key.clone(),
                                     "agent": blocked_event.agent,
+                                    "failureKind": failure_kind,
+                                    "reasonCodes": reason_codes,
                                 }),
                                 args.config.metrics_max_entries,
                             )

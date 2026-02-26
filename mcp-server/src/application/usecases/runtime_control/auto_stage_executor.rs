@@ -7,6 +7,7 @@ use std::{
     time::UNIX_EPOCH,
 };
 
+use serde_json::json;
 use tokio::{
     fs,
     process::Command,
@@ -32,6 +33,7 @@ const WORKTREE_ROOT_DIR: &str = ".agentCompany/worktrees";
 pub(super) enum RuntimeFailureKind {
     DirectiveFieldMissing,
     PlanArtifactMissing,
+    LeadHandoffInvalid,
     BranchChanged,
     ForbiddenTemplate,
     ArtifactOnly,
@@ -49,6 +51,7 @@ impl RuntimeFailureKind {
         match self {
             Self::DirectiveFieldMissing => "DirectiveFieldMissing",
             Self::PlanArtifactMissing => "PlanArtifactMissing",
+            Self::LeadHandoffInvalid => "LeadHandoffInvalid",
             Self::BranchChanged => "BranchChanged",
             Self::ForbiddenTemplate => "ForbiddenTemplate",
             Self::ArtifactOnly => "ArtifactOnly",
@@ -84,6 +87,9 @@ impl RuntimeFailureKind {
             }
             Self::PlanArtifactMissing => {
                 "outputDir에 execution-plan.md를 작성하고 실제 파일 경로를 명시하세요."
+            }
+            Self::LeadHandoffInvalid => {
+                "lead 산출물(work-breakdown/member-handoff/verification-plan)의 필수 섹션/표 포맷을 맞춘 뒤 다시 실행하세요."
             }
             _ => "실패 원인을 해결한 뒤 동일 stage를 다시 실행하세요.",
         }
@@ -197,6 +203,70 @@ async fn read_plan_context_from_agent_dir(
     }
 
     Some(truncate_with_ellipsis(&combined, char_limit))
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LeadArtifactValidationRule {
+    file_name: &'static str,
+    required_markers: &'static [&'static str],
+}
+
+fn normalize_markdown_marker_for_match(raw: &str) -> String {
+    raw.trim().to_lowercase()
+}
+
+async fn validate_lead_work_handoff_artifacts(output_dir: &Path) -> Result<(), Vec<String>> {
+    const RULES: &[LeadArtifactValidationRule] = &[
+        LeadArtifactValidationRule {
+            file_name: "work-breakdown.md",
+            required_markers: &[
+                "# work breakdown",
+                "## scope matrix",
+                "| role | target files | task | dod |",
+                "## file lock strategy",
+            ],
+        },
+        LeadArtifactValidationRule {
+            file_name: "member-handoff.md",
+            required_markers: &[
+                "# member handoff",
+                "## delegation matrix",
+                "| to(role) | input files | change instructions | verification |",
+                "## escalation rules",
+            ],
+        },
+        LeadArtifactValidationRule {
+            file_name: "verification-plan.md",
+            required_markers: &[
+                "# verification plan",
+                "## command matrix",
+                "| command | scope | expected signal | owner |",
+                "## failure handling",
+            ],
+        },
+    ];
+
+    let mut issues = Vec::<String>::new();
+    for rule in RULES {
+        let artifact_path = output_dir.join(rule.file_name);
+        let Ok(content) = fs::read_to_string(&artifact_path).await else {
+            issues.push(format!("{} 파일이 없습니다.", rule.file_name));
+            continue;
+        };
+        let normalized = normalize_markdown_marker_for_match(&content);
+        for marker in rule.required_markers {
+            let marker_normalized = normalize_markdown_marker_for_match(marker);
+            if !normalized.contains(marker_normalized.as_str()) {
+                issues.push(format!("{} 필수 포맷 누락: `{}`", rule.file_name, marker));
+            }
+        }
+    }
+
+    if issues.is_empty() {
+        Ok(())
+    } else {
+        Err(issues)
+    }
 }
 
 fn normalize_path_value(raw: &str) -> String {
@@ -630,15 +700,15 @@ async fn infer_default_verification_commands(
         })
         .collect();
 
-    let mut diagnostics = Vec::<String>::new();
+    let mut reason_codes = Vec::<VerificationInferenceReasonCode>::new();
     if abs_targets.is_empty() {
-        diagnostics.push(
-            "targetFiles가 비어 있어 검증 명령을 추론할 수 없습니다. directive 필드를 확인하세요."
-                .to_string(),
+        push_reason_code(
+            &mut reason_codes,
+            VerificationInferenceReasonCode::TargetFilesEmpty,
         );
         return VerificationResolution {
             commands: Vec::new(),
-            diagnostics,
+            reason_codes,
         };
     }
 
@@ -648,16 +718,17 @@ async fn infer_default_verification_commands(
         if !commands.is_empty() {
             return VerificationResolution {
                 commands,
-                diagnostics,
+                reason_codes,
             };
         }
-        diagnostics.push(
-            "project-context.json 기반 추론에서 명령을 찾지 못해 config fallback으로 전환했습니다."
-                .to_string(),
+        push_reason_code(
+            &mut reason_codes,
+            VerificationInferenceReasonCode::ProjectContextNoMatch,
         );
     } else {
-        diagnostics.push(
-            "project-context.json을 불러오지 못해 config fallback으로 전환했습니다.".to_string(),
+        push_reason_code(
+            &mut reason_codes,
+            VerificationInferenceReasonCode::ProjectContextMissing,
         );
     }
 
@@ -676,7 +747,7 @@ async fn infer_default_verification_commands(
                 commands.push(cmd);
             }
         } else if let Some(reason) = reason {
-            diagnostics.push(reason);
+            push_reason_code(&mut reason_codes, reason);
         }
     }
 
@@ -692,7 +763,7 @@ async fn infer_default_verification_commands(
                 commands.push(cmd);
             }
         } else if let Some(reason) = reason {
-            diagnostics.push(reason);
+            push_reason_code(&mut reason_codes, reason);
         }
     }
 
@@ -706,32 +777,101 @@ async fn infer_default_verification_commands(
                 commands.push(cmd);
             }
         } else if let Some(reason) = reason {
-            diagnostics.push(reason);
+            push_reason_code(&mut reason_codes, reason);
         }
     }
 
-    if commands.is_empty() && diagnostics.is_empty() {
-        diagnostics.push(
-            "targetFiles에 대해 지원되는 검증 규칙(.rs/.ts/.js/.py)을 찾지 못했습니다.".to_string(),
+    if commands.is_empty() && reason_codes.is_empty() {
+        push_reason_code(
+            &mut reason_codes,
+            VerificationInferenceReasonCode::UnsupportedTargetExtensions,
         );
     }
 
     VerificationResolution {
         commands,
-        diagnostics,
+        reason_codes,
     }
 }
 
 #[derive(Debug, Default)]
 struct VerificationResolution {
     commands: Vec<String>,
-    diagnostics: Vec<String>,
+    reason_codes: Vec<VerificationInferenceReasonCode>,
 }
 
 #[derive(Debug, Default)]
 struct VerificationInferenceCache {
     nearest_configs: HashMap<String, Vec<PathBuf>>,
     file_contents: HashMap<PathBuf, Option<String>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum VerificationInferenceReasonCode {
+    TargetFilesEmpty,
+    ProjectContextMissing,
+    ProjectContextNoMatch,
+    RustCargoTomlMissing,
+    NodePackageJsonMissing,
+    NodePackageJsonParseError,
+    NodeScriptsMissing,
+    PythonConfigMissing,
+    UnsupportedTargetExtensions,
+}
+
+impl VerificationInferenceReasonCode {
+    fn code(self) -> &'static str {
+        match self {
+            Self::TargetFilesEmpty => "TargetFilesEmpty",
+            Self::ProjectContextMissing => "ProjectContextMissing",
+            Self::ProjectContextNoMatch => "ProjectContextNoMatch",
+            Self::RustCargoTomlMissing => "RustCargoTomlMissing",
+            Self::NodePackageJsonMissing => "NodePackageJsonMissing",
+            Self::NodePackageJsonParseError => "NodePackageJsonParseError",
+            Self::NodeScriptsMissing => "NodeScriptsMissing",
+            Self::PythonConfigMissing => "PythonConfigMissing",
+            Self::UnsupportedTargetExtensions => "UnsupportedTargetExtensions",
+        }
+    }
+
+    fn message(self) -> &'static str {
+        match self {
+            Self::TargetFilesEmpty => {
+                "targetFiles가 비어 있어 검증 명령을 추론할 수 없습니다. directive 필드를 확인하세요."
+            }
+            Self::ProjectContextMissing => {
+                "project-context.json을 불러오지 못해 fallback 추론으로 전환했습니다."
+            }
+            Self::ProjectContextNoMatch => {
+                "project-context.json에서 targetFiles에 매칭되는 검증 명령을 찾지 못했습니다."
+            }
+            Self::RustCargoTomlMissing => "Rust 파일 감지됐지만 루트 Cargo.toml을 찾지 못했습니다.",
+            Self::NodePackageJsonMissing => {
+                "TS/JS 파일 감지됐지만 가까운 package.json을 찾지 못했습니다."
+            }
+            Self::NodePackageJsonParseError => {
+                "package.json JSON 파싱 실패로 npm 검증 명령을 추론하지 못했습니다."
+            }
+            Self::NodeScriptsMissing => {
+                "package.json은 찾았지만 scripts.typecheck/check/test 항목이 없습니다."
+            }
+            Self::PythonConfigMissing => {
+                "Python 파일 감지됐지만 pyproject.toml/pytest.ini/setup.cfg/setup.py를 찾지 못했습니다."
+            }
+            Self::UnsupportedTargetExtensions => {
+                "targetFiles에 대해 지원되는 검증 규칙(.rs/.ts/.js/.py)을 찾지 못했습니다."
+            }
+        }
+    }
+}
+
+fn push_reason_code(
+    reason_codes: &mut Vec<VerificationInferenceReasonCode>,
+    reason: VerificationInferenceReasonCode,
+) {
+    if !reason_codes.contains(&reason) {
+        reason_codes.push(reason);
+    }
 }
 
 async fn resolve_work_verification_commands(
@@ -756,7 +896,7 @@ async fn resolve_work_verification_commands(
         if !commands.is_empty() {
             return VerificationResolution {
                 commands,
-                diagnostics: Vec::new(),
+                reason_codes: Vec::new(),
             };
         }
     }
@@ -769,12 +909,12 @@ async fn infer_cargo_command(
     workdir: &Path,
     abs_targets: &[PathBuf],
     cache: &mut VerificationInferenceCache,
-) -> (Option<String>, Option<String>) {
+) -> (Option<String>, Option<VerificationInferenceReasonCode>) {
     let root_cargo = workdir.join("Cargo.toml");
     let Some(root_content) = read_cached_file(cache, &root_cargo).await else {
         return (
             None,
-            Some("Rust 파일 감지됐지만 루트 Cargo.toml을 찾지 못했습니다.".to_string()),
+            Some(VerificationInferenceReasonCode::RustCargoTomlMissing),
         );
     };
     let is_workspace = root_content.contains("[workspace]");
@@ -825,13 +965,13 @@ async fn infer_npm_command(
     workdir: &Path,
     abs_targets: &[PathBuf],
     cache: &mut VerificationInferenceCache,
-) -> (Option<String>, Option<String>) {
+) -> (Option<String>, Option<VerificationInferenceReasonCode>) {
     let pkg_paths =
         find_nearest_config_files_cached(workdir, abs_targets, "package.json", cache).await;
     if pkg_paths.is_empty() {
         return (
             None,
-            Some("TS/JS 파일 감지됐지만 가까운 package.json을 찾지 못했습니다.".to_string()),
+            Some(VerificationInferenceReasonCode::NodePackageJsonMissing),
         );
     }
 
@@ -870,12 +1010,12 @@ async fn infer_npm_command(
     if parse_error_count > 0 {
         return (
             None,
-            Some("package.json JSON 파싱 실패로 npm 검증 명령을 추론하지 못했습니다.".to_string()),
+            Some(VerificationInferenceReasonCode::NodePackageJsonParseError),
         );
     }
     (
         None,
-        Some("package.json은 찾았지만 scripts.typecheck/check/test 항목이 없습니다.".to_string()),
+        Some(VerificationInferenceReasonCode::NodeScriptsMissing),
     )
 }
 
@@ -885,7 +1025,7 @@ async fn infer_pytest_command(
     workdir: &Path,
     abs_targets: &[PathBuf],
     cache: &mut VerificationInferenceCache,
-) -> (Option<String>, Option<String>) {
+) -> (Option<String>, Option<VerificationInferenceReasonCode>) {
     for config_name in ["pyproject.toml", "pytest.ini", "setup.cfg", "setup.py"] {
         let found =
             find_nearest_config_files_cached(workdir, abs_targets, config_name, cache).await;
@@ -907,7 +1047,7 @@ async fn infer_pytest_command(
     }
     (
         None,
-        Some("Python 파일 감지됐지만 pyproject.toml/pytest.ini/setup.cfg/setup.py를 찾지 못했습니다.".to_string()),
+        Some(VerificationInferenceReasonCode::PythonConfigMissing),
     )
 }
 
@@ -1014,12 +1154,24 @@ pub(super) async fn run_work_verification_commands(
     let verification_resolution = resolve_work_verification_commands(task, execution_root).await;
     let verification_commands = verification_resolution.commands;
     if verification_commands.is_empty() {
-        let detail = if verification_resolution.diagnostics.is_empty() {
+        let detail = if verification_resolution.reason_codes.is_empty() {
             "검증 명령을 확인할 수 없습니다.".to_string()
         } else {
+            let reason_codes = verification_resolution
+                .reason_codes
+                .iter()
+                .map(|reason| reason.code())
+                .collect::<Vec<_>>()
+                .join(",");
+            let reason_messages = verification_resolution
+                .reason_codes
+                .iter()
+                .map(|reason| reason.message())
+                .collect::<Vec<_>>()
+                .join(" | ");
             format!(
-                "검증 명령을 확인할 수 없습니다. 원인: {}",
-                verification_resolution.diagnostics.join(" | ")
+                "검증 명령을 확인할 수 없습니다. reasonCodes=[{}] 원인: {}",
+                reason_codes, reason_messages
             )
         };
         return Err(tagged_failure(
@@ -1310,6 +1462,21 @@ pub(super) async fn execute_auto_stage_command(
                 context_load_diagnostics.join(" | ")
             ),
         );
+        let _ = super::reporting::append_metrics_event(
+            paths,
+            json!({
+                "eventType": "context.degraded",
+                "timestamp": chrono::Utc::now().to_rfc3339(),
+                "workdir": workdir_string.as_str(),
+                "workId": active_task.work_id.as_str(),
+                "stage": stage,
+                "agent": selected_agent.id.as_str(),
+                "orgLevel": selected_agent.org_level.as_str(),
+                "reasons": context_load_diagnostics.clone(),
+            }),
+            metrics_max_entries,
+        )
+        .await;
     }
 
     let pre_worktree_snapshot = {
@@ -1678,6 +1845,34 @@ pub(super) async fn execute_auto_stage_command(
                 continue 'attempt_loop;
             }
             return outcome;
+        }
+
+        if stage == "WORK" && selected_agent.org_level == "lead" {
+            if let Err(issues) = validate_lead_work_handoff_artifacts(&work_output_dir).await {
+                let issue_summary = truncate_with_ellipsis(&issues.join(" | "), 600);
+                let reason = format!("lead handoff 산출물 포맷 검증 실패: {}", issue_summary);
+                super::push_agent_stream_message(
+                    push_tx,
+                    &workdir_string,
+                    &selected_agent.id,
+                    "lead-handoff-verifier",
+                    "stderr",
+                    format!(
+                        "WORK 결과 반려: failureKind=LeadHandoffInvalid {}",
+                        issue_summary
+                    ),
+                );
+                let failed = super::CommandExecutionOutcome::failed(tagged_failure(
+                    RuntimeFailureKind::LeadHandoffInvalid,
+                    &reason,
+                ));
+                retry_context = Some(build_retry_context(
+                    &reason,
+                    RuntimeFailureKind::LeadHandoffInvalid,
+                ));
+                last_outcome = failed;
+                continue 'attempt_loop;
+            }
         }
 
         // --- For non-WORK or non-enforced: return immediately ---
@@ -3249,6 +3444,10 @@ fn detect_failure_kind(reason: &str) -> RuntimeFailureKind {
     } else if reason.contains("failureKind=TargetFileCoverageLow") || reason.contains("적중률 미달")
     {
         RuntimeFailureKind::TargetFileCoverageLow
+    } else if reason.contains("failureKind=LeadHandoffInvalid")
+        || reason.to_lowercase().contains("lead handoff")
+    {
+        RuntimeFailureKind::LeadHandoffInvalid
     } else if reason.contains("failureKind=DirectiveFieldMissing")
         || reason.contains("structured fields 누락")
     {
@@ -3365,6 +3564,10 @@ mod tests {
         assert_eq!(
             detect_failure_kind("failureKind=VerificationCommandFailed command=`cargo test`"),
             super::RuntimeFailureKind::VerificationCommandFailed
+        );
+        assert_eq!(
+            detect_failure_kind("failureKind=LeadHandoffInvalid work-breakdown.md 필수 포맷 누락"),
+            super::RuntimeFailureKind::LeadHandoffInvalid
         );
     }
 
