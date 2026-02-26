@@ -311,7 +311,7 @@ impl Default for RuntimeConfig {
             .ok()
             .and_then(|v| v.parse::<f64>().ok())
             .filter(|v| (0.0..=1.0).contains(v))
-            .unwrap_or(0.7),
+            .unwrap_or(0.5),
         }
     }
 }
@@ -7535,6 +7535,20 @@ fn resolve_work_member_parallel_limit(member_count: usize) -> usize {
         .unwrap_or_else(|| member_count.min(2).max(1))
 }
 
+fn is_work_scope_violation_guard_enabled() -> bool {
+    env::var("AGENT_COMPANY_WORK_SCOPE_VIOLATION_GUARD")
+        .ok()
+        .map(|value| is_truthy_env_value(&value))
+        .unwrap_or(false)
+}
+
+fn is_work_target_coverage_guard_enabled() -> bool {
+    env::var("AGENT_COMPANY_WORK_TARGET_COVERAGE_GUARD")
+        .ok()
+        .map(|value| is_truthy_env_value(&value))
+        .unwrap_or(false)
+}
+
 async fn read_git_changed_paths(workdir: &Path) -> Option<HashSet<String>> {
     auto_stage_executor::read_git_changed_paths(workdir).await
 }
@@ -11066,25 +11080,41 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                                 summarize_paths(&out_of_scope_paths, 8);
                                             let scope_summary =
                                                 summarize_paths(&task_snapshot.target_files, 8);
-                                            failed_agent_id = selected_agents_snapshot
-                                                .first()
-                                                .map(|agent| agent.id.clone());
-                                            failed_reason = Some(format!(
-                                                "failureKind=ScopeViolation targetFiles 범위를 벗어난 변경 감지. outOfScope={} allowedScope={}",
-                                                out_of_scope_summary, scope_summary
-                                            ));
-                                            for agent in &selected_agents_snapshot {
-                                                push_agent_stream_message(
-                                                    &args.push_tx,
-                                                    &workdir_string,
-                                                    &agent.id,
-                                                    "work-scope-verifier",
-                                                    "stderr",
-                                                    format!(
-                                                        "WORK 결과 반려(오케스트레이션): failureKind=ScopeViolation outOfScope={} allowedScope={}",
-                                                        out_of_scope_summary, scope_summary
-                                                    ),
-                                                );
+                                            if is_work_scope_violation_guard_enabled() {
+                                                failed_agent_id = selected_agents_snapshot
+                                                    .first()
+                                                    .map(|agent| agent.id.clone());
+                                                failed_reason = Some(format!(
+                                                    "failureKind=ScopeViolation targetFiles 범위를 벗어난 변경 감지. outOfScope={} allowedScope={}",
+                                                    out_of_scope_summary, scope_summary
+                                                ));
+                                                for agent in &selected_agents_snapshot {
+                                                    push_agent_stream_message(
+                                                        &args.push_tx,
+                                                        &workdir_string,
+                                                        &agent.id,
+                                                        "work-scope-verifier",
+                                                        "stderr",
+                                                        format!(
+                                                            "WORK 결과 반려(오케스트레이션): failureKind=ScopeViolation outOfScope={} allowedScope={}",
+                                                            out_of_scope_summary, scope_summary
+                                                        ),
+                                                    );
+                                                }
+                                            } else {
+                                                for agent in &selected_agents_snapshot {
+                                                    push_agent_stream_message(
+                                                        &args.push_tx,
+                                                        &workdir_string,
+                                                        &agent.id,
+                                                        "work-scope-verifier",
+                                                        "system",
+                                                        format!(
+                                                            "경고(오케스트레이션): targetFiles 범위 밖 변경 감지(outOfScope={}, allowedScope={}) — scope guard 비활성으로 계속 진행",
+                                                            out_of_scope_summary, scope_summary
+                                                        ),
+                                                    );
+                                                }
                                             }
                                         } else {
                                             let target_file_hit_ratio = compute_target_file_hit_ratio(
@@ -11114,27 +11144,44 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                                 && target_file_hit_ratio + f64::EPSILON
                                                     < args.config.work_target_file_hit_ratio_threshold
                                             {
-                                                failed_agent_id = selected_agents_snapshot
-                                                    .first()
-                                                    .map(|agent| agent.id.clone());
-                                                failed_reason = Some(format!(
-                                                    "failureKind=TargetFileCoverageLow targetFiles 적중률 미달. ratio={:.2} threshold={:.2}",
-                                                    target_file_hit_ratio,
-                                                    args.config.work_target_file_hit_ratio_threshold
-                                                ));
-                                                for agent in &selected_agents_snapshot {
-                                                    push_agent_stream_message(
-                                                        &args.push_tx,
-                                                        &workdir_string,
-                                                        &agent.id,
-                                                        "work-coverage-verifier",
-                                                        "stderr",
-                                                        format!(
-                                                            "WORK 결과 반려(오케스트레이션): failureKind=TargetFileCoverageLow ratio={:.2} threshold={:.2}",
-                                                            target_file_hit_ratio,
-                                                            args.config.work_target_file_hit_ratio_threshold
-                                                        ),
-                                                    );
+                                                if is_work_target_coverage_guard_enabled() {
+                                                    failed_agent_id = selected_agents_snapshot
+                                                        .first()
+                                                        .map(|agent| agent.id.clone());
+                                                    failed_reason = Some(format!(
+                                                        "failureKind=TargetFileCoverageLow targetFiles 적중률 미달. ratio={:.2} threshold={:.2}",
+                                                        target_file_hit_ratio,
+                                                        args.config.work_target_file_hit_ratio_threshold
+                                                    ));
+                                                    for agent in &selected_agents_snapshot {
+                                                        push_agent_stream_message(
+                                                            &args.push_tx,
+                                                            &workdir_string,
+                                                            &agent.id,
+                                                            "work-coverage-verifier",
+                                                            "stderr",
+                                                            format!(
+                                                                "WORK 결과 반려(오케스트레이션): failureKind=TargetFileCoverageLow ratio={:.2} threshold={:.2}",
+                                                                target_file_hit_ratio,
+                                                                args.config.work_target_file_hit_ratio_threshold
+                                                            ),
+                                                        );
+                                                    }
+                                                } else {
+                                                    for agent in &selected_agents_snapshot {
+                                                        push_agent_stream_message(
+                                                            &args.push_tx,
+                                                            &workdir_string,
+                                                            &agent.id,
+                                                            "work-coverage-verifier",
+                                                            "system",
+                                                            format!(
+                                                                "경고(오케스트레이션): targetFiles 적중률 미달(ratio={:.2}, threshold={:.2}) — coverage guard 비활성으로 계속 진행",
+                                                                target_file_hit_ratio,
+                                                                args.config.work_target_file_hit_ratio_threshold
+                                                            ),
+                                                        );
+                                                    }
                                                 }
                                             }
                                             if failed_reason.is_none() {
@@ -11282,25 +11329,41 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                                 summarize_paths(&out_of_scope_paths, 8);
                                             let scope_summary =
                                                 summarize_paths(&task_snapshot.target_files, 8);
-                                            failed_agent_id = selected_agents_snapshot
-                                                .first()
-                                                .map(|agent| agent.id.clone());
-                                            failed_reason = Some(format!(
-                                                "failureKind=ScopeViolation targetFiles 범위를 벗어난 변경 감지. outOfScope={} allowedScope={}",
-                                                out_of_scope_summary, scope_summary
-                                            ));
-                                            for agent in &selected_agents_snapshot {
-                                                push_agent_stream_message(
-                                                    &args.push_tx,
-                                                    &workdir_string,
-                                                    &agent.id,
-                                                    "work-scope-verifier",
-                                                    "stderr",
-                                                    format!(
-                                                        "WORK 결과 반려(오케스트레이션): failureKind=ScopeViolation outOfScope={} allowedScope={}",
-                                                        out_of_scope_summary, scope_summary
-                                                    ),
-                                                );
+                                            if is_work_scope_violation_guard_enabled() {
+                                                failed_agent_id = selected_agents_snapshot
+                                                    .first()
+                                                    .map(|agent| agent.id.clone());
+                                                failed_reason = Some(format!(
+                                                    "failureKind=ScopeViolation targetFiles 범위를 벗어난 변경 감지. outOfScope={} allowedScope={}",
+                                                    out_of_scope_summary, scope_summary
+                                                ));
+                                                for agent in &selected_agents_snapshot {
+                                                    push_agent_stream_message(
+                                                        &args.push_tx,
+                                                        &workdir_string,
+                                                        &agent.id,
+                                                        "work-scope-verifier",
+                                                        "stderr",
+                                                        format!(
+                                                            "WORK 결과 반려(오케스트레이션): failureKind=ScopeViolation outOfScope={} allowedScope={}",
+                                                            out_of_scope_summary, scope_summary
+                                                        ),
+                                                    );
+                                                }
+                                            } else {
+                                                for agent in &selected_agents_snapshot {
+                                                    push_agent_stream_message(
+                                                        &args.push_tx,
+                                                        &workdir_string,
+                                                        &agent.id,
+                                                        "work-scope-verifier",
+                                                        "system",
+                                                        format!(
+                                                            "경고(오케스트레이션): targetFiles 범위 밖 변경 감지(outOfScope={}, allowedScope={}) — scope guard 비활성으로 계속 진행",
+                                                            out_of_scope_summary, scope_summary
+                                                        ),
+                                                    );
+                                                }
                                             }
                                         } else {
                                             let target_file_hit_ratio = compute_target_file_hit_ratio(
@@ -11330,27 +11393,44 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                                 && target_file_hit_ratio + f64::EPSILON
                                                     < args.config.work_target_file_hit_ratio_threshold
                                             {
-                                                failed_agent_id = selected_agents_snapshot
-                                                    .first()
-                                                    .map(|agent| agent.id.clone());
-                                                failed_reason = Some(format!(
-                                                    "failureKind=TargetFileCoverageLow targetFiles 적중률 미달. ratio={:.2} threshold={:.2}",
-                                                    target_file_hit_ratio,
-                                                    args.config.work_target_file_hit_ratio_threshold
-                                                ));
-                                                for agent in &selected_agents_snapshot {
-                                                    push_agent_stream_message(
-                                                        &args.push_tx,
-                                                        &workdir_string,
-                                                        &agent.id,
-                                                        "work-coverage-verifier",
-                                                        "stderr",
-                                                        format!(
-                                                            "WORK 결과 반려(오케스트레이션): failureKind=TargetFileCoverageLow ratio={:.2} threshold={:.2}",
-                                                            target_file_hit_ratio,
-                                                            args.config.work_target_file_hit_ratio_threshold
-                                                        ),
-                                                    );
+                                                if is_work_target_coverage_guard_enabled() {
+                                                    failed_agent_id = selected_agents_snapshot
+                                                        .first()
+                                                        .map(|agent| agent.id.clone());
+                                                    failed_reason = Some(format!(
+                                                        "failureKind=TargetFileCoverageLow targetFiles 적중률 미달. ratio={:.2} threshold={:.2}",
+                                                        target_file_hit_ratio,
+                                                        args.config.work_target_file_hit_ratio_threshold
+                                                    ));
+                                                    for agent in &selected_agents_snapshot {
+                                                        push_agent_stream_message(
+                                                            &args.push_tx,
+                                                            &workdir_string,
+                                                            &agent.id,
+                                                            "work-coverage-verifier",
+                                                            "stderr",
+                                                            format!(
+                                                                "WORK 결과 반려(오케스트레이션): failureKind=TargetFileCoverageLow ratio={:.2} threshold={:.2}",
+                                                                target_file_hit_ratio,
+                                                                args.config.work_target_file_hit_ratio_threshold
+                                                            ),
+                                                        );
+                                                    }
+                                                } else {
+                                                    for agent in &selected_agents_snapshot {
+                                                        push_agent_stream_message(
+                                                            &args.push_tx,
+                                                            &workdir_string,
+                                                            &agent.id,
+                                                            "work-coverage-verifier",
+                                                            "system",
+                                                            format!(
+                                                                "경고(오케스트레이션): targetFiles 적중률 미달(ratio={:.2}, threshold={:.2}) — coverage guard 비활성으로 계속 진행",
+                                                                target_file_hit_ratio,
+                                                                args.config.work_target_file_hit_ratio_threshold
+                                                            ),
+                                                        );
+                                                    }
                                                 }
                                             }
                                             if failed_reason.is_none() {

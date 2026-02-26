@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    env,
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     process::Stdio,
@@ -27,6 +28,10 @@ use super::project_analyzer;
 
 const RUNTIME_STDOUT_CAPTURE_FILE: &str = "_runtime-stream.log";
 const FORBIDDEN_TEMPLATE_SOURCE_PREFIXES: [&str; 2] = ["knowledge-base/", "rag-agent-core/"];
+const RUNTIME_REPORTING_ARTIFACT_PATTERNS_ENV: &str =
+    "AGENT_COMPANY_RUNTIME_REPORTING_ARTIFACT_PATTERNS";
+const WORK_SCOPE_VIOLATION_GUARD_ENV: &str = "AGENT_COMPANY_WORK_SCOPE_VIOLATION_GUARD";
+const WORK_TARGET_COVERAGE_GUARD_ENV: &str = "AGENT_COMPANY_WORK_TARGET_COVERAGE_GUARD";
 const WORKTREE_ROOT_DIR: &str = ".agentCompany/worktrees";
 const LEAD_HANDOFF_SCHEMA_VERSION: &str = "1.0";
 const CONTEXT_RECOVERY_COOLDOWN_SECONDS: i64 = 600;
@@ -434,12 +439,138 @@ fn normalize_path_value(raw: &str) -> String {
         .replace('\\', "/")
 }
 
+fn normalize_scope_pattern_token(raw: &str) -> String {
+    normalize_path_value(raw)
+        .trim()
+        .trim_matches(|ch: char| matches!(ch, ',' | ';' | ':' | ')' | '('))
+        .trim()
+        .to_string()
+}
+
+fn is_likely_scope_pattern(value: &str) -> bool {
+    let normalized = value.trim();
+    if normalized.is_empty() {
+        return false;
+    }
+    if normalized.chars().any(|ch| ch.is_whitespace()) {
+        return false;
+    }
+
+    if normalized.contains('*') || normalized.contains('?') {
+        return true;
+    }
+    if normalized.contains('/') {
+        return true;
+    }
+
+    let lowered = normalized.to_lowercase();
+    lowered.ends_with(".rs")
+        || lowered.ends_with(".ts")
+        || lowered.ends_with(".tsx")
+        || lowered.ends_with(".js")
+        || lowered.ends_with(".jsx")
+        || lowered.ends_with(".py")
+        || lowered.ends_with(".go")
+        || lowered.ends_with(".java")
+        || lowered.ends_with(".kt")
+        || lowered.ends_with(".md")
+        || lowered.ends_with(".json")
+        || lowered.ends_with(".yaml")
+        || lowered.ends_with(".yml")
+}
+
+fn is_scope_path_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric()
+        || matches!(
+            ch,
+            '/' | '.' | '_' | '-' | '*' | '?' | '[' | ']' | '{' | '}' | '@'
+        )
+}
+
+fn extract_scope_pattern_tokens(raw: &str) -> Vec<String> {
+    let mut tokens = Vec::<String>::new();
+    let mut current = String::new();
+
+    let push_current = |tokens: &mut Vec<String>, current: &mut String| {
+        if current.is_empty() {
+            return;
+        }
+        let candidate = normalize_scope_pattern_token(current);
+        if is_likely_scope_pattern(&candidate) {
+            tokens.push(candidate);
+        }
+        current.clear();
+    };
+
+    for ch in raw.chars() {
+        if is_scope_path_char(ch) {
+            current.push(ch);
+        } else {
+            push_current(&mut tokens, &mut current);
+        }
+    }
+    push_current(&mut tokens, &mut current);
+
+    tokens
+}
+
+fn add_unique_scope_pattern(patterns: &mut Vec<String>, value: String) {
+    if value.is_empty() || patterns.iter().any(|existing| existing == &value) {
+        return;
+    }
+    patterns.push(value);
+}
+
 fn normalize_target_scope_patterns(values: &[String]) -> Vec<String> {
-    values
-        .iter()
-        .map(|value| normalize_path_value(value))
-        .filter(|value| !value.is_empty())
-        .collect::<Vec<_>>()
+    let mut patterns = Vec::<String>::new();
+
+    for value in values {
+        let normalized = normalize_path_value(value);
+        if normalized.is_empty() {
+            continue;
+        }
+
+        let mut extracted = Vec::<String>::new();
+        for segment in normalized.split(|ch| matches!(ch, '\n' | ',' | ';')) {
+            let segment = normalize_scope_pattern_token(segment);
+            if segment.is_empty() {
+                continue;
+            }
+
+            if is_likely_scope_pattern(&segment) {
+                add_unique_scope_pattern(&mut extracted, segment);
+                continue;
+            }
+
+            for token in extract_scope_pattern_tokens(&segment) {
+                add_unique_scope_pattern(&mut extracted, token);
+            }
+        }
+
+        if extracted.is_empty() {
+            for token in extract_scope_pattern_tokens(&normalized) {
+                add_unique_scope_pattern(&mut extracted, token);
+            }
+        }
+
+        if extracted.is_empty() {
+            add_unique_scope_pattern(&mut patterns, normalized);
+        } else {
+            for token in extracted {
+                add_unique_scope_pattern(&mut patterns, token);
+            }
+        }
+    }
+
+    patterns
+}
+
+fn normalize_scope_match_pattern(pattern: &str) -> String {
+    normalize_scope_pattern_token(pattern)
+        .replace("**", "*")
+        .trim_end_matches('/')
+        .trim_start_matches("./")
+        .to_string()
 }
 
 fn wildcard_match(pattern: &str, text: &str) -> bool {
@@ -469,10 +600,7 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
 
 fn path_matches_target_scope(path: &str, pattern: &str) -> bool {
     let normalized_path = normalize_path_value(path);
-    let normalized_pattern = normalize_path_value(pattern)
-        .replace("**", "*")
-        .trim_end_matches('/')
-        .to_string();
+    let normalized_pattern = normalize_scope_match_pattern(pattern);
     if normalized_pattern.is_empty() {
         return false;
     }
@@ -481,7 +609,27 @@ fn path_matches_target_scope(path: &str, pattern: &str) -> bool {
         if normalized_path == normalized_pattern {
             return true;
         }
-        return normalized_path.starts_with(&format!("{}/", normalized_pattern));
+        if normalized_path.starts_with(&format!("{}/", normalized_pattern)) {
+            return true;
+        }
+
+        let normalized_suffix = normalized_pattern.trim_start_matches('/');
+        if normalized_suffix != normalized_pattern
+            && (normalized_path == normalized_suffix
+                || normalized_path.starts_with(&format!("{}/", normalized_suffix)))
+        {
+            return true;
+        }
+
+        if normalized_suffix.contains('/')
+            && normalized_suffix.len() >= 12
+            && (normalized_path.ends_with(normalized_suffix)
+                || normalized_path.ends_with(&format!("/{}", normalized_suffix)))
+        {
+            return true;
+        }
+
+        return false;
     }
 
     wildcard_match(&normalized_pattern, &normalized_path)
@@ -1413,6 +1561,27 @@ fn build_retry_context(reason: &str, failure_kind: RuntimeFailureKind) -> String
         truncate_with_ellipsis(reason, 320),
         failure_kind.retry_guide()
     )
+}
+
+fn is_truthy_env_value(value: &str) -> bool {
+    matches!(
+        value.trim().to_lowercase().as_str(),
+        "1" | "true" | "yes" | "on" | "enabled"
+    )
+}
+
+fn is_work_scope_violation_guard_enabled() -> bool {
+    env::var(WORK_SCOPE_VIOLATION_GUARD_ENV)
+        .ok()
+        .map(|value| is_truthy_env_value(&value))
+        .unwrap_or(false)
+}
+
+fn is_work_target_coverage_guard_enabled() -> bool {
+    env::var(WORK_TARGET_COVERAGE_GUARD_ENV)
+        .ok()
+        .map(|value| is_truthy_env_value(&value))
+        .unwrap_or(false)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2432,35 +2601,49 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
         if !out_of_scope_paths.is_empty() {
             let out_of_scope_summary = summarize_paths(&out_of_scope_paths, 8);
             let scope_summary = summarize_paths(&active_task.target_files, 8);
-            let reason = format!(
-                "targetFiles 범위 밖 소스 변경 감지. outOfScope={} allowedScope={}",
-                out_of_scope_summary, scope_summary
-            );
+            if is_work_scope_violation_guard_enabled() {
+                let reason = format!(
+                    "targetFiles 범위 밖 소스 변경 감지. outOfScope={} allowedScope={}",
+                    out_of_scope_summary, scope_summary
+                );
+                super::push_agent_stream_message(
+                    push_tx,
+                    &workdir_string,
+                    &selected_agent.id,
+                    "work-scope-verifier",
+                    "stderr",
+                    format!(
+                        "WORK 결과 반려: failureKind=ScopeViolation outOfScope={} allowedScope={}",
+                        out_of_scope_summary, scope_summary
+                    ),
+                );
+                let failed = super::CommandExecutionOutcome::failed(tagged_failure(
+                    RuntimeFailureKind::ScopeViolation,
+                    format!(
+                        "targetFiles 범위를 벗어난 변경이 감지되었습니다: {}",
+                        out_of_scope_summary
+                    )
+                    .as_str(),
+                ));
+                retry_context = Some(build_retry_context(
+                    &reason,
+                    RuntimeFailureKind::ScopeViolation,
+                ));
+                last_outcome = failed;
+                continue 'attempt_loop;
+            }
+
             super::push_agent_stream_message(
                 push_tx,
                 &workdir_string,
                 &selected_agent.id,
                 "work-scope-verifier",
-                "stderr",
+                "system",
                 format!(
-                    "WORK 결과 반려: failureKind=ScopeViolation outOfScope={} allowedScope={}",
+                    "경고: targetFiles 범위를 벗어난 변경 감지(outOfScope={}, allowedScope={}) — scope guard 비활성으로 계속 진행합니다.",
                     out_of_scope_summary, scope_summary
                 ),
             );
-            let failed = super::CommandExecutionOutcome::failed(tagged_failure(
-                RuntimeFailureKind::ScopeViolation,
-                format!(
-                    "targetFiles 범위를 벗어난 변경이 감지되었습니다: {}",
-                    out_of_scope_summary
-                )
-                .as_str(),
-            ));
-            retry_context = Some(build_retry_context(
-                &reason,
-                RuntimeFailureKind::ScopeViolation,
-            ));
-            last_outcome = failed;
-            continue 'attempt_loop;
         }
 
         let target_file_hit_ratio =
@@ -2468,32 +2651,46 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
         if work_target_file_hit_ratio_threshold > 0.0
             && target_file_hit_ratio + f64::EPSILON < work_target_file_hit_ratio_threshold
         {
-            let reason = format!(
-                "targetFiles 적중률 미달. ratio={:.2} threshold={:.2}",
-                target_file_hit_ratio, work_target_file_hit_ratio_threshold
-            );
+            if is_work_target_coverage_guard_enabled() {
+                let reason = format!(
+                    "targetFiles 적중률 미달. ratio={:.2} threshold={:.2}",
+                    target_file_hit_ratio, work_target_file_hit_ratio_threshold
+                );
+                super::push_agent_stream_message(
+                    push_tx,
+                    &workdir_string,
+                    &selected_agent.id,
+                    "work-coverage-verifier",
+                    "stderr",
+                    format!("WORK 결과 반려: {}", reason),
+                );
+                let failed = super::CommandExecutionOutcome::failed(tagged_failure(
+                    RuntimeFailureKind::TargetFileCoverageLow,
+                    format!(
+                        "targetFiles 적중률이 기준보다 낮습니다. ratio={:.2} threshold={:.2}",
+                        target_file_hit_ratio, work_target_file_hit_ratio_threshold
+                    )
+                    .as_str(),
+                ));
+                retry_context = Some(build_retry_context(
+                    &reason,
+                    RuntimeFailureKind::TargetFileCoverageLow,
+                ));
+                last_outcome = failed;
+                continue 'attempt_loop;
+            }
+
             super::push_agent_stream_message(
                 push_tx,
                 &workdir_string,
                 &selected_agent.id,
                 "work-coverage-verifier",
-                "stderr",
-                format!("WORK 결과 반려: {}", reason),
-            );
-            let failed = super::CommandExecutionOutcome::failed(tagged_failure(
-                RuntimeFailureKind::TargetFileCoverageLow,
+                "system",
                 format!(
-                    "targetFiles 적중률이 기준보다 낮습니다. ratio={:.2} threshold={:.2}",
+                    "경고: targetFiles 적중률 미달(ratio={:.2}, threshold={:.2}) — coverage guard 비활성으로 계속 진행합니다.",
                     target_file_hit_ratio, work_target_file_hit_ratio_threshold
-                )
-                .as_str(),
-            ));
-            retry_context = Some(build_retry_context(
-                &reason,
-                RuntimeFailureKind::TargetFileCoverageLow,
-            ));
-            last_outcome = failed;
-            continue 'attempt_loop;
+                ),
+            );
         }
 
         if let Err(reason) = run_work_verification_commands(
@@ -3821,8 +4018,49 @@ fn is_runtime_internal_output_capture_path(path: &str, work_id: &str) -> bool {
         && path.ends_with(&format!("/{}", RUNTIME_STDOUT_CAPTURE_FILE))
 }
 
+fn parse_runtime_reporting_artifact_patterns(raw: &str, work_id: &str) -> Vec<String> {
+    let mut parsed = Vec::<String>::new();
+    for token in raw.split(|ch| matches!(ch, '\n' | ',' | ';')) {
+        let normalized = normalize_scope_pattern_token(token)
+            .replace("{work_id}", work_id)
+            .replace("$WORK_ID", work_id);
+        if normalized.is_empty() {
+            continue;
+        }
+        if parsed.iter().any(|existing| existing == &normalized) {
+            continue;
+        }
+        parsed.push(normalized);
+    }
+    parsed
+}
+
+fn runtime_reporting_artifact_patterns(work_id: &str) -> Vec<String> {
+    let mut patterns = vec![
+        format!("docs/plans/{}-worklog.md", work_id),
+        format!("docs/plans/{}-*.md", work_id),
+        format!("docs/plans/{}/**", work_id),
+        format!("docs/reports/{}-*.md", work_id),
+        format!("docs/reports/{}/**", work_id),
+        format!("reports/{}-*.md", work_id),
+        format!("reports/{}/**", work_id),
+    ];
+
+    if let Ok(configured) = env::var(RUNTIME_REPORTING_ARTIFACT_PATTERNS_ENV) {
+        patterns.extend(parse_runtime_reporting_artifact_patterns(
+            &configured,
+            work_id,
+        ));
+    }
+
+    normalize_target_scope_patterns(&patterns)
+}
+
 fn is_runtime_reporting_artifact_path(path: &str, work_id: &str) -> bool {
-    path == format!("docs/plans/{}-worklog.md", work_id)
+    let normalized_path = normalize_path_value(path);
+    runtime_reporting_artifact_patterns(work_id)
+        .iter()
+        .any(|pattern| path_matches_target_scope(&normalized_path, pattern))
 }
 
 fn is_forbidden_template_source_path(path: &str) -> bool {
@@ -3880,6 +4118,7 @@ mod tests {
         classify_changed_paths_by_fingerprints, classify_new_work_changes,
         collect_forbidden_template_source_paths, collect_out_of_scope_source_paths,
         compute_target_file_hit_ratio, detect_failure_kind,
+        parse_runtime_reporting_artifact_patterns,
     };
     use std::collections::{HashMap, HashSet};
 
@@ -3955,6 +4194,31 @@ mod tests {
     }
 
     #[test]
+    fn collect_out_of_scope_source_paths_accepts_scope_with_explanatory_text() {
+        let changed = vec![
+            "web/src/features/runtime-control/api/runtime-api.ts".to_string(),
+            "web/src/features/runtime-control/model/runtime-types.ts".to_string(),
+        ];
+        let scope = vec![
+            "web/src/features/runtime-control/api/runtime-api.ts 파일만 수정".to_string(),
+            "web/src/features/runtime-control/model/runtime-types.ts (필수)".to_string(),
+        ];
+
+        let out = collect_out_of_scope_source_paths(&changed, &scope);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn collect_out_of_scope_source_paths_accepts_suffix_path_scope() {
+        let changed =
+            vec!["mcp-server/src/application/usecases/runtime_control/reporting.rs".to_string()];
+        let scope = vec!["application/usecases/runtime_control/reporting.rs".to_string()];
+
+        let out = collect_out_of_scope_source_paths(&changed, &scope);
+        assert!(out.is_empty());
+    }
+
+    #[test]
     fn classify_new_work_changes_treats_runtime_worklog_as_artifact() {
         let before = HashSet::from(["README.md".to_string()]);
         let after = HashSet::from([
@@ -3970,6 +4234,43 @@ mod tests {
             vec!["docs/plans/work-123-worklog.md".to_string()]
         );
         assert!(internal.is_empty());
+    }
+
+    #[test]
+    fn classify_new_work_changes_treats_runtime_reporting_files_as_artifact() {
+        let before = HashSet::from(["README.md".to_string()]);
+        let after = HashSet::from([
+            "README.md".to_string(),
+            "docs/plans/work-123-recovery-log.md".to_string(),
+            "docs/reports/work-123/verification.md".to_string(),
+            "mcp-server/src/main.rs".to_string(),
+        ]);
+        let (sources, artifacts, internal) = classify_new_work_changes(&before, &after, "work-123");
+
+        assert_eq!(sources, vec!["mcp-server/src/main.rs".to_string()]);
+        assert_eq!(
+            artifacts,
+            vec![
+                "docs/plans/work-123-recovery-log.md".to_string(),
+                "docs/reports/work-123/verification.md".to_string()
+            ]
+        );
+        assert!(internal.is_empty());
+    }
+
+    #[test]
+    fn parse_runtime_reporting_artifact_patterns_supports_work_id_placeholders() {
+        let parsed = parse_runtime_reporting_artifact_patterns(
+            "docs/custom/{work_id}/**,reports/$WORK_ID-*.md",
+            "work-xyz",
+        );
+        assert_eq!(
+            parsed,
+            vec![
+                "docs/custom/work-xyz/**".to_string(),
+                "reports/work-xyz-*.md".to_string()
+            ]
+        );
     }
 
     #[test]
