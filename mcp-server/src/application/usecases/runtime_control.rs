@@ -87,7 +87,8 @@ use self::rag_context::{
 };
 use self::reporting::{
     read_recent_metrics_events, summarize_context_warnings, summarize_member_score_tuning,
-    summarize_stage_input_token_calibration, summarize_stage_input_tokens,
+    summarize_reason_code_breakdown, summarize_stage_input_token_calibration,
+    summarize_stage_input_tokens,
 };
 use self::runtime_environment::{
     discover_rag_engine_root_runtime, format_exit_status_detail, is_binary_installed,
@@ -1094,6 +1095,10 @@ impl RuntimeControlService {
         let stage_input_tokens = summarize_stage_input_tokens(&selected);
         let stage_token_calibration = summarize_stage_input_token_calibration(&selected);
         let context_warnings = summarize_context_warnings(&selected, 24);
+        let blocked_reason_codes =
+            summarize_reason_code_breakdown(&selected, "stage.execution.blocked", 16);
+        let degraded_reason_codes =
+            summarize_reason_code_breakdown(&selected, "context.degraded", 16);
         let member_score_tuning = Some(summarize_member_score_tuning(
             &selected,
             current_scoring_policy,
@@ -1106,6 +1111,8 @@ impl RuntimeControlService {
             stage_input_tokens,
             stage_token_calibration,
             context_warnings,
+            blocked_reason_codes,
+            degraded_reason_codes,
             member_score_tuning,
             events: selected,
         })
@@ -5127,32 +5134,134 @@ fn resolve_default_agent_provider(org_level: &str) -> String {
     preferred.to_string()
 }
 
+fn normalize_reason_token(raw: &str) -> String {
+    raw.chars()
+        .filter(|value| value.is_ascii_alphanumeric())
+        .map(|value| value.to_ascii_lowercase())
+        .collect::<String>()
+}
+
+fn normalize_failure_kind_label(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|ch: char| matches!(ch, '`' | '"' | '\''));
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let canonical = match normalize_reason_token(trimmed).as_str() {
+        "directivefieldmissing" => Some("DirectiveFieldMissing"),
+        "planartifactmissing" => Some("PlanArtifactMissing"),
+        "leadhandoffinvalid" => Some("LeadHandoffInvalid"),
+        "ragcontextmissing" | "ragmissing" | "ragcontextexpectedmissing" => {
+            Some("RagContextMissing")
+        }
+        "branchchanged" | "branchdrift" => Some("BranchChanged"),
+        "forbiddentemplate" => Some("ForbiddenTemplate"),
+        "artifactonly" => Some("ArtifactOnly"),
+        "scopeviolation" => Some("ScopeViolation"),
+        "targetfilecoveragelow" => Some("TargetFileCoverageLow"),
+        "verificationcommandmissing" => Some("VerificationCommandMissing"),
+        "verificationcommandspawnfailed" => Some("VerificationCommandSpawnFailed"),
+        "verificationcommandtimeout" => Some("VerificationCommandTimeout"),
+        "verificationcommandfailed" => Some("VerificationCommandFailed"),
+        "followupdirectivesubmitfailed" | "followupautosubmitfailed" => {
+            Some("FollowUpDirectiveSubmitFailed")
+        }
+        "unknown" => Some("Unknown"),
+        _ => None,
+    }?;
+    Some(canonical.to_string())
+}
+
+fn normalize_reason_code_label(raw: &str) -> Option<String> {
+    if let Some(normalized_failure_kind) = normalize_failure_kind_label(raw) {
+        return Some(normalized_failure_kind);
+    }
+
+    let trimmed = raw
+        .trim()
+        .trim_matches(|ch: char| matches!(ch, '`' | '"' | '\''));
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let canonical = match normalize_reason_token(trimmed).as_str() {
+        "codecontextmissing" | "codemissing" => "CodeContextMissing",
+        "plancontextmissing" | "planmissing" => "PlanContextMissing",
+        "projectcontextmissing" | "projectmissing" => "ProjectContextMissing",
+        "outofscopepath" => "OutOfScopePath",
+        "targetfilesempty" => "TargetFilesEmpty",
+        "projectcontextnomatch" => "ProjectContextNoMatch",
+        "rustcargotomlmissing" => "RustCargoTomlMissing",
+        "nodepackagejsonmissing" => "NodePackageJsonMissing",
+        "nodepackagejsonparseerror" => "NodePackageJsonParseError",
+        "nodescriptsmissing" => "NodeScriptsMissing",
+        "pythonconfigmissing" => "PythonConfigMissing",
+        "unsupportedtargetextensions" => "UnsupportedTargetExtensions",
+        "followupdirectivesubmitfailed" | "followupautosubmitfailed" => {
+            "FollowUpDirectiveSubmitFailed"
+        }
+        _ => trimmed,
+    };
+    Some(canonical.to_string())
+}
+
 fn extract_failure_kind_from_reason(reason: &str) -> Option<String> {
     let marker = "failureKind=";
     let index = reason.find(marker)?;
     let suffix = &reason[index + marker.len()..];
     let value = suffix
         .chars()
-        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '-')
         .collect::<String>();
-    if value.is_empty() { None } else { Some(value) }
+    if value.is_empty() {
+        None
+    } else {
+        normalize_failure_kind_label(&value).or(Some(value))
+    }
 }
 
 fn extract_reason_codes_from_reason(reason: &str) -> Vec<String> {
+    let mut seen = HashSet::<String>::new();
+    let mut reason_codes = Vec::<String>::new();
+
     let marker = "reasonCodes=[";
-    let Some(index) = reason.find(marker) else {
-        return Vec::new();
-    };
-    let suffix = &reason[index + marker.len()..];
-    let Some(end_index) = suffix.find(']') else {
-        return Vec::new();
-    };
-    suffix[..end_index]
-        .split(',')
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .collect::<Vec<_>>()
+    if let Some(index) = reason.find(marker) {
+        let suffix = &reason[index + marker.len()..];
+        if let Some(end_index) = suffix.find(']') {
+            for value in suffix[..end_index]
+                .split(',')
+                .filter_map(normalize_reason_code_label)
+            {
+                if seen.insert(value.clone()) {
+                    reason_codes.push(value);
+                }
+            }
+        }
+    }
+
+    let marker = "reasonCode=";
+    if let Some(index) = reason.find(marker) {
+        let suffix = &reason[index + marker.len()..];
+        let token = suffix
+            .chars()
+            .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '-')
+            .collect::<String>();
+        if let Some(value) = normalize_reason_code_label(&token)
+            && seen.insert(value.clone())
+        {
+            reason_codes.push(value);
+        }
+    }
+
+    if let Some(failure_kind) = extract_failure_kind_from_reason(reason)
+        && seen.insert(failure_kind.clone())
+    {
+        reason_codes.push(failure_kind);
+    }
+
+    reason_codes
 }
 
 fn has_open_readjustment_task(tasks: &[WorkTask], source_work_id: &str) -> bool {
@@ -7723,6 +7832,326 @@ fn has_follow_up_directive_record(directives: &[DirectiveRecord], work_id: &str)
     })
 }
 
+fn has_related_follow_up_directive_record(directives: &[DirectiveRecord], work_id: &str) -> bool {
+    let marker = follow_up_directive_marker(work_id).to_lowercase();
+    let work_id_lower = work_id.to_lowercase();
+
+    directives.iter().any(|directive| {
+        if !is_active_directive_status_for_follow_up(&directive.status) {
+            return false;
+        }
+
+        let normalized_instruction = directive.instruction.to_lowercase();
+        normalized_instruction.contains(marker.as_str())
+            || (is_follow_up_instruction(directive.instruction.as_str())
+                && normalized_instruction.contains(work_id_lower.as_str()))
+    })
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct FollowUpDirectiveEnsureStatus {
+    ready: bool,
+    enqueued: bool,
+}
+
+fn find_next_runnable_task_index_for_follow_up_chain(
+    tasks: &[WorkTask],
+    current_index: usize,
+) -> Option<usize> {
+    find_next_runnable_task_index(tasks, current_index + 1).or_else(|| {
+        find_next_runnable_task_index(tasks, 0).filter(|candidate| *candidate != current_index)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn ensure_compound_follow_up_directive(
+    repository: &Arc<dyn RuntimeRepository>,
+    paths: &RuntimePaths,
+    workdir: &Path,
+    workdir_key: &str,
+    completed_work_id: &str,
+    completed_work_title: &str,
+    operating_mode: &str,
+    completed_risk_level: &str,
+    policy_hash: &str,
+    logs: &Arc<RwLock<LogBuffers>>,
+    push_tx: &broadcast::Sender<WsPushEvent>,
+    metrics_max_entries: usize,
+) -> FollowUpDirectiveEnsureStatus {
+    let Some(follow_up) =
+        build_compound_follow_up_suggestion(workdir, completed_work_id, completed_work_title).await
+    else {
+        return FollowUpDirectiveEnsureStatus::default();
+    };
+
+    let has_follow_up = match read_directive_records_for_paths(paths).await {
+        Ok(directives) => has_related_follow_up_directive_record(&directives, completed_work_id),
+        Err(err) => {
+            let error_line = format!(
+                "follow-up directive read error (workId={}): {}",
+                completed_work_id, err
+            );
+            push_stderr(logs, error_line.clone()).await;
+            push_log_message(push_tx, workdir_key, "stderr", &error_line);
+            false
+        }
+    };
+    if has_follow_up {
+        return FollowUpDirectiveEnsureStatus {
+            ready: true,
+            enqueued: false,
+        };
+    }
+
+    let follow_up_priority = if completed_risk_level == RISK_LEVEL_HIGH {
+        "high"
+    } else {
+        "medium"
+    };
+    match enqueue_server_follow_up_directive(
+        repository,
+        paths,
+        workdir_key,
+        &follow_up.directive_draft,
+        operating_mode,
+        completed_risk_level,
+        follow_up_priority,
+        metrics_max_entries,
+    )
+    .await
+    {
+        Ok((directive_id, created_work_ids)) => {
+            let line = format!(
+                "[{}] [follow-up-auto] COMPOUND 후속 directive 자동 등록: workId={} directiveId={} workIds={}",
+                Utc::now().to_rfc3339(),
+                completed_work_id,
+                directive_id,
+                summarize_paths(&created_work_ids, 6),
+            );
+            push_stdout(logs, line.clone()).await;
+            push_log_message(push_tx, workdir_key, "stdout", &line);
+            let _ = append_metrics_event(
+                paths,
+                json!({
+                    "eventType": "followup.auto.enqueued",
+                    "timestamp": Utc::now().to_rfc3339(),
+                    "workdir": workdir_key.to_string(),
+                    "originWorkId": completed_work_id.to_string(),
+                    "directiveId": directive_id,
+                    "operatingMode": operating_mode.to_string(),
+                    "riskLevel": completed_risk_level.to_string(),
+                    "policyHash": policy_hash.to_string(),
+                }),
+                metrics_max_entries,
+            )
+            .await;
+            FollowUpDirectiveEnsureStatus {
+                ready: true,
+                enqueued: true,
+            }
+        }
+        Err(err) => {
+            let message = err.to_string();
+            let lower = message.to_lowercase();
+            if lower.contains("유사 follow-up directive 반복 감지")
+                || lower.contains("follow-up directive 반복 감지")
+            {
+                let line = format!(
+                    "[{}] [follow-up-auto] 이미 유사 후속 directive가 있어 자동 등록을 생략했습니다: workId={} detail={}",
+                    Utc::now().to_rfc3339(),
+                    completed_work_id,
+                    truncate_with_ellipsis(&message, 220)
+                );
+                push_stdout(logs, line.clone()).await;
+                push_log_message(push_tx, workdir_key, "stdout", &line);
+                return FollowUpDirectiveEnsureStatus {
+                    ready: true,
+                    enqueued: false,
+                };
+            }
+
+            let line = format!(
+                "follow-up auto submit failed (workId={}): {}",
+                completed_work_id,
+                truncate_with_ellipsis(&message, 220)
+            );
+            push_stderr(logs, line.clone()).await;
+            push_log_message(push_tx, workdir_key, "stderr", &line);
+            let _ = append_metrics_event(
+                paths,
+                json!({
+                    "eventType": "followup.auto.failed",
+                    "timestamp": Utc::now().to_rfc3339(),
+                    "workdir": workdir_key.to_string(),
+                    "originWorkId": completed_work_id.to_string(),
+                    "operatingMode": operating_mode.to_string(),
+                    "riskLevel": completed_risk_level.to_string(),
+                    "policyHash": policy_hash.to_string(),
+                    "reason": message,
+                    "reasonCodes": ["FollowUpDirectiveSubmitFailed"],
+                    "failureKind": "FollowUpDirectiveSubmitFailed",
+                }),
+                metrics_max_entries,
+            )
+            .await;
+            FollowUpDirectiveEnsureStatus {
+                ready: false,
+                enqueued: false,
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn enqueue_server_follow_up_directive(
+    repository: &Arc<dyn RuntimeRepository>,
+    paths: &RuntimePaths,
+    workdir_key: &str,
+    instruction: &str,
+    operating_mode: &str,
+    risk_level: &str,
+    priority: &str,
+    metrics_max_entries: usize,
+) -> Result<(String, Vec<String>), ApplicationError> {
+    let raw_instruction = normalize_agent_field(instruction, "instruction")?;
+    let task_title = build_task_title_from_instruction(&raw_instruction);
+    let mut directives = read_directive_records_for_paths(paths).await?;
+    if is_follow_up_instruction(&raw_instruction)
+        && !parse_follow_up_repeat_confirmation(&raw_instruction)
+        && let Some(repeated_directive_id) =
+            find_repeated_follow_up_directive_id(&directives, &raw_instruction, &task_title)
+    {
+        return Err(ApplicationError::Validation(format!(
+            "유사 follow-up directive 반복 감지: {}. 자동 생성은 중단합니다. 계속하려면 instruction에 `confirmRepeat: true`를 추가해 다시 제출해 주세요.",
+            repeated_directive_id
+        )));
+    }
+
+    let structured_fields = parse_directive_structured_fields(&raw_instruction, &task_title);
+    validate_required_structured_fields(&structured_fields)?;
+    validate_code_change_only_directive(&raw_instruction)?;
+    let directive_dod = build_directive_based_dod(&structured_fields, false);
+    let structured_fields_for_record =
+        (!structured_fields.is_empty()).then_some(structured_fields.clone());
+
+    let normalized_priority = normalize_priority(priority)?;
+    let normalized_risk_level = normalize_risk_level(Some(risk_level.to_string()))?;
+    let normalized_operating_mode = normalize_operating_mode(operating_mode)?;
+
+    let settings = repository.read_user_agents().await?;
+    let agents = settings
+        .workdirs
+        .get(workdir_key)
+        .cloned()
+        .unwrap_or_default();
+    if agents.is_empty() {
+        return Err(ApplicationError::Validation(
+            "현재 workdir에 등록된 에이전트가 없습니다. 에이전트를 먼저 생성해 주세요.".to_string(),
+        ));
+    }
+    let routed_chiefs = resolve_directive_target_chiefs(&agents, &Vec::new(), &raw_instruction)?;
+    if routed_chiefs.is_empty() {
+        return Err(ApplicationError::Validation(
+            "follow-up directive를 라우팅할 chief를 찾지 못했습니다.".to_string(),
+        ));
+    }
+
+    let now = Utc::now().to_rfc3339();
+    let due_by = (Utc::now() + chrono::Duration::hours(24)).to_rfc3339();
+    let directive_id = format!("directive-{}", uuid::Uuid::new_v4());
+    directives.insert(
+        0,
+        DirectiveRecord {
+            directive_id: directive_id.clone(),
+            workdir: workdir_key.to_string(),
+            issued_by: "system-auto-followup".to_string(),
+            instruction: raw_instruction.clone(),
+            structured_fields: structured_fields_for_record,
+            priority: normalized_priority,
+            operating_mode: normalized_operating_mode.clone(),
+            risk_level: normalized_risk_level.clone(),
+            status: DIRECTIVE_STATUS_ROUTED.to_string(),
+            target_chiefs: routed_chiefs.iter().map(|item| item.id.clone()).collect(),
+            due_by: due_by.clone(),
+            created_at: now.clone(),
+            updated_at: now.clone(),
+        },
+    );
+    write_directive_records_for_paths(paths, &directives).await?;
+
+    let mut tasks = repository.read_tasks(paths).await?;
+    let reports_to_map = build_effective_reports_to_map(&agents);
+    let policy_hash = read_policy_hash_for_paths(paths).await?;
+    let runtime_settings = normalize_runtime_user_settings(repository.read_user_settings().await?);
+    let mut created_work_ids = Vec::<String>::new();
+
+    for (index, chief) in routed_chiefs.iter().enumerate() {
+        let timestamp_suffix = work_id_timestamp_suffix();
+        let work_id = format!(
+            "work-{}-{}-{}",
+            directive_id.chars().skip(10).take(8).collect::<String>(),
+            index + 1,
+            timestamp_suffix
+        );
+        created_work_ids.push(work_id.clone());
+        tasks.push(WorkTask {
+            work_id: work_id.clone(),
+            title: task_title.clone(),
+            dod: directive_dod.clone(),
+            goal: structured_fields.goal.clone(),
+            target_files: structured_fields.target_files.clone(),
+            verification_commands: structured_fields.verification_commands.clone(),
+            non_goals: structured_fields.non_goals.clone(),
+            work_execution_mode: structured_fields.work_execution_mode.clone(),
+            assignee: chief.id.clone(),
+            status: "pending".to_string(),
+            directive_id: Some(directive_id.clone()),
+            risk_level: Some(normalized_risk_level.clone()),
+            due_by: Some(due_by.clone()),
+        });
+
+        let chief_group_id = resolve_group_root_id(&chief.id, &reports_to_map);
+        let _ = append_metrics_event(
+            paths,
+            json!({
+                "eventType": "directive.routed",
+                "timestamp": Utc::now().to_rfc3339(),
+                "workdir": workdir_key.to_string(),
+                "directiveId": directive_id.clone(),
+                "workId": work_id.clone(),
+                "actorType": "system",
+                "actorId": "followup-orchestrator",
+                "targetChief": chief.id.clone(),
+                "chiefGroupId": chief_group_id,
+                "operatingMode": normalized_operating_mode.clone(),
+                "riskLevel": normalized_risk_level.clone(),
+                "policyHash": policy_hash.clone(),
+            }),
+            metrics_max_entries,
+        )
+        .await;
+
+        if runtime_settings.execution.directive_auto_approve {
+            append_auto_approval_events(
+                paths,
+                workdir_key,
+                &directive_id,
+                &work_id,
+                &normalized_operating_mode,
+                &normalized_risk_level,
+                &policy_hash,
+                &chief.id,
+                "system-auto-followup",
+                metrics_max_entries,
+            )
+            .await?;
+        }
+    }
+
+    write_tasks_with_merge(repository, paths, &tasks).await?;
+    Ok((directive_id, created_work_ids))
+}
+
 async fn archive_stage_record_to_history(
     workdir: &Path,
     task: &WorkTask,
@@ -9565,6 +9994,26 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         }
                     }
 
+                    let completed_risk_level = normalize_task_risk(active_task);
+                    let follow_up_directive_status = ensure_compound_follow_up_directive(
+                        &args.repository,
+                        &args.paths,
+                        &args.workdir,
+                        &workdir_string,
+                        &active_task.work_id,
+                        &active_task.title,
+                        &operating_mode,
+                        &completed_risk_level,
+                        &policy_hash,
+                        &args.logs,
+                        &args.push_tx,
+                        args.config.metrics_max_entries,
+                    )
+                    .await;
+                    if follow_up_directive_status.enqueued {
+                        args.loop_wakeup.notify_one();
+                    }
+
                     if find_approval_rule(&approval_rules, from_stage, to_stage).is_some() {
                         let blocked_key = format!("{}::{}", active_task.work_id, transition_key);
                         let approved = match has_approved_transition(
@@ -9714,7 +10163,53 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 .await;
                             }
 
-                            last_blocked_transition = Some(blocked_key);
+                            last_blocked_transition = Some(blocked_key.clone());
+                            let origin_work_id = active_task.work_id.clone();
+                            let origin_risk_level = normalize_task_risk(active_task);
+                            let _ = active_task;
+                            if follow_up_directive_status.ready
+                                && let Some(next_index) =
+                                    find_next_runnable_task_index_for_follow_up_chain(
+                                        &tasks, task_index,
+                                    )
+                            {
+                                let next_work_id = tasks
+                                    .get(next_index)
+                                    .map(|task| task.work_id.clone())
+                                    .unwrap_or_else(|| "-".to_string());
+                                let chain_line = format!(
+                                    "[{}] [follow-up-auto] CYCLE_END 승인 대기(workId={}) 중 후속 task {} 실행을 계속합니다.",
+                                    Utc::now().to_rfc3339(),
+                                    origin_work_id,
+                                    next_work_id
+                                );
+                                push_stdout(&args.logs, chain_line.clone()).await;
+                                push_log_message(
+                                    &args.push_tx,
+                                    &workdir_string,
+                                    "stdout",
+                                    &chain_line,
+                                );
+                                let _ = append_metrics_event(
+                                    &args.paths,
+                                    json!({
+                                        "eventType": "followup.auto.chain.continued",
+                                        "timestamp": Utc::now().to_rfc3339(),
+                                        "workdir": workdir_string.clone(),
+                                        "originWorkId": origin_work_id,
+                                        "nextWorkId": next_work_id,
+                                        "operatingMode": operating_mode.clone(),
+                                        "riskLevel": origin_risk_level,
+                                        "policyHash": policy_hash.clone(),
+                                        "transitionKey": transition_key,
+                                        "blockedType": "approval-required",
+                                    }),
+                                    args.config.metrics_max_entries,
+                                )
+                                .await;
+                                task_index = next_index;
+                                stage_index = 0;
+                            }
                             continue;
                         }
 
@@ -9821,7 +10316,53 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 .await;
                             }
 
-                            last_blocked_transition = Some(user_blocked_key);
+                            last_blocked_transition = Some(user_blocked_key.clone());
+                            let origin_work_id = active_task.work_id.clone();
+                            let origin_risk_level = normalize_task_risk(active_task);
+                            let _ = active_task;
+                            if follow_up_directive_status.ready
+                                && let Some(next_index) =
+                                    find_next_runnable_task_index_for_follow_up_chain(
+                                        &tasks, task_index,
+                                    )
+                            {
+                                let next_work_id = tasks
+                                    .get(next_index)
+                                    .map(|task| task.work_id.clone())
+                                    .unwrap_or_else(|| "-".to_string());
+                                let chain_line = format!(
+                                    "[{}] [follow-up-auto] 사용자 최종 승인 대기(workId={}) 중 후속 task {} 실행을 계속합니다.",
+                                    Utc::now().to_rfc3339(),
+                                    origin_work_id,
+                                    next_work_id
+                                );
+                                push_stdout(&args.logs, chain_line.clone()).await;
+                                push_log_message(
+                                    &args.push_tx,
+                                    &workdir_string,
+                                    "stdout",
+                                    &chain_line,
+                                );
+                                let _ = append_metrics_event(
+                                    &args.paths,
+                                    json!({
+                                        "eventType": "followup.auto.chain.continued",
+                                        "timestamp": Utc::now().to_rfc3339(),
+                                        "workdir": workdir_string.clone(),
+                                        "originWorkId": origin_work_id,
+                                        "nextWorkId": next_work_id,
+                                        "operatingMode": operating_mode.clone(),
+                                        "riskLevel": origin_risk_level,
+                                        "policyHash": policy_hash.clone(),
+                                        "transitionKey": transition_key,
+                                        "blockedType": "user-final-approval",
+                                    }),
+                                    args.config.metrics_max_entries,
+                                )
+                                .await;
+                                task_index = next_index;
+                                stage_index = 0;
+                            }
                             continue;
                         }
 
@@ -9857,7 +10398,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     let _ = active_task;
                     // CYCLE_END 직후 capacity를 재평가해 chief 제외 role(lead/member)을 자동 scale-in/out한다.
                     let _ = write_tasks_with_merge(&args.repository, &args.paths, &tasks).await;
-                    let scaling_service = RuntimeControlService {
+                    let runtime_service = RuntimeControlService {
                         repository: args.repository.clone(),
                         llm: args.llm.clone(),
                         config: args.config.clone(),
@@ -9867,7 +10408,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     };
                     let reconcile_reason =
                         format!("cycle-end-auto-reconcile:{}", completed_work_id);
-                    if let Err(err) = scaling_service
+                    if let Err(err) = runtime_service
                         .reconcile_scaling(workdir_string.clone(), None, Some(reconcile_reason))
                         .await
                     {
@@ -9878,6 +10419,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         push_stderr(&args.logs, error_line.clone()).await;
                         push_log_message(&args.push_tx, &workdir_string, "stderr", &error_line);
                     }
+
                     stage_index = 0;
                     task_index =
                         find_next_runnable_task_index(&tasks, task_index + 1).unwrap_or(tasks.len());
@@ -12394,7 +12936,8 @@ mod tests {
         DirectiveRecord, DirectiveStructuredFields, build_readjustment_task,
         build_simple_mode_structured_fields, build_task_title_from_instruction,
         extract_related_work_id_from_instruction, find_repeated_follow_up_directive_id,
-        has_follow_up_directive_record, infer_failed_stage_from_blocked_reason,
+        find_next_runnable_task_index_for_follow_up_chain, has_follow_up_directive_record,
+        infer_failed_stage_from_blocked_reason,
         infer_resume_status_from_pause_message, is_auto_managed_lead,
         is_readjust_depth_within_limit, is_runtime_stop_cancellation_reason,
         is_task_pause_cancellation_reason, merge_instruction_with_structured_fields,
@@ -12535,6 +13078,50 @@ mod tests {
             ..sample_directive("[FOLLOW-UP:work-123] COMPOUND 후속 작업 착수")
         }];
         assert!(has_follow_up_directive_record(&submitted, "work-123"));
+    }
+
+    #[test]
+    fn follow_up_chain_next_runnable_prefers_tail_then_wraps() {
+        let mut current = sample_task("cycle-end waiting", &[]);
+        current.work_id = "work-0".to_string();
+        current.status = "done".to_string();
+
+        let mut queued = sample_task("queued follow-up", &[]);
+        queued.work_id = "work-1".to_string();
+        queued.status = "pending".to_string();
+
+        let mut wrapped = sample_task("wrapped runnable", &[]);
+        wrapped.work_id = "work-2".to_string();
+        wrapped.status = "pending".to_string();
+
+        let tasks = vec![current.clone(), queued, wrapped.clone()];
+        assert_eq!(
+            find_next_runnable_task_index_for_follow_up_chain(&tasks, 0),
+            Some(1)
+        );
+
+        let tasks = vec![wrapped, current];
+        assert_eq!(
+            find_next_runnable_task_index_for_follow_up_chain(&tasks, 1),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn follow_up_chain_next_runnable_returns_none_without_pending_tasks() {
+        let mut done_1 = sample_task("done-1", &[]);
+        done_1.work_id = "work-a".to_string();
+        done_1.status = "done".to_string();
+
+        let mut done_2 = sample_task("done-2", &[]);
+        done_2.work_id = "work-b".to_string();
+        done_2.status = "done".to_string();
+
+        let tasks = vec![done_1, done_2];
+        assert_eq!(
+            find_next_runnable_task_index_for_follow_up_chain(&tasks, 0),
+            None
+        );
     }
 
     #[test]

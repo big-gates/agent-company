@@ -573,8 +573,37 @@ pub struct RuntimeContextWarningItem {
     pub agent: String,
     #[serde(default)]
     pub reason_codes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_reason_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_kind: Option<String>,
     #[serde(default)]
     pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeReasonCodeSummaryItem {
+    pub reason_code: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reason_codes: Vec<String>,
+    pub count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_timestamp: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_attempts: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_successes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_recovered_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -715,6 +744,10 @@ pub struct RuntimeMetricsResponse {
     pub stage_token_calibration: Vec<RuntimeStageInputTokenCalibrationSummaryItem>,
     #[serde(default)]
     pub context_warnings: Vec<RuntimeContextWarningItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_reason_codes: Vec<RuntimeReasonCodeSummaryItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub degraded_reason_codes: Vec<RuntimeReasonCodeSummaryItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub member_score_tuning: Option<RuntimeMemberScoreTuningSummary>,
     pub events: Vec<Value>,

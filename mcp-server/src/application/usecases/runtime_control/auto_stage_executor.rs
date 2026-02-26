@@ -1,6 +1,5 @@
 use std::{
     collections::{HashMap, HashSet},
-    env,
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     process::Stdio,
@@ -28,10 +27,6 @@ use super::project_analyzer;
 
 const RUNTIME_STDOUT_CAPTURE_FILE: &str = "_runtime-stream.log";
 const FORBIDDEN_TEMPLATE_SOURCE_PREFIXES: [&str; 2] = ["knowledge-base/", "rag-agent-core/"];
-const RUNTIME_REPORTING_ARTIFACT_PATTERNS_ENV: &str =
-    "AGENT_COMPANY_RUNTIME_REPORTING_ARTIFACT_PATTERNS";
-const WORK_SCOPE_VIOLATION_GUARD_ENV: &str = "AGENT_COMPANY_WORK_SCOPE_VIOLATION_GUARD";
-const WORK_TARGET_COVERAGE_GUARD_ENV: &str = "AGENT_COMPANY_WORK_TARGET_COVERAGE_GUARD";
 const WORKTREE_ROOT_DIR: &str = ".agentCompany/worktrees";
 const LEAD_HANDOFF_SCHEMA_VERSION: &str = "1.0";
 const CONTEXT_RECOVERY_COOLDOWN_SECONDS: i64 = 600;
@@ -43,6 +38,7 @@ pub(super) enum RuntimeFailureKind {
     DirectiveFieldMissing,
     PlanArtifactMissing,
     LeadHandoffInvalid,
+    RagContextMissing,
     BranchChanged,
     ForbiddenTemplate,
     ArtifactOnly,
@@ -61,6 +57,7 @@ impl RuntimeFailureKind {
             Self::DirectiveFieldMissing => "DirectiveFieldMissing",
             Self::PlanArtifactMissing => "PlanArtifactMissing",
             Self::LeadHandoffInvalid => "LeadHandoffInvalid",
+            Self::RagContextMissing => "RagContextMissing",
             Self::BranchChanged => "BranchChanged",
             Self::ForbiddenTemplate => "ForbiddenTemplate",
             Self::ArtifactOnly => "ArtifactOnly",
@@ -100,13 +97,194 @@ impl RuntimeFailureKind {
             Self::LeadHandoffInvalid => {
                 "lead 산출물(work-breakdown/member-handoff/verification-plan)의 필수 섹션/표 포맷을 맞춘 뒤 다시 실행하세요."
             }
+            Self::RagContextMissing => {
+                "RAG 컨텍스트가 비어 있습니다. 재인덱싱을 수행하고 role/stage 쿼리 패턴을 점검한 뒤 재실행하세요."
+            }
             _ => "실패 원인을 해결한 뒤 동일 stage를 다시 실행하세요.",
         }
     }
 }
 
+fn normalize_reason_token(raw: &str) -> String {
+    raw.chars()
+        .filter(|value| value.is_ascii_alphanumeric())
+        .map(|value| value.to_ascii_lowercase())
+        .collect::<String>()
+}
+
+fn normalize_failure_kind_value(raw: &str) -> Option<RuntimeFailureKind> {
+    match normalize_reason_token(raw).as_str() {
+        "directivefieldmissing" => Some(RuntimeFailureKind::DirectiveFieldMissing),
+        "planartifactmissing" => Some(RuntimeFailureKind::PlanArtifactMissing),
+        "leadhandoffinvalid" => Some(RuntimeFailureKind::LeadHandoffInvalid),
+        "ragcontextmissing" | "ragmissing" | "ragcontextexpectedmissing" => {
+            Some(RuntimeFailureKind::RagContextMissing)
+        }
+        "branchchanged" | "branchdrift" => Some(RuntimeFailureKind::BranchChanged),
+        "forbiddentemplate" => Some(RuntimeFailureKind::ForbiddenTemplate),
+        "artifactonly" => Some(RuntimeFailureKind::ArtifactOnly),
+        "scopeviolation" => Some(RuntimeFailureKind::ScopeViolation),
+        "targetfilecoveragelow" => Some(RuntimeFailureKind::TargetFileCoverageLow),
+        "verificationcommandmissing" => Some(RuntimeFailureKind::VerificationCommandMissing),
+        "verificationcommandspawnfailed" => {
+            Some(RuntimeFailureKind::VerificationCommandSpawnFailed)
+        }
+        "verificationcommandtimeout" => Some(RuntimeFailureKind::VerificationCommandTimeout),
+        "verificationcommandfailed" => Some(RuntimeFailureKind::VerificationCommandFailed),
+        "unknown" => Some(RuntimeFailureKind::Unknown),
+        _ => None,
+    }
+}
+
+fn normalize_reason_code_value(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|ch: char| matches!(ch, '`' | '"' | '\''));
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if let Some(kind) = normalize_failure_kind_value(trimmed) {
+        return Some(kind.as_str().to_string());
+    }
+
+    let normalized = normalize_reason_token(trimmed);
+    let canonical = match normalized.as_str() {
+        "codecontextmissing" | "codemissing" => "CodeContextMissing",
+        "plancontextmissing" | "planmissing" => "PlanContextMissing",
+        "projectcontextmissing" | "projectmissing" => "ProjectContextMissing",
+        "outofscopepath" => "OutOfScopePath",
+        "targetfilesempty" => "TargetFilesEmpty",
+        "projectcontextnomatch" => "ProjectContextNoMatch",
+        "rustcargotomlmissing" => "RustCargoTomlMissing",
+        "nodepackagejsonmissing" => "NodePackageJsonMissing",
+        "nodepackagejsonparseerror" => "NodePackageJsonParseError",
+        "nodescriptsmissing" => "NodeScriptsMissing",
+        "pythonconfigmissing" => "PythonConfigMissing",
+        "unsupportedtargetextensions" => "UnsupportedTargetExtensions",
+        "followupdirectivesubmitfailed" | "followupautosubmitfailed" => {
+            "FollowUpDirectiveSubmitFailed"
+        }
+        _ => trimmed,
+    };
+    Some(canonical.to_string())
+}
+
+fn parse_failure_kind(reason: &str) -> Option<RuntimeFailureKind> {
+    let marker = "failureKind=";
+    let index = reason.find(marker)?;
+    let suffix = &reason[index + marker.len()..];
+    let token_end = suffix
+        .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'))
+        .unwrap_or(suffix.len());
+    let token = suffix[..token_end].trim();
+    normalize_failure_kind_value(token)
+}
+
+fn parse_reason_codes(reason: &str) -> Vec<String> {
+    let mut seen = HashSet::<String>::new();
+    let mut reason_codes = Vec::<String>::new();
+
+    let marker = "reasonCodes=[";
+    if let Some(index) = reason.find(marker) {
+        let suffix = &reason[index + marker.len()..];
+        if let Some(end_index) = suffix.find(']') {
+            for value in suffix[..end_index]
+                .split(',')
+                .filter_map(normalize_reason_code_value)
+            {
+                if seen.insert(value.clone()) {
+                    reason_codes.push(value);
+                }
+            }
+        }
+    }
+
+    let marker = "reasonCode=";
+    if let Some(index) = reason.find(marker) {
+        let suffix = &reason[index + marker.len()..];
+        let token = suffix
+            .chars()
+            .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '-')
+            .collect::<String>();
+        if let Some(value) = normalize_reason_code_value(&token)
+            && seen.insert(value.clone())
+        {
+            reason_codes.push(value);
+        }
+    }
+
+    reason_codes
+}
+
+fn upsert_reason_codes(reason: &str, reason_codes: &[String]) -> String {
+    if reason_codes.is_empty() {
+        return reason.trim().to_string();
+    }
+    let marker = "reasonCodes=[";
+    let trimmed = reason.trim();
+    if let Some(start) = trimmed.find(marker) {
+        let code_start = start + marker.len();
+        if let Some(relative_end) = trimmed[code_start..].find(']') {
+            let code_end = code_start + relative_end;
+            return format!(
+                "{}{}{}",
+                &trimmed[..code_start],
+                reason_codes.join(","),
+                &trimmed[code_end..]
+            );
+        }
+    }
+    format!("{trimmed} reasonCodes=[{}]", reason_codes.join(","))
+}
+
+fn attach_reason_codes(reason: &str, extra_codes: &[String]) -> String {
+    let mut seen = HashSet::<String>::new();
+    let mut codes = parse_reason_codes(reason);
+    for value in extra_codes
+        .iter()
+        .filter_map(|value| normalize_reason_code_value(value))
+    {
+        if !codes.contains(&value) {
+            codes.push(value);
+        }
+    }
+    let normalized = codes
+        .into_iter()
+        .filter(|value| seen.insert(value.clone()))
+        .collect::<Vec<_>>();
+    upsert_reason_codes(reason, &normalized)
+}
+
+fn strip_failure_kind_prefix(reason: &str) -> String {
+    let trimmed = reason.trim();
+    let Some(suffix) = trimmed.strip_prefix("failureKind=") else {
+        return trimmed.to_string();
+    };
+    let token_end = suffix
+        .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'))
+        .unwrap_or(suffix.len());
+    suffix[token_end..].trim_start().to_string()
+}
+
 fn tagged_failure(kind: RuntimeFailureKind, detail: &str) -> String {
-    format!("failureKind={} {}", kind.as_str(), detail.trim())
+    let mut reason_codes = parse_reason_codes(detail);
+    if reason_codes.is_empty() {
+        reason_codes.push(kind.as_str().to_string());
+    }
+    if !reason_codes.iter().any(|value| value == kind.as_str()) {
+        reason_codes.insert(0, kind.as_str().to_string());
+    }
+    let normalized_detail = strip_failure_kind_prefix(&attach_reason_codes(detail, &reason_codes));
+    if normalized_detail.is_empty() {
+        format!(
+            "failureKind={} reasonCodes=[{}]",
+            kind.as_str(),
+            reason_codes.join(",")
+        )
+    } else {
+        format!("failureKind={} {}", kind.as_str(), normalized_detail)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -439,138 +617,12 @@ fn normalize_path_value(raw: &str) -> String {
         .replace('\\', "/")
 }
 
-fn normalize_scope_pattern_token(raw: &str) -> String {
-    normalize_path_value(raw)
-        .trim()
-        .trim_matches(|ch: char| matches!(ch, ',' | ';' | ':' | ')' | '('))
-        .trim()
-        .to_string()
-}
-
-fn is_likely_scope_pattern(value: &str) -> bool {
-    let normalized = value.trim();
-    if normalized.is_empty() {
-        return false;
-    }
-    if normalized.chars().any(|ch| ch.is_whitespace()) {
-        return false;
-    }
-
-    if normalized.contains('*') || normalized.contains('?') {
-        return true;
-    }
-    if normalized.contains('/') {
-        return true;
-    }
-
-    let lowered = normalized.to_lowercase();
-    lowered.ends_with(".rs")
-        || lowered.ends_with(".ts")
-        || lowered.ends_with(".tsx")
-        || lowered.ends_with(".js")
-        || lowered.ends_with(".jsx")
-        || lowered.ends_with(".py")
-        || lowered.ends_with(".go")
-        || lowered.ends_with(".java")
-        || lowered.ends_with(".kt")
-        || lowered.ends_with(".md")
-        || lowered.ends_with(".json")
-        || lowered.ends_with(".yaml")
-        || lowered.ends_with(".yml")
-}
-
-fn is_scope_path_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric()
-        || matches!(
-            ch,
-            '/' | '.' | '_' | '-' | '*' | '?' | '[' | ']' | '{' | '}' | '@'
-        )
-}
-
-fn extract_scope_pattern_tokens(raw: &str) -> Vec<String> {
-    let mut tokens = Vec::<String>::new();
-    let mut current = String::new();
-
-    let push_current = |tokens: &mut Vec<String>, current: &mut String| {
-        if current.is_empty() {
-            return;
-        }
-        let candidate = normalize_scope_pattern_token(current);
-        if is_likely_scope_pattern(&candidate) {
-            tokens.push(candidate);
-        }
-        current.clear();
-    };
-
-    for ch in raw.chars() {
-        if is_scope_path_char(ch) {
-            current.push(ch);
-        } else {
-            push_current(&mut tokens, &mut current);
-        }
-    }
-    push_current(&mut tokens, &mut current);
-
-    tokens
-}
-
-fn add_unique_scope_pattern(patterns: &mut Vec<String>, value: String) {
-    if value.is_empty() || patterns.iter().any(|existing| existing == &value) {
-        return;
-    }
-    patterns.push(value);
-}
-
 fn normalize_target_scope_patterns(values: &[String]) -> Vec<String> {
-    let mut patterns = Vec::<String>::new();
-
-    for value in values {
-        let normalized = normalize_path_value(value);
-        if normalized.is_empty() {
-            continue;
-        }
-
-        let mut extracted = Vec::<String>::new();
-        for segment in normalized.split(|ch| matches!(ch, '\n' | ',' | ';')) {
-            let segment = normalize_scope_pattern_token(segment);
-            if segment.is_empty() {
-                continue;
-            }
-
-            if is_likely_scope_pattern(&segment) {
-                add_unique_scope_pattern(&mut extracted, segment);
-                continue;
-            }
-
-            for token in extract_scope_pattern_tokens(&segment) {
-                add_unique_scope_pattern(&mut extracted, token);
-            }
-        }
-
-        if extracted.is_empty() {
-            for token in extract_scope_pattern_tokens(&normalized) {
-                add_unique_scope_pattern(&mut extracted, token);
-            }
-        }
-
-        if extracted.is_empty() {
-            add_unique_scope_pattern(&mut patterns, normalized);
-        } else {
-            for token in extracted {
-                add_unique_scope_pattern(&mut patterns, token);
-            }
-        }
-    }
-
-    patterns
-}
-
-fn normalize_scope_match_pattern(pattern: &str) -> String {
-    normalize_scope_pattern_token(pattern)
-        .replace("**", "*")
-        .trim_end_matches('/')
-        .trim_start_matches("./")
-        .to_string()
+    values
+        .iter()
+        .map(|value| normalize_path_value(value))
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>()
 }
 
 fn wildcard_match(pattern: &str, text: &str) -> bool {
@@ -600,7 +652,10 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
 
 fn path_matches_target_scope(path: &str, pattern: &str) -> bool {
     let normalized_path = normalize_path_value(path);
-    let normalized_pattern = normalize_scope_match_pattern(pattern);
+    let normalized_pattern = normalize_path_value(pattern)
+        .replace("**", "*")
+        .trim_end_matches('/')
+        .to_string();
     if normalized_pattern.is_empty() {
         return false;
     }
@@ -609,27 +664,7 @@ fn path_matches_target_scope(path: &str, pattern: &str) -> bool {
         if normalized_path == normalized_pattern {
             return true;
         }
-        if normalized_path.starts_with(&format!("{}/", normalized_pattern)) {
-            return true;
-        }
-
-        let normalized_suffix = normalized_pattern.trim_start_matches('/');
-        if normalized_suffix != normalized_pattern
-            && (normalized_path == normalized_suffix
-                || normalized_path.starts_with(&format!("{}/", normalized_suffix)))
-        {
-            return true;
-        }
-
-        if normalized_suffix.contains('/')
-            && normalized_suffix.len() >= 12
-            && (normalized_path.ends_with(normalized_suffix)
-                || normalized_path.ends_with(&format!("/{}", normalized_suffix)))
-        {
-            return true;
-        }
-
-        return false;
+        return normalized_path.starts_with(&format!("{}/", normalized_pattern));
     }
 
     wildcard_match(&normalized_pattern, &normalized_path)
@@ -1555,33 +1590,17 @@ pub(super) async fn run_work_verification_commands(
 }
 
 fn build_retry_context(reason: &str, failure_kind: RuntimeFailureKind) -> String {
+    let mut reason_codes = parse_reason_codes(reason);
+    if reason_codes.is_empty() {
+        reason_codes.push(failure_kind.as_str().to_string());
+    }
     format!(
-        "failureKind={}\nreason={}\nretryGuide={}",
+        "failureKind={}\nreasonCodes=[{}]\nreason={}\nretryGuide={}",
         failure_kind.as_str(),
+        reason_codes.join(","),
         truncate_with_ellipsis(reason, 320),
         failure_kind.retry_guide()
     )
-}
-
-fn is_truthy_env_value(value: &str) -> bool {
-    matches!(
-        value.trim().to_lowercase().as_str(),
-        "1" | "true" | "yes" | "on" | "enabled"
-    )
-}
-
-fn is_work_scope_violation_guard_enabled() -> bool {
-    env::var(WORK_SCOPE_VIOLATION_GUARD_ENV)
-        .ok()
-        .map(|value| is_truthy_env_value(&value))
-        .unwrap_or(false)
-}
-
-fn is_work_target_coverage_guard_enabled() -> bool {
-    env::var(WORK_TARGET_COVERAGE_GUARD_ENV)
-        .ok()
-        .map(|value| is_truthy_env_value(&value))
-        .unwrap_or(false)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1615,6 +1634,17 @@ impl ContextLoadDiagnostic {
             code,
             message: message.into(),
         }
+    }
+}
+
+fn derive_context_failure_kind(context_reason_codes: &[String]) -> Option<&'static str> {
+    if context_reason_codes
+        .iter()
+        .any(|value| value == ContextDegradedReasonCode::RagContextMissing.as_str())
+    {
+        Some(RuntimeFailureKind::RagContextMissing.as_str())
+    } else {
+        None
     }
 }
 
@@ -1777,9 +1807,9 @@ pub(super) async fn execute_auto_stage_command(
                 "stderr",
                 format!("자동 실행 provider 결정 실패: {}", error),
             );
-            return super::CommandExecutionOutcome::failed(format!(
-                "자동 실행 provider 결정 실패: {}",
-                error
+            return super::CommandExecutionOutcome::failed(tagged_failure(
+                RuntimeFailureKind::Unknown,
+                format!("자동 실행 provider 결정 실패: {}", error).as_str(),
             ));
         }
     };
@@ -1796,9 +1826,13 @@ pub(super) async fn execute_auto_stage_command(
                 provider_binary
             ),
         );
-        return super::CommandExecutionOutcome::failed(format!(
-            "자동 실행 불가: `{}` CLI가 설치되어 있지 않습니다.",
-            provider_binary
+        return super::CommandExecutionOutcome::failed(tagged_failure(
+            RuntimeFailureKind::Unknown,
+            format!(
+                "자동 실행 불가: `{}` CLI가 설치되어 있지 않습니다.",
+                provider_binary
+            )
+            .as_str(),
         ));
     }
 
@@ -1843,9 +1877,14 @@ pub(super) async fn execute_auto_stage_command(
         plan_context.as_deref(),
         project_context_summary.as_deref(),
     );
+    let initial_context_reason_codes = context_load_diagnostics
+        .iter()
+        .map(|item| item.code.as_str().to_string())
+        .collect::<Vec<_>>();
 
     let mut recovery_actions = Vec::<String>::new();
     let mut recovered_codes = Vec::<String>::new();
+    let mut rag_reindex_attempted = false;
     let needs_recovery = context_load_diagnostics.iter().any(|item| {
         matches!(
             item.code,
@@ -1869,58 +1908,58 @@ pub(super) async fn execute_auto_stage_command(
         .await;
         if !should_attempt {
             recovery_actions.push(format!(
-                "RAG reindex 생략(cooldown {}s 남음)",
+                "RAG reindex cooldown {}s 감지: RagContextMissing 자동복구 정책으로 이번 실행에서 1회 강제 재시도",
                 cooldown_remaining
             ));
-        } else {
-            super::push_agent_stream_message(
-                push_tx,
-                &workdir_string,
-                &selected_agent.id,
-                &init_request_id,
-                "system",
-                "컨텍스트 자동 복구: RAG 인덱스 재생성 후 1회 재조회합니다.".to_string(),
-            );
-            match super::rag_context::reindex_rag_knowledge_base(
-                rag_engine_root,
-                workdir,
-                &paths.company_dir,
-            )
-            .await
-            {
-                Ok(summary) => {
-                    recovery_actions.push(format!(
-                        "RAG reindex 성공: {}",
-                        truncate_with_ellipsis(&summary, 200)
-                    ));
-                    rag_excerpt = super::rag_context::search_rag_context_excerpt(
-                        rag_engine_root,
-                        workdir,
-                        &paths.company_dir,
-                        stage,
-                        selected_agent.org_level.as_str(),
-                        active_task,
-                    )
-                    .await;
-                    if rag_excerpt
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                        .is_some()
-                    {
-                        recovered_codes.push(
-                            ContextDegradedReasonCode::RagContextMissing
-                                .as_str()
-                                .to_string(),
-                        );
-                    }
+        }
+        rag_reindex_attempted = true;
+        super::push_agent_stream_message(
+            push_tx,
+            &workdir_string,
+            &selected_agent.id,
+            &init_request_id,
+            "system",
+            "컨텍스트 자동 복구: RAG 인덱스 재생성 후 1회 재조회합니다.".to_string(),
+        );
+        match super::rag_context::reindex_rag_knowledge_base(
+            rag_engine_root,
+            workdir,
+            &paths.company_dir,
+        )
+        .await
+        {
+            Ok(summary) => {
+                recovery_actions.push(format!(
+                    "RAG reindex 성공: {}",
+                    truncate_with_ellipsis(&summary, 200)
+                ));
+                rag_excerpt = super::rag_context::search_rag_context_excerpt(
+                    rag_engine_root,
+                    workdir,
+                    &paths.company_dir,
+                    stage,
+                    selected_agent.org_level.as_str(),
+                    active_task,
+                )
+                .await;
+                if rag_excerpt
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .is_some()
+                {
+                    recovered_codes.push(
+                        ContextDegradedReasonCode::RagContextMissing
+                            .as_str()
+                            .to_string(),
+                    );
                 }
-                Err(err) => {
-                    recovery_actions.push(format!(
-                        "RAG reindex 실패: {}",
-                        truncate_with_ellipsis(err.as_str(), 200)
-                    ));
-                }
+            }
+            Err(err) => {
+                recovery_actions.push(format!(
+                    "RAG reindex 실패: {}",
+                    truncate_with_ellipsis(err.as_str(), 200)
+                ));
             }
         }
     }
@@ -1979,6 +2018,8 @@ pub(super) async fn execute_auto_stage_command(
                 "stage": stage,
                 "agent": selected_agent.id.as_str(),
                 "orgLevel": selected_agent.org_level.as_str(),
+                "reasonCodes": initial_context_reason_codes.clone(),
+                "ragReindexAttempted": rag_reindex_attempted,
                 "actions": recovery_actions.clone(),
                 "recoveredReasonCodes": recovered_codes.clone(),
             }),
@@ -1998,6 +2039,11 @@ pub(super) async fn execute_auto_stage_command(
         .iter()
         .map(|item| item.code.as_str().to_string())
         .collect::<Vec<_>>();
+    let context_failure_kind =
+        derive_context_failure_kind(&context_reason_codes).map(str::to_string);
+    let rag_context_missing_after_recovery = context_reason_codes
+        .iter()
+        .any(|value| value == ContextDegradedReasonCode::RagContextMissing.as_str());
     let context_messages = context_load_diagnostics
         .iter()
         .map(|item| item.message.clone())
@@ -2029,12 +2075,25 @@ pub(super) async fn execute_auto_stage_command(
                 "stage": stage,
                 "agent": selected_agent.id.as_str(),
                 "orgLevel": selected_agent.org_level.as_str(),
+                "reasonCode": context_reason_codes.first().cloned(),
                 "reasonCodes": context_reason_codes.clone(),
+                "failureKind": context_failure_kind.clone(),
                 "reasons": context_messages.clone(),
             }),
             metrics_max_entries,
         )
         .await;
+    }
+    if rag_context_missing_after_recovery {
+        super::push_agent_stream_message(
+            push_tx,
+            &workdir_string,
+            &selected_agent.id,
+            &init_request_id,
+            "system",
+            "RagContextMissing 지속 감지: 재인덱싱 후에도 context가 비어 있어 stage 자동실행 재시도를 1회 추가합니다."
+                .to_string(),
+        );
     }
 
     let pre_worktree_snapshot = {
@@ -2061,12 +2120,14 @@ pub(super) async fn execute_auto_stage_command(
     let risk_level = super::normalize_task_risk(active_task);
     let stdout_capture_path = work_output_dir.join(RUNTIME_STDOUT_CAPTURE_FILE);
 
-    // --- Retry loop: P2 — PLAN도 1회 재시도 허용, WORK+enforce는 3회 ---
-    let max_attempts: u32 = match stage {
+    // --- Retry loop: PLAN도 1회 재시도 허용, WORK+enforce는 3회 ---
+    // RagContextMissing이 복구되지 않으면 재인덱싱 이후 1회 추가 재시도한다.
+    let base_attempts: u32 = match stage {
         "WORK" if enforce_work_change => 3,
         "PLAN" => 2,
         _ => 1,
     };
+    let max_attempts = base_attempts + u32::from(rag_context_missing_after_recovery);
     let mut retry_context: Option<String> = None;
     let mut last_outcome =
         super::CommandExecutionOutcome::failed("자동 실행이 시작되지 않았습니다.".to_string());
@@ -2160,9 +2221,9 @@ pub(super) async fn execute_auto_stage_command(
                     "stderr",
                     format!("자동 실행 명령 생성 실패: {}", error),
                 );
-                return super::CommandExecutionOutcome::failed(format!(
-                    "자동 실행 명령 생성 실패: {}",
-                    error
+                return super::CommandExecutionOutcome::failed(tagged_failure(
+                    RuntimeFailureKind::Unknown,
+                    format!("자동 실행 명령 생성 실패: {}", error).as_str(),
                 ));
             }
         };
@@ -2268,7 +2329,9 @@ pub(super) async fn execute_auto_stage_command(
                 .message()
                 .map(|m| m.to_string())
                 .unwrap_or_else(|| "CLI 실행 실패".to_string());
-            let failure_kind = detect_failure_kind(&reason);
+            let reason_with_context = attach_reason_codes(&reason, &context_reason_codes);
+            let failure_kind = detect_failure_kind(&reason_with_context);
+            let normalized_reason = tagged_failure(failure_kind, &reason_with_context);
             super::push_agent_stream_message(
                 push_tx,
                 &workdir_string,
@@ -2283,8 +2346,8 @@ pub(super) async fn execute_auto_stage_command(
                     max_attempts,
                 ),
             );
-            retry_context = Some(build_retry_context(&reason, failure_kind));
-            last_outcome = outcome;
+            retry_context = Some(build_retry_context(&normalized_reason, failure_kind));
+            last_outcome = super::CommandExecutionOutcome::failed(normalized_reason);
             continue 'attempt_loop;
         }
 
@@ -2550,10 +2613,10 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
                     artifact_summary, runtime_summary, committed_summary
                 ),
             );
-            let failed = super::CommandExecutionOutcome::failed(
-                "유효한 WORK 소스 변경이 감지되지 않았습니다. 프로젝트 소스 파일 1개 이상을 수정하세요."
-                    .to_string(),
-            );
+            let failed = super::CommandExecutionOutcome::failed(tagged_failure(
+                RuntimeFailureKind::ArtifactOnly,
+                "유효한 WORK 소스 변경이 감지되지 않았습니다. 프로젝트 소스 파일 1개 이상을 수정하세요.",
+            ));
             retry_context = Some(build_retry_context(
                 &reason,
                 RuntimeFailureKind::ArtifactOnly,
@@ -2601,49 +2664,35 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
         if !out_of_scope_paths.is_empty() {
             let out_of_scope_summary = summarize_paths(&out_of_scope_paths, 8);
             let scope_summary = summarize_paths(&active_task.target_files, 8);
-            if is_work_scope_violation_guard_enabled() {
-                let reason = format!(
-                    "targetFiles 범위 밖 소스 변경 감지. outOfScope={} allowedScope={}",
-                    out_of_scope_summary, scope_summary
-                );
-                super::push_agent_stream_message(
-                    push_tx,
-                    &workdir_string,
-                    &selected_agent.id,
-                    "work-scope-verifier",
-                    "stderr",
-                    format!(
-                        "WORK 결과 반려: failureKind=ScopeViolation outOfScope={} allowedScope={}",
-                        out_of_scope_summary, scope_summary
-                    ),
-                );
-                let failed = super::CommandExecutionOutcome::failed(tagged_failure(
-                    RuntimeFailureKind::ScopeViolation,
-                    format!(
-                        "targetFiles 범위를 벗어난 변경이 감지되었습니다: {}",
-                        out_of_scope_summary
-                    )
-                    .as_str(),
-                ));
-                retry_context = Some(build_retry_context(
-                    &reason,
-                    RuntimeFailureKind::ScopeViolation,
-                ));
-                last_outcome = failed;
-                continue 'attempt_loop;
-            }
-
+            let reason = format!(
+                "targetFiles 범위 밖 소스 변경 감지. outOfScope={} allowedScope={}",
+                out_of_scope_summary, scope_summary
+            );
             super::push_agent_stream_message(
                 push_tx,
                 &workdir_string,
                 &selected_agent.id,
                 "work-scope-verifier",
-                "system",
+                "stderr",
                 format!(
-                    "경고: targetFiles 범위를 벗어난 변경 감지(outOfScope={}, allowedScope={}) — scope guard 비활성으로 계속 진행합니다.",
+                    "WORK 결과 반려: failureKind=ScopeViolation outOfScope={} allowedScope={}",
                     out_of_scope_summary, scope_summary
                 ),
             );
+            let failed = super::CommandExecutionOutcome::failed(tagged_failure(
+                RuntimeFailureKind::ScopeViolation,
+                format!(
+                    "targetFiles 범위를 벗어난 변경이 감지되었습니다: {}",
+                    out_of_scope_summary
+                )
+                .as_str(),
+            ));
+            retry_context = Some(build_retry_context(
+                &reason,
+                RuntimeFailureKind::ScopeViolation,
+            ));
+            last_outcome = failed;
+            continue 'attempt_loop;
         }
 
         let target_file_hit_ratio =
@@ -2651,46 +2700,32 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
         if work_target_file_hit_ratio_threshold > 0.0
             && target_file_hit_ratio + f64::EPSILON < work_target_file_hit_ratio_threshold
         {
-            if is_work_target_coverage_guard_enabled() {
-                let reason = format!(
-                    "targetFiles 적중률 미달. ratio={:.2} threshold={:.2}",
-                    target_file_hit_ratio, work_target_file_hit_ratio_threshold
-                );
-                super::push_agent_stream_message(
-                    push_tx,
-                    &workdir_string,
-                    &selected_agent.id,
-                    "work-coverage-verifier",
-                    "stderr",
-                    format!("WORK 결과 반려: {}", reason),
-                );
-                let failed = super::CommandExecutionOutcome::failed(tagged_failure(
-                    RuntimeFailureKind::TargetFileCoverageLow,
-                    format!(
-                        "targetFiles 적중률이 기준보다 낮습니다. ratio={:.2} threshold={:.2}",
-                        target_file_hit_ratio, work_target_file_hit_ratio_threshold
-                    )
-                    .as_str(),
-                ));
-                retry_context = Some(build_retry_context(
-                    &reason,
-                    RuntimeFailureKind::TargetFileCoverageLow,
-                ));
-                last_outcome = failed;
-                continue 'attempt_loop;
-            }
-
+            let reason = format!(
+                "targetFiles 적중률 미달. ratio={:.2} threshold={:.2}",
+                target_file_hit_ratio, work_target_file_hit_ratio_threshold
+            );
             super::push_agent_stream_message(
                 push_tx,
                 &workdir_string,
                 &selected_agent.id,
                 "work-coverage-verifier",
-                "system",
-                format!(
-                    "경고: targetFiles 적중률 미달(ratio={:.2}, threshold={:.2}) — coverage guard 비활성으로 계속 진행합니다.",
-                    target_file_hit_ratio, work_target_file_hit_ratio_threshold
-                ),
+                "stderr",
+                format!("WORK 결과 반려: {}", reason),
             );
+            let failed = super::CommandExecutionOutcome::failed(tagged_failure(
+                RuntimeFailureKind::TargetFileCoverageLow,
+                format!(
+                    "targetFiles 적중률이 기준보다 낮습니다. ratio={:.2} threshold={:.2}",
+                    target_file_hit_ratio, work_target_file_hit_ratio_threshold
+                )
+                .as_str(),
+            ));
+            retry_context = Some(build_retry_context(
+                &reason,
+                RuntimeFailureKind::TargetFileCoverageLow,
+            ));
+            last_outcome = failed;
+            continue 'attempt_loop;
         }
 
         if let Err(reason) = run_work_verification_commands(
@@ -3941,11 +3976,6 @@ fn classify_work_change_path(
         return;
     }
 
-    if is_runtime_reporting_artifact_path(path, work_id) {
-        artifact_paths.insert(path.to_string());
-        return;
-    }
-
     if path.starts_with(".agentCompany/") {
         return;
     }
@@ -4018,51 +4048,6 @@ fn is_runtime_internal_output_capture_path(path: &str, work_id: &str) -> bool {
         && path.ends_with(&format!("/{}", RUNTIME_STDOUT_CAPTURE_FILE))
 }
 
-fn parse_runtime_reporting_artifact_patterns(raw: &str, work_id: &str) -> Vec<String> {
-    let mut parsed = Vec::<String>::new();
-    for token in raw.split(|ch| matches!(ch, '\n' | ',' | ';')) {
-        let normalized = normalize_scope_pattern_token(token)
-            .replace("{work_id}", work_id)
-            .replace("$WORK_ID", work_id);
-        if normalized.is_empty() {
-            continue;
-        }
-        if parsed.iter().any(|existing| existing == &normalized) {
-            continue;
-        }
-        parsed.push(normalized);
-    }
-    parsed
-}
-
-fn runtime_reporting_artifact_patterns(work_id: &str) -> Vec<String> {
-    let mut patterns = vec![
-        format!("docs/plans/{}-worklog.md", work_id),
-        format!("docs/plans/{}-*.md", work_id),
-        format!("docs/plans/{}/**", work_id),
-        format!("docs/reports/{}-*.md", work_id),
-        format!("docs/reports/{}/**", work_id),
-        format!("reports/{}-*.md", work_id),
-        format!("reports/{}/**", work_id),
-    ];
-
-    if let Ok(configured) = env::var(RUNTIME_REPORTING_ARTIFACT_PATTERNS_ENV) {
-        patterns.extend(parse_runtime_reporting_artifact_patterns(
-            &configured,
-            work_id,
-        ));
-    }
-
-    normalize_target_scope_patterns(&patterns)
-}
-
-fn is_runtime_reporting_artifact_path(path: &str, work_id: &str) -> bool {
-    let normalized_path = normalize_path_value(path);
-    runtime_reporting_artifact_patterns(work_id)
-        .iter()
-        .any(|pattern| path_matches_target_scope(&normalized_path, pattern))
-}
-
 fn is_forbidden_template_source_path(path: &str) -> bool {
     FORBIDDEN_TEMPLATE_SOURCE_PREFIXES.iter().any(|prefix| {
         if let Some(root) = prefix.strip_suffix('/') {
@@ -4075,37 +4060,45 @@ fn is_forbidden_template_source_path(path: &str) -> bool {
 
 /// P4: 실패 메시지에서 원인 종류를 분류한다.
 fn detect_failure_kind(reason: &str) -> RuntimeFailureKind {
-    if reason.contains("failureKind=ScopeViolation") || reason.contains("범위 밖") {
+    if let Some(kind) = parse_failure_kind(reason) {
+        return kind;
+    }
+    for reason_code in parse_reason_codes(reason) {
+        if let Some(kind) = normalize_failure_kind_value(&reason_code) {
+            return kind;
+        }
+    }
+
+    let lowered = reason.to_lowercase();
+    if lowered.contains("rag context") && (lowered.contains("누락") || lowered.contains("비어"))
+    {
+        RuntimeFailureKind::RagContextMissing
+    } else if lowered.contains("범위 밖") || lowered.contains("outofscope") {
         RuntimeFailureKind::ScopeViolation
-    } else if reason.contains("failureKind=TargetFileCoverageLow") || reason.contains("적중률 미달")
-    {
+    } else if lowered.contains("적중률 미달") {
         RuntimeFailureKind::TargetFileCoverageLow
-    } else if reason.contains("failureKind=LeadHandoffInvalid")
-        || reason.to_lowercase().contains("lead handoff")
-    {
-        RuntimeFailureKind::LeadHandoffInvalid
-    } else if reason.contains("failureKind=DirectiveFieldMissing")
-        || reason.contains("structured fields 누락")
-    {
-        RuntimeFailureKind::DirectiveFieldMissing
-    } else if reason.contains("failureKind=VerificationCommandMissing") {
+    } else if lowered.contains("검증 명령을 확인할 수 없습니다") {
         RuntimeFailureKind::VerificationCommandMissing
-    } else if reason.contains("failureKind=VerificationCommandSpawnFailed") {
+    } else if lowered.contains("검증 명령 실행 준비 실패") {
         RuntimeFailureKind::VerificationCommandSpawnFailed
-    } else if reason.contains("failureKind=VerificationCommandTimeout") {
+    } else if lowered.contains("검증 타임아웃") {
         RuntimeFailureKind::VerificationCommandTimeout
-    } else if reason.contains("failureKind=VerificationCommandFailed") {
+    } else if lowered.contains("검증 명령 실행 실패") || lowered.contains("검증 실패") {
         RuntimeFailureKind::VerificationCommandFailed
-    } else if reason.contains("PlanArtifactMissing") || reason.contains("execution-plan.md") {
+    } else if lowered.contains("lead handoff") {
+        RuntimeFailureKind::LeadHandoffInvalid
+    } else if lowered.contains("structured fields 누락") {
+        RuntimeFailureKind::DirectiveFieldMissing
+    } else if lowered.contains("execution-plan.md") {
         RuntimeFailureKind::PlanArtifactMissing
-    } else if reason.contains("브랜치 변경") {
+    } else if lowered.contains("브랜치 변경") || lowered.contains("branch changed") {
         RuntimeFailureKind::BranchChanged
-    } else if reason.contains("루트 템플릿")
-        || reason.contains("knowledge-base/")
-        || reason.contains("rag-agent-core/")
+    } else if lowered.contains("루트 템플릿")
+        || lowered.contains("knowledge-base/")
+        || lowered.contains("rag-agent-core/")
     {
         RuntimeFailureKind::ForbiddenTemplate
-    } else if reason.contains("소스 파일") && reason.contains("artifact") {
+    } else if lowered.contains("소스 파일") && lowered.contains("artifact") {
         RuntimeFailureKind::ArtifactOnly
     } else {
         RuntimeFailureKind::Unknown
@@ -4115,12 +4108,11 @@ fn detect_failure_kind(reason: &str) -> RuntimeFailureKind {
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_changed_paths_by_fingerprints, classify_new_work_changes,
-        collect_forbidden_template_source_paths, collect_out_of_scope_source_paths,
-        compute_target_file_hit_ratio, detect_failure_kind,
-        parse_runtime_reporting_artifact_patterns,
+        classify_changed_paths_by_fingerprints, collect_forbidden_template_source_paths,
+        collect_out_of_scope_source_paths, compute_target_file_hit_ratio, detect_failure_kind,
+        parse_reason_codes, tagged_failure, RuntimeFailureKind,
     };
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashMap;
 
     #[test]
     fn classify_changed_paths_by_fingerprints_detects_added_modified_and_removed() {
@@ -4194,87 +4186,38 @@ mod tests {
     }
 
     #[test]
-    fn collect_out_of_scope_source_paths_accepts_scope_with_explanatory_text() {
+    fn collect_out_of_scope_source_paths_detects_runtime_control_web_deviation() {
         let changed = vec![
+            "mcp-server/src/application/usecases/runtime_control.rs".to_string(),
             "web/src/features/runtime-control/api/runtime-api.ts".to_string(),
             "web/src/features/runtime-control/model/runtime-types.ts".to_string(),
         ];
         let scope = vec![
-            "web/src/features/runtime-control/api/runtime-api.ts 파일만 수정".to_string(),
-            "web/src/features/runtime-control/model/runtime-types.ts (필수)".to_string(),
+            "mcp-server/src/application/dto/runtime.rs".to_string(),
+            "mcp-server/src/application/usecases/runtime_control.rs".to_string(),
+            "mcp-server/src/application/usecases/runtime_control/auto_stage_executor.rs"
+                .to_string(),
+            "mcp-server/src/application/usecases/runtime_control/reporting.rs".to_string(),
         ];
 
         let out = collect_out_of_scope_source_paths(&changed, &scope);
-        assert!(out.is_empty());
-    }
-
-    #[test]
-    fn collect_out_of_scope_source_paths_accepts_suffix_path_scope() {
-        let changed =
-            vec!["mcp-server/src/application/usecases/runtime_control/reporting.rs".to_string()];
-        let scope = vec!["application/usecases/runtime_control/reporting.rs".to_string()];
-
-        let out = collect_out_of_scope_source_paths(&changed, &scope);
-        assert!(out.is_empty());
-    }
-
-    #[test]
-    fn classify_new_work_changes_treats_runtime_worklog_as_artifact() {
-        let before = HashSet::from(["README.md".to_string()]);
-        let after = HashSet::from([
-            "README.md".to_string(),
-            "docs/plans/work-123-worklog.md".to_string(),
-            "mcp-server/src/main.rs".to_string(),
-        ]);
-        let (sources, artifacts, internal) = classify_new_work_changes(&before, &after, "work-123");
-
-        assert_eq!(sources, vec!["mcp-server/src/main.rs".to_string()]);
         assert_eq!(
-            artifacts,
-            vec!["docs/plans/work-123-worklog.md".to_string()]
-        );
-        assert!(internal.is_empty());
-    }
-
-    #[test]
-    fn classify_new_work_changes_treats_runtime_reporting_files_as_artifact() {
-        let before = HashSet::from(["README.md".to_string()]);
-        let after = HashSet::from([
-            "README.md".to_string(),
-            "docs/plans/work-123-recovery-log.md".to_string(),
-            "docs/reports/work-123/verification.md".to_string(),
-            "mcp-server/src/main.rs".to_string(),
-        ]);
-        let (sources, artifacts, internal) = classify_new_work_changes(&before, &after, "work-123");
-
-        assert_eq!(sources, vec!["mcp-server/src/main.rs".to_string()]);
-        assert_eq!(
-            artifacts,
+            out,
             vec![
-                "docs/plans/work-123-recovery-log.md".to_string(),
-                "docs/reports/work-123/verification.md".to_string()
-            ]
-        );
-        assert!(internal.is_empty());
-    }
-
-    #[test]
-    fn parse_runtime_reporting_artifact_patterns_supports_work_id_placeholders() {
-        let parsed = parse_runtime_reporting_artifact_patterns(
-            "docs/custom/{work_id}/**,reports/$WORK_ID-*.md",
-            "work-xyz",
-        );
-        assert_eq!(
-            parsed,
-            vec![
-                "docs/custom/work-xyz/**".to_string(),
-                "reports/work-xyz-*.md".to_string()
+                "web/src/features/runtime-control/api/runtime-api.ts".to_string(),
+                "web/src/features/runtime-control/model/runtime-types.ts".to_string()
             ]
         );
     }
 
     #[test]
     fn detect_failure_kind_recognizes_scope_and_verification_markers() {
+        assert_eq!(
+            detect_failure_kind(
+                "failureKind=RagContextMissing reasonCodes=[RagContextMissing] RAG context 누락",
+            ),
+            super::RuntimeFailureKind::RagContextMissing
+        );
         assert_eq!(
             detect_failure_kind("failureKind=ScopeViolation targetFiles 범위를 벗어난 변경"),
             super::RuntimeFailureKind::ScopeViolation
@@ -4287,6 +4230,49 @@ mod tests {
             detect_failure_kind("failureKind=LeadHandoffInvalid work-breakdown.md 필수 포맷 누락"),
             super::RuntimeFailureKind::LeadHandoffInvalid
         );
+        assert_eq!(
+            detect_failure_kind("failureKind=verification_command_failed detail=exit=1"),
+            super::RuntimeFailureKind::VerificationCommandFailed
+        );
+        assert_eq!(
+            detect_failure_kind("reasonCodes=[ragmissing] context 누락"),
+            super::RuntimeFailureKind::RagContextMissing
+        );
+    }
+
+    #[test]
+    fn parse_reason_codes_normalizes_aliases_and_deduplicates() {
+        let reason =
+            "검증 실패 reasonCodes=[ragmissing,RagContextMissing,out_of_scope_path] detail=...";
+        let reason_codes = parse_reason_codes(reason);
+        assert_eq!(
+            reason_codes,
+            vec![
+                "RagContextMissing".to_string(),
+                "OutOfScopePath".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_reason_codes_reads_singular_reason_code_marker() {
+        let reason = "검증 실패 reasonCode=followup_auto_submit_failed detail=timeout";
+        let reason_codes = parse_reason_codes(reason);
+        assert_eq!(
+            reason_codes,
+            vec!["FollowUpDirectiveSubmitFailed".to_string()]
+        );
+    }
+
+    #[test]
+    fn tagged_failure_preserves_scope_violation_reason_code() {
+        let reason = tagged_failure(
+            RuntimeFailureKind::ScopeViolation,
+            "targetFiles 범위를 벗어난 변경 감지. outOfScope=web/src/features/runtime-control/api/runtime-api.ts",
+        );
+        let reason_codes = parse_reason_codes(&reason);
+        assert!(reason.contains("failureKind=ScopeViolation"));
+        assert_eq!(reason_codes, vec!["ScopeViolation".to_string()]);
     }
 
     #[test]

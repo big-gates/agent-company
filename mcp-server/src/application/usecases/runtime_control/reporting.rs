@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
 };
@@ -15,7 +15,8 @@ use tokio::{
 use crate::application::{
     dto::runtime::{
         RuntimeContextWarningItem, RuntimeMemberScorePolicyItem, RuntimeMemberScoreTuningSummary,
-        RuntimeStageInputTokenCalibrationSummaryItem, RuntimeStageInputTokenSummaryItem,
+        RuntimeReasonCodeSummaryItem, RuntimeStageInputTokenCalibrationSummaryItem,
+        RuntimeStageInputTokenSummaryItem,
     },
     errors::ApplicationError,
     ports::outbound::RuntimePaths,
@@ -682,50 +683,239 @@ pub(super) fn summarize_context_warnings(
                 .unwrap_or_default()
                 == "context.degraded"
         })
-        .map(|event| RuntimeContextWarningItem {
-            timestamp: event
-                .get("timestamp")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            stage: event
-                .get("stage")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            agent: event
-                .get("agent")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            reason_codes: event
-                .get("reasonCodes")
-                .and_then(Value::as_array)
-                .map(|values| {
-                    values
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default(),
-            reasons: event
-                .get("reasons")
-                .and_then(Value::as_array)
-                .map(|values| {
-                    values
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default(),
+        .map(|event| {
+            let reason_codes = parse_reason_codes(event);
+            let failure_kind = parse_failure_kind(event);
+            let primary_reason_code = reason_codes.first().cloned();
+            RuntimeContextWarningItem {
+                timestamp: event
+                    .get("timestamp")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                stage: event
+                    .get("stage")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                agent: event
+                    .get("agent")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                reason_code: primary_reason_code.clone(),
+                primary_reason_code,
+                reason_codes,
+                failure_kind: (!failure_kind.is_empty()).then_some(failure_kind),
+                reasons: event
+                    .get("reasons")
+                    .and_then(Value::as_array)
+                    .map(|values| {
+                        values
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default(),
+            }
         })
         .collect::<Vec<_>>();
 
     warnings.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
     warnings.truncate(safe_limit);
     warnings
+}
+
+fn parse_reason_codes_from_reason(reason: &str) -> Vec<String> {
+    let mut seen = HashSet::<String>::new();
+    let mut reason_codes = Vec::<String>::new();
+
+    let marker = "reasonCodes=[";
+    if let Some(index) = reason.find(marker) {
+        let suffix = &reason[index + marker.len()..];
+        if let Some(end_index) = suffix.find(']') {
+            for value in suffix[..end_index]
+                .split(',')
+                .filter_map(normalize_reason_code_label)
+            {
+                if seen.insert(value.clone()) {
+                    reason_codes.push(value);
+                }
+            }
+        }
+    }
+
+    let marker = "reasonCode=";
+    if let Some(index) = reason.find(marker) {
+        let suffix = &reason[index + marker.len()..];
+        let token = suffix
+            .chars()
+            .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '-')
+            .collect::<String>();
+        if let Some(value) = normalize_reason_code_label(&token)
+            && seen.insert(value.clone())
+        {
+            reason_codes.push(value);
+        }
+    }
+
+    reason_codes
+}
+
+fn normalize_reason_token(raw: &str) -> String {
+    raw.chars()
+        .filter(|value| value.is_ascii_alphanumeric())
+        .map(|value| value.to_ascii_lowercase())
+        .collect::<String>()
+}
+
+fn normalize_failure_kind_label(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|ch: char| matches!(ch, '`' | '"' | '\''));
+    if trimmed.is_empty() {
+        return None;
+    }
+    let canonical = match normalize_reason_token(trimmed).as_str() {
+        "directivefieldmissing" => Some("DirectiveFieldMissing"),
+        "planartifactmissing" => Some("PlanArtifactMissing"),
+        "leadhandoffinvalid" => Some("LeadHandoffInvalid"),
+        "ragcontextmissing" | "ragmissing" | "ragcontextexpectedmissing" => {
+            Some("RagContextMissing")
+        }
+        "branchchanged" | "branchdrift" => Some("BranchChanged"),
+        "forbiddentemplate" => Some("ForbiddenTemplate"),
+        "artifactonly" => Some("ArtifactOnly"),
+        "scopeviolation" => Some("ScopeViolation"),
+        "targetfilecoveragelow" => Some("TargetFileCoverageLow"),
+        "verificationcommandmissing" => Some("VerificationCommandMissing"),
+        "verificationcommandspawnfailed" => Some("VerificationCommandSpawnFailed"),
+        "verificationcommandtimeout" => Some("VerificationCommandTimeout"),
+        "verificationcommandfailed" => Some("VerificationCommandFailed"),
+        "followupdirectivesubmitfailed" | "followupautosubmitfailed" => {
+            Some("FollowUpDirectiveSubmitFailed")
+        }
+        "unknown" => Some("Unknown"),
+        _ => None,
+    }?;
+    Some(canonical.to_string())
+}
+
+fn normalize_reason_code_label(raw: &str) -> Option<String> {
+    if let Some(normalized_failure_kind) = normalize_failure_kind_label(raw) {
+        return Some(normalized_failure_kind);
+    }
+
+    let trimmed = raw
+        .trim()
+        .trim_matches(|ch: char| matches!(ch, '`' | '"' | '\''));
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let canonical = match normalize_reason_token(trimmed).as_str() {
+        "codecontextmissing" | "codemissing" => "CodeContextMissing",
+        "plancontextmissing" | "planmissing" => "PlanContextMissing",
+        "projectcontextmissing" | "projectmissing" => "ProjectContextMissing",
+        "outofscopepath" => "OutOfScopePath",
+        "targetfilesempty" => "TargetFilesEmpty",
+        "projectcontextnomatch" => "ProjectContextNoMatch",
+        "rustcargotomlmissing" => "RustCargoTomlMissing",
+        "nodepackagejsonmissing" => "NodePackageJsonMissing",
+        "nodepackagejsonparseerror" => "NodePackageJsonParseError",
+        "nodescriptsmissing" => "NodeScriptsMissing",
+        "pythonconfigmissing" => "PythonConfigMissing",
+        "unsupportedtargetextensions" => "UnsupportedTargetExtensions",
+        "followupdirectivesubmitfailed" | "followupautosubmitfailed" => {
+            "FollowUpDirectiveSubmitFailed"
+        }
+        _ => trimmed,
+    };
+    Some(canonical.to_string())
+}
+
+fn parse_reason_codes_text(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+
+    let normalized = trimmed.trim_matches(|ch: char| matches!(ch, '[' | ']'));
+    if normalized.is_empty() {
+        return Vec::new();
+    }
+
+    let mut seen = HashSet::<String>::new();
+    normalized
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .filter_map(normalize_reason_code_label)
+        .filter(|value| seen.insert(value.clone()))
+        .collect::<Vec<_>>()
+}
+
+fn extend_unique_reason_codes(
+    target: &mut Vec<String>,
+    seen: &mut HashSet<String>,
+    values: impl IntoIterator<Item = String>,
+) {
+    for value in values {
+        if seen.insert(value.clone()) {
+            target.push(value);
+        }
+    }
+}
+
+fn parse_reason_codes_array(event: &Value, field: &str) -> Vec<String> {
+    let mut seen = HashSet::<String>::new();
+    let Some(raw) = event.get(field) else {
+        return Vec::new();
+    };
+
+    if let Some(values) = raw.as_array() {
+        return values
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(normalize_reason_code_label)
+            .filter(|value| seen.insert(value.clone()))
+            .collect::<Vec<_>>();
+    }
+
+    raw.as_str()
+        .map(parse_reason_codes_text)
+        .unwrap_or_default()
+}
+
+fn parse_reason_codes(event: &Value) -> Vec<String> {
+    let mut reason_codes = Vec::<String>::new();
+    let mut seen = HashSet::<String>::new();
+
+    extend_unique_reason_codes(
+        &mut reason_codes,
+        &mut seen,
+        parse_reason_codes_array(event, "reasonCodes"),
+    );
+    extend_unique_reason_codes(
+        &mut reason_codes,
+        &mut seen,
+        parse_reason_codes_array(event, "reasonCode"),
+    );
+
+    if let Some(reason) = event.get("reason").and_then(Value::as_str) {
+        extend_unique_reason_codes(
+            &mut reason_codes,
+            &mut seen,
+            parse_reason_codes_from_reason(reason),
+        );
+    }
+
+    let failure_kind = parse_failure_kind(event);
+    if !failure_kind.is_empty() && seen.insert(failure_kind.clone()) {
+        reason_codes.push(failure_kind);
+    }
+    reason_codes
 }
 
 fn mean_f64(values: &[f64]) -> f64 {
@@ -738,7 +928,7 @@ fn mean_f64(values: &[f64]) -> f64 {
 
 fn parse_failure_kind(event: &Value) -> String {
     if let Some(value) = event.get("failureKind").and_then(Value::as_str) {
-        return value.to_string();
+        return normalize_failure_kind_label(value).unwrap_or_else(|| value.trim().to_string());
     }
     let reason = event
         .get("reason")
@@ -748,11 +938,217 @@ fn parse_failure_kind(event: &Value) -> String {
         let suffix = &reason[index + "failureKind=".len()..];
         let kind = suffix
             .chars()
-            .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+            .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '-')
             .collect::<String>();
-        return kind;
+        return normalize_failure_kind_label(kind.as_str()).unwrap_or(kind);
     }
     String::new()
+}
+
+#[derive(Debug, Default)]
+struct ReasonCodeAggregate {
+    count: usize,
+    failure_kind: Option<String>,
+    latest_stage: Option<String>,
+    latest_timestamp: Option<String>,
+    sample_reason: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct ReasonCodeRecoveryAggregate {
+    attempts: usize,
+    successes: usize,
+    last_recovered_at: Option<String>,
+}
+
+fn collect_reason_code_recovery_aggregates(
+    events: &[Value],
+) -> HashMap<String, ReasonCodeRecoveryAggregate> {
+    let mut aggregates = HashMap::<String, ReasonCodeRecoveryAggregate>::new();
+
+    for event in events {
+        if event
+            .get("eventType")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            != "context.recovery"
+        {
+            continue;
+        }
+
+        let timestamp = event
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let mut attempted_codes = Vec::<String>::new();
+        let mut attempted_seen = HashSet::<String>::new();
+        extend_unique_reason_codes(
+            &mut attempted_codes,
+            &mut attempted_seen,
+            parse_reason_codes_array(event, "reasonCodes"),
+        );
+        extend_unique_reason_codes(
+            &mut attempted_codes,
+            &mut attempted_seen,
+            parse_reason_codes_array(event, "reasonCode"),
+        );
+        if let Some(reason) = event.get("reason").and_then(Value::as_str) {
+            extend_unique_reason_codes(
+                &mut attempted_codes,
+                &mut attempted_seen,
+                parse_reason_codes_from_reason(reason),
+            );
+        }
+        if attempted_codes.is_empty() {
+            extend_unique_reason_codes(
+                &mut attempted_codes,
+                &mut attempted_seen,
+                parse_reason_codes_array(event, "recoveredReasonCodes"),
+            );
+        }
+
+        let mut recovered_codes = Vec::<String>::new();
+        let mut recovered_seen = HashSet::<String>::new();
+        extend_unique_reason_codes(
+            &mut recovered_codes,
+            &mut recovered_seen,
+            parse_reason_codes_array(event, "recoveredReasonCodes"),
+        );
+        extend_unique_reason_codes(
+            &mut recovered_codes,
+            &mut recovered_seen,
+            parse_reason_codes_array(event, "recoveredReasonCode"),
+        );
+
+        for reason_code in attempted_codes {
+            let entry = aggregates.entry(reason_code).or_default();
+            entry.attempts += 1;
+        }
+
+        for reason_code in recovered_codes {
+            let entry = aggregates.entry(reason_code).or_default();
+            entry.successes += 1;
+            if let Some(ts) = timestamp.as_deref() {
+                let should_replace = match entry.last_recovered_at.as_deref() {
+                    Some(current) => ts > current,
+                    None => true,
+                };
+                if should_replace {
+                    entry.last_recovered_at = Some(ts.to_string());
+                }
+            }
+        }
+    }
+
+    aggregates
+}
+
+pub(super) fn summarize_reason_code_breakdown(
+    events: &[Value],
+    event_type: &str,
+    limit: usize,
+) -> Vec<RuntimeReasonCodeSummaryItem> {
+    let safe_limit = limit.max(1).min(100);
+    let mut aggregates = HashMap::<String, ReasonCodeAggregate>::new();
+    let recovery_aggregates = collect_reason_code_recovery_aggregates(events);
+
+    for event in events {
+        let current_event_type = event
+            .get("eventType")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if current_event_type != event_type {
+            continue;
+        }
+
+        let failure_kind = parse_failure_kind(event);
+        let mut reason_codes = parse_reason_codes(event);
+        if reason_codes.is_empty() && !failure_kind.is_empty() {
+            reason_codes.push(failure_kind.clone());
+        }
+        if reason_codes.is_empty() {
+            continue;
+        }
+
+        let timestamp = event
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let stage = event
+            .get("stage")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let sample_reason = event
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+
+        for reason_code in reason_codes {
+            let reason_code_failure_kind = normalize_failure_kind_label(&reason_code);
+            let entry = aggregates.entry(reason_code).or_default();
+            entry.count += 1;
+            if !failure_kind.is_empty() {
+                let should_replace = match entry.failure_kind.as_deref() {
+                    Some(current) => current == "Unknown" && failure_kind != "Unknown",
+                    None => true,
+                };
+                if should_replace {
+                    entry.failure_kind = Some(failure_kind.clone());
+                }
+            } else if entry.failure_kind.is_none()
+                && let Some(normalized) = reason_code_failure_kind.clone()
+            {
+                entry.failure_kind = Some(normalized);
+            }
+            if entry.sample_reason.is_none() && sample_reason.is_some() {
+                entry.sample_reason = sample_reason.clone();
+            }
+            if let Some(ts) = timestamp.as_deref() {
+                let should_replace = match entry.latest_timestamp.as_deref() {
+                    Some(current) => ts > current,
+                    None => true,
+                };
+                if should_replace {
+                    entry.latest_timestamp = Some(ts.to_string());
+                    entry.latest_stage = stage.clone();
+                }
+            } else if entry.latest_stage.is_none() && stage.is_some() {
+                entry.latest_stage = stage.clone();
+            }
+        }
+    }
+
+    let mut summary = aggregates
+        .into_iter()
+        .map(|(reason_code, aggregate)| {
+            let recovery = recovery_aggregates.get(&reason_code);
+            let reason_codes = vec![reason_code.clone()];
+            RuntimeReasonCodeSummaryItem {
+                reason_code,
+                reason_codes,
+                count: aggregate.count,
+                failure_kind: aggregate.failure_kind,
+                latest_stage: aggregate.latest_stage,
+                latest_timestamp: aggregate.latest_timestamp,
+                sample_reason: aggregate.sample_reason,
+                recovery_attempts: recovery
+                    .and_then(|item| (item.attempts > 0).then_some(item.attempts)),
+                recovery_successes: recovery
+                    .and_then(|item| (item.successes > 0).then_some(item.successes)),
+                last_recovered_at: recovery.and_then(|item| item.last_recovered_at.clone()),
+            }
+        })
+        .collect::<Vec<_>>();
+
+    summary.sort_by(|a, b| {
+        b.count
+            .cmp(&a.count)
+            .then_with(|| a.reason_code.cmp(&b.reason_code))
+    });
+    summary.truncate(safe_limit);
+    summary
 }
 
 pub(super) fn summarize_member_score_tuning(
@@ -1055,7 +1451,7 @@ fn stage_sort_key(stage: &str) -> usize {
 mod tests {
     use super::{
         RuntimeMemberScorePolicyItem, extract_provider_usage_input_tokens,
-        summarize_context_warnings, summarize_member_score_tuning,
+        summarize_context_warnings, summarize_member_score_tuning, summarize_reason_code_breakdown,
         summarize_stage_input_token_calibration, summarize_stage_input_tokens,
     };
     use serde_json::json;
@@ -1143,7 +1539,207 @@ mod tests {
         let warnings = summarize_context_warnings(&events, 10);
         assert_eq!(warnings.len(), 2);
         assert_eq!(warnings[0].stage, "REVIEW");
+        assert_eq!(
+            warnings[0].primary_reason_code.as_deref(),
+            Some("PlanContextMissing")
+        );
         assert_eq!(warnings[1].stage, "WORK");
+        assert_eq!(
+            warnings[1].primary_reason_code.as_deref(),
+            Some("RagContextMissing")
+        );
+        assert_eq!(
+            warnings[1].reason_code.as_deref(),
+            Some("RagContextMissing")
+        );
+    }
+
+    #[test]
+    fn summarize_reason_code_breakdown_aggregates_reason_codes_and_failure_kind_fallback() {
+        let events = vec![
+            json!({
+                "eventType":"stage.execution.blocked",
+                "timestamp":"2026-01-01T00:00:01Z",
+                "reasonCodes":["ScopeViolation","OutOfScopePath"],
+                "failureKind":"ScopeViolation",
+                "reason":"failureKind=ScopeViolation targetFiles 범위를 벗어난 변경"
+            }),
+            json!({
+                "eventType":"stage.execution.blocked",
+                "timestamp":"2026-01-01T00:00:02Z",
+                "reason":"검증 실패 reasonCodes=[VerificationCommandFailed] detail=exit=1"
+            }),
+            json!({
+                "eventType":"stage.execution.blocked",
+                "timestamp":"2026-01-01T00:00:03Z",
+                "failureKind":"TargetFileCoverageLow",
+                "reason":"targetFiles 적중률 미달"
+            }),
+        ];
+
+        let summary = summarize_reason_code_breakdown(&events, "stage.execution.blocked", 10);
+        let by_code = summary
+            .iter()
+            .map(|item| (item.reason_code.as_str(), item.count))
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(by_code.get("ScopeViolation"), Some(&1));
+        assert_eq!(by_code.get("OutOfScopePath"), Some(&1));
+        assert_eq!(by_code.get("VerificationCommandFailed"), Some(&1));
+        assert_eq!(by_code.get("TargetFileCoverageLow"), Some(&1));
+    }
+
+    #[test]
+    fn summarize_reason_code_breakdown_merges_failure_kind_even_when_reason_codes_exist() {
+        let events = vec![json!({
+            "eventType":"stage.execution.blocked",
+            "timestamp":"2026-01-01T00:00:01Z",
+            "stage":"WORK",
+            "reasonCodes":["OutOfScopePath"],
+            "failureKind":"ScopeViolation",
+            "reason":"targetFiles 범위 밖 소스 변경 감지"
+        })];
+
+        let summary = summarize_reason_code_breakdown(&events, "stage.execution.blocked", 10);
+        let by_code = summary
+            .iter()
+            .map(|item| (item.reason_code.as_str(), item.count))
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(by_code.get("OutOfScopePath"), Some(&1));
+        assert_eq!(by_code.get("ScopeViolation"), Some(&1));
+    }
+
+    #[test]
+    fn summarize_reason_code_breakdown_merges_reason_codes_from_all_sources() {
+        let events = vec![json!({
+            "eventType":"stage.execution.blocked",
+            "timestamp":"2026-01-01T00:00:01Z",
+            "reasonCodes":["OutOfScopePath"],
+            "reasonCode":"verification_command_failed",
+            "failureKind":"scope_violation",
+            "reason":"검증 실패 reasonCodes=[TargetFilesEmpty]"
+        })];
+
+        let summary = summarize_reason_code_breakdown(&events, "stage.execution.blocked", 10);
+        let by_code = summary
+            .iter()
+            .map(|item| (item.reason_code.as_str(), item))
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(by_code.len(), 4);
+
+        let scope = by_code
+            .get("ScopeViolation")
+            .copied()
+            .expect("ScopeViolation summary missing");
+        assert_eq!(scope.count, 1);
+        assert_eq!(scope.failure_kind.as_deref(), Some("ScopeViolation"));
+        assert_eq!(scope.reason_codes, vec!["ScopeViolation".to_string()]);
+
+        let verification = by_code
+            .get("VerificationCommandFailed")
+            .copied()
+            .expect("VerificationCommandFailed summary missing");
+        assert_eq!(verification.count, 1);
+        assert_eq!(
+            verification.reason_codes,
+            vec!["VerificationCommandFailed".to_string()]
+        );
+
+        let target_files = by_code
+            .get("TargetFilesEmpty")
+            .copied()
+            .expect("TargetFilesEmpty summary missing");
+        assert_eq!(target_files.count, 1);
+
+        let out_of_scope = by_code
+            .get("OutOfScopePath")
+            .copied()
+            .expect("OutOfScopePath summary missing");
+        assert_eq!(out_of_scope.count, 1);
+    }
+
+    #[test]
+    fn summarize_reason_code_breakdown_tracks_recovery_metadata() {
+        let events = vec![
+            json!({
+                "eventType":"context.degraded",
+                "timestamp":"2026-01-01T00:00:01Z",
+                "stage":"WORK",
+                "reasonCodes":["RagMissing"]
+            }),
+            json!({
+                "eventType":"context.recovery",
+                "timestamp":"2026-01-01T00:00:02Z",
+                "reasonCodes":["rag_context_missing"],
+                "recoveredReasonCodes":["RagContextMissing"]
+            }),
+            json!({
+                "eventType":"context.degraded",
+                "timestamp":"2026-01-01T00:00:03Z",
+                "stage":"REVIEW",
+                "reason":"degraded reasonCodes=[ragcontextmissing]"
+            }),
+        ];
+
+        let summary = summarize_reason_code_breakdown(&events, "context.degraded", 10);
+        assert_eq!(summary.len(), 1);
+        assert_eq!(summary[0].reason_code, "RagContextMissing");
+        assert_eq!(summary[0].count, 2);
+        assert_eq!(summary[0].latest_stage.as_deref(), Some("REVIEW"));
+        assert_eq!(summary[0].recovery_attempts, Some(1));
+        assert_eq!(summary[0].recovery_successes, Some(1));
+        assert_eq!(
+            summary[0].last_recovered_at.as_deref(),
+            Some("2026-01-01T00:00:02Z")
+        );
+    }
+
+    #[test]
+    fn summarize_reason_code_breakdown_tracks_recovery_from_string_fields() {
+        let events = vec![
+            json!({
+                "eventType":"context.degraded",
+                "timestamp":"2026-01-01T00:00:01Z",
+                "stage":"WORK",
+                "reasonCode":"rag_context_missing"
+            }),
+            json!({
+                "eventType":"context.degraded",
+                "timestamp":"2026-01-01T00:00:02Z",
+                "stage":"PLAN",
+                "reasonCode":"plan_missing"
+            }),
+            json!({
+                "eventType":"context.recovery",
+                "timestamp":"2026-01-01T00:00:03Z",
+                "reasonCodes":"rag_context_missing,plan_missing",
+                "recoveredReasonCode":"rag_context_missing",
+                "reason":"재시도 reasonCode=PlanMissing"
+            }),
+        ];
+
+        let summary = summarize_reason_code_breakdown(&events, "context.degraded", 10);
+        let by_code = summary
+            .iter()
+            .map(|item| (item.reason_code.as_str(), item))
+            .collect::<std::collections::HashMap<_, _>>();
+
+        let rag = by_code
+            .get("RagContextMissing")
+            .copied()
+            .expect("RagContextMissing summary missing");
+        assert_eq!(rag.recovery_attempts, Some(1));
+        assert_eq!(rag.recovery_successes, Some(1));
+        assert_eq!(
+            rag.last_recovered_at.as_deref(),
+            Some("2026-01-01T00:00:03Z")
+        );
+
+        let plan = by_code
+            .get("PlanContextMissing")
+            .copied()
+            .expect("PlanContextMissing summary missing");
+        assert_eq!(plan.recovery_attempts, Some(1));
+        assert_eq!(plan.recovery_successes, None);
     }
 
     #[test]
