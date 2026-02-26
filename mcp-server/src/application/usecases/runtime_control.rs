@@ -1748,7 +1748,7 @@ impl RuntimeControlService {
             ));
         }
 
-        let paths = self.repository.resolve_paths(normalized);
+        let paths = self.repository.resolve_paths(normalized.clone());
         let raw_instruction = normalize_agent_field(&instruction, "instruction")?;
         let task_title = build_task_title_from_instruction(&raw_instruction);
 
@@ -1764,11 +1764,13 @@ impl RuntimeControlService {
         }
 
         let normalized_risk_level = normalize_risk_level(risk_level)?;
+        let file_candidates = scan_workdir_file_candidates(&normalized).await;
         let structured = parse_directive_structured_fields(&raw_instruction, &task_title);
         let (draft_fields, notices) = build_simple_mode_structured_fields(
             structured,
             &raw_instruction,
             &normalized_risk_level,
+            &file_candidates,
         );
         let draft_instruction = merge_instruction_with_structured_fields(&raw_instruction, &draft_fields);
         validate_code_change_only_directive(&draft_instruction)?;
@@ -3565,6 +3567,7 @@ impl RuntimeControlService {
                 org_level: resolved_agent.org_level.as_str(),
                 stage: current_stage.as_str(),
                 language: normalized_language.as_deref(),
+                agent_type: Some(resolved_agent.r#type.as_str()),
             },
         );
         let estimated_input_tokens = reporting::estimate_input_tokens(&command_with_language);
@@ -5440,8 +5443,61 @@ fn contains_any_token(haystack: &str, needles: &[&str]) -> bool {
     needles.iter().any(|needle| haystack.contains(needle))
 }
 
-fn infer_simple_mode_target_files(instruction: &str) -> Vec<String> {
+async fn scan_workdir_file_candidates(workdir: &Path) -> Vec<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(workdir)
+        .args(["ls-files", "--cached"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .await;
+
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| line.replace('\\', "/"))
+        .take(200)
+        .map(|line| line.to_string())
+        .collect()
+}
+
+fn infer_simple_mode_target_files(instruction: &str, file_candidates: &[String]) -> Vec<String> {
     let normalized = instruction.to_lowercase();
+
+    // Try to match instruction keywords against actual file paths from git
+    if !file_candidates.is_empty() {
+        // Extract meaningful tokens from instruction (words 3+ chars, skip common stop words)
+        let stop_words = ["the", "and", "for", "with", "that", "this", "from", "into", "해서", "하고", "하면", "에서", "으로", "를", "을", "의", "이", "가"];
+        let tokens: Vec<&str> = normalized
+            .split(|ch: char| !ch.is_alphanumeric() && ch != '-' && ch != '_' && ch != '.')
+            .filter(|token| token.len() >= 3 && !stop_words.contains(token))
+            .collect();
+
+        let matched: Vec<String> = file_candidates
+            .iter()
+            .filter(|path| {
+                let path_lower = path.to_lowercase();
+                tokens.iter().any(|token| path_lower.contains(*token))
+            })
+            .take(8)
+            .cloned()
+            .collect();
+
+        if !matched.is_empty() {
+            return matched;
+        }
+    }
+
+    // Fallback: glob patterns based on keyword detection
     let frontend_tokens = [
         "frontend",
         "ui",
@@ -5551,6 +5607,7 @@ fn build_simple_mode_structured_fields(
     mut fields: DirectiveStructuredFields,
     instruction: &str,
     risk_level: &str,
+    file_candidates: &[String],
 ) -> (DirectiveStructuredFields, Vec<String>) {
     let mut notices = Vec::<String>::new();
 
@@ -5560,12 +5617,26 @@ fn build_simple_mode_structured_fields(
         .map(|value| value.trim().is_empty())
         .unwrap_or(true)
     {
-        fields.goal = Some("요청한 기능/버그 수정을 코드 변경과 검증으로 완료한다.".to_string());
+        let title = build_task_title_from_instruction(instruction);
+        let normalized = instruction.to_lowercase();
+        let bug_tokens = ["bug", "fix", "오류", "버그", "에러", "error", "crash", "실패", "broken"];
+        let feature_tokens = ["feature", "add", "implement", "추가", "기능", "구현", "신규", "new"];
+        let refactor_tokens = ["refactor", "cleanup", "리팩토링", "정리", "개선", "optimize", "최적화"];
+        let generated_goal = if contains_any_token(&normalized, &bug_tokens) {
+            format!("{} — 버그 재현 및 근본 원인 수정 후 테스트 통과까지 완료한다.", title)
+        } else if contains_any_token(&normalized, &feature_tokens) {
+            format!("{} — 기능 구현 후 빌드·타입체크 통과까지 완료한다.", title)
+        } else if contains_any_token(&normalized, &refactor_tokens) {
+            format!("{} — 리팩토링 후 기존 테스트 통과 및 동작 보존까지 완료한다.", title)
+        } else {
+            "요청한 기능/버그 수정을 코드 변경과 검증으로 완료한다.".to_string()
+        };
+        fields.goal = Some(generated_goal);
         notices.push("goal 초안을 자동 생성했습니다.".to_string());
     }
 
     if fields.target_files.is_empty() {
-        for item in infer_simple_mode_target_files(instruction) {
+        for item in infer_simple_mode_target_files(instruction, file_candidates) {
             push_unique_structured_value(&mut fields.target_files, &item, 8, 160);
         }
         notices.push("scope(targetFiles) 초안을 자동 생성했습니다.".to_string());
@@ -5706,6 +5777,14 @@ fn build_directive_based_dod(fields: &DirectiveStructuredFields, force_feature_c
     push_unique_structured_value(
         &mut dod,
         "프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경(artifact-only 금지)",
+        8,
+        180,
+    );
+
+    // Always require build/test verification to pass
+    push_unique_structured_value(
+        &mut dod,
+        "빌드·테스트 검증 명령이 모두 통과할 것(실패 시 원인 수정 후 재실행)",
         8,
         180,
     );
@@ -11069,7 +11148,7 @@ mod tests {
         let raw_instruction = "대시보드 승인 대기 UX를 개선하고 runtime API 응답 오류를 수정해줘";
         let parsed =
             parse_directive_structured_fields(raw_instruction, "승인 대기 UX 개선 및 API 오류 수정");
-        let (draft, notices) = build_simple_mode_structured_fields(parsed, raw_instruction, "low");
+        let (draft, notices) = build_simple_mode_structured_fields(parsed, raw_instruction, "low", &[]);
 
         assert!(!draft.target_files.is_empty());
         assert!(!draft.verification_commands.is_empty());
@@ -11090,7 +11169,7 @@ mod tests {
             verification_commands: vec![],
             non_goals: vec![],
         };
-        let (draft, _) = build_simple_mode_structured_fields(fields, "결제 장애 수정", "high");
+        let (draft, _) = build_simple_mode_structured_fields(fields, "결제 장애 수정", "high", &[]);
         assert!(
             draft
                 .non_goals

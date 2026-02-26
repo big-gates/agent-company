@@ -42,6 +42,60 @@ pub(super) struct RuntimeWorktreeInfo {
     pub head: Option<String>,
 }
 
+async fn read_plan_stage_context(
+    workdir: &Path,
+    work_id: &str,
+    agent: &RuntimeUserAgent,
+) -> Option<String> {
+    let plan_base = workdir
+        .join(".agentCompany")
+        .join("work")
+        .join(work_id)
+        .join("plan")
+        .join(&agent.id);
+
+    // Try agent-specific files first, then any .md in the plan dir
+    let candidates: Vec<PathBuf> = vec![
+        plan_base.join("execution-plan.md"),
+        plan_base.join("chief-brief.md"),
+    ];
+
+    for candidate in &candidates {
+        if let Ok(content) = fs::read_to_string(candidate).await {
+            let trimmed = content.trim();
+            if !trimmed.is_empty() {
+                let chars: String = trimmed.chars().take(3_000).collect();
+                return Some(chars);
+            }
+        }
+    }
+
+    // Fallback: any .md in the plan dir
+    let plan_parent = workdir
+        .join(".agentCompany")
+        .join("work")
+        .join(work_id)
+        .join("plan");
+    let mut dir_entries = match fs::read_dir(&plan_parent).await {
+        Ok(entries) => entries,
+        Err(_) => return None,
+    };
+    while let Ok(Some(entry)) = dir_entries.next_entry().await {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("md") {
+            if let Ok(content) = fs::read_to_string(&path).await {
+                let trimmed = content.trim();
+                if !trimmed.is_empty() {
+                    let chars: String = trimmed.chars().take(3_000).collect();
+                    return Some(chars);
+                }
+            }
+        }
+    }
+
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn execute_auto_stage_command(
     push_tx: &broadcast::Sender<super::WsPushEvent>,
@@ -62,8 +116,10 @@ pub(super) async fn execute_auto_stage_command(
 ) -> super::CommandExecutionOutcome {
     let workdir_path = execution_workdir.unwrap_or(workdir).to_path_buf();
     let workdir_string = workdir.to_string_lossy().to_string();
-    let request_id = format!("auto-{}", uuid::Uuid::new_v4());
     let stage_started_at = std::time::Instant::now();
+
+    // --- One-time setup (before any attempt) ---
+    let init_request_id = format!("auto-init-{}", uuid::Uuid::new_v4());
 
     let provider_binary = match super::resolve_provider_binary(&selected_agent.r#type) {
         Ok(value) => value,
@@ -72,7 +128,7 @@ pub(super) async fn execute_auto_stage_command(
                 push_tx,
                 &workdir_string,
                 &selected_agent.id,
-                &request_id,
+                &init_request_id,
                 "stderr",
                 format!("자동 실행 provider 결정 실패: {}", error),
             );
@@ -88,7 +144,7 @@ pub(super) async fn execute_auto_stage_command(
             push_tx,
             &workdir_string,
             &selected_agent.id,
-            &request_id,
+            &init_request_id,
             "stderr",
             format!(
                 "자동 실행 건너뜀: `{}` CLI가 설치되어 있지 않습니다.",
@@ -102,7 +158,6 @@ pub(super) async fn execute_auto_stage_command(
     }
 
     // 이번 스테이지 산출물을 저장할 디렉터리를 미리 생성한다.
-    // 에이전트는 outputDir 경로를 받아 문서·보고서·아티팩트를 이곳에 기록한다.
     let work_output_dir = workdir
         .join(".agentCompany")
         .join("work")
@@ -111,6 +166,7 @@ pub(super) async fn execute_auto_stage_command(
         .join(&selected_agent.id);
     let _ = tokio::fs::create_dir_all(&work_output_dir).await;
     let output_dir_str = work_output_dir.to_string_lossy().to_string();
+
     let rag_excerpt = super::rag_context::search_rag_context_excerpt(
         rag_engine_root,
         workdir,
@@ -121,76 +177,13 @@ pub(super) async fn execute_auto_stage_command(
     )
     .await;
 
-    let raw_command = super::build_auto_stage_command(
-        active_task,
-        stage,
-        selected_agent,
-        operating_mode,
-        policy_hash,
-        &output_dir_str,
-        rag_excerpt.as_deref(),
-    );
-    let command_with_language = build_agent_instruction(
-        &raw_command,
-        InstructionPolicyContext {
-            org_level: selected_agent.org_level.as_str(),
-            stage,
-            language: Some("한국어"),
-        },
-    );
-    let estimated_input_tokens = super::reporting::estimate_input_tokens(&command_with_language);
-    let prompt_chars = command_with_language.chars().count();
-    let risk_level = super::normalize_task_risk(active_task);
+    // Read PLAN stage context for WORK/REVIEW stages
+    let plan_context = if stage == "WORK" || stage == "REVIEW" {
+        read_plan_stage_context(workdir, &active_task.work_id, selected_agent).await
+    } else {
+        None
+    };
 
-    if let Err(error) = super::reporting::append_stage_input_token_metric(
-        paths,
-        &workdir_string,
-        &active_task.work_id,
-        stage,
-        &selected_agent.id,
-        &selected_agent.org_level,
-        &provider_binary,
-        operating_mode,
-        &risk_level,
-        policy_hash,
-        estimated_input_tokens,
-        prompt_chars,
-        metrics_max_entries,
-    )
-    .await
-    {
-        super::push_agent_stream_message(
-            push_tx,
-            &workdir_string,
-            &selected_agent.id,
-            &request_id,
-            "stderr",
-            format!("stage input telemetry 기록 실패: {}", error),
-        );
-    }
-
-    let cli_args =
-        match super::resolve_cli_args(&provider_binary, &command_with_language, execution_settings)
-        {
-            Ok(value) => value,
-            Err(error) => {
-                super::push_agent_stream_message(
-                    push_tx,
-                    &workdir_string,
-                    &selected_agent.id,
-                    &request_id,
-                    "stderr",
-                    format!("자동 실행 명령 생성 실패: {}", error),
-                );
-                return super::CommandExecutionOutcome::failed(format!(
-                    "자동 실행 명령 생성 실패: {}",
-                    error
-                ));
-            }
-        };
-
-    let timeout_ms = super::resolve_cli_timeout_ms(execution_settings);
-    let (cancel_tx, cancel_rx) = oneshot::channel::<String>();
     let pre_worktree_snapshot = {
         if let Some(paths) = read_git_changed_paths(&workdir_path).await {
             let fingerprints = read_git_changed_path_fingerprints(&workdir_path, &paths).await;
@@ -211,145 +204,388 @@ pub(super) async fn execute_auto_stage_command(
         None
     };
 
-    {
-        let mut state = execution_state.lock().await;
-        state.active_commands.insert(
-            request_id.clone(),
-            super::ActiveCommand {
-                runtime_workdir: workdir.to_path_buf(),
-                work_id: Some(active_task.work_id.clone()),
-                agent: selected_agent.id.clone(),
-                cancel_tx: Some(cancel_tx),
-            },
-        );
-    }
+    let timeout_ms = super::resolve_cli_timeout_ms(execution_settings);
+    let risk_level = super::normalize_task_risk(active_task);
+    let stdout_capture_path = work_output_dir.join(RUNTIME_STDOUT_CAPTURE_FILE);
 
-    // CLI stdout을 UI 스트림과 함께 내부 런타임 캡처 파일에도 저장한다.
-    // output.md는 에이전트 산출물 전용으로 두고, 스트림 캡처는 별도 파일로 분리한다.
-    let stdout_capture_path = Some(work_output_dir.join(RUNTIME_STDOUT_CAPTURE_FILE));
+    // --- Retry loop: max 2 retries (3 total) for WORK+enforce, else 1 attempt ---
+    let max_attempts: u32 = if stage == "WORK" && enforce_work_change {
+        3
+    } else {
+        1
+    };
+    let mut retry_context: Option<String> = None;
+    let mut last_outcome =
+        super::CommandExecutionOutcome::failed("자동 실행이 시작되지 않았습니다.".to_string());
 
-    super::push_agent_stream_message(
-        push_tx,
-        &workdir_string,
-        &selected_agent.id,
-        &request_id,
-        "system",
-        format!(
-            "자동 실행 준비: stage={} workId={} agent={} provider={} timeoutMs={} enforceWorkChange={} outputDir={}",
-            stage,
-            active_task.work_id,
-            selected_agent.id,
-            provider_binary,
-            timeout_ms,
-            enforce_work_change,
-            output_dir_str
-        ),
-    );
-
-    let provider_for_telemetry = provider_binary.clone();
-    let outcome = super::command_execution::execute_agent_command(
-        super::command_execution::ExecuteAgentCommandArgs {
-            push_tx: push_tx.clone(),
-            workdir: workdir_path.clone(),
-            stream_agent: selected_agent.id.clone(),
-            command_label: format!("auto-stage:{}:{}", stage, active_task.work_id),
-            provider_binary,
-            request_id: request_id.clone(),
-            cli_args,
-            timeout_ms,
-            cancel_rx,
-            execution_state: execution_state.clone(),
-            stdout_capture_path,
-            log_tail_path,
-            token_telemetry: Some(super::command_execution::CommandTokenTelemetry {
-                paths: paths.clone(),
-                workdir: workdir_string.clone(),
-                work_id: active_task.work_id.clone(),
-                stage: stage.trim().to_uppercase(),
-                agent_id: selected_agent.id.clone(),
-                org_level: selected_agent.org_level.clone(),
-                provider: provider_for_telemetry,
-                operating_mode: operating_mode.to_string(),
-                risk_level,
-                policy_hash: policy_hash.to_string(),
-                estimated_input_tokens,
-                prompt_chars,
-                metrics_max_entries,
-            }),
-        },
-    )
-    .await;
-
-    let stage_duration_ms = stage_started_at.elapsed().as_millis();
-    let outcome_detail = outcome
-        .message()
-        .map(|value| truncate_with_ellipsis(value, 220))
-        .unwrap_or_else(|| "ok".to_string());
-    super::push_agent_stream_message(
-        push_tx,
-        &workdir_string,
-        &selected_agent.id,
-        &request_id,
-        "system",
-        format!(
-            "자동 실행 완료: stage={} workId={} agent={} status={} durationMs={} detail={}",
-            stage,
-            active_task.work_id,
-            selected_agent.id,
-            if outcome.is_success() {
-                "success"
-            } else {
-                "failed"
-            },
-            stage_duration_ms,
-            outcome_detail
-        ),
-    );
-
-    if !outcome.is_success() {
-        return outcome;
-    }
-
-    if let Some(before_branch) = pre_git_branch.as_deref() {
-        let after_git_branch = read_git_current_branch(&workdir_path).await;
-        if after_git_branch.as_deref() != Some(before_branch) {
-            let after_branch_label = after_git_branch
-                .as_deref()
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or("(detached-or-unknown)");
+    'attempt_loop: for attempt in 0..max_attempts {
+        if attempt > 0 {
+            let reason = retry_context.as_deref().unwrap_or("알 수 없는 오류");
             super::push_agent_stream_message(
                 push_tx,
                 &workdir_string,
                 &selected_agent.id,
-                "git-branch-guard",
-                "stderr",
+                &init_request_id,
+                "system",
                 format!(
-                    "자동 실행 결과 반려: 브랜치 변경이 감지되었습니다 ({} -> {}). 현재 브랜치 고정 원칙을 지키고 재실행하세요.",
-                    before_branch, after_branch_label
+                    "자동 재시도 (attempt={}/{}): 이전 실패={}",
+                    attempt + 1,
+                    max_attempts,
+                    reason
                 ),
             );
-            return super::CommandExecutionOutcome::failed(format!(
-                "자동 실행 중 git 브랜치 변경이 감지되었습니다 ({} -> {}). git switch/checkout/worktree 조작 없이 현재 브랜치에서만 작업하세요.",
-                before_branch, after_branch_label
-            ));
         }
-    }
 
-    let post_worktree_paths = read_git_changed_paths(&workdir_path).await;
-    if let (Some((before_paths, before_fingerprints)), Some(after_paths)) =
-        (pre_worktree_snapshot.as_ref(), post_worktree_paths.as_ref())
-    {
-        let (new_source_paths, _, _) = classify_new_work_changes_with_fingerprints(
-            &workdir_path,
-            before_paths,
-            after_paths,
-            before_fingerprints,
+        let request_id = format!("auto-{}", uuid::Uuid::new_v4());
+
+        let raw_command = super::build_auto_stage_command(
+            active_task,
+            stage,
+            selected_agent,
+            operating_mode,
+            policy_hash,
+            &output_dir_str,
+            rag_excerpt.as_deref(),
+            plan_context.as_deref(),
+            retry_context.as_deref(),
+        );
+        let command_with_language = build_agent_instruction(
+            &raw_command,
+            InstructionPolicyContext {
+                org_level: selected_agent.org_level.as_str(),
+                stage,
+                language: Some("한국어"),
+                agent_type: Some(selected_agent.r#type.as_str()),
+            },
+        );
+        let estimated_input_tokens =
+            super::reporting::estimate_input_tokens(&command_with_language);
+        let prompt_chars = command_with_language.chars().count();
+
+        if let Err(error) = super::reporting::append_stage_input_token_metric(
+            paths,
+            &workdir_string,
             &active_task.work_id,
+            stage,
+            &selected_agent.id,
+            &selected_agent.org_level,
+            &provider_binary,
+            operating_mode,
+            &risk_level,
+            policy_hash,
+            estimated_input_tokens,
+            prompt_chars,
+            metrics_max_entries,
+        )
+        .await
+        {
+            super::push_agent_stream_message(
+                push_tx,
+                &workdir_string,
+                &selected_agent.id,
+                &request_id,
+                "stderr",
+                format!("stage input telemetry 기록 실패: {}", error),
+            );
+        }
+
+        let cli_args = match super::resolve_cli_args(
+            &provider_binary,
+            &command_with_language,
+            execution_settings,
+        ) {
+            Ok(value) => value,
+            Err(error) => {
+                super::push_agent_stream_message(
+                    push_tx,
+                    &workdir_string,
+                    &selected_agent.id,
+                    &request_id,
+                    "stderr",
+                    format!("자동 실행 명령 생성 실패: {}", error),
+                );
+                return super::CommandExecutionOutcome::failed(format!(
+                    "자동 실행 명령 생성 실패: {}",
+                    error
+                ));
+            }
+        };
+
+        let (cancel_tx, cancel_rx) = oneshot::channel::<String>();
+        {
+            let mut state = execution_state.lock().await;
+            state.active_commands.insert(
+                request_id.clone(),
+                super::ActiveCommand {
+                    runtime_workdir: workdir.to_path_buf(),
+                    work_id: Some(active_task.work_id.clone()),
+                    agent: selected_agent.id.clone(),
+                    cancel_tx: Some(cancel_tx),
+                },
+            );
+        }
+
+        super::push_agent_stream_message(
+            push_tx,
+            &workdir_string,
+            &selected_agent.id,
+            &request_id,
+            "system",
+            format!(
+                "자동 실행 준비: stage={} workId={} agent={} provider={} timeoutMs={} enforceWorkChange={} outputDir={} attempt={}/{}",
+                stage,
+                active_task.work_id,
+                selected_agent.id,
+                provider_binary,
+                timeout_ms,
+                enforce_work_change,
+                output_dir_str,
+                attempt + 1,
+                max_attempts,
+            ),
+        );
+
+        let provider_for_telemetry = provider_binary.clone();
+        let outcome = super::command_execution::execute_agent_command(
+            super::command_execution::ExecuteAgentCommandArgs {
+                push_tx: push_tx.clone(),
+                workdir: workdir_path.clone(),
+                stream_agent: selected_agent.id.clone(),
+                command_label: format!("auto-stage:{}:{}", stage, active_task.work_id),
+                provider_binary: provider_binary.clone(),
+                request_id: request_id.clone(),
+                cli_args,
+                timeout_ms,
+                cancel_rx,
+                execution_state: execution_state.clone(),
+                stdout_capture_path: Some(stdout_capture_path.clone()),
+                log_tail_path: log_tail_path.clone(),
+                token_telemetry: Some(super::command_execution::CommandTokenTelemetry {
+                    paths: paths.clone(),
+                    workdir: workdir_string.clone(),
+                    work_id: active_task.work_id.clone(),
+                    stage: stage.trim().to_uppercase(),
+                    agent_id: selected_agent.id.clone(),
+                    org_level: selected_agent.org_level.clone(),
+                    provider: provider_for_telemetry,
+                    operating_mode: operating_mode.to_string(),
+                    risk_level: risk_level.clone(),
+                    policy_hash: policy_hash.to_string(),
+                    estimated_input_tokens,
+                    prompt_chars,
+                    metrics_max_entries,
+                }),
+            },
         )
         .await;
-        let forbidden_template_paths = collect_forbidden_template_source_paths(&new_source_paths);
-        if !forbidden_template_paths.is_empty() {
-            let forbidden_summary = summarize_paths(&forbidden_template_paths, 8);
+
+        let stage_duration_ms = stage_started_at.elapsed().as_millis();
+        let outcome_detail = outcome
+            .message()
+            .map(|value| truncate_with_ellipsis(value, 220))
+            .unwrap_or_else(|| "ok".to_string());
+        super::push_agent_stream_message(
+            push_tx,
+            &workdir_string,
+            &selected_agent.id,
+            &request_id,
+            "system",
+            format!(
+                "자동 실행 완료: stage={} workId={} agent={} status={} durationMs={} attempt={}/{} detail={}",
+                stage,
+                active_task.work_id,
+                selected_agent.id,
+                if outcome.is_success() { "success" } else { "failed" },
+                stage_duration_ms,
+                attempt + 1,
+                max_attempts,
+                outcome_detail
+            ),
+        );
+
+        if !outcome.is_success() {
+            let reason = outcome
+                .message()
+                .map(|m| m.to_string())
+                .unwrap_or_else(|| "CLI 실행 실패".to_string());
+            retry_context = Some(truncate_with_ellipsis(&reason, 400));
+            last_outcome = outcome;
+            continue 'attempt_loop;
+        }
+
+        // --- Branch guard ---
+        if let Some(before_branch) = pre_git_branch.as_deref() {
+            let after_git_branch = read_git_current_branch(&workdir_path).await;
+            if after_git_branch.as_deref() != Some(before_branch) {
+                let after_branch_label = after_git_branch
+                    .as_deref()
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or("(detached-or-unknown)");
+                let reason = format!(
+                    "브랜치 변경 감지 ({} -> {}). git switch/checkout/worktree 없이 현재 브랜치에서만 작업하세요.",
+                    before_branch, after_branch_label
+                );
+                super::push_agent_stream_message(
+                    push_tx,
+                    &workdir_string,
+                    &selected_agent.id,
+                    "git-branch-guard",
+                    "stderr",
+                    format!("자동 실행 결과 반려: {}", reason),
+                );
+                let failed = super::CommandExecutionOutcome::failed(format!(
+                    "자동 실행 중 git 브랜치 변경이 감지되었습니다 ({} -> {}).",
+                    before_branch, after_branch_label
+                ));
+                retry_context = Some(reason);
+                last_outcome = failed;
+                continue 'attempt_loop;
+            }
+        }
+
+        // --- Forbidden template check (pre-WORK-enforce check) ---
+        let post_worktree_paths_after_check = read_git_changed_paths(&workdir_path).await;
+        if let (Some((before_paths, before_fingerprints)), Some(after_paths)) = (
+            pre_worktree_snapshot.as_ref(),
+            post_worktree_paths_after_check.as_ref(),
+        ) {
+            let (new_source_paths, _, _) = classify_new_work_changes_with_fingerprints(
+                &workdir_path,
+                before_paths,
+                after_paths,
+                before_fingerprints,
+                &active_task.work_id,
+            )
+            .await;
+            let forbidden_template_paths =
+                collect_forbidden_template_source_paths(&new_source_paths);
+            if !forbidden_template_paths.is_empty() {
+                let forbidden_summary = summarize_paths(&forbidden_template_paths, 8);
+                let reason = format!(
+                    "루트 템플릿 경로 수정 금지. outputDir 또는 .agentCompany/knowledge-base를 사용하세요. 감지된 변경={}",
+                    forbidden_summary
+                );
+                super::push_agent_stream_message(
+                    push_tx,
+                    &workdir_string,
+                    &selected_agent.id,
+                    "work-change-verifier",
+                    "stderr",
+                    format!(
+                        "자동 실행 결과 반려: 루트 템플릿 경로(knowledge-base/, rag-agent-core/)는 런타임 개발 대상이 아닙니다. 감지된 변경={}",
+                        forbidden_summary
+                    ),
+                );
+                let failed = super::CommandExecutionOutcome::failed(reason.clone());
+                retry_context = Some(reason);
+                last_outcome = failed;
+                continue 'attempt_loop;
+            }
+        }
+
+        // --- For non-WORK or non-enforced: return immediately ---
+        if stage != "WORK" || !enforce_work_change {
+            return outcome;
+        }
+
+        // --- WORK source-change enforcement ---
+        let post_worktree_paths = post_worktree_paths_after_check;
+
+        let output_artifact_changes =
+            if let Some(before_output_artifact_snapshot) = pre_output_artifact_snapshot.as_ref() {
+                let after_output_artifact_snapshot =
+                    read_work_output_artifact_fingerprints(&workdir_path, &active_task.work_id)
+                        .await;
+                classify_changed_paths_by_fingerprints(
+                    before_output_artifact_snapshot,
+                    &after_output_artifact_snapshot,
+                )
+            } else {
+                Vec::new()
+            };
+
+        let Some((before_paths, before_fingerprints)) = pre_worktree_snapshot.as_ref() else {
+            let artifact_summary = summarize_paths(&output_artifact_changes, 8);
+            let reason = format!(
+                "소스 변경 검증에 필요한 git 실행 전 상태를 읽지 못했습니다. output artifact changes={}",
+                artifact_summary
+            );
+            super::push_agent_stream_message(
+                push_tx,
+                &workdir_string,
+                &selected_agent.id,
+                "work-change-verifier",
+                "stderr",
+                format!("WORK 결과 반려: {}", reason),
+            );
+            return super::CommandExecutionOutcome::failed(
+                "WORK는 프로젝트 소스 파일 변경이 필수지만 git 상태를 읽지 못해 검증에 실패했습니다.".to_string(),
+            );
+        };
+
+        let Some(after_paths) = post_worktree_paths.as_ref() else {
+            let artifact_summary = summarize_paths(&output_artifact_changes, 8);
+            let reason = format!(
+                "소스 변경 검증에 필요한 git 실행 후 상태를 읽지 못했습니다. output artifact changes={}",
+                artifact_summary
+            );
+            super::push_agent_stream_message(
+                push_tx,
+                &workdir_string,
+                &selected_agent.id,
+                "work-change-verifier",
+                "stderr",
+                format!("WORK 결과 반려: {}", reason),
+            );
+            return super::CommandExecutionOutcome::failed(
+                "WORK는 프로젝트 소스 파일 변경이 필수지만 git 상태를 읽지 못해 검증에 실패했습니다.".to_string(),
+            );
+        };
+
+        let (new_source_paths, new_artifact_paths, new_runtime_internal_paths) =
+            classify_new_work_changes_with_fingerprints(
+                &workdir_path,
+                before_paths,
+                after_paths,
+                before_fingerprints,
+                &active_task.work_id,
+            )
+            .await;
+        let post_head_commit = read_git_head_commit(&workdir_path).await;
+        let (committed_source_paths, committed_artifact_paths, committed_runtime_internal_paths) =
+            classify_committed_work_changes(
+                &workdir_path,
+                pre_head_commit.as_deref(),
+                post_head_commit.as_deref(),
+                &active_task.work_id,
+            )
+            .await;
+        let mut all_source_paths = new_source_paths.into_iter().collect::<HashSet<_>>();
+        all_source_paths.extend(committed_source_paths);
+        let mut all_source_paths = all_source_paths.into_iter().collect::<Vec<_>>();
+        all_source_paths.sort();
+        let mut all_artifact_paths = new_artifact_paths.into_iter().collect::<HashSet<_>>();
+        all_artifact_paths.extend(committed_artifact_paths);
+        all_artifact_paths.extend(output_artifact_changes);
+        let mut all_artifact_paths = all_artifact_paths.into_iter().collect::<Vec<_>>();
+        all_artifact_paths.sort();
+        let mut all_runtime_internal_paths = new_runtime_internal_paths
+            .into_iter()
+            .collect::<HashSet<_>>();
+        all_runtime_internal_paths.extend(committed_runtime_internal_paths);
+        let mut all_runtime_internal_paths =
+            all_runtime_internal_paths.into_iter().collect::<Vec<_>>();
+        all_runtime_internal_paths.sort();
+
+        if all_source_paths.is_empty() {
+            let runtime_summary = summarize_paths(&all_runtime_internal_paths, 6);
+            let artifact_summary = summarize_paths(&all_artifact_paths, 8);
+            let committed_summary =
+                summarize_head_range(pre_head_commit.as_deref(), post_head_commit.as_deref(), 12);
+            let reason = format!(
+                "소스 변경 없음(.agentCompany/ 밖 파일 1개 이상 필수). artifact={} internal={} commits={}",
+                artifact_summary, runtime_summary, committed_summary
+            );
             super::push_agent_stream_message(
                 push_tx,
                 &workdir_string,
@@ -357,161 +593,60 @@ pub(super) async fn execute_auto_stage_command(
                 "work-change-verifier",
                 "stderr",
                 format!(
-                    "자동 실행 결과 반려: 루트 템플릿 경로(knowledge-base/, rag-agent-core/)는 런타임 개발 대상이 아닙니다. 감지된 변경={}",
+                    "WORK 결과 반려: 프로젝트 소스 변경(.agentCompany/ 밖) 1개 이상이 필수입니다. \
+output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
+                    artifact_summary, runtime_summary, committed_summary
+                ),
+            );
+            let failed = super::CommandExecutionOutcome::failed(
+                "유효한 WORK 소스 변경이 감지되지 않았습니다. 프로젝트 소스 파일 1개 이상을 수정하세요."
+                    .to_string(),
+            );
+            retry_context = Some(reason);
+            last_outcome = failed;
+            continue 'attempt_loop;
+        }
+
+        let forbidden_template_paths = collect_forbidden_template_source_paths(&all_source_paths);
+        if !forbidden_template_paths.is_empty() {
+            let forbidden_summary = summarize_paths(&forbidden_template_paths, 8);
+            let reason = format!(
+                "루트 템플릿 경로 수정 금지(knowledge-base/, rag-agent-core/). 감지된 변경={}",
+                forbidden_summary
+            );
+            super::push_agent_stream_message(
+                push_tx,
+                &workdir_string,
+                &selected_agent.id,
+                "work-change-verifier",
+                "stderr",
+                format!(
+                    "WORK 결과 반려: 루트 템플릿 경로(knowledge-base/, rag-agent-core/)는 런타임 개발 대상이 아닙니다. 감지된 변경={}",
                     forbidden_summary
                 ),
             );
-            return super::CommandExecutionOutcome::failed(format!(
+            let failed = super::CommandExecutionOutcome::failed(format!(
                 "루트 템플릿 경로는 수정할 수 없습니다. outputDir 또는 .agentCompany/knowledge-base를 사용하세요. 감지된 변경={}",
                 forbidden_summary
             ));
+            retry_context = Some(reason);
+            last_outcome = failed;
+            continue 'attempt_loop;
         }
-    }
 
-    if stage != "WORK" || !enforce_work_change {
+        super::push_agent_stream_message(
+            push_tx,
+            &workdir_string,
+            &selected_agent.id,
+            "work-change-verifier",
+            "system",
+            format!("WORK 소스 변경 확인: {}", summarize_paths(&all_source_paths, 8)),
+        );
+
         return outcome;
     }
 
-    let output_artifact_changes =
-        if let Some(before_output_artifact_snapshot) = pre_output_artifact_snapshot.as_ref() {
-            let after_output_artifact_snapshot =
-                read_work_output_artifact_fingerprints(&workdir_path, &active_task.work_id).await;
-            classify_changed_paths_by_fingerprints(
-                before_output_artifact_snapshot,
-                &after_output_artifact_snapshot,
-            )
-        } else {
-            Vec::new()
-        };
-
-    let Some((before_paths, before_fingerprints)) = pre_worktree_snapshot.as_ref() else {
-        let artifact_summary = summarize_paths(&output_artifact_changes, 8);
-        super::push_agent_stream_message(
-            push_tx,
-            &workdir_string,
-            &selected_agent.id,
-            "work-change-verifier",
-            "stderr",
-            format!(
-                "WORK 결과 반려: 소스 변경 검증에 필요한 git 실행 전 상태를 읽지 못했습니다. output artifact changes={}",
-                artifact_summary
-            ),
-        );
-        return super::CommandExecutionOutcome::failed(
-            "WORK는 프로젝트 소스 파일 변경이 필수지만 git 상태를 읽지 못해 검증에 실패했습니다."
-                .to_string(),
-        );
-    };
-
-    let Some(after_paths) = post_worktree_paths.as_ref() else {
-        let artifact_summary = summarize_paths(&output_artifact_changes, 8);
-        super::push_agent_stream_message(
-            push_tx,
-            &workdir_string,
-            &selected_agent.id,
-            "work-change-verifier",
-            "stderr",
-            format!(
-                "WORK 결과 반려: 소스 변경 검증에 필요한 git 실행 후 상태를 읽지 못했습니다. output artifact changes={}",
-                artifact_summary
-            ),
-        );
-        return super::CommandExecutionOutcome::failed(
-            "WORK는 프로젝트 소스 파일 변경이 필수지만 git 상태를 읽지 못해 검증에 실패했습니다."
-                .to_string(),
-        );
-    };
-
-    let (new_source_paths, new_artifact_paths, new_runtime_internal_paths) =
-        classify_new_work_changes_with_fingerprints(
-            &workdir_path,
-            before_paths,
-            after_paths,
-            before_fingerprints,
-            &active_task.work_id,
-        )
-        .await;
-    let post_head_commit = read_git_head_commit(&workdir_path).await;
-    let (committed_source_paths, committed_artifact_paths, committed_runtime_internal_paths) =
-        classify_committed_work_changes(
-            &workdir_path,
-            pre_head_commit.as_deref(),
-            post_head_commit.as_deref(),
-            &active_task.work_id,
-        )
-        .await;
-    let mut all_source_paths = new_source_paths.into_iter().collect::<HashSet<_>>();
-    all_source_paths.extend(committed_source_paths);
-    let mut all_source_paths = all_source_paths.into_iter().collect::<Vec<_>>();
-    all_source_paths.sort();
-    let mut all_artifact_paths = new_artifact_paths.into_iter().collect::<HashSet<_>>();
-    all_artifact_paths.extend(committed_artifact_paths);
-    all_artifact_paths.extend(output_artifact_changes);
-    let mut all_artifact_paths = all_artifact_paths.into_iter().collect::<Vec<_>>();
-    all_artifact_paths.sort();
-    let mut all_runtime_internal_paths = new_runtime_internal_paths
-        .into_iter()
-        .collect::<HashSet<_>>();
-    all_runtime_internal_paths.extend(committed_runtime_internal_paths);
-    let mut all_runtime_internal_paths = all_runtime_internal_paths.into_iter().collect::<Vec<_>>();
-    all_runtime_internal_paths.sort();
-
-    if all_source_paths.is_empty() {
-        let runtime_summary = summarize_paths(&all_runtime_internal_paths, 6);
-        let artifact_summary = summarize_paths(&all_artifact_paths, 8);
-        let committed_summary =
-            summarize_head_range(pre_head_commit.as_deref(), post_head_commit.as_deref(), 12);
-        super::push_agent_stream_message(
-            push_tx,
-            &workdir_string,
-            &selected_agent.id,
-            "work-change-verifier",
-            "stderr",
-            format!(
-                "WORK 결과 반려: 프로젝트 소스 변경(.agentCompany/ 밖) 1개 이상이 필수입니다. \
-	output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
-                artifact_summary, runtime_summary, committed_summary
-            ),
-        );
-        return super::CommandExecutionOutcome::failed(
-            "유효한 WORK 소스 변경이 감지되지 않았습니다. 프로젝트 소스 파일 1개 이상을 수정하세요."
-                .to_string(),
-        );
-    }
-
-    let forbidden_template_paths = collect_forbidden_template_source_paths(&all_source_paths);
-    if !forbidden_template_paths.is_empty() {
-        let forbidden_summary = summarize_paths(&forbidden_template_paths, 8);
-        super::push_agent_stream_message(
-            push_tx,
-            &workdir_string,
-            &selected_agent.id,
-            "work-change-verifier",
-            "stderr",
-            format!(
-                "WORK 결과 반려: 루트 템플릿 경로(knowledge-base/, rag-agent-core/)는 런타임 개발 대상이 아닙니다. 감지된 변경={}",
-                forbidden_summary
-            ),
-        );
-        return super::CommandExecutionOutcome::failed(format!(
-            "루트 템플릿 경로는 수정할 수 없습니다. outputDir 또는 .agentCompany/knowledge-base를 사용하세요. 감지된 변경={}",
-            forbidden_summary
-        ));
-    }
-
-    super::push_agent_stream_message(
-        push_tx,
-        &workdir_string,
-        &selected_agent.id,
-        "work-change-verifier",
-        "system",
-        format!(
-            "WORK 소스 변경 확인: {}",
-            summarize_paths(&all_source_paths, 8)
-        ),
-    );
-
-    outcome
+    last_outcome
 }
 
 pub(super) async fn read_work_output_artifact_fingerprints(

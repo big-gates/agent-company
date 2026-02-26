@@ -20,6 +20,7 @@ pub struct InstructionPolicyContext<'a> {
     pub org_level: &'a str,
     pub stage: &'a str,
     pub language: Option<&'a str>,
+    pub agent_type: Option<&'a str>,
 }
 
 pub fn validate_optional_language(language: Option<String>) -> Result<Option<String>, String> {
@@ -65,7 +66,7 @@ pub fn build_agent_instruction(command: &str, context: InstructionPolicyContext<
     let with_language = append_language_guide(&compacted, context.language);
     truncate_preserving_edges(
         &with_language,
-        command_max_chars(context.org_level, context.stage),
+        command_max_chars(context.org_level, context.stage, context.agent_type),
     )
 }
 
@@ -249,8 +250,13 @@ fn artifact_item_limit(stage: &str) -> usize {
     }
 }
 
-fn command_max_chars(org_level: &str, stage: &str) -> usize {
-    runtime_context_budget(org_level, stage).command_max_chars
+fn command_max_chars(org_level: &str, stage: &str, agent_type: Option<&str>) -> usize {
+    let base = runtime_context_budget(org_level, stage).command_max_chars;
+    let multiplier = match agent_type.unwrap_or("").to_lowercase().as_str() {
+        "claude" | "gemini" => 2,
+        _ => 1,
+    };
+    base * multiplier
 }
 
 fn truncate_preserving_edges(value: &str, max_chars: usize) -> String {
@@ -298,6 +304,7 @@ mod tests {
                 org_level: "lead",
                 stage: "WORK",
                 language: Some("Korean"),
+                agent_type: None,
             },
         );
         assert_eq!(rendered, "args: --help");
@@ -311,6 +318,7 @@ mod tests {
                 org_level: "lead",
                 stage: "WORK",
                 language: Some("Korean"),
+                agent_type: None,
             },
         );
 
@@ -327,6 +335,7 @@ mod tests {
                 org_level: "member",
                 stage: "WORK",
                 language: None,
+                agent_type: None,
             },
         );
 
@@ -343,6 +352,7 @@ mod tests {
                 org_level: "lead",
                 stage: "REVIEW",
                 language: None,
+                agent_type: None,
             },
         );
 
@@ -358,6 +368,7 @@ mod tests {
                 org_level: "member",
                 stage: "WORK",
                 language: None,
+                agent_type: None,
             },
         );
 
@@ -377,6 +388,7 @@ mod tests {
                 org_level: "member",
                 stage: "COMPOUND",
                 language: Some("한국어"),
+                agent_type: None,
             },
         );
 

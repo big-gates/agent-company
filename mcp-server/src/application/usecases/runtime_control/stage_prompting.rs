@@ -5,7 +5,6 @@ use crate::{
             agent_instruction_profile, compact_list_items, compact_title, parse_bulleted_items,
             render_bulleted_items, stage_report_focus_hint,
         },
-        context_budget_policy::runtime_context_budget,
         services::{stage_collaboration_instruction, stage_required_outputs},
     },
 };
@@ -20,6 +19,8 @@ pub(super) fn build_auto_stage_command(
     policy_hash: &str,
     output_dir: &str,
     rag_excerpt: Option<&str>,
+    plan_context: Option<&str>,
+    retry_context: Option<&str>,
 ) -> String {
     let profile = agent_instruction_profile(agent.org_level.as_str(), stage);
     let compacted_title = compact_title(task.title.as_str(), profile.max_title_chars);
@@ -79,14 +80,14 @@ pub(super) fn build_auto_stage_command(
             profile.max_dod_item_chars,
         ))
     };
-    let rag_context_limit = runtime_context_budget(agent.org_level.as_str(), stage)
-        .rag_context_max_chars
-        .max(1_200);
+
+    // RAG context: pass through directly (already truncated by RAG engine)
     let rag_context_block = rag_excerpt
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(|value| compact_title(value, rag_context_limit))
+        .map(|value| value.to_string())
         .unwrap_or_else(|| "조회 결과 없음".to_string());
+
     let work_role_instruction = build_work_role_instruction(stage, agent, task);
     let cycle_end_commit_instruction = build_cycle_end_commit_instruction(stage);
     let work_role_instruction_block = if work_role_instruction.is_empty() {
@@ -94,6 +95,30 @@ pub(super) fn build_auto_stage_command(
     } else {
         format!("\nWORK 역할 지침:\n{}\n", work_role_instruction)
     };
+
+    // PLAN context block (injected for WORK and REVIEW stages)
+    let plan_context_block = plan_context
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            format!(
+                "\n[PLAN Stage Output — 이 계획을 기반으로 작업하세요]\n{}\n",
+                value
+            )
+        })
+        .unwrap_or_default();
+
+    // Retry context block (injected on retry attempts)
+    let retry_context_block = retry_context
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            format!(
+                "\n[재시도 컨텍스트 — 이전 실행 실패 원인]\n{}\n위 문제를 반드시 해결하고 재실행하세요.\n",
+                value
+            )
+        })
+        .unwrap_or_default();
 
     format!(
         "Virtual AI Agent Company 자동 실행 지시.\n\
@@ -105,9 +130,8 @@ operatingMode={operating_mode}\n\
 policyHash={policy_hash}\n\
 title={title}\n\
 outputDir={output_dir}\n\
-DoD:\n\
-{dod_lines}\n\
 \n\
+[최우선 작업 정보]\n\
 Directive Goal:\n\
 - {goal_line}\n\
 \n\
@@ -117,17 +141,24 @@ Target Files:\n\
 Verification Commands:\n\
 {verification_lines}\n\
 \n\
+DoD:\n\
+{dod_lines}\n\
+\n\
 Non-Goals:\n\
 {non_goals_lines}\n\
+{plan_context_block}\
+{retry_context_block}\
 \n\
+[참고 컨텍스트]\n\
 RAG Context Excerpt (role/stage):\n\
 {rag_context_block}\n\
+{work_role_instruction_block}\
 \n\
+[실행 규칙]\n\
 협업 규칙:\n\
 - chief -> lead -> member 보고 체계를 준수하세요.\n\
 - {collaboration_instruction}\n\
 - 실행 보고 원칙: {reporting_hint}\n\
-{work_role_instruction_block}\
 \n\
 권장 산출물(현재 stage 기준):\n\
 {required_outputs}\n\
@@ -137,14 +168,9 @@ RAG Context Excerpt (role/stage):\n\
 2) 필요한 검증 명령을 실행하고 실패 시 원인을 수정하세요.\n\
 3) 산출물 문서(계획서·리뷰 보고서·통합 결과 등)는 outputDir에 저장하세요.\n\
 {cycle_end_commit_instruction}\
-4) 현재 브랜치를 기준으로 작업하며, git 브랜치/워크트리 조작은 금지합니다.\n\
-   - 금지: git switch/checkout -b/worktree/rebase/cherry-pick\n\
-5) .agentCompany/state, .agentCompany/logs, .agentCompany/tasks 파일을 직접 보정하지 마세요.\n\
-6) 루트 템플릿 경로(knowledge-base/, rag-agent-core/)는 런타임 자동 실행에서 수정하지 마세요.\n\
-   - 정책/지식 문서는 outputDir에 기록하고, 런타임 반영 경로는 .agentCompany/knowledge-base만 사용하세요.\n\
-7) WORK 완료 근거는 반드시 아래를 충족하세요.\n\
-   - 프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경(artifact-only 금지)\n\
-8) 마지막 응답은 반드시 아래 형식으로 작성하세요.\n\
+4) 금지: git branch/worktree 조작(switch/checkout -b/worktree/rebase/cherry-pick) / .agentCompany 상태파일 직접수정 / 루트 템플릿 경로(knowledge-base/, rag-agent-core/) 변경\n\
+5) WORK 완료 근거: 프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경 필수(artifact-only 금지)\n\
+6) 마지막 응답은 반드시 아래 형식으로 작성하세요.\n\
 - 변경 요약\n\
 - 변경 파일 목록(파일 경로 명시 필수)\n\
 - 실행/검증 명령과 결과(성공/실패 포함)\n\
@@ -158,12 +184,15 @@ RAG Context Excerpt (role/stage):\n\
         target_files_lines = target_files_lines,
         verification_lines = verification_lines,
         non_goals_lines = non_goals_lines,
+        dod_lines = dod_lines,
         rag_context_block = rag_context_block,
         collaboration_instruction = collaboration_instruction,
         required_outputs = required_outputs,
         reporting_hint = reporting_hint,
         cycle_end_commit_instruction = cycle_end_commit_instruction,
         work_role_instruction_block = work_role_instruction_block,
+        plan_context_block = plan_context_block,
+        retry_context_block = retry_context_block,
     )
 }
 
@@ -273,6 +302,8 @@ mod tests {
             "policy-hash",
             ".agentCompany/work/work-abc/work/lead-1",
             Some("Lead는 work-breakdown 기반으로 멤버 위임을 우선한다."),
+            None,
+            None,
         );
 
         assert!(command.contains("lead의 1차 임무는 분해/위임/검증 계획 수립입니다."));
@@ -280,5 +311,64 @@ mod tests {
         assert!(command.contains("work-breakdown.md"));
         assert!(command.contains("member-handoff.md"));
         assert!(command.contains("RAG Context Excerpt"));
+    }
+
+    #[test]
+    fn goal_appears_before_dod_in_prompt() {
+        let mut task = sample_task();
+        task.goal = Some("테스트 목표".to_string());
+        task.dod = vec!["완료 기준 항목".to_string()];
+
+        let command = build_auto_stage_command(
+            &task,
+            "WORK",
+            &sample_agent("chief"),
+            "governed",
+            "policy-hash",
+            ".agentCompany/work/work-abc/work/chief-1",
+            None,
+            None,
+            None,
+        );
+
+        let goal_pos = command.find("테스트 목표").unwrap_or(usize::MAX);
+        let dod_pos = command.find("완료 기준 항목").unwrap_or(usize::MAX);
+        assert!(goal_pos < dod_pos, "Goal should appear before DoD");
+    }
+
+    #[test]
+    fn plan_context_block_injected_when_provided() {
+        let command = build_auto_stage_command(
+            &sample_task(),
+            "WORK",
+            &sample_agent("chief"),
+            "governed",
+            "policy-hash",
+            ".agentCompany/work/work-abc/work/chief-1",
+            None,
+            Some("실행 계획 내용 여기"),
+            None,
+        );
+
+        assert!(command.contains("[PLAN Stage Output"));
+        assert!(command.contains("실행 계획 내용 여기"));
+    }
+
+    #[test]
+    fn retry_context_block_injected_when_provided() {
+        let command = build_auto_stage_command(
+            &sample_task(),
+            "WORK",
+            &sample_agent("chief"),
+            "governed",
+            "policy-hash",
+            ".agentCompany/work/work-abc/work/chief-1",
+            None,
+            None,
+            Some("소스 변경 없음"),
+        );
+
+        assert!(command.contains("[재시도 컨텍스트"));
+        assert!(command.contains("소스 변경 없음"));
     }
 }
