@@ -1,0 +1,34 @@
+{
+  "requiredCounts": {
+    "product": 20,
+    "bugfix": 10,
+    "refactor": 10,
+    "opsPolicy": 10
+  },
+  "tasks": [
+    {
+      "id": "product-001",
+      "category": "product",
+      "timeoutSec": 1800,
+      "instruction": "대시보드 지시 입력 UX를 개선하고 simple/advanced 모드 안내를 추가한다."
+    },
+    {
+      "id": "bugfix-001",
+      "category": "bugfix",
+      "timeoutSec": 1800,
+      "instruction": "directive 제출 시 follow-up 반복 감지 오류를 재현하고 수정한다."
+    },
+    {
+      "id": "refactor-001",
+      "category": "refactor",
+      "timeoutSec": 1800,
+      "instruction": "runtime_control.rs의 directive 파싱 로직을 모듈화하고 회귀 테스트를 추가한다."
+    },
+    {
+      "id": "ops-policy-001",
+      "category": "opsPolicy",
+      "timeoutSec": 1200,
+      "instruction": "승인 매트릭스 검증 실패 시 차단 사유를 사용자 안내 문구로 표준화한다."
+    }
+  ]
+}

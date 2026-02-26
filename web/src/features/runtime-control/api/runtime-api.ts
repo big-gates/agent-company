@@ -5,6 +5,8 @@ import type {
   RuntimeAgentMessageRequest,
   RuntimeAgentMessageResponse,
   RuntimeAgentGuidelinesResponse,
+  RuntimeDirectiveDraftRequest,
+  RuntimeDirectiveDraftResponse,
   RuntimeDirectiveRequest,
   RuntimeDirectiveResponse,
   RuntimeScalingPolicy,
@@ -262,6 +264,20 @@ export async function submitRuntimeDirective(
   auth?: { userId?: string },
 ) {
   return await requestRuntime<RuntimeDirectiveResponse>("/api/runtime/directives", {
+    method: "POST",
+    headers: {
+      "x-agent-company-user-id": auth?.userId?.trim() || "ceo-user",
+      "x-agent-company-user-role": "ceo",
+    },
+    body: JSON.stringify(request),
+  });
+}
+
+export async function draftRuntimeDirective(
+  request: RuntimeDirectiveDraftRequest,
+  auth?: { userId?: string },
+) {
+  return await requestRuntime<RuntimeDirectiveDraftResponse>("/api/runtime/directives/draft", {
     method: "POST",
     headers: {
       "x-agent-company-user-id": auth?.userId?.trim() || "ceo-user",

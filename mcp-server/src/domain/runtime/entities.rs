@@ -22,6 +22,14 @@ pub struct WorkTask {
     pub work_id: String,
     pub title: String,
     pub dod: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub target_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verification_commands: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub non_goals: Vec<String>,
     pub assignee: String,
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1,0 +1,10 @@
+{
+  "name": "baseline",
+  "apiBaseUrl": "http://127.0.0.1:4070",
+  "workdir": "/Users/foodtech/agentCompany",
+  "userId": "benchmark-ceo",
+  "operatingMode": "governed",
+  "priority": "high",
+  "riskLevel": "low",
+  "skipAutoApproveSetting": false
+}

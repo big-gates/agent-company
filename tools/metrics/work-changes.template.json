@@ -1,0 +1,12 @@
+{
+  "work-11111111-1-20260226-000000000": [
+    "web/src/app/routes/dashboard.tsx",
+    "mcp-server/src/application/usecases/runtime_control.rs"
+  ],
+  "work-22222222-1-20260226-000000000": {
+    "paths": [
+      "web/src/features/runtime-control/api/runtime-api.ts",
+      "web/src/features/runtime-control/model/runtime-types.ts"
+    ]
+  }
+}

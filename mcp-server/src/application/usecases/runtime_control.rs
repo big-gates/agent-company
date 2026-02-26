@@ -76,7 +76,8 @@ use crate::{
                 ProviderStatusItem, RuntimeAgentGuidelineRoleItem, RuntimeAgentGuidelinesResponse,
                 RuntimeAgentMessageResponse, RuntimeAgentStreamPayload, RuntimeApprovalRuleItem,
                 RuntimeApprovalValidateApprover, RuntimeApprovalValidateResponse,
-                RuntimeCommandResponse, RuntimeDirectiveResponse, RuntimeErrorPayload,
+                RuntimeCommandResponse, RuntimeDirectiveDraftResponse, RuntimeDirectiveResponse,
+                RuntimeErrorPayload,
                 RuntimeExecutionSettingsRequest, RuntimeExecutionSettingsResponse,
                 RuntimeLogPayload, RuntimeMetricsResponse, RuntimeOperatingModeResponse,
                 RuntimeOrgChartNodeItem, RuntimeOrgChartResponse, RuntimeProvidersResponse,
@@ -460,11 +461,38 @@ const ARTIFACT_ONLY_OVERRIDE_HINTS: [&str; 2] = ["테스트 계획", "test plan"
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct DirectiveStructuredFields {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    goal: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    target_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    verification_commands: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    non_goals: Vec<String>,
+}
+
+impl DirectiveStructuredFields {
+    fn is_empty(&self) -> bool {
+        self.goal
+            .as_deref()
+            .map(|value| value.trim().is_empty())
+            .unwrap_or(true)
+            && self.target_files.is_empty()
+            && self.verification_commands.is_empty()
+            && self.non_goals.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct DirectiveRecord {
     directive_id: String,
     workdir: String,
     issued_by: String,
     instruction: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    structured_fields: Option<DirectiveStructuredFields>,
     priority: String,
     operating_mode: String,
     risk_level: String,
@@ -1705,6 +1733,58 @@ impl RuntimeControlService {
         Ok(())
     }
 
+    pub async fn draft_directive(
+        &self,
+        workdir: String,
+        instruction: String,
+        operating_mode: Option<String>,
+        risk_level: Option<String>,
+    ) -> Result<RuntimeDirectiveDraftResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        if !self.repository.workspace_exists(&normalized).await {
+            return Err(ApplicationError::Validation(
+                "워크스페이스가 초기화되지 않았습니다. 먼저 Runtime 초기화를 실행해 주세요."
+                    .to_string(),
+            ));
+        }
+
+        let paths = self.repository.resolve_paths(normalized);
+        let raw_instruction = normalize_agent_field(&instruction, "instruction")?;
+        let task_title = build_task_title_from_instruction(&raw_instruction);
+
+        let operating_mode_from_runtime = read_operating_mode_from_config(&paths).await?;
+        if let Some(requested_mode) = operating_mode {
+            let normalized_mode = normalize_operating_mode(&requested_mode)?;
+            if normalized_mode != operating_mode_from_runtime {
+                return Err(ApplicationError::Validation(format!(
+                    "operatingMode 불일치: runtime={}, directive={}",
+                    operating_mode_from_runtime, normalized_mode
+                )));
+            }
+        }
+
+        let normalized_risk_level = normalize_risk_level(risk_level)?;
+        let structured = parse_directive_structured_fields(&raw_instruction, &task_title);
+        let (draft_fields, notices) = build_simple_mode_structured_fields(
+            structured,
+            &raw_instruction,
+            &normalized_risk_level,
+        );
+        let draft_instruction = merge_instruction_with_structured_fields(&raw_instruction, &draft_fields);
+        validate_code_change_only_directive(&draft_instruction)?;
+
+        Ok(RuntimeDirectiveDraftResponse {
+            ok: true,
+            source_instruction: raw_instruction,
+            draft_instruction,
+            goal: draft_fields.goal,
+            target_files: draft_fields.target_files,
+            verification_commands: draft_fields.verification_commands,
+            non_goals: draft_fields.non_goals,
+            notices,
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn submit_directive(
         &self,
@@ -1727,8 +1807,42 @@ impl RuntimeControlService {
 
         let workdir_key = normalized.to_string_lossy().to_string();
         let paths = self.repository.resolve_paths(normalized.clone());
-        let normalized_instruction = normalize_agent_field(&instruction, "instruction")?;
+        let raw_instruction = normalize_agent_field(&instruction, "instruction")?;
+        let mut directives = read_directive_records_for_paths(&paths).await?;
+        let initial_task_title = build_task_title_from_instruction(&raw_instruction);
+        if is_follow_up_instruction(&raw_instruction)
+            && !parse_follow_up_repeat_confirmation(&raw_instruction)
+            && let Some(repeated_directive_id) = find_repeated_follow_up_directive_id(
+                &directives,
+                &raw_instruction,
+                &initial_task_title,
+            )
+        {
+            return Err(ApplicationError::Validation(format!(
+                "유사 follow-up directive 반복 감지: {}. 자동 생성은 중단합니다. 계속하려면 instruction에 `confirmRepeat: true`를 추가해 다시 제출해 주세요.",
+                repeated_directive_id
+            )));
+        }
+
+        let follow_up_policy_repeat = is_policy_repetition_follow_up_instruction(&raw_instruction);
+        let mut structured_fields =
+            parse_directive_structured_fields(&raw_instruction, &initial_task_title);
+        if follow_up_policy_repeat {
+            structured_fields = enforce_feature_development_structured_fields(structured_fields);
+        }
+        let normalized_instruction = if follow_up_policy_repeat {
+            merge_instruction_with_forced_feature_conversion(&raw_instruction, &structured_fields)
+        } else {
+            raw_instruction.clone()
+        };
         validate_code_change_only_directive(&normalized_instruction)?;
+        let task_title = if follow_up_policy_repeat {
+            truncate_with_ellipsis(&format!("기능개발 전환: {}", initial_task_title), 120)
+        } else {
+            initial_task_title.clone()
+        };
+        let directive_dod = build_directive_based_dod(&structured_fields, follow_up_policy_repeat);
+        let structured_fields_for_record = (!structured_fields.is_empty()).then_some(structured_fields.clone());
         let normalized_priority = normalize_priority(&priority)?;
         let normalized_risk_level = normalize_risk_level(Some(risk_level))?;
         let normalized_issued_by = normalize_agent_field(&issued_by, "issuedBy")?;
@@ -1766,8 +1880,6 @@ impl RuntimeControlService {
         let directive_id = format!("directive-{}", uuid::Uuid::new_v4());
         let request_id = format!("req-{}", uuid::Uuid::new_v4());
         let now = Utc::now().to_rfc3339();
-        let task_title = build_task_title_from_instruction(&normalized_instruction);
-        let mut directives = read_directive_records_for_paths(&paths).await?;
         directives.insert(
             0,
             DirectiveRecord {
@@ -1775,6 +1887,7 @@ impl RuntimeControlService {
                 workdir: workdir_key.clone(),
                 issued_by: normalized_issued_by.clone(),
                 instruction: normalized_instruction.clone(),
+                structured_fields: structured_fields_for_record.clone(),
                 priority: normalized_priority.clone(),
                 operating_mode: operating_mode_from_runtime.clone(),
                 risk_level: normalized_risk_level.clone(),
@@ -1848,11 +1961,11 @@ impl RuntimeControlService {
             tasks.push(WorkTask {
                 work_id: work_id.clone(),
                 title: task_title.clone(),
-                dod: vec![
-                    "Chief brief가 작성/확정되었다.".to_string(),
-                    "Lead/Member 실행 결과가 리뷰 완료되었다.".to_string(),
-                    "CEO 대시보드에 완료 상태가 반영되었다.".to_string(),
-                ],
+                dod: directive_dod.clone(),
+                goal: structured_fields.goal.clone(),
+                target_files: structured_fields.target_files.clone(),
+                verification_commands: structured_fields.verification_commands.clone(),
+                non_goals: structured_fields.non_goals.clone(),
                 assignee: chief.id.clone(),
                 status: "pending".to_string(),
                 directive_id: Some(directive_id.clone()),
@@ -2299,7 +2412,7 @@ impl RuntimeControlService {
                         };
                         let agent = RuntimeUserAgent {
                             id: uuid::Uuid::new_v4().to_string(),
-                            r#type: "codex".to_string(),
+                            r#type: resolve_default_agent_provider("member"),
                             display_name: format!("Member {} {}", target_group_id, index + 1),
                             persona_summary: "자동 스케일업으로 생성된 실행 담당".to_string(),
                             org_level: "member".to_string(),
@@ -2363,7 +2476,7 @@ impl RuntimeControlService {
                     }) {
                         let lead = RuntimeUserAgent {
                             id: uuid::Uuid::new_v4().to_string(),
-                            r#type: "codex".to_string(),
+                            r#type: resolve_default_agent_provider("lead"),
                             display_name: format!("Lead {}", target_group_id),
                             persona_summary: "자동 활성화된 팀 리드".to_string(),
                             org_level: "lead".to_string(),
@@ -2547,9 +2660,7 @@ impl RuntimeControlService {
                 0,
                 RuntimeUserAgent {
                     id: uuid::Uuid::new_v4().to_string(),
-                    // 자동 생성되는 chief/lead/member는 모두 codex로 고정한다.
-                    // (사용자 요청 기준)
-                    r#type: "codex".to_string(),
+                    r#type: resolve_default_agent_provider("chief"),
                     display_name: "Strategy Chief".to_string(),
                     persona_summary:
                         "고정 운영 chief. CEO 지시를 lead/team으로 위임하고 리스크를 통제한다."
@@ -4226,6 +4337,29 @@ fn normalize_priority(value: &str) -> Result<String, ApplicationError> {
     }
 }
 
+fn preferred_provider_for_org_level(org_level: &str) -> &'static str {
+    match org_level.trim().to_lowercase().as_str() {
+        "chief" => "claude",
+        "lead" | "member" => "codex",
+        _ => "codex",
+    }
+}
+
+fn resolve_default_agent_provider(org_level: &str) -> String {
+    let preferred = preferred_provider_for_org_level(org_level);
+    if is_binary_installed(preferred) {
+        return preferred.to_string();
+    }
+
+    for fallback in ["codex", "claude", "gemini"] {
+        if is_binary_installed(fallback) {
+            return fallback.to_string();
+        }
+    }
+
+    preferred.to_string()
+}
+
 fn retry_status_from_stage(stage: &str) -> &'static str {
     match stage.trim().to_uppercase().as_str() {
         "PLAN" => "planning",
@@ -4433,6 +4567,10 @@ fn build_readjustment_task(source: &WorkTask, new_work_id: String, reason: &str)
         work_id: new_work_id,
         title,
         dod,
+        goal: source.goal.clone(),
+        target_files: source.target_files.clone(),
+        verification_commands: source.verification_commands.clone(),
+        non_goals: source.non_goals.clone(),
         assignee: source.assignee.clone(),
         status: "pending".to_string(),
         directive_id: source.directive_id.clone(),
@@ -4986,6 +5124,749 @@ fn build_task_title_from_instruction(instruction: &str) -> String {
     }
 
     truncate_with_ellipsis(&headline, 120)
+}
+
+fn normalize_structured_directive_key(raw: &str) -> String {
+    raw.trim()
+        .to_lowercase()
+        .chars()
+        .filter(|ch| ch.is_alphanumeric() || (*ch >= '가' && *ch <= '힣'))
+        .collect::<String>()
+}
+
+fn parse_structured_directive_kv_line(line: &str) -> Option<(String, String)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let mut stripped = trimmed;
+    loop {
+        let normalized =
+            strip_markdown_checkbox_prefix(strip_ordered_list_prefix(strip_unordered_list_prefix(
+                stripped,
+            )));
+        if normalized == stripped {
+            break;
+        }
+        stripped = normalized;
+    }
+    if stripped.is_empty() {
+        return None;
+    }
+
+    for delimiter in ['=', ':', '：'] {
+        let Some(index) = stripped.find(delimiter) else {
+            continue;
+        };
+        let key = stripped[..index].trim();
+        let value = stripped[index + delimiter.len_utf8()..].trim();
+        if key.is_empty() || value.is_empty() {
+            continue;
+        }
+        return Some((key.to_string(), value.to_string()));
+    }
+
+    None
+}
+
+fn split_structured_directive_values(raw: &str) -> Vec<String> {
+    raw.split(|ch| matches!(ch, '\n' | ',' | ';' | '|'))
+        .map(strip_instruction_list_prefix)
+        .map(|value| {
+            value
+                .trim()
+                .trim_matches(|ch: char| matches!(ch, '`' | '"' | '\''))
+                .to_string()
+        })
+        .filter(|value| !value.is_empty())
+        .collect()
+}
+
+fn push_unique_structured_value(
+    values: &mut Vec<String>,
+    value: &str,
+    max_items: usize,
+    max_chars: usize,
+) {
+    let normalized = value.trim();
+    if normalized.is_empty() {
+        return;
+    }
+    let compacted = truncate_with_ellipsis(normalized, max_chars);
+    let dedupe_key = compacted.to_lowercase();
+    if values
+        .iter()
+        .any(|existing| existing.to_lowercase() == dedupe_key)
+    {
+        return;
+    }
+    if values.len() >= max_items {
+        return;
+    }
+    values.push(compacted);
+}
+
+fn is_goal_field_key(key: &str) -> bool {
+    matches!(
+        key,
+        "goal" | "goals" | "objective" | "objectives" | "목표" | "핵심목표" | "성과목표"
+    )
+}
+
+fn is_target_files_field_key(key: &str) -> bool {
+    matches!(
+        key,
+        "targetfiles"
+            | "targetfile"
+            | "files"
+            | "file"
+            | "scope"
+            | "codechangescope"
+            | "수정대상파일경로"
+            | "수정대상파일"
+            | "대상파일"
+            | "변경범위"
+            | "코드변경범위"
+    )
+}
+
+fn is_verification_field_key(key: &str) -> bool {
+    matches!(
+        key,
+        "verificationcommands"
+            | "verificationcommand"
+            | "verification"
+            | "verify"
+            | "testcommands"
+            | "testcommand"
+            | "검증"
+            | "검증명령"
+            | "테스트명령"
+            | "테스트검증명령"
+    )
+}
+
+fn is_non_goals_field_key(key: &str) -> bool {
+    matches!(
+        key,
+        "nongoals"
+            | "nongoal"
+            | "outofscope"
+            | "outscope"
+            | "nonobjective"
+            | "비범위"
+            | "제외범위"
+            | "비목표"
+    )
+}
+
+fn is_repeat_confirmation_field_key(key: &str) -> bool {
+    matches!(
+        key,
+        "confirmrepeat"
+            | "repeatconfirm"
+            | "repeatconfirmed"
+            | "followupconfirm"
+            | "followuprepeatconfirm"
+    )
+}
+
+fn parse_boolish(value: &str) -> bool {
+    matches!(
+        value.trim().to_lowercase().as_str(),
+        "1" | "true" | "yes" | "y" | "on" | "확인" | "승인"
+    )
+}
+
+fn looks_like_target_file_hint(value: &str) -> bool {
+    let normalized = value.trim().to_lowercase();
+    if normalized.is_empty() {
+        return false;
+    }
+
+    normalized.contains("src/")
+        || normalized.contains("mcp-server/")
+        || normalized.contains("web/src/")
+        || normalized.contains("*.rs")
+        || normalized.contains("*.ts")
+        || normalized.contains("*.tsx")
+        || normalized.contains(".rs")
+        || normalized.contains(".ts")
+        || normalized.contains(".tsx")
+        || normalized.contains("**")
+}
+
+fn looks_like_verification_command_hint(value: &str) -> bool {
+    let normalized = value.trim();
+    if normalized.is_empty() {
+        return false;
+    }
+    let first = normalized
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+    matches!(
+        first.as_str(),
+        "npm"
+            | "pnpm"
+            | "yarn"
+            | "cargo"
+            | "uv"
+            | "pytest"
+            | "python"
+            | "bash"
+            | "sh"
+            | "go"
+            | "node"
+            | "./gradlew"
+            | "gradle"
+    ) || normalized.contains(" test")
+        || normalized.contains(" typecheck")
+        || normalized.contains(" lint")
+        || normalized.contains("verify")
+}
+
+fn parse_directive_structured_fields(
+    instruction: &str,
+    task_title: &str,
+) -> DirectiveStructuredFields {
+    let mut fields = DirectiveStructuredFields {
+        goal: None,
+        target_files: Vec::new(),
+        verification_commands: Vec::new(),
+        non_goals: Vec::new(),
+    };
+
+    for raw_line in instruction.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        if let Some((key, value)) = parse_structured_directive_kv_line(trimmed) {
+            let normalized_key = normalize_structured_directive_key(&key);
+            if is_goal_field_key(&normalized_key) {
+                if fields.goal.is_none() {
+                    fields.goal = Some(truncate_with_ellipsis(value.trim(), 220));
+                }
+                continue;
+            }
+            if is_target_files_field_key(&normalized_key) {
+                for item in split_structured_directive_values(&value) {
+                    push_unique_structured_value(&mut fields.target_files, &item, 8, 160);
+                }
+                continue;
+            }
+            if is_verification_field_key(&normalized_key) {
+                for item in split_structured_directive_values(&value) {
+                    push_unique_structured_value(&mut fields.verification_commands, &item, 8, 180);
+                }
+                continue;
+            }
+            if is_non_goals_field_key(&normalized_key) {
+                for item in split_structured_directive_values(&value) {
+                    push_unique_structured_value(&mut fields.non_goals, &item, 6, 180);
+                }
+                continue;
+            }
+        }
+
+        let normalized_line =
+            strip_markdown_checkbox_prefix(strip_ordered_list_prefix(strip_unordered_list_prefix(
+                trimmed,
+            )))
+            .trim();
+        if normalized_line.is_empty() {
+            continue;
+        }
+
+        if fields.goal.is_none()
+            && (normalized_line.contains("목표")
+                || normalized_line.to_lowercase().contains("goal")
+                || normalized_line.to_lowercase().contains("objective"))
+            && let Some((_, value)) = parse_structured_directive_kv_line(normalized_line)
+        {
+            fields.goal = Some(truncate_with_ellipsis(value.trim(), 220));
+            continue;
+        }
+
+        if looks_like_target_file_hint(normalized_line) {
+            push_unique_structured_value(&mut fields.target_files, normalized_line, 8, 160);
+            continue;
+        }
+
+        if looks_like_verification_command_hint(normalized_line)
+            && (normalized_line.to_lowercase().contains("test")
+                || normalized_line.to_lowercase().contains("verify")
+                || normalized_line.to_lowercase().contains("typecheck")
+                || normalized_line.to_lowercase().contains("lint")
+                || normalized_line.to_lowercase().contains("cargo")
+                || normalized_line.to_lowercase().contains("npm")
+                || normalized_line.to_lowercase().contains("pnpm"))
+        {
+            push_unique_structured_value(
+                &mut fields.verification_commands,
+                normalized_line,
+                8,
+                180,
+            );
+            continue;
+        }
+
+        let lowered = normalized_line.to_lowercase();
+        if lowered.contains("비범위")
+            || lowered.contains("제외")
+            || lowered.contains("non-goal")
+            || lowered.contains("non goal")
+            || lowered.contains("out of scope")
+        {
+            push_unique_structured_value(&mut fields.non_goals, normalized_line, 6, 180);
+        }
+    }
+
+    if fields.goal.is_none() {
+        let trimmed_title = task_title.trim();
+        if !trimmed_title.is_empty() && trimmed_title != "새 작업" {
+            fields.goal = Some(truncate_with_ellipsis(trimmed_title, 220));
+        }
+    }
+
+    fields
+}
+
+fn contains_any_token(haystack: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|needle| haystack.contains(needle))
+}
+
+fn infer_simple_mode_target_files(instruction: &str) -> Vec<String> {
+    let normalized = instruction.to_lowercase();
+    let frontend_tokens = [
+        "frontend",
+        "ui",
+        "ux",
+        "dashboard",
+        "component",
+        "react",
+        "web/",
+        ".tsx",
+        ".ts",
+        "화면",
+        "페이지",
+        "프론트",
+    ];
+    let backend_tokens = [
+        "backend",
+        "api",
+        "server",
+        "runtime",
+        "mcp",
+        "rust",
+        ".rs",
+        "도메인",
+        "엔드포인트",
+        "백엔드",
+    ];
+    let rag_tokens = [
+        "rag",
+        "retrieval",
+        "index",
+        "embedding",
+        "knowledge-base",
+        "knowledge base",
+    ];
+
+    let mut targets = Vec::<String>::new();
+    if contains_any_token(&normalized, &backend_tokens) {
+        targets.push("mcp-server/src/**".to_string());
+    }
+    if contains_any_token(&normalized, &frontend_tokens) {
+        targets.push("web/src/**".to_string());
+    }
+    if contains_any_token(&normalized, &rag_tokens) {
+        targets.push("rag-engine/**".to_string());
+        targets.push("knowledge-base/**".to_string());
+    }
+
+    if targets.is_empty() {
+        targets.push("mcp-server/src/**".to_string());
+        targets.push("web/src/**".to_string());
+    }
+
+    targets
+}
+
+fn infer_simple_mode_verification_commands(target_files: &[String]) -> Vec<String> {
+    let normalized_paths = target_files
+        .iter()
+        .map(|path| path.to_lowercase())
+        .collect::<Vec<_>>();
+    let has_backend_scope = normalized_paths
+        .iter()
+        .any(|path| path.contains("mcp-server/") || path.ends_with(".rs") || path.contains(".rs"));
+    let has_frontend_scope = normalized_paths.iter().any(|path| {
+        path.contains("web/")
+            || path.ends_with(".ts")
+            || path.ends_with(".tsx")
+            || path.contains(".ts")
+            || path.contains(".tsx")
+            || path.contains(".css")
+    });
+    let has_rag_scope = normalized_paths
+        .iter()
+        .any(|path| path.contains("rag-engine/") || path.contains("knowledge-base/"));
+
+    let mut commands = Vec::<String>::new();
+    if has_backend_scope {
+        commands.push("cargo test --no-fail-fast -p mcp-server".to_string());
+    }
+    if has_frontend_scope {
+        commands.push("npm -C web run -s typecheck".to_string());
+    }
+    if has_rag_scope {
+        commands.push("uv run --project rag-engine rag-engine/cli.py status".to_string());
+    }
+
+    if commands.is_empty() {
+        commands.push("cargo test --no-fail-fast -p mcp-server".to_string());
+        commands.push("npm -C web run -s typecheck".to_string());
+    }
+
+    commands
+}
+
+fn infer_simple_mode_non_goals(risk_level: &str) -> Vec<String> {
+    let mut items = vec![
+        "요청 범위를 벗어난 파일/모듈은 변경하지 않는다.".to_string(),
+        "정책 문구/산출물만 수정하고 코드 변경 없이 종료하지 않는다.".to_string(),
+    ];
+    if risk_level == RISK_LEVEL_HIGH {
+        items.push("DB 스키마/운영 인프라 변경은 이번 지시 범위에서 제외한다.".to_string());
+    }
+    items
+}
+
+fn build_simple_mode_structured_fields(
+    mut fields: DirectiveStructuredFields,
+    instruction: &str,
+    risk_level: &str,
+) -> (DirectiveStructuredFields, Vec<String>) {
+    let mut notices = Vec::<String>::new();
+
+    if fields
+        .goal
+        .as_deref()
+        .map(|value| value.trim().is_empty())
+        .unwrap_or(true)
+    {
+        fields.goal = Some("요청한 기능/버그 수정을 코드 변경과 검증으로 완료한다.".to_string());
+        notices.push("goal 초안을 자동 생성했습니다.".to_string());
+    }
+
+    if fields.target_files.is_empty() {
+        for item in infer_simple_mode_target_files(instruction) {
+            push_unique_structured_value(&mut fields.target_files, &item, 8, 160);
+        }
+        notices.push("scope(targetFiles) 초안을 자동 생성했습니다.".to_string());
+    }
+
+    if fields.verification_commands.is_empty() {
+        for item in infer_simple_mode_verification_commands(&fields.target_files) {
+            push_unique_structured_value(&mut fields.verification_commands, &item, 8, 180);
+        }
+        notices.push("verificationCommands 초안을 자동 생성했습니다.".to_string());
+    }
+
+    if fields.non_goals.is_empty() {
+        for item in infer_simple_mode_non_goals(risk_level) {
+            push_unique_structured_value(&mut fields.non_goals, &item, 6, 180);
+        }
+        notices.push("nonGoals 초안을 자동 생성했습니다.".to_string());
+    }
+
+    (fields, notices)
+}
+
+fn merge_instruction_with_structured_fields(
+    instruction: &str,
+    fields: &DirectiveStructuredFields,
+) -> String {
+    let mut lines = vec![instruction.trim().to_string()];
+
+    if let Some(goal) = fields.goal.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+        lines.push(format!("goal: {}", truncate_with_ellipsis(goal, 220)));
+    }
+    if !fields.target_files.is_empty() {
+        lines.push(format!(
+            "targetFiles: {}",
+            summarize_structured_field_list(&fields.target_files, 8, 120)
+        ));
+    }
+    if !fields.verification_commands.is_empty() {
+        lines.push(format!(
+            "verificationCommands: {}",
+            summarize_structured_field_list(&fields.verification_commands, 8, 140)
+        ));
+    }
+    if !fields.non_goals.is_empty() {
+        lines.push(format!(
+            "nonGoals: {}",
+            summarize_structured_field_list(&fields.non_goals, 6, 140)
+        ));
+    }
+
+    lines.join("\n")
+}
+
+fn summarize_structured_field_list(values: &[String], max_items: usize, max_chars: usize) -> String {
+    values
+        .iter()
+        .take(max_items)
+        .map(|value| truncate_with_ellipsis(value, max_chars))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn enforce_feature_development_structured_fields(
+    mut fields: DirectiveStructuredFields,
+) -> DirectiveStructuredFields {
+    if fields
+        .goal
+        .as_deref()
+        .map(|value| value.trim().is_empty())
+        .unwrap_or(true)
+    {
+        fields.goal = Some("반복 정책 문구 정리가 아닌 실제 기능 개발 결과를 완료한다.".to_string());
+    }
+    if fields.target_files.is_empty() {
+        fields.target_files = vec!["mcp-server/src/**".to_string(), "web/src/**".to_string()];
+    }
+    if fields.verification_commands.is_empty() {
+        fields.verification_commands = vec![
+            "npm -C web run -s typecheck".to_string(),
+            "cargo test -q -p mcp-server".to_string(),
+        ];
+    }
+    if fields.non_goals.is_empty() {
+        fields
+            .non_goals
+            .push("정책 문구/산출물만 반복 수정하고 기능 변경 없이 종료하지 않는다.".to_string());
+    } else {
+        push_unique_structured_value(
+            &mut fields.non_goals,
+            "정책 문구/산출물만 반복 수정하고 기능 변경 없이 종료하지 않는다.",
+            6,
+            180,
+        );
+    }
+
+    fields
+}
+
+fn build_directive_based_dod(fields: &DirectiveStructuredFields, force_feature_conversion: bool) -> Vec<String> {
+    let mut dod = Vec::<String>::new();
+
+    if let Some(goal) = fields.goal.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+        dod.push(format!(
+            "목표 달성: {}",
+            truncate_with_ellipsis(goal, 140)
+        ));
+    }
+
+    if !fields.target_files.is_empty() {
+        dod.push(format!(
+            "대상 파일 변경 완료: {}",
+            summarize_structured_field_list(&fields.target_files, 4, 80)
+        ));
+    } else {
+        dod.push("코드 변경 범위를 명시하고 대상 소스 파일 수정을 완료한다.".to_string());
+    }
+
+    if !fields.verification_commands.is_empty() {
+        dod.push(format!(
+            "검증 명령 통과: {}",
+            summarize_structured_field_list(&fields.verification_commands, 3, 90)
+        ));
+    } else {
+        dod.push("검증 명령을 최소 1개 이상 실행하고 결과를 보고한다.".to_string());
+    }
+
+    if !fields.non_goals.is_empty() {
+        dod.push(format!(
+            "비범위 준수: {}",
+            summarize_structured_field_list(&fields.non_goals, 3, 90)
+        ));
+    }
+
+    if force_feature_conversion {
+        dod.push("정책 문구 반복이 아닌 기능 개발 산출물(코드+검증)로 완료한다.".to_string());
+    }
+
+    push_unique_structured_value(
+        &mut dod,
+        "프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경(artifact-only 금지)",
+        8,
+        180,
+    );
+
+    while dod.len() < 3 {
+        dod.push("Chief->Lead->Member 실행 및 REVIEW 근거를 산출물로 남긴다.".to_string());
+    }
+
+    dod
+}
+
+fn merge_instruction_with_forced_feature_conversion(
+    instruction: &str,
+    fields: &DirectiveStructuredFields,
+) -> String {
+    let mut lines = vec![instruction.trim().to_string()];
+
+    if !fields.target_files.is_empty() {
+        lines.push(format!(
+            "scope={}",
+            summarize_structured_field_list(&fields.target_files, 6, 120)
+        ));
+    }
+    if !fields.verification_commands.is_empty() {
+        lines.push(format!(
+            "verification={}",
+            summarize_structured_field_list(&fields.verification_commands, 6, 140)
+        ));
+    }
+    if !fields.non_goals.is_empty() {
+        lines.push(format!(
+            "nonGoals={}",
+            summarize_structured_field_list(&fields.non_goals, 4, 140)
+        ));
+    }
+    lines.push("featureConversion=true".to_string());
+
+    lines.join("\n")
+}
+
+fn is_follow_up_instruction(instruction: &str) -> bool {
+    let normalized = instruction.to_lowercase();
+    normalized.contains("[follow-up:")
+        || normalized.contains("후속 작업 진행 요청")
+        || normalized.contains("relatedworkid")
+}
+
+fn parse_follow_up_repeat_confirmation(instruction: &str) -> bool {
+    let normalized = instruction.to_lowercase();
+    if normalized.contains("[confirm-repeat]") || normalized.contains("confirm_repeat=true") {
+        return true;
+    }
+
+    for raw_line in instruction.lines() {
+        let Some((key, value)) = parse_structured_directive_kv_line(raw_line) else {
+            continue;
+        };
+        let normalized_key = normalize_structured_directive_key(&key);
+        if is_repeat_confirmation_field_key(&normalized_key) && parse_boolish(&value) {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn normalize_follow_up_similarity_title(title: &str) -> String {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    let without_related = strip_follow_up_metadata_tail(trimmed);
+    let without_prefix = without_related
+        .trim()
+        .strip_prefix("후속 작업 진행 요청:")
+        .or_else(|| without_related.trim().strip_prefix("후속 작업 진행 요청"))
+        .map(str::trim)
+        .unwrap_or_else(|| without_related.trim());
+
+    let lowered = without_prefix.to_lowercase();
+    let mut compact = String::new();
+    for ch in lowered.chars() {
+        if ch.is_alphanumeric() || (ch >= '가' && ch <= '힣') {
+            compact.push(ch);
+        }
+    }
+    compact
+}
+
+fn follow_up_titles_are_similar(left: &str, right: &str) -> bool {
+    let left_compact = normalize_follow_up_similarity_title(left);
+    let right_compact = normalize_follow_up_similarity_title(right);
+    if left_compact.is_empty() || right_compact.is_empty() {
+        return false;
+    }
+    if left_compact == right_compact {
+        return true;
+    }
+    if left_compact.contains(&right_compact) || right_compact.contains(&left_compact) {
+        return true;
+    }
+
+    let left_tokens = tokenize_alnum(&left_compact);
+    let right_tokens = tokenize_alnum(&right_compact);
+    if left_tokens.is_empty() || right_tokens.is_empty() {
+        return false;
+    }
+
+    let left_set = left_tokens.into_iter().collect::<HashSet<_>>();
+    let right_set = right_tokens.into_iter().collect::<HashSet<_>>();
+    let overlap = left_set.intersection(&right_set).count();
+    let left_ratio = overlap as f64 / left_set.len() as f64;
+    let right_ratio = overlap as f64 / right_set.len() as f64;
+
+    left_ratio >= 0.7 && right_ratio >= 0.7
+}
+
+fn find_repeated_follow_up_directive_id(
+    directives: &[DirectiveRecord],
+    candidate_instruction: &str,
+    candidate_title: &str,
+) -> Option<String> {
+    let related = extract_related_work_id_from_instruction(candidate_instruction);
+
+    directives
+        .iter()
+        .filter(|directive| is_active_directive_status_for_follow_up(&directive.status))
+        .filter(|directive| is_follow_up_instruction(&directive.instruction))
+        .filter(|directive| {
+            if let Some(related_work_id) = related.as_deref() {
+                return extract_related_work_id_from_instruction(&directive.instruction)
+                    .as_deref()
+                    == Some(related_work_id);
+            }
+            true
+        })
+        .find(|directive| {
+            let existing_title = build_task_title_from_instruction(&directive.instruction);
+            follow_up_titles_are_similar(&existing_title, candidate_title)
+        })
+        .map(|directive| directive.directive_id.clone())
+}
+
+fn is_policy_repetition_follow_up_instruction(instruction: &str) -> bool {
+    if !is_follow_up_instruction(instruction) {
+        return false;
+    }
+
+    let validation_source = code_change_validation_source_text(instruction);
+    let normalized = validation_source.trim().to_lowercase();
+    if normalized.is_empty() {
+        return false;
+    }
+
+    let stripped = strip_policy_only_hints(&normalized);
+    let has_actionable_scope = contains_any_hint(&stripped, &CODE_CHANGE_ACTIONABLE_SCOPE_HINTS)
+        && contains_any_hint(&stripped, &CODE_CHANGE_ACTION_HINTS)
+        && contains_any_hint(&stripped, &CODE_CHANGE_STRONG_SCOPE_HINTS);
+
+    contains_policy_only_hint(&normalized) && !has_actionable_scope
 }
 
 fn contains_any_hint(normalized: &str, hints: &[&str]) -> bool {
@@ -8576,6 +9457,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 &args.execution_state,
                                 &args.paths,
                                 &args.workdir,
+                                args.config.rag_engine_root.as_ref(),
                                 execution_workdir_path,
                                 &task_snapshot,
                                 &stage_snapshot,
@@ -8737,6 +9619,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                                         &args.execution_state,
                                                         &args.paths,
                                                         &args.workdir,
+                                                        args.config.rag_engine_root.as_ref(),
                                                         Some(member_session.path.as_path()),
                                                         &task_snapshot,
                                                         &stage_snapshot,
@@ -8889,6 +9772,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 &args.execution_state,
                                 &args.paths,
                                 &args.workdir,
+                                args.config.rag_engine_root.as_ref(),
                                 execution_workdir_path,
                                 &task_snapshot,
                                 &stage_snapshot,
@@ -9122,6 +10006,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             &args.execution_state,
                             &args.paths,
                             &args.workdir,
+                            args.config.rag_engine_root.as_ref(),
                             execution_workdir_path,
                             &task_snapshot,
                             &stage_snapshot,
@@ -9979,11 +10864,13 @@ fn new_request_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        DirectiveRecord, build_readjustment_task, build_task_title_from_instruction,
+        DirectiveRecord, DirectiveStructuredFields, build_readjustment_task,
+        build_simple_mode_structured_fields, build_task_title_from_instruction,
         extract_related_work_id_from_instruction, has_follow_up_directive_record,
         infer_failed_stage_from_blocked_reason, infer_resume_status_from_pause_message,
         is_auto_managed_lead, is_readjust_depth_within_limit, is_runtime_stop_cancellation_reason,
-        is_task_pause_cancellation_reason, normalize_resume_target_status, retry_status_from_stage,
+        is_task_pause_cancellation_reason, merge_instruction_with_structured_fields,
+        normalize_resume_target_status, parse_directive_structured_fields, retry_status_from_stage,
         validate_code_change_only_directive, work_readjust_depth,
     };
     use crate::{
@@ -9996,6 +10883,10 @@ mod tests {
             work_id: "work-123".to_string(),
             title: title.to_string(),
             dod: dod.iter().map(|item| item.to_string()).collect(),
+            goal: None,
+            target_files: Vec::new(),
+            verification_commands: Vec::new(),
+            non_goals: Vec::new(),
             assignee: "strategy-chief".to_string(),
             status: "pending".to_string(),
             directive_id: Some("directive-123".to_string()),
@@ -10010,6 +10901,7 @@ mod tests {
             workdir: "/tmp/workdir".to_string(),
             issued_by: "ceo-user".to_string(),
             instruction: instruction.to_string(),
+            structured_fields: None,
             priority: "high".to_string(),
             operating_mode: "governed".to_string(),
             risk_level: "high".to_string(),
@@ -10170,6 +11062,41 @@ mod tests {
             "mcp-server/src/application/usecases/runtime_control.rs의 승인 정책을 수정하고 단위 테스트를 추가해 주세요.",
         );
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn simple_mode_structured_fields_auto_populate_scope_and_verification() {
+        let raw_instruction = "대시보드 승인 대기 UX를 개선하고 runtime API 응답 오류를 수정해줘";
+        let parsed =
+            parse_directive_structured_fields(raw_instruction, "승인 대기 UX 개선 및 API 오류 수정");
+        let (draft, notices) = build_simple_mode_structured_fields(parsed, raw_instruction, "low");
+
+        assert!(!draft.target_files.is_empty());
+        assert!(!draft.verification_commands.is_empty());
+        assert!(!draft.non_goals.is_empty());
+        assert!(!notices.is_empty());
+
+        let merged = merge_instruction_with_structured_fields(raw_instruction, &draft);
+        assert!(merged.contains("targetFiles:"));
+        assert!(merged.contains("verificationCommands:"));
+        assert!(merged.contains("nonGoals:"));
+    }
+
+    #[test]
+    fn simple_mode_high_risk_adds_db_scope_guard() {
+        let fields = DirectiveStructuredFields {
+            goal: None,
+            target_files: vec![],
+            verification_commands: vec![],
+            non_goals: vec![],
+        };
+        let (draft, _) = build_simple_mode_structured_fields(fields, "결제 장애 수정", "high");
+        assert!(
+            draft
+                .non_goals
+                .iter()
+                .any(|item| item.contains("DB 스키마/운영 인프라"))
+        );
     }
 
     #[test]

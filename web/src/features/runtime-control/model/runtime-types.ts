@@ -34,6 +34,10 @@ export type WorkTask = {
   workId: string;
   title: string;
   dod: string[];
+  goal?: string;
+  targetFiles?: string[];
+  verificationCommands?: string[];
+  nonGoals?: string[];
   assignee: string;
   status: string;
   directiveId?: string;
@@ -246,6 +250,24 @@ export type RuntimeDirectiveRequest = {
   riskLevel: RuntimeRiskLevel;
   targetChiefs?: string[];
   dueBy?: string;
+};
+
+export type RuntimeDirectiveDraftRequest = {
+  workdir: string;
+  instruction: string;
+  operatingMode?: RuntimeOperatingMode;
+  riskLevel?: RuntimeRiskLevel;
+};
+
+export type RuntimeDirectiveDraftResponse = {
+  ok: boolean;
+  sourceInstruction: string;
+  draftInstruction: string;
+  goal?: string;
+  targetFiles: string[];
+  verificationCommands: string[];
+  nonGoals: string[];
+  notices?: string[];
 };
 
 export type RuntimeDirectiveResponse = {

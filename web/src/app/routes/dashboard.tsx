@@ -49,6 +49,7 @@ import {
   deleteRuntimeWorktree,
   saveRuntimeSettings,
   saveRuntimeScalingPolicy,
+  draftRuntimeDirective,
   submitRuntimeDirective,
   validateRuntimeApproval,
   getRuntimeWebSocketUrl,
@@ -60,6 +61,7 @@ import {
 import type {
   RuntimeEvent,
   RuntimeExecutionSettings,
+  RuntimeDirectiveDraftResponse,
   RuntimeOperatingMode,
   RuntimeRiskLevel,
   RuntimeScalingPolicy,
@@ -208,6 +210,21 @@ function dedupeNonEmptyStrings(values: string[]) {
   );
 }
 
+function splitSimpleDraftItems(raw: string, maxItems = 12) {
+  const normalized = raw.trim();
+  if (!normalized) {
+    return [];
+  }
+  const tokens = normalized.includes("\n")
+    ? normalized.split("\n")
+    : normalized.split(/[,;]+/);
+  return dedupeNonEmptyStrings(tokens).slice(0, maxItems);
+}
+
+function joinSimpleDraftItems(values: string[]) {
+  return dedupeNonEmptyStrings(values).join("\n");
+}
+
 function readSeenReportWorkIds(workdir: string): string[] {
   const normalizedWorkdir = workdir.trim();
   if (!normalizedWorkdir) {
@@ -307,6 +324,13 @@ type ScalingFeedItem = {
   chiefGroupId: string;
   reason: string;
   decisions: string[];
+};
+
+type SimpleDirectiveDraftEditable = {
+  goal: string;
+  targetFilesText: string;
+  verificationCommandsText: string;
+  nonGoalsText: string;
 };
 
 type StageInboxLevel = "critical" | "attention" | "info";
@@ -1501,6 +1525,35 @@ function toDirectiveDueBy(hours: number) {
   return new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
 }
 
+function buildDirectiveInstructionFromSimpleDraft(
+  sourceInstruction: string,
+  editable: SimpleDirectiveDraftEditable,
+) {
+  const lines = [sourceInstruction.trim()];
+  const goal = editable.goal.trim();
+  const targetFiles = splitSimpleDraftItems(editable.targetFilesText, 8);
+  const verificationCommands = splitSimpleDraftItems(
+    editable.verificationCommandsText,
+    8,
+  );
+  const nonGoals = splitSimpleDraftItems(editable.nonGoalsText, 6);
+
+  if (goal) {
+    lines.push(`goal: ${goal}`);
+  }
+  if (targetFiles.length > 0) {
+    lines.push(`targetFiles: ${targetFiles.join(", ")}`);
+  }
+  if (verificationCommands.length > 0) {
+    lines.push(`verificationCommands: ${verificationCommands.join(", ")}`);
+  }
+  if (nonGoals.length > 0) {
+    lines.push(`nonGoals: ${nonGoals.join(", ")}`);
+  }
+
+  return lines.join("\n");
+}
+
 function toUiErrorMessage(error: unknown, fallback: string) {
   if (error instanceof Error && error.message.trim()) {
     return error.message;
@@ -1721,6 +1774,11 @@ export function DashboardPage() {
   const [activityNowMs, setActivityNowMs] = useState(() => Date.now());
   const [selectedChiefGroupId, setSelectedChiefGroupId] = useState("");
   const [directiveInstruction, setDirectiveInstruction] = useState("");
+  const [directiveInputMode, setDirectiveInputMode] = useState<"simple" | "advanced">("simple");
+  const [simpleDirectiveDraft, setSimpleDirectiveDraft] =
+    useState<RuntimeDirectiveDraftResponse | null>(null);
+  const [simpleDirectiveDraftEdit, setSimpleDirectiveDraftEdit] =
+    useState<SimpleDirectiveDraftEditable | null>(null);
   const [directivePriority, setDirectivePriority] = useState<"low" | "medium" | "high">("high");
   const [directiveRiskLevel, setDirectiveRiskLevel] = useState<RuntimeRiskLevel>("low");
   const [directiveOperatingMode, setDirectiveOperatingMode] =
@@ -2046,6 +2104,14 @@ export function DashboardPage() {
     setReportHubWorkdir(reportWorkdirOptions[0] ?? "");
   }, [reportHubWorkdir, reportWorkdirOptions]);
 
+  const isSimpleDirectiveMode = directiveInputMode === "simple";
+  const directiveInstructionTrimmed = directiveInstruction.trim();
+  const hasSimpleDraftReady =
+    isSimpleDirectiveMode &&
+    !!simpleDirectiveDraft &&
+    !!simpleDirectiveDraftEdit &&
+    simpleDirectiveDraft.sourceInstruction.trim() === directiveInstructionTrimmed;
+
   const saveScalingPolicyMutation = useMutation({
     mutationFn: (policy: RuntimeScalingPolicy) =>
       saveRuntimeScalingPolicy({
@@ -2095,6 +2161,33 @@ export function DashboardPage() {
     },
   });
 
+  const draftDirectiveMutation = useMutation({
+    mutationFn: (instruction: string) =>
+      draftRuntimeDirective({
+        workdir: normalizedWorkdir,
+        instruction,
+        operatingMode: directiveOperatingMode,
+        riskLevel: directiveRiskLevel,
+      }),
+    onSuccess: (response) => {
+      setSimpleDirectiveDraft(response);
+      setSimpleDirectiveDraftEdit({
+        goal: response.goal?.trim() || "",
+        targetFilesText: joinSimpleDraftItems(response.targetFiles ?? []),
+        verificationCommandsText: joinSimpleDraftItems(
+          response.verificationCommands ?? [],
+        ),
+        nonGoalsText: joinSimpleDraftItems(response.nonGoals ?? []),
+      });
+      setDirectiveMessage("간단 모드 초안을 생성했습니다. scope/검증을 확인한 뒤 실행해 주세요.");
+    },
+    onError: (error) => {
+      setDirectiveMessage(
+        `초안 생성 실패: ${toUiErrorMessage(error, "directive 초안 생성 중 오류가 발생했습니다.")}`,
+      );
+    },
+  });
+
   const submitDirectiveMutation = useMutation({
     mutationFn: (instruction: string) =>
       submitRuntimeDirective({
@@ -2108,6 +2201,8 @@ export function DashboardPage() {
       }),
     onSuccess: (response) => {
       setDirectiveInstruction("");
+      setSimpleDirectiveDraft(null);
+      setSimpleDirectiveDraftEdit(null);
       setDirectiveMessage(`Directive 등록 완료: ${response.directiveId}`);
       void queryClient.invalidateQueries({
         queryKey: queryKeys.runtime.status(normalizedWorkdir),
@@ -3723,24 +3818,73 @@ export function DashboardPage() {
           className="ceo-directive-hero"
           onSubmit={(event) => {
             event.preventDefault();
-            const trimmed = directiveInstruction.trim();
+            const trimmed = directiveInstructionTrimmed;
             if (!trimmed || !normalizedWorkdir) return;
             if (!hasChiefTarget) {
               setDirectiveMessage("Directive 실행 전 chief 에이전트를 최소 1명 생성해 주세요.");
               return;
             }
+            if (isSimpleDirectiveMode) {
+              if (!hasSimpleDraftReady || !simpleDirectiveDraft || !simpleDirectiveDraftEdit) {
+                draftDirectiveMutation.mutate(trimmed);
+                return;
+              }
+              const finalInstruction = buildDirectiveInstructionFromSimpleDraft(
+                simpleDirectiveDraft.sourceInstruction,
+                simpleDirectiveDraftEdit,
+              );
+              submitDirectiveMutation.mutate(finalInstruction);
+              return;
+            }
             submitDirectiveMutation.mutate(trimmed);
           }}
         >
+          <div className="ceo-directive-mode-row">
+            <button
+              type="button"
+              className={`ceo-directive-mode-button${isSimpleDirectiveMode ? " is-active" : ""}`}
+              onClick={() => {
+                setDirectiveInputMode("simple");
+                setSimpleDirectiveDraft(null);
+                setSimpleDirectiveDraftEdit(null);
+              }}
+            >
+              간단 모드
+            </button>
+            <button
+              type="button"
+              className={`ceo-directive-mode-button${!isSimpleDirectiveMode ? " is-active" : ""}`}
+              onClick={() => {
+                setDirectiveInputMode("advanced");
+                setSimpleDirectiveDraft(null);
+                setSimpleDirectiveDraftEdit(null);
+              }}
+            >
+              고급 모드
+            </button>
+          </div>
           <label htmlFor="ceo-directive-input" className="ceo-directive-label">
-            지시 내리기
+            {isSimpleDirectiveMode ? "지시 내리기 (자연어)" : "지시 내리기 (고급)"}
           </label>
           <textarea
             id="ceo-directive-input"
             className="ceo-directive-textarea"
             value={directiveInstruction}
-            onChange={(event) => setDirectiveInstruction(event.target.value)}
-            placeholder={`[WORK] 결제 이탈률 개선
+            onChange={(event) => {
+              const nextInstruction = event.target.value;
+              setDirectiveInstruction(nextInstruction);
+              if (
+                simpleDirectiveDraft &&
+                simpleDirectiveDraft.sourceInstruction.trim() !== nextInstruction.trim()
+              ) {
+                setSimpleDirectiveDraft(null);
+                setSimpleDirectiveDraftEdit(null);
+              }
+            }}
+            placeholder={isSimpleDirectiveMode
+              ? `예시) 결제 이탈률을 낮추기 위해 대시보드/백엔드 결제 흐름을 개선해줘.
+핵심 목표만 자연어로 작성하면 서버가 scope/검증 명령 초안을 자동 생성합니다.`
+              : `[WORK] 결제 이탈률 개선
 - workId: new-work
 - 수정 대상 파일 경로(필수): web/src/..., mcp-server/src/...
 - 테스트/검증 명령(필수): npm -C web run -s typecheck, cargo test -q -p mcp-server
@@ -3769,11 +3913,113 @@ export function DashboardPage() {
             <button
               type="submit"
               className="ceo-directive-submit"
-              disabled={submitDirectiveMutation.isPending || !normalizedWorkdir || !hasChiefTarget}
+              disabled={
+                submitDirectiveMutation.isPending ||
+                draftDirectiveMutation.isPending ||
+                !normalizedWorkdir ||
+                !hasChiefTarget
+              }
             >
-              {submitDirectiveMutation.isPending ? "실행 중..." : "▶ 지시 실행"}
+              {submitDirectiveMutation.isPending
+                ? "실행 중..."
+                : draftDirectiveMutation.isPending
+                  ? "초안 생성 중..."
+                  : isSimpleDirectiveMode
+                    ? hasSimpleDraftReady
+                      ? "▶ 초안 확인 후 실행"
+                      : "초안 생성"
+                    : "▶ 지시 실행"}
             </button>
           </div>
+          {isSimpleDirectiveMode && simpleDirectiveDraft && simpleDirectiveDraftEdit && (
+            <section className="ceo-simple-draft-preview">
+              <p className="ceo-feedback-meta">자동 생성 초안 (수정 가능)</p>
+              <label className="ceo-simple-draft-label" htmlFor="ceo-simple-goal">
+                Goal
+              </label>
+              <input
+                id="ceo-simple-goal"
+                className="ceo-simple-draft-input"
+                value={simpleDirectiveDraftEdit.goal}
+                onChange={(event) =>
+                  setSimpleDirectiveDraftEdit((previous) =>
+                    previous
+                      ? { ...previous, goal: event.target.value }
+                      : previous,
+                  )
+                }
+                placeholder="이번 지시의 핵심 목표"
+              />
+              <label className="ceo-simple-draft-label" htmlFor="ceo-simple-scope">
+                Scope (한 줄 1개)
+              </label>
+              <textarea
+                id="ceo-simple-scope"
+                className="ceo-simple-draft-textarea"
+                rows={3}
+                value={simpleDirectiveDraftEdit.targetFilesText}
+                onChange={(event) =>
+                  setSimpleDirectiveDraftEdit((previous) =>
+                    previous
+                      ? { ...previous, targetFilesText: event.target.value }
+                      : previous,
+                  )
+                }
+              />
+              <label className="ceo-simple-draft-label" htmlFor="ceo-simple-verify">
+                Verification Commands (한 줄 1개)
+              </label>
+              <textarea
+                id="ceo-simple-verify"
+                className="ceo-simple-draft-textarea"
+                rows={3}
+                value={simpleDirectiveDraftEdit.verificationCommandsText}
+                onChange={(event) =>
+                  setSimpleDirectiveDraftEdit((previous) =>
+                    previous
+                      ? { ...previous, verificationCommandsText: event.target.value }
+                      : previous,
+                  )
+                }
+              />
+              <label className="ceo-simple-draft-label" htmlFor="ceo-simple-non-goals">
+                Non-Goals (한 줄 1개)
+              </label>
+              <textarea
+                id="ceo-simple-non-goals"
+                className="ceo-simple-draft-textarea"
+                rows={3}
+                value={simpleDirectiveDraftEdit.nonGoalsText}
+                onChange={(event) =>
+                  setSimpleDirectiveDraftEdit((previous) =>
+                    previous
+                      ? { ...previous, nonGoalsText: event.target.value }
+                      : previous,
+                  )
+                }
+              />
+              {simpleDirectiveDraft.notices && simpleDirectiveDraft.notices.length > 0 && (
+                <p className="ceo-feedback-meta">
+                  자동 보강: {simpleDirectiveDraft.notices.join(" / ")}
+                </p>
+              )}
+              <div className="ceo-simple-draft-actions">
+                <button
+                  type="button"
+                  className="ceo-simple-draft-regen"
+                  onClick={() => {
+                    if (!directiveInstructionTrimmed) {
+                      return;
+                    }
+                    draftDirectiveMutation.mutate(directiveInstructionTrimmed);
+                  }}
+                  disabled={draftDirectiveMutation.isPending || !directiveInstructionTrimmed}
+                >
+                  초안 다시 생성
+                </button>
+              </div>
+            </section>
+          )}
           {directiveMessage && <p className="ceo-feedback-msg">{directiveMessage}</p>}
           {activeExecutionMessage && <p className="ceo-feedback-meta">{activeExecutionMessage}</p>}
           {!hasChiefTarget && (

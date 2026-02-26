@@ -16,7 +16,8 @@ use crate::{
             RuntimeAgentMessageResponse, RuntimeApprovalValidateRequest,
             RuntimeApprovalValidateResponse, RuntimeCommandCancelRequest, RuntimeCommandRequest,
             RuntimeCommandResponse, RuntimeCreateAgentRequest, RuntimeCycleReportResponse,
-            RuntimeDirectiveRequest, RuntimeDirectiveResponse, RuntimeMetricsResponse,
+            RuntimeDirectiveDraftRequest, RuntimeDirectiveDraftResponse, RuntimeDirectiveRequest,
+            RuntimeDirectiveResponse, RuntimeMetricsResponse,
             RuntimeOperatingModeRequest, RuntimeOperatingModeResponse, RuntimeOrgChartResponse,
             RuntimeProvidersResponse, RuntimeSaveAgentLayoutRequest, RuntimeScalingPolicyRequest,
             RuntimeScalingPolicyResponse, RuntimeScalingPolicySaveResponse,
@@ -53,6 +54,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/runtime/metrics", get(runtime_metrics))
         .route("/api/runtime/agent-guidelines", get(agent_guidelines))
         .route("/api/runtime/org-chart", get(org_chart))
+        .route("/api/runtime/directives/draft", post(create_directive_draft))
         .route("/api/runtime/directives", post(create_directive))
         .route(
             "/api/runtime/scaling/policy",
@@ -300,6 +302,21 @@ async fn create_directive(
             request.target_chiefs,
             request.due_by,
         )
+        .await?;
+    Ok(Json(response))
+}
+
+async fn create_directive_draft(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<RuntimeDirectiveDraftRequest>,
+) -> Result<Json<RuntimeDirectiveDraftResponse>, ApiError> {
+    verify_ceo_role(&headers)?;
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let instruction = extract_required_string(request.instruction, "instruction을 지정해 주세요.")?;
+    let response = state
+        .runtime_service
+        .draft_directive(workdir, instruction, request.operating_mode, request.risk_level)
         .await?;
     Ok(Json(response))
 }

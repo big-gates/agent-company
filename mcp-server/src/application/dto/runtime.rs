@@ -55,6 +55,15 @@ pub struct RuntimeDirectiveRequest {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RuntimeDirectiveDraftRequest {
+    pub workdir: Option<String>,
+    pub instruction: Option<String>,
+    pub operating_mode: Option<String>,
+    pub risk_level: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RuntimeScalingPolicyRequest {
     pub workdir: Option<String>,
     pub min_members: Option<u32>,
@@ -284,6 +293,24 @@ pub struct RuntimeDirectiveResponse {
     pub status: String,
     pub request_id: String,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeDirectiveDraftResponse {
+    pub ok: bool,
+    pub source_instruction: String,
+    pub draft_instruction: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
+    #[serde(default)]
+    pub target_files: Vec<String>,
+    #[serde(default)]
+    pub verification_commands: Vec<String>,
+    #[serde(default)]
+    pub non_goals: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -26,13 +26,6 @@ pub enum RuntimeOrgLevel {
 }
 
 impl RuntimeOrgLevel {
-    pub fn as_search_token(self) -> &'static str {
-        match self {
-            Self::Chief => "chief",
-            Self::Lead => "lead",
-            Self::Member => "member",
-        }
-    }
 }
 
 pub fn resolve_org_level(value: &str) -> RuntimeOrgLevel {
@@ -54,17 +47,6 @@ pub enum RuntimeStage {
 }
 
 impl RuntimeStage {
-    pub fn as_search_token(self) -> &'static str {
-        match self {
-            Self::Plan => "plan",
-            Self::Work => "work",
-            Self::Review => "review",
-            Self::AdditionalWork => "additional_work",
-            Self::Compound => "compound",
-            Self::CycleEnd => "cycle_end",
-        }
-    }
-
     pub fn rag_stage(self) -> Option<&'static str> {
         match self {
             Self::Plan => Some("plan"),

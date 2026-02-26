@@ -48,6 +48,7 @@ pub(super) async fn execute_auto_stage_command(
     execution_state: &Arc<Mutex<super::RuntimeExecutionState>>,
     paths: &RuntimePaths,
     workdir: &Path,
+    rag_engine_root: Option<&PathBuf>,
     execution_workdir: Option<&Path>,
     active_task: &WorkTask,
     stage: &str,
@@ -110,6 +111,15 @@ pub(super) async fn execute_auto_stage_command(
         .join(&selected_agent.id);
     let _ = tokio::fs::create_dir_all(&work_output_dir).await;
     let output_dir_str = work_output_dir.to_string_lossy().to_string();
+    let rag_excerpt = super::rag_context::search_rag_context_excerpt(
+        rag_engine_root,
+        workdir,
+        &paths.company_dir,
+        stage,
+        selected_agent.org_level.as_str(),
+        active_task,
+    )
+    .await;
 
     let raw_command = super::build_auto_stage_command(
         active_task,
@@ -118,6 +128,7 @@ pub(super) async fn execute_auto_stage_command(
         operating_mode,
         policy_hash,
         &output_dir_str,
+        rag_excerpt.as_deref(),
     );
     let command_with_language = build_agent_instruction(
         &raw_command,
