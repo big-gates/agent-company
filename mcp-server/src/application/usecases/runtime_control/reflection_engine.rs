@@ -368,6 +368,89 @@ async fn push_log(
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
+// Phase 9: Reflection Consolidation
+// ──────────────────────────────────────────────────────────────────────────────
+
+/// 최근 에피소드들의 insights를 consolidated-insights.md로 통합한다 (LLM 불필요).
+/// 빈도순 상위 인사이트를 단일 마크다운으로 합쳐 RAG 인덱싱 효율을 높인다.
+pub(super) async fn consolidate_insights(
+    workdir: PathBuf,
+    push_tx: broadcast::Sender<WsPushEvent>,
+    workdir_string: String,
+    logs: Arc<RwLock<LogBuffers>>,
+) {
+    let episodes = super::experience_store::load_recent_episodes(&workdir, 50).await;
+    if episodes.is_empty() {
+        return;
+    }
+
+    // 출현 빈도 집계
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for ep in &episodes {
+        for insight in &ep.insights {
+            let key = insight.trim().to_string();
+            if !key.is_empty() {
+                *counts.entry(key).or_insert(0) += 1;
+            }
+        }
+    }
+
+    if counts.is_empty() {
+        return;
+    }
+
+    // 빈도 역순 정렬
+    let mut sorted: Vec<(String, usize)> = counts.into_iter().collect();
+    sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let now = Utc::now();
+    let date = now.format("%Y-%m-%d").to_string();
+    let ym = now.format("%Y%m").to_string();
+
+    let insight_lines: String = sorted
+        .iter()
+        .take(20)
+        .enumerate()
+        .map(|(i, (insight, count))| format!("{}. ({count}회) {insight}", i + 1))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let content = format!(
+        "---\ndate: \"{date}\"\ntags:\n  - consolidated-insights\n  - learned-pattern\n---\n\n\
+         # 통합 인사이트 ({date})\n\n\
+         최근 {}개 에피소드에서 추출한 빈도 기반 상위 교훈입니다.\n\n\
+         ## 상위 교훈 (빈도순)\n\n\
+         {insight_lines}\n",
+        episodes.len()
+    );
+
+    let patterns_dir = workdir
+        .join(".agentCompany")
+        .join("knowledge-base")
+        .join("history")
+        .join("learned-patterns");
+
+    if fs::create_dir_all(&patterns_dir).await.is_err() {
+        return;
+    }
+
+    let file_name = format!("consolidated-{ym}-insights.md");
+    let path = patterns_dir.join(&file_name);
+
+    if let Err(err) = fs::write(&path, &content).await {
+        let msg = format!("[consolidation] 저장 실패: {}", err);
+        push_log(&push_tx, &workdir_string, &logs, "stderr", &msg).await;
+        return;
+    }
+
+    let msg = format!(
+        "[consolidation] 통합 인사이트 저장 완료: learned-patterns/{}",
+        file_name
+    );
+    push_log(&push_tx, &workdir_string, &logs, "stdout", &msg).await;
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
 // ApplicationError 변환 (reflection 실패는 치명적이지 않으므로 사용하지 않지만 컴파일용)
 // ──────────────────────────────────────────────────────────────────────────────
 

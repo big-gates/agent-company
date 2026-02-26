@@ -26,6 +26,7 @@ pub(super) fn build_auto_stage_command(
     context_diagnostics: Option<&str>,
     past_insights: Option<&str>,
     directive_history: Option<&str>,
+    failure_hints: Option<&str>,    // param 15 (신규) — WORK 전용 과거 실패 경보
 ) -> String {
     let profile = agent_instruction_profile(agent.org_level.as_str(), stage);
     let compacted_title = compact_title(task.title.as_str(), profile.max_title_chars);
@@ -179,6 +180,22 @@ pub(super) fn build_auto_stage_command(
         String::new()
     };
 
+    // Failure hints block — WORK 단계에서만 주입 (같은 directive 과거 실패 경보)
+    let failure_hints_block = if stage == "WORK" {
+        failure_hints
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| {
+                format!(
+                    "\n[과거 실패 패턴 — 반드시 회피하세요]\n{}\n위 실패 유형을 반복하지 마세요.\n",
+                    value
+                )
+            })
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
     // P0-A + P0-B: stage별 맞춤 지시 (PLAN은 git ls-files 기반 파일 탐색 강제)
     let stage_instructions =
         build_stage_instructions(stage, output_dir, cycle_end_commit_instruction);
@@ -213,6 +230,7 @@ Non-Goals:\n\
 {retry_context_block}\
 {directive_history_block}\
 {past_insights_block}\
+{failure_hints_block}\
 \n\
 [참고 컨텍스트]{project_context_block}\
 {context_diagnostics_block}\
@@ -254,6 +272,7 @@ Repository Code Context (target-files):\n\
         retry_context_block = retry_context_block,
         directive_history_block = directive_history_block,
         past_insights_block = past_insights_block,
+        failure_hints_block = failure_hints_block,
         stage_instructions = stage_instructions,
         project_context_block = project_context_block,
         context_diagnostics_block = context_diagnostics_block,
@@ -494,6 +513,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
 
         assert!(command.contains("lead의 1차 임무는 분해/위임/검증 계획 수립입니다."));
@@ -527,6 +547,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
 
         let goal_pos = command.find("테스트 목표").unwrap_or(usize::MAX);
@@ -546,6 +567,7 @@ mod tests {
             None,
             None,
             Some("실행 계획 내용 여기"),
+            None,
             None,
             None,
             None,
@@ -574,6 +596,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
 
         assert!(command.contains("[재시도 컨텍스트"));
@@ -591,6 +614,7 @@ mod tests {
             ".agentCompany/work/work-abc/work/chief-1",
             None,
             Some("### mcp-server/src/main.rs\n1: fn main() {}"),
+            None,
             None,
             None,
             None,

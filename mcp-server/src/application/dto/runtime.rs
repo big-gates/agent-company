@@ -859,4 +859,8 @@ pub struct RuntimeExperienceStatsResponse {
     pub top_insights: Vec<String>,
     pub recent_episodes: Vec<RuntimeEpisodeSummary>,
     pub top_agents: Vec<RuntimeAgentExperienceSummary>,
+    /// 가장 최근부터 연속으로 실패한 횟수 (Phase 10)
+    pub consecutive_failures: usize,
+    /// 전체 에피소드에서 가장 자주 등장하는 failure_kind (Phase 10)
+    pub most_frequent_failure_kind: Option<String>,
 }

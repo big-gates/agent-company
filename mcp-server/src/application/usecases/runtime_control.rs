@@ -3917,6 +3917,11 @@ impl RuntimeControlService {
             }
         };
 
+        // Phase 10: 연속 실패 횟수 + 가장 빈번한 failure_kind
+        let consecutive_failures =
+            experience_store::count_consecutive_failures(workdir_path).await;
+        let most_frequent_failure_kind = experience_store::most_frequent_failure_kind(&episodes);
+
         Ok(RuntimeExperienceStatsResponse {
             total_episodes,
             avg_file_accuracy,
@@ -3924,6 +3929,8 @@ impl RuntimeControlService {
             top_insights,
             recent_episodes,
             top_agents,
+            consecutive_failures,
+            most_frequent_failure_kind,
         })
     }
 
@@ -9238,6 +9245,26 @@ async fn run_experience_and_reflection(args: ExperienceReflectionSpawnArgs) {
         );
         push_stdout(&logs, msg.clone()).await;
         push_log_message(&push_tx, &workdir_string, "stderr", &msg);
+    }
+
+    // Phase 9: 에피소드 5개마다 consolidated-insights.md 재생성 (백그라운드)
+    {
+        let ep_count = experience_store::count_episodes(&workdir).await;
+        if ep_count > 0 && ep_count % 5 == 0 {
+            let c_workdir = workdir.clone();
+            let c_push_tx = push_tx.clone();
+            let c_workdir_string = workdir_string.clone();
+            let c_logs = logs.clone();
+            tokio::spawn(async move {
+                reflection_engine::consolidate_insights(
+                    c_workdir,
+                    c_push_tx,
+                    c_workdir_string,
+                    c_logs,
+                )
+                .await;
+            });
+        }
     }
 
     // 3. 최근 5개 에피소드 로드 (현재 에피소드 제외)

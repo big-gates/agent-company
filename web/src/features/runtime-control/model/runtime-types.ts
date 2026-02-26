@@ -84,6 +84,8 @@ export type ExperienceStats = {
   topInsights: string[];
   recentEpisodes: EpisodeSummary[];
   topAgents: AgentExperienceSummary[];
+  consecutiveFailures: number;
+  mostFrequentFailureKind: string | null;
 };
 
 export type RuntimeSnapshot = {

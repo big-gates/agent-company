@@ -1887,6 +1887,20 @@ pub(super) async fn execute_auto_stage_command(
         None
     };
 
+    // WORK 단계에서 같은 directive의 과거 실패 에피소드에서 failure_kind를 추출해 경보 주입 (Phase 8).
+    let failure_hints_str: Option<String> = if stage == "WORK" {
+        if let Some(directive_id) = active_task.directive_id.as_deref() {
+            let failed =
+                super::experience_store::load_failed_episodes_by_directive(workdir, directive_id, 3)
+                    .await;
+            format_failure_hints_block(&failed)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     // 프로젝트 구조 컨텍스트 (init 시 저장된 project-context.json)
     let mut project_context_summary = project_analyzer::load_project_context(&workdir_path)
         .await
@@ -2189,6 +2203,7 @@ pub(super) async fn execute_auto_stage_command(
             context_diagnostics_prompt.as_deref(),
             past_insights_str.as_deref(),
             directive_history_str.as_deref(),
+            failure_hints_str.as_deref(),
         );
         let command_with_language = build_agent_instruction(
             &raw_command,
@@ -4213,6 +4228,46 @@ fn format_directive_history_block(
     }
     let joined = lines.join("\n");
     Some(truncate_with_ellipsis(&joined, 500).to_string())
+}
+
+/// WORK 단계에서 같은 directive의 과거 실패 에피소드를 경보 형식으로 포맷 (Phase 8).
+/// - 실패 에피소드가 없으면 None 반환
+/// - 300자 상한 적용
+fn format_failure_hints_block(
+    episodes: &[super::experience_store::EpisodeRecord],
+) -> Option<String> {
+    if episodes.is_empty() {
+        return None;
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for ep in episodes {
+        // failure_kind 추출 (tagged_failure 형식 "failureKind=XYZ ...")
+        let kind = if let super::experience_store::EpisodeOutcome::Failed { reason } = &ep.outcome
+        {
+            reason
+                .split_whitespace()
+                .find(|tok| tok.starts_with("failureKind="))
+                .and_then(|tok| tok.strip_prefix("failureKind="))
+                .unwrap_or("Unknown")
+                .to_string()
+        } else {
+            continue;
+        };
+
+        // 검증 출력 한 줄 요약 (첫 100자)
+        let verif_hint = ep
+            .insights
+            .first()
+            .map(|s| format!(" → {}", truncate_with_ellipsis(s.trim(), 100)))
+            .unwrap_or_default();
+
+        lines.push(format!("• 실패 유형: {}{}", kind, verif_hint));
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let joined = lines.join("\n");
+    Some(truncate_with_ellipsis(&joined, 300).to_string())
 }
 
 #[cfg(test)]

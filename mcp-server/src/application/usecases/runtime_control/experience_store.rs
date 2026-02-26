@@ -174,6 +174,64 @@ pub(super) async fn load_episodes_by_directive(
         .collect()
 }
 
+/// directive_id 기반으로 실패한 에피소드만 최신순 N개 반환한다 (Phase 8).
+pub(super) async fn load_failed_episodes_by_directive(
+    workdir: &Path,
+    directive_id: &str,
+    limit: usize,
+) -> Vec<EpisodeRecord> {
+    let all = load_recent_episodes(workdir, 200).await;
+    all.into_iter()
+        .filter(|ep| {
+            ep.directive_id.as_deref() == Some(directive_id) && !ep.outcome.is_success()
+        })
+        .take(limit)
+        .collect()
+}
+
+/// 저장된 에피소드 총 수를 반환한다 (Phase 9 consolidation 트리거용).
+pub(super) async fn count_episodes(workdir: &Path) -> usize {
+    let store_dir = experience_store_dir(workdir);
+    let Ok(mut entries) = fs::read_dir(&store_dir).await else {
+        return 0;
+    };
+    let mut count = 0usize;
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.ends_with(".json") {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// 최근 N개 에피소드에서 연속 실패 횟수를 계산한다 (Phase 10).
+/// 최신 에피소드부터 순서대로 보면서 Failed가 아닌 것이 나오면 중단.
+pub(super) async fn count_consecutive_failures(workdir: &Path) -> usize {
+    let episodes = load_recent_episodes(workdir, 20).await;
+    episodes.iter().take_while(|ep| !ep.outcome.is_success()).count()
+}
+
+/// failure_kind 출현 빈도 기준 최다 실패 종류를 반환한다 (Phase 10).
+pub(super) fn most_frequent_failure_kind(episodes: &[EpisodeRecord]) -> Option<String> {
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for ep in episodes {
+        if let EpisodeOutcome::Failed { reason } = &ep.outcome {
+            let kind = reason
+                .split_whitespace()
+                .find(|tok| tok.starts_with("failureKind="))
+                .and_then(|tok| tok.strip_prefix("failureKind="))
+                .unwrap_or("Unknown")
+                .to_string();
+            *counts.entry(kind).or_insert(0) += 1;
+        }
+    }
+    counts
+        .into_iter()
+        .max_by_key(|(_, c)| *c)
+        .map(|(kind, _)| kind)
+}
+
 /// 에이전트별 경험 통계 (Phase 7).
 #[derive(Debug, Clone)]
 pub(super) struct AgentExperienceSummary {
