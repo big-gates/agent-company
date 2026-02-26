@@ -325,17 +325,24 @@ fn build_follow_up_directive_draft(work_id: &str, title: &str, items: &[String])
         "- 요청: chief가 DoD/승인 게이트를 확정하고 lead/member 실행 계획으로 위임해 주세요."
             .to_string(),
     );
+    lines.push(
+        "scope: src/ 하위 관련 파일(예: apps/web/src/**, apps/api/src/**, web/src/**, mcp-server/src/**)을 수정/구현하고 테스트를 추가한다."
+            .to_string(),
+    );
     lines.push(format!(
         "goal: {} 관련 후속 기능 개발을 완료하고 검증까지 통과한다.",
         display_title
     ));
-    lines.push("targetFiles: mcp-server/src/**, web/src/**".to_string());
+    lines.push(
+        "targetFiles: apps/web/src/**, apps/api/src/**, web/src/**, mcp-server/src/**".to_string(),
+    );
     lines.push(
         "verificationCommands: cargo test --quiet -p mcp-server, npm -C web run -s typecheck"
             .to_string(),
     );
     lines.push(
-        "nonGoals: 정책 문구/문서만 반복 수정하고 코드 변경 없이 종료하지 않는다.".to_string(),
+        "nonGoals: 정책 문구/문서만 반복 수정하지 않는다. 최소 1개 이상의 소스 코드 수정과 테스트를 포함한다."
+            .to_string(),
     );
 
     lines.join("\n")
@@ -588,6 +595,8 @@ mod tests {
         )));
         assert!(!draft.contains("후속 작업 진행 요청: 후속 작업 진행 요청:"));
         assert!(draft.contains("- relatedTitle: [프로젝트 방향성]"));
+        assert!(draft.contains("scope: src/"));
+        assert!(!draft.contains("코드 변경 없이"));
     }
 
     #[test]

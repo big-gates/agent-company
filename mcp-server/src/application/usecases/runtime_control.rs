@@ -13077,9 +13077,9 @@ mod tests {
     use super::{
         DirectiveRecord, DirectiveStructuredFields, build_readjustment_task,
         build_simple_mode_structured_fields, build_task_title_from_instruction,
-        extract_related_work_id_from_instruction, find_repeated_follow_up_directive_id,
-        find_next_runnable_task_index_for_follow_up_chain, has_follow_up_directive_record,
-        infer_failed_stage_from_blocked_reason,
+        extract_related_work_id_from_instruction,
+        find_next_runnable_task_index_for_follow_up_chain, find_repeated_follow_up_directive_id,
+        has_follow_up_directive_record, infer_failed_stage_from_blocked_reason,
         infer_resume_status_from_pause_message, is_auto_managed_lead,
         is_readjust_depth_within_limit, is_runtime_stop_cancellation_reason,
         is_task_pause_cancellation_reason, merge_instruction_with_structured_fields,
@@ -13344,6 +13344,13 @@ mod tests {
         let result = validate_code_change_only_directive(
             "mcp-server/src/application/usecases/runtime_control.rs의 승인 정책을 수정하고 단위 테스트를 추가해 주세요.",
         );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_follow_up_with_scope_line() {
+        let instruction = "후속 작업 진행 요청: autosave 안정화\n- relatedWorkId: work-123\nscope: src/ 하위 관련 파일(예: apps/web/src/**, apps/api/src/**, web/src/**, mcp-server/src/**)을 수정/구현하고 테스트를 추가한다.\ngoal: autosave 안정화 후 검증까지 통과한다.\ntargetFiles: apps/web/src/**, apps/api/src/**, web/src/**, mcp-server/src/**\nverificationCommands: cargo test --quiet -p mcp-server, npm -C web run -s typecheck\nnonGoals: 정책 문구/문서만 반복 수정하지 않는다. 최소 1개 이상의 소스 코드 수정과 테스트를 포함한다.";
+        let result = validate_code_change_only_directive(instruction);
         assert!(result.is_ok());
     }
 
