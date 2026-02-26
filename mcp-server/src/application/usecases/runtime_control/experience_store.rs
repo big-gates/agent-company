@@ -1,0 +1,165 @@
+use std::path::{Path, PathBuf};
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::fs;
+
+use crate::application::{errors::ApplicationError, ports::outbound::RuntimePaths};
+
+use super::reporting;
+
+const EXPERIENCE_STORE_DIR: &str = "experience-store";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) enum EpisodeOutcome {
+    Success,
+}
+
+impl std::fmt::Display for EpisodeOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EpisodeOutcome::Success => write!(f, "Success"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct EpisodeRecord {
+    pub work_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directive_id: Option<String>,
+    pub task_title: String,
+    pub assignee: String,
+    pub outcome: EpisodeOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_accuracy: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_passed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub insights: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kb_patches: Vec<String>,
+    pub created_at: String,
+}
+
+fn experience_store_dir(workdir: &Path) -> PathBuf {
+    workdir.join(".agentCompany").join(EXPERIENCE_STORE_DIR)
+}
+
+fn episode_file_name(work_id: &str) -> String {
+    let timestamp = Utc::now().format("%Y%m%d-%H%M%S%3f").to_string();
+    format!("{}-{}.json", timestamp, work_id)
+}
+
+/// EpisodeRecord를 experience-store/ 에 저장한다.
+pub(super) async fn save_episode(
+    workdir: &Path,
+    episode: &EpisodeRecord,
+) -> Result<(), ApplicationError> {
+    let store_dir = experience_store_dir(workdir);
+    fs::create_dir_all(&store_dir).await?;
+
+    let file_name = episode_file_name(&episode.work_id);
+    let path = store_dir.join(&file_name);
+
+    let encoded = serde_json::to_string_pretty(episode)?;
+    fs::write(&path, format!("{encoded}\n")).await?;
+
+    tracing::info!(
+        "[experience-store] 저장 완료: .agentCompany/{}/{}",
+        EXPERIENCE_STORE_DIR,
+        file_name
+    );
+    Ok(())
+}
+
+/// 최근 N개 에피소드를 파일명(시간) 역순으로 로드한다.
+pub(super) async fn load_recent_episodes(workdir: &Path, limit: usize) -> Vec<EpisodeRecord> {
+    let store_dir = experience_store_dir(workdir);
+    let Ok(mut entries) = fs::read_dir(&store_dir).await else {
+        return Vec::new();
+    };
+
+    let mut files: Vec<String> = Vec::new();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.ends_with(".json") {
+            files.push(name);
+        }
+    }
+
+    // 파일명은 YYYYMMDD-HHMMSSmmm-workId.json 형식이므로 역순 정렬 = 최신 순
+    files.sort_unstable_by(|a, b| b.cmp(a));
+    files.truncate(limit);
+
+    let mut records = Vec::with_capacity(files.len());
+    for file_name in &files {
+        let path = store_dir.join(file_name);
+        let Ok(raw) = fs::read_to_string(&path).await else {
+            continue;
+        };
+        if let Ok(record) = serde_json::from_str::<EpisodeRecord>(&raw) {
+            records.push(record);
+        }
+    }
+    records
+}
+
+/// 반성 엔진이 생성한 insights와 kb_patches를 기존 에피소드 JSON에 업데이트한다.
+pub(super) async fn update_episode_insights(
+    workdir: &Path,
+    work_id: &str,
+    insights: Vec<String>,
+    kb_patches: Vec<String>,
+) -> Result<(), ApplicationError> {
+    let store_dir = experience_store_dir(workdir);
+    let Ok(mut entries) = fs::read_dir(&store_dir).await else {
+        return Ok(());
+    };
+
+    // work_id를 포함하는 파일 탐색
+    let mut target: Option<PathBuf> = None;
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.ends_with(".json") && name.contains(work_id) {
+            target = Some(store_dir.join(&name));
+            break;
+        }
+    }
+
+    let Some(path) = target else {
+        return Ok(());
+    };
+
+    let raw = fs::read_to_string(&path).await?;
+    let mut record: EpisodeRecord = serde_json::from_str(&raw)
+        .map_err(|e| ApplicationError::Runtime(format!("에피소드 파일 파싱 실패: {e}")))?;
+
+    record.insights = insights;
+    record.kb_patches = kb_patches;
+
+    let encoded = serde_json::to_string_pretty(&record)?;
+    fs::write(&path, format!("{encoded}\n")).await?;
+    Ok(())
+}
+
+/// metrics.ndjson에서 해당 work_id의 최신 work.file_accuracy 값을 읽는다.
+pub(super) async fn read_last_file_accuracy(paths: &RuntimePaths, work_id: &str) -> Option<f64> {
+    let Ok((_source, events)) = reporting::read_recent_metrics_events(paths, 500).await else {
+        return None;
+    };
+
+    // 가장 최근 work.file_accuracy 이벤트를 역순 탐색
+    for event in events.iter().rev() {
+        let event_type = event.get("eventType").and_then(Value::as_str).unwrap_or("");
+        let event_work_id = event.get("workId").and_then(Value::as_str).unwrap_or("");
+        if event_type == "work.file_accuracy" && event_work_id == work_id {
+            if let Some(ratio) = event.get("correctFileRatio").and_then(Value::as_f64) {
+                return Some(ratio);
+            }
+        }
+    }
+    None
+}

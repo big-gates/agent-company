@@ -27,6 +27,7 @@ mod auto_stage_executor;
 mod bounded_contexts;
 mod command_execution;
 mod directive_routing;
+mod experience_store;
 mod follow_up;
 mod knowledge_manifest;
 mod member_score_policy;
@@ -34,6 +35,7 @@ mod organization_routing;
 mod policy;
 mod project_analyzer;
 mod rag_context;
+mod reflection_engine;
 mod reporting;
 mod runtime_environment;
 mod stage_prompting;
@@ -9061,6 +9063,109 @@ async fn generate_cycle_summary(args: CycleSummaryArgs) {
     .await;
 }
 
+struct ExperienceReflectionSpawnArgs {
+    work_id: String,
+    task_title: String,
+    directive_id: Option<String>,
+    assignee: String,
+    workdir: PathBuf,
+    company_dir: PathBuf,
+    paths: RuntimePaths,
+    rag_engine_root: Option<PathBuf>,
+    push_tx: broadcast::Sender<WsPushEvent>,
+    workdir_string: String,
+    logs: Arc<RwLock<LogBuffers>>,
+}
+
+/// CYCLE_END 이후 백그라운드에서 EpisodeRecord를 저장하고 반성문을 생성한다.
+async fn run_experience_and_reflection(args: ExperienceReflectionSpawnArgs) {
+    let ExperienceReflectionSpawnArgs {
+        work_id,
+        task_title,
+        directive_id,
+        assignee,
+        workdir,
+        company_dir,
+        paths,
+        rag_engine_root,
+        push_tx,
+        workdir_string,
+        logs,
+    } = args;
+
+    // 1. file_accuracy 읽기
+    let file_accuracy = experience_store::read_last_file_accuracy(&paths, &work_id).await;
+
+    // 2. EpisodeRecord 구성 및 저장
+    let episode = experience_store::EpisodeRecord {
+        work_id: work_id.clone(),
+        directive_id,
+        task_title: task_title.clone(),
+        assignee,
+        outcome: experience_store::EpisodeOutcome::Success,
+        file_accuracy,
+        verification_passed: None,
+        insights: Vec::new(),
+        kb_patches: Vec::new(),
+        created_at: Utc::now().to_rfc3339(),
+    };
+
+    if let Err(err) = experience_store::save_episode(&workdir, &episode).await {
+        let msg = format!(
+            "[experience-store] 저장 실패 (work_id={}): {}",
+            work_id, err
+        );
+        push_stdout(&logs, msg.clone()).await;
+        push_log_message(&push_tx, &workdir_string, "stderr", &msg);
+    }
+
+    // 3. 최근 5개 에피소드 로드 (현재 에피소드 제외)
+    let mut recent = experience_store::load_recent_episodes(&workdir, 6).await;
+    recent.retain(|ep| ep.work_id != work_id);
+    recent.truncate(5);
+
+    // 4. 반성문 생성 및 저장
+    let reflection_result =
+        reflection_engine::run_reflection_pass(reflection_engine::ReflectionArgs {
+            work_id: work_id.clone(),
+            task_title,
+            episode,
+            recent_episodes: recent,
+            workdir: workdir.clone(),
+            company_dir: company_dir.clone(),
+            rag_engine_root: rag_engine_root.clone(),
+            push_tx: push_tx.clone(),
+            workdir_string: workdir_string.clone(),
+            logs: logs.clone(),
+        })
+        .await;
+
+    // 5. 에피소드에 insights / kb_patches 기록
+    if let Some((kb_patch, insights)) = reflection_result {
+        let _ =
+            experience_store::update_episode_insights(&workdir, &work_id, insights, vec![kb_patch])
+                .await;
+    }
+
+    // 6. learned-patterns RAG 재인덱싱
+    let reindex_msg = format!(
+        "[history-reindex] learned-patterns 재인덱싱 큐잉: trigger=reflection:{}",
+        work_id
+    );
+    push_stdout(&logs, reindex_msg.clone()).await;
+    push_log_message(&push_tx, &workdir_string, "stdout", &reindex_msg);
+    dispatch_history_reindex(HistoryReindexDispatchArgs {
+        rag_engine_root,
+        workdir,
+        company_dir,
+        workdir_string,
+        push_tx,
+        logs,
+        trigger: format!("reflection:{work_id}"),
+    })
+    .await;
+}
+
 fn normalize_workdir(raw: &str) -> Result<PathBuf, ApplicationError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -10395,6 +10500,37 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 workdir_string: summary_workdir_string,
                                 logs: summary_logs,
                                 company_dir: summary_company_dir,
+                            })
+                            .await
+                        });
+                    }
+
+                    // Experience Store + Reflection Engine (generate_cycle_summary와 병렬)
+                    {
+                        let ep_work_id = active_task.work_id.clone();
+                        let ep_title = active_task.title.clone();
+                        let ep_directive_id = active_task.directive_id.clone();
+                        let ep_assignee = active_task.assignee.clone();
+                        let ep_workdir = args.workdir.clone();
+                        let ep_company_dir = args.paths.company_dir.clone();
+                        let ep_paths = args.paths.clone();
+                        let ep_rag_root = args.config.rag_engine_root.clone();
+                        let ep_push_tx = args.push_tx.clone();
+                        let ep_workdir_string = workdir_string.clone();
+                        let ep_logs = args.logs.clone();
+                        tokio::spawn(async move {
+                            run_experience_and_reflection(ExperienceReflectionSpawnArgs {
+                                work_id: ep_work_id,
+                                task_title: ep_title,
+                                directive_id: ep_directive_id,
+                                assignee: ep_assignee,
+                                workdir: ep_workdir,
+                                company_dir: ep_company_dir,
+                                paths: ep_paths,
+                                rag_engine_root: ep_rag_root,
+                                push_tx: ep_push_tx,
+                                workdir_string: ep_workdir_string,
+                                logs: ep_logs,
                             })
                             .await
                         });
