@@ -162,6 +162,9 @@ fn normalize_reason_code_value(raw: &str) -> Option<String> {
         "nodescriptsmissing" => "NodeScriptsMissing",
         "pythonconfigmissing" => "PythonConfigMissing",
         "unsupportedtargetextensions" => "UnsupportedTargetExtensions",
+        "followupdirectivesubmitfailed" | "followupautosubmitfailed" => {
+            "FollowUpDirectiveSubmitFailed"
+        }
         _ => trimmed,
     };
     Some(canonical.to_string())
@@ -179,21 +182,39 @@ fn parse_failure_kind(reason: &str) -> Option<RuntimeFailureKind> {
 }
 
 fn parse_reason_codes(reason: &str) -> Vec<String> {
-    let marker = "reasonCodes=[";
-    let Some(index) = reason.find(marker) else {
-        return Vec::new();
-    };
-    let suffix = &reason[index + marker.len()..];
-    let Some(end_index) = suffix.find(']') else {
-        return Vec::new();
-    };
-
     let mut seen = HashSet::<String>::new();
-    suffix[..end_index]
-        .split(',')
-        .filter_map(normalize_reason_code_value)
-        .filter(|value| seen.insert(value.clone()))
-        .collect::<Vec<_>>()
+    let mut reason_codes = Vec::<String>::new();
+
+    let marker = "reasonCodes=[";
+    if let Some(index) = reason.find(marker) {
+        let suffix = &reason[index + marker.len()..];
+        if let Some(end_index) = suffix.find(']') {
+            for value in suffix[..end_index]
+                .split(',')
+                .filter_map(normalize_reason_code_value)
+            {
+                if seen.insert(value.clone()) {
+                    reason_codes.push(value);
+                }
+            }
+        }
+    }
+
+    let marker = "reasonCode=";
+    if let Some(index) = reason.find(marker) {
+        let suffix = &reason[index + marker.len()..];
+        let token = suffix
+            .chars()
+            .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '-')
+            .collect::<String>();
+        if let Some(value) = normalize_reason_code_value(&token)
+            && seen.insert(value.clone())
+        {
+            reason_codes.push(value);
+        }
+    }
+
+    reason_codes
 }
 
 fn upsert_reason_codes(reason: &str, reason_codes: &[String]) -> String {
@@ -1616,6 +1637,17 @@ impl ContextLoadDiagnostic {
     }
 }
 
+fn derive_context_failure_kind(context_reason_codes: &[String]) -> Option<&'static str> {
+    if context_reason_codes
+        .iter()
+        .any(|value| value == ContextDegradedReasonCode::RagContextMissing.as_str())
+    {
+        Some(RuntimeFailureKind::RagContextMissing.as_str())
+    } else {
+        None
+    }
+}
+
 fn build_context_load_diagnostics(
     stage: &str,
     task: &WorkTask,
@@ -2003,6 +2035,8 @@ pub(super) async fn execute_auto_stage_command(
         .iter()
         .map(|item| item.code.as_str().to_string())
         .collect::<Vec<_>>();
+    let context_failure_kind =
+        derive_context_failure_kind(&context_reason_codes).map(str::to_string);
     let rag_context_missing_after_recovery = context_reason_codes
         .iter()
         .any(|value| value == ContextDegradedReasonCode::RagContextMissing.as_str());
@@ -2037,7 +2071,9 @@ pub(super) async fn execute_auto_stage_command(
                 "stage": stage,
                 "agent": selected_agent.id.as_str(),
                 "orgLevel": selected_agent.org_level.as_str(),
+                "reasonCode": context_reason_codes.first().cloned(),
                 "reasonCodes": context_reason_codes.clone(),
+                "failureKind": context_failure_kind.clone(),
                 "reasons": context_messages.clone(),
             }),
             metrics_max_entries,
@@ -4186,6 +4222,16 @@ mod tests {
                 "RagContextMissing".to_string(),
                 "OutOfScopePath".to_string()
             ]
+        );
+    }
+
+    #[test]
+    fn parse_reason_codes_reads_singular_reason_code_marker() {
+        let reason = "검증 실패 reasonCode=followup_auto_submit_failed detail=timeout";
+        let reason_codes = parse_reason_codes(reason);
+        assert_eq!(
+            reason_codes,
+            vec!["FollowUpDirectiveSubmitFailed".to_string()]
         );
     }
 

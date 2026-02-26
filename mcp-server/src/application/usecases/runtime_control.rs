@@ -4994,32 +4994,134 @@ fn resolve_default_agent_provider(org_level: &str) -> String {
     preferred.to_string()
 }
 
+fn normalize_reason_token(raw: &str) -> String {
+    raw.chars()
+        .filter(|value| value.is_ascii_alphanumeric())
+        .map(|value| value.to_ascii_lowercase())
+        .collect::<String>()
+}
+
+fn normalize_failure_kind_label(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|ch: char| matches!(ch, '`' | '"' | '\''));
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let canonical = match normalize_reason_token(trimmed).as_str() {
+        "directivefieldmissing" => Some("DirectiveFieldMissing"),
+        "planartifactmissing" => Some("PlanArtifactMissing"),
+        "leadhandoffinvalid" => Some("LeadHandoffInvalid"),
+        "ragcontextmissing" | "ragmissing" | "ragcontextexpectedmissing" => {
+            Some("RagContextMissing")
+        }
+        "branchchanged" | "branchdrift" => Some("BranchChanged"),
+        "forbiddentemplate" => Some("ForbiddenTemplate"),
+        "artifactonly" => Some("ArtifactOnly"),
+        "scopeviolation" => Some("ScopeViolation"),
+        "targetfilecoveragelow" => Some("TargetFileCoverageLow"),
+        "verificationcommandmissing" => Some("VerificationCommandMissing"),
+        "verificationcommandspawnfailed" => Some("VerificationCommandSpawnFailed"),
+        "verificationcommandtimeout" => Some("VerificationCommandTimeout"),
+        "verificationcommandfailed" => Some("VerificationCommandFailed"),
+        "followupdirectivesubmitfailed" | "followupautosubmitfailed" => {
+            Some("FollowUpDirectiveSubmitFailed")
+        }
+        "unknown" => Some("Unknown"),
+        _ => None,
+    }?;
+    Some(canonical.to_string())
+}
+
+fn normalize_reason_code_label(raw: &str) -> Option<String> {
+    if let Some(normalized_failure_kind) = normalize_failure_kind_label(raw) {
+        return Some(normalized_failure_kind);
+    }
+
+    let trimmed = raw
+        .trim()
+        .trim_matches(|ch: char| matches!(ch, '`' | '"' | '\''));
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let canonical = match normalize_reason_token(trimmed).as_str() {
+        "codecontextmissing" | "codemissing" => "CodeContextMissing",
+        "plancontextmissing" | "planmissing" => "PlanContextMissing",
+        "projectcontextmissing" | "projectmissing" => "ProjectContextMissing",
+        "outofscopepath" => "OutOfScopePath",
+        "targetfilesempty" => "TargetFilesEmpty",
+        "projectcontextnomatch" => "ProjectContextNoMatch",
+        "rustcargotomlmissing" => "RustCargoTomlMissing",
+        "nodepackagejsonmissing" => "NodePackageJsonMissing",
+        "nodepackagejsonparseerror" => "NodePackageJsonParseError",
+        "nodescriptsmissing" => "NodeScriptsMissing",
+        "pythonconfigmissing" => "PythonConfigMissing",
+        "unsupportedtargetextensions" => "UnsupportedTargetExtensions",
+        "followupdirectivesubmitfailed" | "followupautosubmitfailed" => {
+            "FollowUpDirectiveSubmitFailed"
+        }
+        _ => trimmed,
+    };
+    Some(canonical.to_string())
+}
+
 fn extract_failure_kind_from_reason(reason: &str) -> Option<String> {
     let marker = "failureKind=";
     let index = reason.find(marker)?;
     let suffix = &reason[index + marker.len()..];
     let value = suffix
         .chars()
-        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '-')
         .collect::<String>();
-    if value.is_empty() { None } else { Some(value) }
+    if value.is_empty() {
+        None
+    } else {
+        normalize_failure_kind_label(&value).or(Some(value))
+    }
 }
 
 fn extract_reason_codes_from_reason(reason: &str) -> Vec<String> {
+    let mut seen = HashSet::<String>::new();
+    let mut reason_codes = Vec::<String>::new();
+
     let marker = "reasonCodes=[";
-    let Some(index) = reason.find(marker) else {
-        return Vec::new();
-    };
-    let suffix = &reason[index + marker.len()..];
-    let Some(end_index) = suffix.find(']') else {
-        return Vec::new();
-    };
-    suffix[..end_index]
-        .split(',')
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .collect::<Vec<_>>()
+    if let Some(index) = reason.find(marker) {
+        let suffix = &reason[index + marker.len()..];
+        if let Some(end_index) = suffix.find(']') {
+            for value in suffix[..end_index]
+                .split(',')
+                .filter_map(normalize_reason_code_label)
+            {
+                if seen.insert(value.clone()) {
+                    reason_codes.push(value);
+                }
+            }
+        }
+    }
+
+    let marker = "reasonCode=";
+    if let Some(index) = reason.find(marker) {
+        let suffix = &reason[index + marker.len()..];
+        let token = suffix
+            .chars()
+            .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '-')
+            .collect::<String>();
+        if let Some(value) = normalize_reason_code_label(&token)
+            && seen.insert(value.clone())
+        {
+            reason_codes.push(value);
+        }
+    }
+
+    if let Some(failure_kind) = extract_failure_kind_from_reason(reason)
+        && seen.insert(failure_kind.clone())
+    {
+        reason_codes.push(failure_kind);
+    }
+
+    reason_codes
 }
 
 fn has_open_readjustment_task(tasks: &[WorkTask], source_work_id: &str) -> bool {
@@ -7592,11 +7694,8 @@ async fn enqueue_server_follow_up_directive(
     let mut directives = read_directive_records_for_paths(paths).await?;
     if is_follow_up_instruction(&raw_instruction)
         && !parse_follow_up_repeat_confirmation(&raw_instruction)
-        && let Some(repeated_directive_id) = find_repeated_follow_up_directive_id(
-            &directives,
-            &raw_instruction,
-            &task_title,
-        )
+        && let Some(repeated_directive_id) =
+            find_repeated_follow_up_directive_id(&directives, &raw_instruction, &task_title)
     {
         return Err(ApplicationError::Validation(format!(
             "유사 follow-up directive 반복 감지: {}. 자동 생성은 중단합니다. 계속하려면 instruction에 `confirmRepeat: true`를 추가해 다시 제출해 주세요.",
@@ -7608,7 +7707,8 @@ async fn enqueue_server_follow_up_directive(
     validate_required_structured_fields(&structured_fields)?;
     validate_code_change_only_directive(&raw_instruction)?;
     let directive_dod = build_directive_based_dod(&structured_fields, false);
-    let structured_fields_for_record = (!structured_fields.is_empty()).then_some(structured_fields.clone());
+    let structured_fields_for_record =
+        (!structured_fields.is_empty()).then_some(structured_fields.clone());
 
     let normalized_priority = normalize_priority(priority)?;
     let normalized_risk_level = normalize_risk_level(Some(risk_level.to_string()))?;
@@ -7622,8 +7722,7 @@ async fn enqueue_server_follow_up_directive(
         .unwrap_or_default();
     if agents.is_empty() {
         return Err(ApplicationError::Validation(
-            "현재 workdir에 등록된 에이전트가 없습니다. 에이전트를 먼저 생성해 주세요."
-                .to_string(),
+            "현재 workdir에 등록된 에이전트가 없습니다. 에이전트를 먼저 생성해 주세요.".to_string(),
         ));
     }
     let routed_chiefs = resolve_directive_target_chiefs(&agents, &Vec::new(), &raw_instruction)?;

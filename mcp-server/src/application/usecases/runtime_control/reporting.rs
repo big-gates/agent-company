@@ -686,6 +686,7 @@ pub(super) fn summarize_context_warnings(
         .map(|event| {
             let reason_codes = parse_reason_codes(event);
             let failure_kind = parse_failure_kind(event);
+            let primary_reason_code = reason_codes.first().cloned();
             RuntimeContextWarningItem {
                 timestamp: event
                     .get("timestamp")
@@ -702,7 +703,8 @@ pub(super) fn summarize_context_warnings(
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string(),
-                primary_reason_code: reason_codes.first().cloned(),
+                reason_code: primary_reason_code.clone(),
+                primary_reason_code,
                 reason_codes,
                 failure_kind: (!failure_kind.is_empty()).then_some(failure_kind),
                 reasons: event
@@ -726,21 +728,39 @@ pub(super) fn summarize_context_warnings(
 }
 
 fn parse_reason_codes_from_reason(reason: &str) -> Vec<String> {
-    let marker = "reasonCodes=[";
-    let Some(index) = reason.find(marker) else {
-        return Vec::new();
-    };
-    let suffix = &reason[index + marker.len()..];
-    let Some(end_index) = suffix.find(']') else {
-        return Vec::new();
-    };
-
     let mut seen = HashSet::<String>::new();
-    suffix[..end_index]
-        .split(',')
-        .filter_map(normalize_reason_code_label)
-        .filter(|value| seen.insert(value.clone()))
-        .collect::<Vec<_>>()
+    let mut reason_codes = Vec::<String>::new();
+
+    let marker = "reasonCodes=[";
+    if let Some(index) = reason.find(marker) {
+        let suffix = &reason[index + marker.len()..];
+        if let Some(end_index) = suffix.find(']') {
+            for value in suffix[..end_index]
+                .split(',')
+                .filter_map(normalize_reason_code_label)
+            {
+                if seen.insert(value.clone()) {
+                    reason_codes.push(value);
+                }
+            }
+        }
+    }
+
+    let marker = "reasonCode=";
+    if let Some(index) = reason.find(marker) {
+        let suffix = &reason[index + marker.len()..];
+        let token = suffix
+            .chars()
+            .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '-')
+            .collect::<String>();
+        if let Some(value) = normalize_reason_code_label(&token)
+            && seen.insert(value.clone())
+        {
+            reason_codes.push(value);
+        }
+    }
+
+    reason_codes
 }
 
 fn normalize_reason_token(raw: &str) -> String {
@@ -773,6 +793,9 @@ fn normalize_failure_kind_label(raw: &str) -> Option<String> {
         "verificationcommandspawnfailed" => Some("VerificationCommandSpawnFailed"),
         "verificationcommandtimeout" => Some("VerificationCommandTimeout"),
         "verificationcommandfailed" => Some("VerificationCommandFailed"),
+        "followupdirectivesubmitfailed" | "followupautosubmitfailed" => {
+            Some("FollowUpDirectiveSubmitFailed")
+        }
         "unknown" => Some("Unknown"),
         _ => None,
     }?;
@@ -804,6 +827,9 @@ fn normalize_reason_code_label(raw: &str) -> Option<String> {
         "nodescriptsmissing" => "NodeScriptsMissing",
         "pythonconfigmissing" => "PythonConfigMissing",
         "unsupportedtargetextensions" => "UnsupportedTargetExtensions",
+        "followupdirectivesubmitfailed" | "followupautosubmitfailed" => {
+            "FollowUpDirectiveSubmitFailed"
+        }
         _ => trimmed,
     };
     Some(canonical.to_string())
@@ -811,22 +837,41 @@ fn normalize_reason_code_label(raw: &str) -> Option<String> {
 
 fn parse_reason_codes_array(event: &Value, field: &str) -> Vec<String> {
     let mut seen = HashSet::<String>::new();
-    event
-        .get(field)
-        .and_then(Value::as_array)
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(Value::as_str)
-                .filter_map(normalize_reason_code_label)
-                .filter(|value| seen.insert(value.clone()))
-                .collect::<Vec<_>>()
+    let Some(raw) = event.get(field) else {
+        return Vec::new();
+    };
+
+    if let Some(values) = raw.as_array() {
+        return values
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(normalize_reason_code_label)
+            .filter(|value| seen.insert(value.clone()))
+            .collect::<Vec<_>>();
+    }
+
+    raw.as_str()
+        .and_then(normalize_reason_code_label)
+        .map(|value| {
+            if seen.insert(value.clone()) {
+                vec![value]
+            } else {
+                Vec::new()
+            }
         })
         .unwrap_or_default()
 }
 
 fn parse_reason_codes(event: &Value) -> Vec<String> {
     let mut reason_codes = parse_reason_codes_array(event, "reasonCodes");
+    if reason_codes.is_empty()
+        && let Some(value) = event
+            .get("reasonCode")
+            .and_then(Value::as_str)
+            .and_then(normalize_reason_code_label)
+    {
+        reason_codes.push(value);
+    }
 
     if reason_codes.is_empty() {
         let reason = event
@@ -835,11 +880,9 @@ fn parse_reason_codes(event: &Value) -> Vec<String> {
             .unwrap_or_default();
         reason_codes = parse_reason_codes_from_reason(reason);
     }
-    if reason_codes.is_empty() {
-        let failure_kind = parse_failure_kind(event);
-        if !failure_kind.is_empty() {
-            reason_codes.push(failure_kind);
-        }
+    let failure_kind = parse_failure_kind(event);
+    if !failure_kind.is_empty() && !reason_codes.iter().any(|value| value == &failure_kind) {
+        reason_codes.push(failure_kind);
     }
 
     let mut seen = HashSet::<String>::new();
@@ -869,7 +912,7 @@ fn parse_failure_kind(event: &Value) -> String {
         let suffix = &reason[index + "failureKind=".len()..];
         let kind = suffix
             .chars()
-            .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+            .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '-')
             .collect::<String>();
         return normalize_failure_kind_label(kind.as_str()).unwrap_or(kind);
     }
@@ -912,6 +955,14 @@ fn collect_reason_code_recovery_aggregates(
             .and_then(Value::as_str)
             .map(str::to_string);
         let mut attempted_codes = parse_reason_codes_array(event, "reasonCodes");
+        if attempted_codes.is_empty()
+            && let Some(value) = event
+                .get("reasonCode")
+                .and_then(Value::as_str)
+                .and_then(normalize_reason_code_label)
+        {
+            attempted_codes.push(value);
+        }
         if attempted_codes.is_empty() {
             attempted_codes = parse_reason_codes_array(event, "recoveredReasonCodes");
         }
@@ -983,10 +1034,15 @@ pub(super) fn summarize_reason_code_breakdown(
             .map(str::to_string);
 
         for reason_code in reason_codes {
+            let reason_code_failure_kind = normalize_failure_kind_label(&reason_code);
             let entry = aggregates.entry(reason_code).or_default();
             entry.count += 1;
-            if entry.failure_kind.is_none() && !failure_kind.is_empty() {
-                entry.failure_kind = Some(failure_kind.clone());
+            if entry.failure_kind.is_none() {
+                if !failure_kind.is_empty() {
+                    entry.failure_kind = Some(failure_kind.clone());
+                } else if let Some(normalized) = reason_code_failure_kind.clone() {
+                    entry.failure_kind = Some(normalized);
+                }
             }
             if entry.sample_reason.is_none() && sample_reason.is_some() {
                 entry.sample_reason = sample_reason.clone();
@@ -1432,6 +1488,10 @@ mod tests {
             warnings[1].primary_reason_code.as_deref(),
             Some("RagContextMissing")
         );
+        assert_eq!(
+            warnings[1].reason_code.as_deref(),
+            Some("RagContextMissing")
+        );
     }
 
     #[test]
@@ -1466,6 +1526,26 @@ mod tests {
         assert_eq!(by_code.get("OutOfScopePath"), Some(&1));
         assert_eq!(by_code.get("VerificationCommandFailed"), Some(&1));
         assert_eq!(by_code.get("TargetFileCoverageLow"), Some(&1));
+    }
+
+    #[test]
+    fn summarize_reason_code_breakdown_merges_failure_kind_even_when_reason_codes_exist() {
+        let events = vec![json!({
+            "eventType":"stage.execution.blocked",
+            "timestamp":"2026-01-01T00:00:01Z",
+            "stage":"WORK",
+            "reasonCodes":["OutOfScopePath"],
+            "failureKind":"ScopeViolation",
+            "reason":"targetFiles 범위 밖 소스 변경 감지"
+        })];
+
+        let summary = summarize_reason_code_breakdown(&events, "stage.execution.blocked", 10);
+        let by_code = summary
+            .iter()
+            .map(|item| (item.reason_code.as_str(), item.count))
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(by_code.get("OutOfScopePath"), Some(&1));
+        assert_eq!(by_code.get("ScopeViolation"), Some(&1));
     }
 
     #[test]
