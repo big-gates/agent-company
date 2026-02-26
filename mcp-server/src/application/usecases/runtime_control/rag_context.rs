@@ -155,10 +155,11 @@ pub(super) async fn search_rag_context_excerpt(
     ))
 }
 
-pub(super) async fn reindex_rag_history_domain(
+async fn run_rag_ingest(
     rag_engine_root: Option<&PathBuf>,
     workdir: &Path,
     company_dir: &Path,
+    domain: Option<&str>,
 ) -> Result<String, String> {
     let resolved_root = rag_engine_root
         .cloned()
@@ -195,11 +196,13 @@ pub(super) async fn reindex_rag_history_domain(
     if reindex_mode.requires_local_extra() {
         command.arg("--extra").arg("local");
     }
-    let output = command
+    let mut ingest = command
         .arg(cli_path.to_string_lossy().to_string())
-        .arg("ingest")
-        .arg("--domain")
-        .arg("history")
+        .arg("ingest");
+    if let Some(domain) = domain {
+        ingest = ingest.arg("--domain").arg(domain);
+    }
+    let output = ingest
         .arg("--mode")
         .arg(reindex_mode.as_str())
         .env(
@@ -217,8 +220,9 @@ pub(super) async fn reindex_rag_history_domain(
         .await
         .map_err(|err| {
             format!(
-                "uv run ingest failed (mode={}): {}",
+                "uv run ingest failed (mode={}, domain={}): {}",
                 reindex_mode.as_str(),
+                domain.unwrap_or("all"),
                 err
             )
         })?;
@@ -243,9 +247,35 @@ pub(super) async fn reindex_rag_history_domain(
         .filter(|line| !line.is_empty())
         .rev()
         .find(|line| line.contains("인덱싱 완료") || line.contains("Dry-run 완료"))
-        .unwrap_or("history domain reindex completed")
+        .unwrap_or_else(|| {
+            if let Some(domain) = domain {
+                if domain == "history" {
+                    "history domain reindex completed"
+                } else {
+                    "domain reindex completed"
+                }
+            } else {
+                "knowledge-base reindex completed"
+            }
+        })
         .to_string();
     Ok(summary)
+}
+
+pub(super) async fn reindex_rag_history_domain(
+    rag_engine_root: Option<&PathBuf>,
+    workdir: &Path,
+    company_dir: &Path,
+) -> Result<String, String> {
+    run_rag_ingest(rag_engine_root, workdir, company_dir, Some("history")).await
+}
+
+pub(super) async fn reindex_rag_knowledge_base(
+    rag_engine_root: Option<&PathBuf>,
+    workdir: &Path,
+    company_dir: &Path,
+) -> Result<String, String> {
+    run_rag_ingest(rag_engine_root, workdir, company_dir, None).await
 }
 
 pub(super) struct RagStageContext<'a> {

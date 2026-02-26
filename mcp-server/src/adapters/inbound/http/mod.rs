@@ -17,9 +17,10 @@ use crate::{
             RuntimeApprovalValidateResponse, RuntimeCommandCancelRequest, RuntimeCommandRequest,
             RuntimeCommandResponse, RuntimeCreateAgentRequest, RuntimeCycleReportResponse,
             RuntimeDirectiveDraftRequest, RuntimeDirectiveDraftResponse, RuntimeDirectiveRequest,
-            RuntimeDirectiveResponse, RuntimeMetricsResponse, RuntimeOperatingModeRequest,
-            RuntimeOperatingModeResponse, RuntimeOrgChartResponse, RuntimeProvidersResponse,
-            RuntimeSaveAgentLayoutRequest, RuntimeScalingPolicyRequest,
+            RuntimeDirectiveResponse, RuntimeMemberScorePolicyApplyRequest,
+            RuntimeMemberScorePolicyApplyResponse, RuntimeMetricsResponse,
+            RuntimeOperatingModeRequest, RuntimeOperatingModeResponse, RuntimeOrgChartResponse,
+            RuntimeProvidersResponse, RuntimeSaveAgentLayoutRequest, RuntimeScalingPolicyRequest,
             RuntimeScalingPolicyResponse, RuntimeScalingPolicySaveResponse,
             RuntimeScalingReconcileRequest, RuntimeScalingReconcileResponse,
             RuntimeScalingStatusResponse, RuntimeSettingsRequest, RuntimeSettingsResponse,
@@ -52,6 +53,10 @@ pub fn router() -> Router<AppState> {
             get(operating_mode).post(save_operating_mode),
         )
         .route("/api/runtime/metrics", get(runtime_metrics))
+        .route(
+            "/api/runtime/member-score-policy/apply",
+            post(apply_member_score_policy),
+        )
         .route("/api/runtime/agent-guidelines", get(agent_guidelines))
         .route("/api/runtime/org-chart", get(org_chart))
         .route(
@@ -254,6 +259,18 @@ async fn runtime_metrics(
     let response = state
         .runtime_service
         .metrics_events(workdir, query.limit.unwrap_or(200))
+        .await?;
+    Ok(Json(response))
+}
+
+async fn apply_member_score_policy(
+    State(state): State<AppState>,
+    Json(request): Json<RuntimeMemberScorePolicyApplyRequest>,
+) -> Result<Json<RuntimeMemberScorePolicyApplyResponse>, ApiError> {
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let response = state
+        .runtime_service
+        .apply_member_score_policy(workdir, request.policy)
         .await?;
     Ok(Json(response))
 }

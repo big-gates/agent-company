@@ -28,6 +28,7 @@ mod command_execution;
 mod directive_routing;
 mod follow_up;
 mod knowledge_manifest;
+mod member_score_policy;
 mod organization_routing;
 mod policy;
 mod project_analyzer;
@@ -44,6 +45,7 @@ use self::follow_up::{
     is_runtime_control_split_backlog_follow_up_instruction,
     task_requires_runtime_control_split_backlog_gate,
 };
+use self::member_score_policy::{read_policy_override, write_policy_override};
 use self::organization_routing::{
     WorkMemberScoringPolicy, WorkRoutingPolicy, build_effective_reports_to_map,
     build_org_chart_groups, build_work_execution_plan, find_first_agent,
@@ -65,7 +67,7 @@ use self::rag_context::{
     reindex_rag_history_domain,
 };
 use self::reporting::{
-    summarize_context_warnings, summarize_member_score_tuning,
+    read_recent_metrics_events, summarize_context_warnings, summarize_member_score_tuning,
     summarize_stage_input_token_calibration, summarize_stage_input_tokens,
 };
 use self::runtime_environment::{
@@ -84,7 +86,8 @@ use crate::{
                 RuntimeApprovalValidateApprover, RuntimeApprovalValidateResponse,
                 RuntimeCommandResponse, RuntimeDirectiveDraftResponse, RuntimeDirectiveResponse,
                 RuntimeErrorPayload, RuntimeExecutionSettingsRequest,
-                RuntimeExecutionSettingsResponse, RuntimeLogPayload, RuntimeMemberScorePolicyItem,
+                RuntimeExecutionSettingsResponse, RuntimeLogPayload,
+                RuntimeMemberScorePolicyApplyResponse, RuntimeMemberScorePolicyItem,
                 RuntimeMetricsResponse, RuntimeOperatingModeResponse, RuntimeOrgChartNodeItem,
                 RuntimeOrgChartResponse, RuntimeProvidersResponse, RuntimeScalingDecisionItem,
                 RuntimeScalingLeadStatus, RuntimeScalingMembersStatus, RuntimeScalingPolicyItem,
@@ -741,6 +744,53 @@ pub struct UpdateAgentInput {
     pub primary_kpis: Option<Vec<String>>,
 }
 
+fn runtime_member_score_policy_from_config(config: &RuntimeConfig) -> RuntimeMemberScorePolicyItem {
+    RuntimeMemberScorePolicyItem {
+        base_implementation_profile_bonus: config.work_member_score_base_implementation_bonus,
+        backend_match_bonus: config.work_member_score_backend_match_bonus,
+        backend_fallback_bonus: config.work_member_score_backend_fallback_bonus,
+        rag_match_bonus: config.work_member_score_rag_match_bonus,
+        rag_fallback_bonus: config.work_member_score_rag_fallback_bonus,
+        frontend_match_bonus: config.work_member_score_frontend_match_bonus,
+        frontend_fallback_bonus: config.work_member_score_frontend_fallback_bonus,
+        quality_match_bonus: config.work_member_score_quality_match_bonus,
+        quality_fallback_bonus: config.work_member_score_quality_fallback_bonus,
+        high_risk_bonus: config.work_member_score_high_risk_bonus,
+    }
+}
+
+fn sanitize_member_score_policy(
+    mut policy: RuntimeMemberScorePolicyItem,
+) -> RuntimeMemberScorePolicyItem {
+    policy.base_implementation_profile_bonus = policy.base_implementation_profile_bonus.max(0);
+    policy.backend_match_bonus = policy.backend_match_bonus.max(0);
+    policy.backend_fallback_bonus = policy.backend_fallback_bonus.max(0);
+    policy.rag_match_bonus = policy.rag_match_bonus.max(0);
+    policy.rag_fallback_bonus = policy.rag_fallback_bonus.max(0);
+    policy.frontend_match_bonus = policy.frontend_match_bonus.max(0);
+    policy.frontend_fallback_bonus = policy.frontend_fallback_bonus.max(0);
+    policy.quality_match_bonus = policy.quality_match_bonus.max(0);
+    policy.quality_fallback_bonus = policy.quality_fallback_bonus.max(0);
+    policy.high_risk_bonus = policy.high_risk_bonus.max(0);
+    policy
+}
+
+fn member_score_policy_distance(
+    left: &RuntimeMemberScorePolicyItem,
+    right: &RuntimeMemberScorePolicyItem,
+) -> i32 {
+    (left.base_implementation_profile_bonus - right.base_implementation_profile_bonus).abs()
+        + (left.backend_match_bonus - right.backend_match_bonus).abs()
+        + (left.backend_fallback_bonus - right.backend_fallback_bonus).abs()
+        + (left.rag_match_bonus - right.rag_match_bonus).abs()
+        + (left.rag_fallback_bonus - right.rag_fallback_bonus).abs()
+        + (left.frontend_match_bonus - right.frontend_match_bonus).abs()
+        + (left.frontend_fallback_bonus - right.frontend_fallback_bonus).abs()
+        + (left.quality_match_bonus - right.quality_match_bonus).abs()
+        + (left.quality_fallback_bonus - right.quality_fallback_bonus).abs()
+        + (left.high_risk_bonus - right.high_risk_bonus).abs()
+}
+
 impl RuntimeControlService {
     pub fn new(
         repository: Arc<dyn RuntimeRepository>,
@@ -1026,71 +1076,12 @@ impl RuntimeControlService {
     ) -> Result<RuntimeMetricsResponse, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
         let paths = self.repository.resolve_paths(normalized.clone());
-        let source_path = paths.company_dir.join("logs").join("metrics.ndjson");
-
-        if !source_path.exists() {
-            let current_scoring_policy = RuntimeMemberScorePolicyItem {
-                base_implementation_profile_bonus: self
-                    .config
-                    .work_member_score_base_implementation_bonus,
-                backend_match_bonus: self.config.work_member_score_backend_match_bonus,
-                backend_fallback_bonus: self.config.work_member_score_backend_fallback_bonus,
-                rag_match_bonus: self.config.work_member_score_rag_match_bonus,
-                rag_fallback_bonus: self.config.work_member_score_rag_fallback_bonus,
-                frontend_match_bonus: self.config.work_member_score_frontend_match_bonus,
-                frontend_fallback_bonus: self.config.work_member_score_frontend_fallback_bonus,
-                quality_match_bonus: self.config.work_member_score_quality_match_bonus,
-                quality_fallback_bonus: self.config.work_member_score_quality_fallback_bonus,
-                high_risk_bonus: self.config.work_member_score_high_risk_bonus,
-            };
-            return Ok(RuntimeMetricsResponse {
-                workdir: normalized.to_string_lossy().to_string(),
-                count: 0,
-                source_path: source_path.to_string_lossy().to_string(),
-                stage_input_tokens: vec![],
-                stage_token_calibration: vec![],
-                context_warnings: vec![],
-                member_score_tuning: Some(summarize_member_score_tuning(
-                    &[],
-                    current_scoring_policy,
-                )),
-                events: vec![],
-            });
-        }
-
-        let raw = fs::read_to_string(&source_path).await?;
-        let mut events = Vec::<Value>::new();
-        for line in raw.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-
-            if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
-                events.push(value);
-            }
-        }
-
         let safe_limit = if limit == 0 { 200 } else { limit.min(2_000) };
-        let start = events.len().saturating_sub(safe_limit);
-        let selected = events[start..].to_vec();
+        let (source_path, selected) = read_recent_metrics_events(&paths, safe_limit).await?;
+        let current_scoring_policy = self.resolve_effective_member_score_policy(&paths).await?;
         let stage_input_tokens = summarize_stage_input_tokens(&selected);
         let stage_token_calibration = summarize_stage_input_token_calibration(&selected);
         let context_warnings = summarize_context_warnings(&selected, 24);
-        let current_scoring_policy = RuntimeMemberScorePolicyItem {
-            base_implementation_profile_bonus: self
-                .config
-                .work_member_score_base_implementation_bonus,
-            backend_match_bonus: self.config.work_member_score_backend_match_bonus,
-            backend_fallback_bonus: self.config.work_member_score_backend_fallback_bonus,
-            rag_match_bonus: self.config.work_member_score_rag_match_bonus,
-            rag_fallback_bonus: self.config.work_member_score_rag_fallback_bonus,
-            frontend_match_bonus: self.config.work_member_score_frontend_match_bonus,
-            frontend_fallback_bonus: self.config.work_member_score_frontend_fallback_bonus,
-            quality_match_bonus: self.config.work_member_score_quality_match_bonus,
-            quality_fallback_bonus: self.config.work_member_score_quality_fallback_bonus,
-            high_risk_bonus: self.config.work_member_score_high_risk_bonus,
-        };
         let member_score_tuning = Some(summarize_member_score_tuning(
             &selected,
             current_scoring_policy,
@@ -1099,12 +1090,89 @@ impl RuntimeControlService {
         Ok(RuntimeMetricsResponse {
             workdir: normalized.to_string_lossy().to_string(),
             count: selected.len(),
-            source_path: source_path.to_string_lossy().to_string(),
+            source_path,
             stage_input_tokens,
             stage_token_calibration,
             context_warnings,
             member_score_tuning,
             events: selected,
+        })
+    }
+
+    async fn resolve_effective_member_score_policy(
+        &self,
+        paths: &RuntimePaths,
+    ) -> Result<RuntimeMemberScorePolicyItem, ApplicationError> {
+        let base =
+            sanitize_member_score_policy(runtime_member_score_policy_from_config(&self.config));
+        match read_policy_override(paths).await {
+            Ok(Some(policy)) => Ok(sanitize_member_score_policy(policy)),
+            Ok(None) => Ok(base),
+            Err(err) => {
+                warn!("failed to read member score policy override: {}", err);
+                Ok(base)
+            }
+        }
+    }
+
+    pub async fn apply_member_score_policy(
+        &self,
+        workdir: String,
+        policy: Option<RuntimeMemberScorePolicyItem>,
+    ) -> Result<RuntimeMemberScorePolicyApplyResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let paths = self.repository.resolve_paths(normalized.clone());
+        let workdir_key = normalized.to_string_lossy().to_string();
+        let request_id = format!("member-score-policy-{}", uuid::Uuid::new_v4());
+
+        let (_, events) = read_recent_metrics_events(&paths, 5_000).await?;
+        let effective_current = self.resolve_effective_member_score_policy(&paths).await?;
+        let before = summarize_member_score_tuning(&events, effective_current.clone());
+        let applied =
+            sanitize_member_score_policy(policy.unwrap_or_else(|| before.recommended.clone()));
+        let policy_path = write_policy_override(&paths, &applied).await?;
+        let after = summarize_member_score_tuning(&events, applied.clone());
+        let recommendation_distance_before =
+            member_score_policy_distance(&before.current, &before.recommended);
+        let recommendation_distance_after =
+            member_score_policy_distance(&applied, &before.recommended);
+
+        if let Err(err) = append_metrics_event(
+            &paths,
+            json!({
+                "eventType": "member-score-policy.applied",
+                "timestamp": Utc::now().to_rfc3339(),
+                "workdir": workdir_key.as_str(),
+                "requestId": request_id.as_str(),
+                "policyPath": policy_path.as_str(),
+                "policy": applied.clone(),
+                "before": {
+                    "sampleCount": before.sample_count,
+                    "blockedRate": before.blocked_rate,
+                    "avgFileAccuracy": before.avg_file_accuracy,
+                    "reworkRate": before.rework_rate,
+                },
+                "recommendationDistanceBefore": recommendation_distance_before,
+                "recommendationDistanceAfter": recommendation_distance_after,
+            }),
+            self.config.metrics_max_entries,
+        )
+        .await
+        {
+            warn!("failed to append member score policy metric event: {}", err);
+        }
+
+        Ok(RuntimeMemberScorePolicyApplyResponse {
+            ok: true,
+            request_id,
+            message: "member score policy를 적용했습니다.".to_string(),
+            workdir: workdir_key,
+            policy_path,
+            applied,
+            before,
+            after,
+            recommendation_distance_before,
+            recommendation_distance_after,
         })
     }
 
@@ -4394,7 +4462,28 @@ fn normalize_runtime_stage_from_status(status: &str) -> Result<String, Applicati
 }
 
 async fn trim_ndjson_file(path: &Path, max_entries: usize) -> Result<(), ApplicationError> {
-    reporting::trim_ndjson_file(path, max_entries).await
+    if max_entries == 0 {
+        return Ok(());
+    }
+    if !path.exists() {
+        return Ok(());
+    }
+
+    let raw = fs::read_to_string(path).await?;
+    let mut lines = raw
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(ToOwned::to_owned)
+        .collect::<Vec<_>>();
+    if lines.len() <= max_entries {
+        return Ok(());
+    }
+    let start = lines.len().saturating_sub(max_entries);
+    lines = lines[start..].to_vec();
+    let output = format!("{}\n", lines.join("\n"));
+    fs::write(path, output).await?;
+    Ok(())
 }
 
 async fn append_metrics_event(
@@ -9939,6 +10028,25 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     .iter()
                     .map(|agent| (agent.id.clone(), agent.org_level.clone()))
                     .collect();
+                let effective_member_score_policy = match read_policy_override(&args.paths).await {
+                    Ok(Some(policy)) => sanitize_member_score_policy(policy),
+                    Ok(None) => {
+                        sanitize_member_score_policy(runtime_member_score_policy_from_config(
+                            &args.config,
+                        ))
+                    }
+                    Err(err) => {
+                        let warning_line = format!(
+                            "member score policy override load 실패, 기본값 사용: {}",
+                            err
+                        );
+                        push_stderr(&args.logs, warning_line.clone()).await;
+                        push_log_message(&args.push_tx, &workdir_string, "stderr", &warning_line);
+                        sanitize_member_score_policy(runtime_member_score_policy_from_config(
+                            &args.config,
+                        ))
+                    }
+                };
                 let routing_policy = WorkRoutingPolicy {
                     multi_target_files_threshold: args.config.work_multi_target_files_threshold,
                     multi_domain_threshold: args.config.work_multi_domain_threshold,
@@ -9948,24 +10056,19 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     multi_low_risk_member_limit: args.config.work_multi_low_risk_member_limit,
                     multi_high_risk_member_limit: args.config.work_multi_high_risk_member_limit,
                     scoring: WorkMemberScoringPolicy {
-                        base_implementation_profile_bonus: args
-                            .config
-                            .work_member_score_base_implementation_bonus,
-                        backend_match_bonus: args.config.work_member_score_backend_match_bonus,
-                        backend_fallback_bonus: args
-                            .config
-                            .work_member_score_backend_fallback_bonus,
-                        rag_match_bonus: args.config.work_member_score_rag_match_bonus,
-                        rag_fallback_bonus: args.config.work_member_score_rag_fallback_bonus,
-                        frontend_match_bonus: args.config.work_member_score_frontend_match_bonus,
-                        frontend_fallback_bonus: args
-                            .config
-                            .work_member_score_frontend_fallback_bonus,
-                        quality_match_bonus: args.config.work_member_score_quality_match_bonus,
-                        quality_fallback_bonus: args
-                            .config
-                            .work_member_score_quality_fallback_bonus,
-                        high_risk_bonus: args.config.work_member_score_high_risk_bonus,
+                        base_implementation_profile_bonus: effective_member_score_policy
+                            .base_implementation_profile_bonus,
+                        backend_match_bonus: effective_member_score_policy.backend_match_bonus,
+                        backend_fallback_bonus: effective_member_score_policy.backend_fallback_bonus,
+                        rag_match_bonus: effective_member_score_policy.rag_match_bonus,
+                        rag_fallback_bonus: effective_member_score_policy.rag_fallback_bonus,
+                        frontend_match_bonus: effective_member_score_policy.frontend_match_bonus,
+                        frontend_fallback_bonus: effective_member_score_policy
+                            .frontend_fallback_bonus,
+                        quality_match_bonus: effective_member_score_policy.quality_match_bonus,
+                        quality_fallback_bonus: effective_member_score_policy
+                            .quality_fallback_bonus,
+                        high_risk_bonus: effective_member_score_policy.high_risk_bonus,
                     },
                 };
                 let selected_agents = match resolve_stage_executors(

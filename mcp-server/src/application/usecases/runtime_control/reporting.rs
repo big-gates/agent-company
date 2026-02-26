@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
 };
 
@@ -20,30 +20,66 @@ use crate::application::{
     ports::outbound::RuntimePaths,
 };
 
-const METRICS_TRIM_CHECK_INTERVAL_MIN: usize = 32;
-const METRICS_TRIM_CHECK_INTERVAL_MAX: usize = 512;
+const METRICS_TRIM_CHECK_INTERVAL_MIN: usize = 16;
+const METRICS_TRIM_CHECK_INTERVAL_MAX: usize = 256;
 const METRICS_TRIM_BYTES_PER_ENTRY_ESTIMATE: u64 = 480;
+const METRICS_SEGMENT_DIR_NAME: &str = "metrics";
+const METRICS_SEGMENT_PREFIX: &str = "metrics-";
+const METRICS_SEGMENT_SUFFIX: &str = ".ndjson";
+const METRICS_SEGMENT_MAX_BYTES: u64 = 2 * 1024 * 1024;
 static METRICS_APPEND_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-pub(super) async fn trim_ndjson_file(
-    path: &Path,
-    max_entries: usize,
-) -> Result<(), ApplicationError> {
-    if max_entries == 0 || !path.exists() {
-        return Ok(());
-    }
+fn metrics_legacy_path(paths: &RuntimePaths) -> PathBuf {
+    paths.company_dir.join("logs").join("metrics.ndjson")
+}
 
-    let raw = fs::read_to_string(path).await?;
-    let lines: Vec<&str> = raw.lines().filter(|line| !line.trim().is_empty()).collect();
-    if lines.len() <= max_entries {
-        return Ok(());
-    }
+fn metrics_segment_dir(paths: &RuntimePaths) -> PathBuf {
+    paths
+        .company_dir
+        .join("logs")
+        .join(METRICS_SEGMENT_DIR_NAME)
+}
 
-    let start = lines.len().saturating_sub(max_entries);
-    let mut trimmed = lines[start..].join("\n");
-    trimmed.push('\n');
-    fs::write(path, trimmed).await?;
-    Ok(())
+async fn list_segment_files(segment_dir: &Path) -> Vec<PathBuf> {
+    let Ok(mut entries) = fs::read_dir(segment_dir).await else {
+        return Vec::new();
+    };
+    let mut paths = Vec::<PathBuf>::new();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        if !name.starts_with(METRICS_SEGMENT_PREFIX) || !name.ends_with(METRICS_SEGMENT_SUFFIX) {
+            continue;
+        }
+        paths.push(path);
+    }
+    paths.sort();
+    paths
+}
+
+fn segment_keep_count(max_entries: usize) -> usize {
+    (max_entries / 1_500).clamp(8, 96)
+}
+
+async fn pick_active_segment_file(segment_dir: &Path) -> Result<PathBuf, ApplicationError> {
+    let mut existing = list_segment_files(segment_dir).await;
+    if let Some(last) = existing.pop() {
+        let size = fs::metadata(&last)
+            .await
+            .map(|value| value.len())
+            .unwrap_or(0);
+        if size < METRICS_SEGMENT_MAX_BYTES {
+            return Ok(last);
+        }
+    }
+    let file_name = format!(
+        "{}{}.ndjson",
+        METRICS_SEGMENT_PREFIX,
+        Utc::now().format("%Y%m%d-%H%M%S-%3f")
+    );
+    Ok(segment_dir.join(file_name))
 }
 
 fn metrics_trim_check_interval(max_entries: usize) -> usize {
@@ -71,15 +107,81 @@ async fn should_trim_metrics_file(path: &Path, max_entries: usize) -> bool {
     metadata.len() > estimated_limit
 }
 
+async fn prune_segment_files(
+    segment_dir: &Path,
+    max_entries: usize,
+) -> Result<(), ApplicationError> {
+    let mut segments = list_segment_files(segment_dir).await;
+    let keep = segment_keep_count(max_entries.max(1));
+    if segments.len() <= keep {
+        return Ok(());
+    }
+    let overflow = segments.len().saturating_sub(keep);
+    for path in segments.drain(..overflow) {
+        let _ = fs::remove_file(path).await;
+    }
+    Ok(())
+}
+
+fn parse_metrics_lines(raw: &str) -> Vec<Value> {
+    raw.lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            serde_json::from_str::<Value>(trimmed).ok()
+        })
+        .collect::<Vec<_>>()
+}
+
+pub(super) async fn read_recent_metrics_events(
+    paths: &RuntimePaths,
+    limit: usize,
+) -> Result<(String, Vec<Value>), ApplicationError> {
+    let safe_limit = limit.max(1).min(50_000);
+    let segment_dir = metrics_segment_dir(paths);
+    let segments = list_segment_files(&segment_dir).await;
+    if !segments.is_empty() {
+        let mut selected_rev = Vec::<Value>::new();
+        for path in segments.iter().rev() {
+            let raw = fs::read_to_string(path).await?;
+            let parsed = parse_metrics_lines(&raw);
+            for value in parsed.into_iter().rev() {
+                selected_rev.push(value);
+                if selected_rev.len() >= safe_limit {
+                    break;
+                }
+            }
+            if selected_rev.len() >= safe_limit {
+                break;
+            }
+        }
+        selected_rev.reverse();
+        return Ok((segment_dir.to_string_lossy().to_string(), selected_rev));
+    }
+
+    let legacy_path = metrics_legacy_path(paths);
+    if !legacy_path.exists() {
+        return Ok((legacy_path.to_string_lossy().to_string(), Vec::new()));
+    }
+    let raw = fs::read_to_string(&legacy_path).await?;
+    let mut parsed = parse_metrics_lines(&raw);
+    if parsed.len() > safe_limit {
+        let start = parsed.len().saturating_sub(safe_limit);
+        parsed = parsed[start..].to_vec();
+    }
+    Ok((legacy_path.to_string_lossy().to_string(), parsed))
+}
+
 pub(super) async fn append_metrics_event(
     paths: &RuntimePaths,
     event: Value,
     max_entries: usize,
 ) -> Result<(), ApplicationError> {
-    let metrics_path = paths.company_dir.join("logs").join("metrics.ndjson");
-    if let Some(parent) = metrics_path.parent() {
-        fs::create_dir_all(parent).await?;
-    }
+    let segment_dir = metrics_segment_dir(paths);
+    fs::create_dir_all(&segment_dir).await?;
+    let metrics_path = pick_active_segment_file(&segment_dir).await?;
 
     let encoded = serde_json::to_string(&event)?;
     let mut file = OpenOptions::new()
@@ -90,8 +192,8 @@ pub(super) async fn append_metrics_event(
     file.write_all(encoded.as_bytes()).await?;
     file.write_all(b"\n").await?;
     file.flush().await?;
-    if should_trim_metrics_file(&metrics_path, max_entries).await {
-        trim_ndjson_file(&metrics_path, max_entries).await?;
+    if should_trim_metrics_file(&metrics_path, max_entries.max(1)).await {
+        let _ = prune_segment_files(&segment_dir, max_entries.max(1)).await;
     }
     Ok(())
 }

@@ -29,6 +29,7 @@ print_usage() {
   agent-company stop                           실행 중인 서버 종료
   agent-company status                         실행 상태 확인
   agent-company reindex --workdir /경로 [--domain agents]  RAG 재인덱싱
+  agent-company run-task --instruction "..." [--timeout 900] [--workdir /경로]
   agent-company help                           도움말 출력
 
 옵션:
@@ -108,6 +109,11 @@ case "$COMMAND" in
   reindex)
     shift
     exec "$ROOT_DIR/scripts/reindex-rag.sh" "$@"
+    ;;
+
+  run-task)
+    shift
+    exec python3 "$ROOT_DIR/scripts/run-task-runtime.py" "$@"
     ;;
 
   help|--help|-h)

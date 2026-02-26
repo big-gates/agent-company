@@ -233,39 +233,50 @@ export type RuntimeMetricsResponse = {
     reasonCodes: string[];
     reasons: string[];
   }>;
-  memberScoreTuning?: {
-    sampleCount: number;
-    blockedRate: number;
-    avgFileAccuracy: number;
-    reworkRate: number;
-    confidence: string;
-    recommendationReason: string;
-    current: {
-      baseImplementationProfileBonus: number;
-      backendMatchBonus: number;
-      backendFallbackBonus: number;
-      ragMatchBonus: number;
-      ragFallbackBonus: number;
-      frontendMatchBonus: number;
-      frontendFallbackBonus: number;
-      qualityMatchBonus: number;
-      qualityFallbackBonus: number;
-      highRiskBonus: number;
-    };
-    recommended: {
-      baseImplementationProfileBonus: number;
-      backendMatchBonus: number;
-      backendFallbackBonus: number;
-      ragMatchBonus: number;
-      ragFallbackBonus: number;
-      frontendMatchBonus: number;
-      frontendFallbackBonus: number;
-      qualityMatchBonus: number;
-      qualityFallbackBonus: number;
-      highRiskBonus: number;
-    };
-  };
+  memberScoreTuning?: RuntimeMemberScoreTuningSummary;
   events: Array<Record<string, unknown>>;
+};
+
+export type RuntimeMemberScorePolicy = {
+  baseImplementationProfileBonus: number;
+  backendMatchBonus: number;
+  backendFallbackBonus: number;
+  ragMatchBonus: number;
+  ragFallbackBonus: number;
+  frontendMatchBonus: number;
+  frontendFallbackBonus: number;
+  qualityMatchBonus: number;
+  qualityFallbackBonus: number;
+  highRiskBonus: number;
+};
+
+export type RuntimeMemberScorePolicyApplyRequest = {
+  workdir: string;
+  policy?: RuntimeMemberScorePolicy;
+};
+
+export type RuntimeMemberScorePolicyApplyResponse = {
+  ok: boolean;
+  requestId: string;
+  message: string;
+  workdir: string;
+  policyPath: string;
+  applied: RuntimeMemberScorePolicy;
+  before: RuntimeMemberScoreTuningSummary;
+  after: RuntimeMemberScoreTuningSummary;
+  recommendationDistanceBefore: number;
+  recommendationDistanceAfter: number;
+};
+
+export type RuntimeMemberScoreTuningSummary = {
+  sampleCount: number;
+  blockedRate: number;
+  avgFileAccuracy: number;
+  reworkRate: number;
+  confidence: string;
+  recommendationReason: string;
+  current: RuntimeMemberScorePolicy;
+  recommended: RuntimeMemberScorePolicy;
 };
 
 export type RuntimeOperatingModeResponse = {

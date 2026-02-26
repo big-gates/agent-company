@@ -4,8 +4,8 @@
 Usage example:
   python3 scripts/benchmark-runtime-ab.py \
     --dataset scripts/benchmark-tasks.sample.json \
-    --baseline-cmd "./scripts/agent-company run-task --mode baseline --instruction '{instruction}' --timeout {timeout_sec}" \
-    --candidate-cmd "./scripts/agent-company run-task --mode candidate --instruction '{instruction}' --timeout {timeout_sec}" \
+    --baseline-cmd "./scripts/agent-company run-task --mode baseline --workdir {worktree} --instruction '{instruction}' --timeout {timeout_sec}" \
+    --candidate-cmd "./scripts/agent-company run-task --mode candidate --workdir {worktree} --instruction '{instruction}' --timeout {timeout_sec}" \
     --runs-per-task 3
 """
 
@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import re
 import shutil
 import statistics
@@ -79,8 +80,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--gate-min-runs",
         type=int,
-        default=30,
-        help="Minimum runs required per variant for regression gate.",
+        default=0,
+        help="Minimum runs required per variant (0=taskCount*runsPerTask).",
     )
     parser.add_argument("--gate-max-success-rate-drop", type=float, default=0.0)
     parser.add_argument("--gate-max-first-pass-drop", type=float, default=0.0)
@@ -88,10 +89,34 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--gate-max-median-time-increase-ratio",
         type=float,
-        default=0.0,
+        default=0.08,
         help="Allowed increase ratio (candidate-baseline)/baseline for median time.",
     )
     parser.add_argument("--gate-max-user-interventions-increase", type=float, default=0.0)
+    parser.add_argument(
+        "--gate-median-time-jitter-sec",
+        type=float,
+        default=0.5,
+        help="Ignore median time delta within this jitter window.",
+    )
+    parser.add_argument(
+        "--gate-bootstrap-samples",
+        type=int,
+        default=400,
+        help="Bootstrap sample count for one-sided confidence upper bounds.",
+    )
+    parser.add_argument(
+        "--gate-bootstrap-confidence",
+        type=float,
+        default=0.95,
+        help="Bootstrap confidence level for upper-bound checks.",
+    )
+    parser.add_argument(
+        "--gate-bootstrap-seed",
+        type=int,
+        default=42,
+        help="Deterministic seed for bootstrap sampling.",
+    )
     return parser.parse_args()
 
 
@@ -211,6 +236,97 @@ def median(values: list[float]) -> float:
     return statistics.median(values) if values else 0.0
 
 
+def summarize_runs_basic(rows: list[RunResult]) -> dict[str, float]:
+    total = len(rows)
+    if total == 0:
+        return {
+            "taskSuccessRate": 0.0,
+            "blockedRate": 0.0,
+            "medianTimeToGreenSec": 0.0,
+            "avgUserInterventions": 0.0,
+        }
+    success_rows = [row for row in rows if row.success]
+    durations_success = [row.duration_sec for row in success_rows]
+    return {
+        "taskSuccessRate": len(success_rows) / total,
+        "blockedRate": (total - len(success_rows)) / total,
+        "medianTimeToGreenSec": median(durations_success),
+        "avgUserInterventions": statistics.mean(row.user_interventions for row in rows),
+    }
+
+
+def sample_with_replacement(rows: list[RunResult], rng: random.Random) -> list[RunResult]:
+    if not rows:
+        return []
+    return [rows[rng.randrange(len(rows))] for _ in range(len(rows))]
+
+
+def percentile(values: list[float], q: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    q_clamped = min(max(q, 0.0), 1.0)
+    index = int(round((len(ordered) - 1) * q_clamped))
+    return ordered[index]
+
+
+def time_increase_ratio_with_jitter(
+    baseline_time: float, candidate_time: float, jitter_sec: float
+) -> float:
+    delta = candidate_time - baseline_time
+    if abs(delta) <= max(0.0, jitter_sec):
+        return 0.0
+    if baseline_time <= 0 and candidate_time <= 0:
+        return 0.0
+    if baseline_time <= 0 and candidate_time > 0:
+        return float("inf")
+    return delta / baseline_time
+
+
+def bootstrap_upper_bounds(
+    baseline_results: list[RunResult],
+    candidate_results: list[RunResult],
+    samples: int,
+    confidence: float,
+    seed: int,
+    time_jitter_sec: float,
+) -> dict[str, float]:
+    if samples <= 0 or not baseline_results or not candidate_results:
+        return {}
+
+    rng = random.Random(seed)
+    success_drop_dist: list[float] = []
+    blocked_increase_dist: list[float] = []
+    median_ratio_dist: list[float] = []
+    intervention_increase_dist: list[float] = []
+
+    for _ in range(samples):
+        sampled_baseline = sample_with_replacement(baseline_results, rng)
+        sampled_candidate = sample_with_replacement(candidate_results, rng)
+        base = summarize_runs_basic(sampled_baseline)
+        cand = summarize_runs_basic(sampled_candidate)
+        success_drop_dist.append(base["taskSuccessRate"] - cand["taskSuccessRate"])
+        blocked_increase_dist.append(cand["blockedRate"] - base["blockedRate"])
+        median_ratio_dist.append(
+            time_increase_ratio_with_jitter(
+                base["medianTimeToGreenSec"],
+                cand["medianTimeToGreenSec"],
+                time_jitter_sec,
+            )
+        )
+        intervention_increase_dist.append(
+            cand["avgUserInterventions"] - base["avgUserInterventions"]
+        )
+
+    upper_q = min(max(confidence, 0.5), 0.9999)
+    return {
+        "successDropUpper": percentile(success_drop_dist, upper_q),
+        "blockedIncreaseUpper": percentile(blocked_increase_dist, upper_q),
+        "medianRatioUpper": percentile(median_ratio_dist, upper_q),
+        "interventionIncreaseUpper": percentile(intervention_increase_dist, upper_q),
+    }
+
+
 def summarize_variant(results: list[RunResult], runs_per_task: int) -> dict[str, Any]:
     total = len(results)
     successes = [r for r in results if r.success]
@@ -268,14 +384,28 @@ def pick_winner(baseline: dict[str, Any], candidate: dict[str, Any]) -> str:
 def evaluate_regression_gate(
     baseline: dict[str, Any],
     candidate: dict[str, Any],
+    baseline_results: list[RunResult],
+    candidate_results: list[RunResult],
     gate_min_runs: int,
     max_success_rate_drop: float,
     max_first_pass_drop: float,
     max_blocked_rate_increase: float,
     max_median_time_increase_ratio: float,
     max_user_interventions_increase: float,
+    median_time_jitter_sec: float,
+    bootstrap_samples: int,
+    bootstrap_confidence: float,
+    bootstrap_seed: int,
 ) -> dict[str, Any]:
     checks: list[dict[str, Any]] = []
+    bootstrap_upper = bootstrap_upper_bounds(
+        baseline_results,
+        candidate_results,
+        samples=bootstrap_samples,
+        confidence=bootstrap_confidence,
+        seed=bootstrap_seed,
+        time_jitter_sec=median_time_jitter_sec,
+    )
 
     baseline_runs = int(baseline.get("totalRuns", 0))
     candidate_runs = int(candidate.get("totalRuns", 0))
@@ -290,11 +420,13 @@ def evaluate_regression_gate(
     )
 
     success_drop = float(baseline["taskSuccessRate"]) - float(candidate["taskSuccessRate"])
+    success_upper = bootstrap_upper.get("successDropUpper", success_drop)
     checks.append(
         {
             "name": "task_success_rate_drop",
-            "ok": success_drop <= max_success_rate_drop,
+            "ok": success_drop <= max_success_rate_drop and success_upper <= max_success_rate_drop,
             "actualDrop": round(success_drop, 6),
+            "ciUpperDrop": round(success_upper, 6),
             "allowedDrop": max_success_rate_drop,
         }
     )
@@ -310,30 +442,36 @@ def evaluate_regression_gate(
     )
 
     blocked_increase = float(candidate["blockedRate"]) - float(baseline["blockedRate"])
+    blocked_upper = bootstrap_upper.get("blockedIncreaseUpper", blocked_increase)
     checks.append(
         {
             "name": "blocked_rate_increase",
-            "ok": blocked_increase <= max_blocked_rate_increase,
+            "ok": blocked_increase <= max_blocked_rate_increase
+            and blocked_upper <= max_blocked_rate_increase,
             "actualIncrease": round(blocked_increase, 6),
+            "ciUpperIncrease": round(blocked_upper, 6),
             "allowedIncrease": max_blocked_rate_increase,
         }
     )
 
     baseline_time = float(baseline["medianTimeToGreenSec"])
     candidate_time = float(candidate["medianTimeToGreenSec"])
-    if baseline_time <= 0 and candidate_time <= 0:
-        time_increase_ratio = 0.0
-    elif baseline_time <= 0 and candidate_time > 0:
-        time_increase_ratio = float("inf")
-    else:
-        time_increase_ratio = (candidate_time - baseline_time) / baseline_time
+    time_increase_ratio = time_increase_ratio_with_jitter(
+        baseline_time, candidate_time, median_time_jitter_sec
+    )
+    time_upper = bootstrap_upper.get("medianRatioUpper", time_increase_ratio)
     checks.append(
         {
             "name": "median_time_increase_ratio",
-            "ok": time_increase_ratio <= max_median_time_increase_ratio,
+            "ok": time_increase_ratio <= max_median_time_increase_ratio
+            and time_upper <= max_median_time_increase_ratio,
             "actualIncreaseRatio": (
                 "inf" if time_increase_ratio == float("inf") else round(time_increase_ratio, 6)
             ),
+            "ciUpperIncreaseRatio": (
+                "inf" if time_upper == float("inf") else round(time_upper, 6)
+            ),
+            "jitterSec": round(max(0.0, median_time_jitter_sec), 4),
             "allowedIncreaseRatio": max_median_time_increase_ratio,
         }
     )
@@ -341,11 +479,16 @@ def evaluate_regression_gate(
     user_intervention_increase = float(candidate["avgUserInterventions"]) - float(
         baseline["avgUserInterventions"]
     )
+    intervention_upper = bootstrap_upper.get(
+        "interventionIncreaseUpper", user_intervention_increase
+    )
     checks.append(
         {
             "name": "user_intervention_increase",
-            "ok": user_intervention_increase <= max_user_interventions_increase,
+            "ok": user_intervention_increase <= max_user_interventions_increase
+            and intervention_upper <= max_user_interventions_increase,
             "actualIncrease": round(user_intervention_increase, 6),
+            "ciUpperIncrease": round(intervention_upper, 6),
             "allowedIncrease": max_user_interventions_increase,
         }
     )
@@ -362,7 +505,12 @@ def evaluate_regression_gate(
             "maxBlockedRateIncrease": max_blocked_rate_increase,
             "maxMedianTimeIncreaseRatio": max_median_time_increase_ratio,
             "maxUserInterventionsIncrease": max_user_interventions_increase,
+            "medianTimeJitterSec": max(0.0, median_time_jitter_sec),
+            "bootstrapSamples": max(0, bootstrap_samples),
+            "bootstrapConfidence": min(max(bootstrap_confidence, 0.5), 0.9999),
+            "bootstrapSeed": bootstrap_seed,
         },
+        "bootstrapUpperBounds": bootstrap_upper,
     }
 
 
@@ -370,6 +518,11 @@ def main() -> int:
     args = parse_args()
     repo_root = Path(args.repo_root).resolve()
     dataset = load_dataset(Path(args.dataset), args.timeout_sec)
+    resolved_gate_min_runs = (
+        args.gate_min_runs
+        if int(args.gate_min_runs) > 0
+        else max(1, len(dataset) * max(1, int(args.runs_per_task)))
+    )
 
     timestamp = time.strftime("%Y%m%d-%H%M%S")
     output_dir = (
@@ -438,7 +591,9 @@ def main() -> int:
             regression_gate = evaluate_regression_gate(
                 baseline_summary,
                 candidate_summary,
-                gate_min_runs=max(1, int(args.gate_min_runs)),
+                baseline_results,
+                candidate_results,
+                gate_min_runs=max(1, int(resolved_gate_min_runs)),
                 max_success_rate_drop=float(args.gate_max_success_rate_drop),
                 max_first_pass_drop=float(args.gate_max_first_pass_drop),
                 max_blocked_rate_increase=float(args.gate_max_blocked_rate_increase),
@@ -446,6 +601,10 @@ def main() -> int:
                 max_user_interventions_increase=float(
                     args.gate_max_user_interventions_increase
                 ),
+                median_time_jitter_sec=float(args.gate_median_time_jitter_sec),
+                bootstrap_samples=max(0, int(args.gate_bootstrap_samples)),
+                bootstrap_confidence=float(args.gate_bootstrap_confidence),
+                bootstrap_seed=int(args.gate_bootstrap_seed),
             )
 
         report = {

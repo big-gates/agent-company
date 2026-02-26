@@ -406,22 +406,8 @@ pub(super) async fn has_approved_transition(
     policy_hash: &str,
 ) -> Result<bool, ApplicationError> {
     let transition_key = build_transition_key(from_stage, to_stage);
-    let metrics_path = paths.company_dir.join("logs").join("metrics.ndjson");
-    if !metrics_path.exists() {
-        return Ok(false);
-    }
-
-    let raw = fs::read_to_string(&metrics_path).await?;
-    for line in raw.lines().rev() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-
+    let (_, events) = super::reporting::read_recent_metrics_events(paths, 50_000).await?;
+    for value in events.iter().rev() {
         let is_approval = value
             .get("eventType")
             .and_then(Value::as_str)
@@ -488,22 +474,8 @@ pub(super) async fn has_user_approved_transition(
     transition_key: &str,
     policy_hash: &str,
 ) -> Result<bool, ApplicationError> {
-    let metrics_path = paths.company_dir.join("logs").join("metrics.ndjson");
-    if !metrics_path.exists() {
-        return Ok(false);
-    }
-
-    let raw = fs::read_to_string(&metrics_path).await?;
-    for line in raw.lines().rev() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-
+    let (_, events) = super::reporting::read_recent_metrics_events(paths, 50_000).await?;
+    for value in events.iter().rev() {
         let is_user_approval = value
             .get("eventType")
             .and_then(Value::as_str)

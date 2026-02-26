@@ -556,7 +556,7 @@ pub struct RuntimeContextWarningItem {
     pub reasons: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeMemberScorePolicyItem {
     pub base_implementation_profile_bonus: i32,
@@ -569,6 +569,29 @@ pub struct RuntimeMemberScorePolicyItem {
     pub quality_match_bonus: i32,
     pub quality_fallback_bonus: i32,
     pub high_risk_bonus: i32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeMemberScorePolicyApplyRequest {
+    pub workdir: Option<String>,
+    #[serde(default)]
+    pub policy: Option<RuntimeMemberScorePolicyItem>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeMemberScorePolicyApplyResponse {
+    pub ok: bool,
+    pub request_id: String,
+    pub message: String,
+    pub workdir: String,
+    pub policy_path: String,
+    pub applied: RuntimeMemberScorePolicyItem,
+    pub before: RuntimeMemberScoreTuningSummary,
+    pub after: RuntimeMemberScoreTuningSummary,
+    pub recommendation_distance_before: i32,
+    pub recommendation_distance_after: i32,
 }
 
 #[derive(Debug, Clone, Serialize)]

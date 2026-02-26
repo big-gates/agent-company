@@ -9,6 +9,8 @@ import type {
   RuntimeDirectiveDraftResponse,
   RuntimeDirectiveRequest,
   RuntimeDirectiveResponse,
+  RuntimeMemberScorePolicyApplyRequest,
+  RuntimeMemberScorePolicyApplyResponse,
   RuntimeScalingPolicy,
   RuntimeScalingPolicyResponse,
   RuntimeScalingPolicySaveResponse,
@@ -256,6 +258,18 @@ export async function getRuntimeMetrics(workdir: string, options?: { limit?: num
   const limit = Math.max(1, Math.min(options?.limit ?? 200, 2000));
   return await requestRuntime<RuntimeMetricsResponse>(
     `/api/runtime/metrics?workdir=${encoded}&limit=${limit}`,
+  );
+}
+
+export async function applyRuntimeMemberScorePolicy(
+  request: RuntimeMemberScorePolicyApplyRequest,
+) {
+  return await requestRuntime<RuntimeMemberScorePolicyApplyResponse>(
+    "/api/runtime/member-score-policy/apply",
+    {
+      method: "POST",
+      body: JSON.stringify(request),
+    },
   );
 }
 

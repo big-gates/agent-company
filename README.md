@@ -134,11 +134,11 @@ Baseline vs Candidate를 동일 snapshot/task/timeout으로 반복 실행하려�
 ```bash
 python3 scripts/benchmark-runtime-ab.py \
   --dataset scripts/benchmark-tasks.sample.json \
-  --baseline-cmd "./scripts/agent-company run-task --mode baseline --instruction '{instruction}' --timeout {timeout_sec}" \
-  --candidate-cmd "./scripts/agent-company run-task --mode candidate --instruction '{instruction}' --timeout {timeout_sec}" \
+  --baseline-cmd "./scripts/agent-company run-task --mode baseline --workdir {worktree} --instruction '{instruction}' --timeout {timeout_sec}" \
+  --candidate-cmd "./scripts/agent-company run-task --mode candidate --workdir {worktree} --instruction '{instruction}' --timeout {timeout_sec}" \
   --runs-per-task 3 \
   --regression-gate \
-  --gate-min-runs 30
+  --gate-min-runs 0
 ```
 
 - 결과물: `.agentCompany/benchmarks/ab-<timestamp>/summary.json`, `summary.md`, `runs.ndjson`, `logs/*`
@@ -158,6 +158,9 @@ GitHub Actions(`.github/workflows/runtime-nightly-benchmark.yml`)를 사용하�
 
 - `RUNTIME_BENCH_BASELINE_CMD`
 - `RUNTIME_BENCH_CANDIDATE_CMD`
+
+`agent-company run-task`는 directive draft → submit → 상태 폴링을 자동으로 수행한다.
+기본 `workdir`는 현재 디렉터리이며 `--workdir`로 명시할 수 있다.
 
 ## 핵심 문서
 

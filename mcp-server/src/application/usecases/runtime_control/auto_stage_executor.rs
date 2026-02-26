@@ -208,41 +208,115 @@ async fn read_plan_context_from_agent_dir(
 #[derive(Debug, Clone, Copy)]
 struct LeadArtifactValidationRule {
     file_name: &'static str,
-    required_markers: &'static [&'static str],
+    required_headings: &'static [&'static str],
+    required_table_header: &'static [&'static str],
 }
 
-fn normalize_markdown_marker_for_match(raw: &str) -> String {
-    raw.trim().to_lowercase()
+#[derive(Debug, Default)]
+struct ParsedMarkdownStructure {
+    headings: HashSet<String>,
+    table_headers: Vec<Vec<String>>,
+}
+
+fn normalize_markdown_token(raw: &str) -> String {
+    raw.trim()
+        .trim_matches('`')
+        .trim_matches('*')
+        .trim_matches('_')
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn parse_markdown_heading(line: &str) -> Option<String> {
+    let trimmed = line.trim_start();
+    if !trimmed.starts_with('#') {
+        return None;
+    }
+    let heading = trimmed.trim_start_matches('#').trim();
+    if heading.is_empty() {
+        return None;
+    }
+    Some(normalize_markdown_token(heading))
+}
+
+fn parse_markdown_table_cells(line: &str) -> Vec<String> {
+    line.trim()
+        .trim_matches('|')
+        .split('|')
+        .map(normalize_markdown_token)
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>()
+}
+
+fn is_markdown_table_divider(line: &str) -> bool {
+    let trimmed = line.trim();
+    if !trimmed.contains('|') {
+        return false;
+    }
+    trimmed.trim_matches('|').split('|').all(|segment| {
+        let normalized = segment.trim();
+        !normalized.is_empty() && normalized.chars().all(|ch| matches!(ch, '-' | ':' | ' '))
+    })
+}
+
+fn parse_markdown_structure(content: &str) -> ParsedMarkdownStructure {
+    let lines = content.lines().collect::<Vec<_>>();
+    let mut headings = HashSet::<String>::new();
+    let mut table_headers = Vec::<Vec<String>>::new();
+
+    let mut index = 0usize;
+    while index < lines.len() {
+        let line = lines[index].trim_end();
+        if let Some(heading) = parse_markdown_heading(line) {
+            headings.insert(heading);
+            index += 1;
+            continue;
+        }
+
+        if line.contains('|')
+            && index + 1 < lines.len()
+            && is_markdown_table_divider(lines[index + 1])
+        {
+            let headers = parse_markdown_table_cells(line);
+            if !headers.is_empty() {
+                table_headers.push(headers);
+            }
+            index += 2;
+            continue;
+        }
+
+        index += 1;
+    }
+
+    ParsedMarkdownStructure {
+        headings,
+        table_headers,
+    }
 }
 
 async fn validate_lead_work_handoff_artifacts(output_dir: &Path) -> Result<(), Vec<String>> {
     const RULES: &[LeadArtifactValidationRule] = &[
         LeadArtifactValidationRule {
             file_name: "work-breakdown.md",
-            required_markers: &[
-                "# work breakdown",
-                "## scope matrix",
-                "| role | target files | task | dod |",
-                "## file lock strategy",
-            ],
+            required_headings: &["work breakdown", "scope matrix", "file lock strategy"],
+            required_table_header: &["role", "target files", "task", "dod"],
         },
         LeadArtifactValidationRule {
             file_name: "member-handoff.md",
-            required_markers: &[
-                "# member handoff",
-                "## delegation matrix",
-                "| to(role) | input files | change instructions | verification |",
-                "## escalation rules",
+            required_headings: &["member handoff", "delegation matrix", "escalation rules"],
+            required_table_header: &[
+                "to(role)",
+                "input files",
+                "change instructions",
+                "verification",
             ],
         },
         LeadArtifactValidationRule {
             file_name: "verification-plan.md",
-            required_markers: &[
-                "# verification plan",
-                "## command matrix",
-                "| command | scope | expected signal | owner |",
-                "## failure handling",
-            ],
+            required_headings: &["verification plan", "command matrix", "failure handling"],
+            required_table_header: &["command", "scope", "expected signal", "owner"],
         },
     ];
 
@@ -253,12 +327,31 @@ async fn validate_lead_work_handoff_artifacts(output_dir: &Path) -> Result<(), V
             issues.push(format!("{} 파일이 없습니다.", rule.file_name));
             continue;
         };
-        let normalized = normalize_markdown_marker_for_match(&content);
-        for marker in rule.required_markers {
-            let marker_normalized = normalize_markdown_marker_for_match(marker);
-            if !normalized.contains(marker_normalized.as_str()) {
-                issues.push(format!("{} 필수 포맷 누락: `{}`", rule.file_name, marker));
+        let parsed = parse_markdown_structure(&content);
+        for heading in rule.required_headings {
+            let expected = normalize_markdown_token(heading);
+            if !parsed.headings.contains(expected.as_str()) {
+                issues.push(format!(
+                    "{} 필수 heading 누락: `{}`",
+                    rule.file_name, heading
+                ));
             }
+        }
+        let required_header = rule
+            .required_table_header
+            .iter()
+            .map(|value| normalize_markdown_token(value))
+            .collect::<Vec<_>>();
+        let table_header_exists = parsed
+            .table_headers
+            .iter()
+            .any(|header| header.as_slice() == required_header.as_slice());
+        if !table_header_exists {
+            issues.push(format!(
+                "{} 필수 표 헤더 누락: {}",
+                rule.file_name,
+                rule.required_table_header.join(" | ")
+            ));
         }
     }
 
@@ -1256,6 +1349,40 @@ fn build_retry_context(reason: &str, failure_kind: RuntimeFailureKind) -> String
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContextDegradedReasonCode {
+    RagContextMissing,
+    CodeContextMissing,
+    PlanContextMissing,
+    ProjectContextMissing,
+}
+
+impl ContextDegradedReasonCode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::RagContextMissing => "RagContextMissing",
+            Self::CodeContextMissing => "CodeContextMissing",
+            Self::PlanContextMissing => "PlanContextMissing",
+            Self::ProjectContextMissing => "ProjectContextMissing",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ContextLoadDiagnostic {
+    code: ContextDegradedReasonCode,
+    message: String,
+}
+
+impl ContextLoadDiagnostic {
+    fn new(code: ContextDegradedReasonCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
 fn build_context_load_diagnostics(
     stage: &str,
     task: &WorkTask,
@@ -1263,17 +1390,17 @@ fn build_context_load_diagnostics(
     code_context_excerpt: Option<&str>,
     plan_context: Option<&str>,
     project_context_summary: Option<&str>,
-) -> Vec<String> {
-    let mut diagnostics = Vec::<String>::new();
+) -> Vec<ContextLoadDiagnostic> {
+    let mut diagnostics = Vec::<ContextLoadDiagnostic>::new();
     if rag_excerpt
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .is_none()
     {
-        diagnostics.push(
-            "RAG context excerpt 누락: role/stage 검색 결과가 없거나 로드에 실패했습니다."
-                .to_string(),
-        );
+        diagnostics.push(ContextLoadDiagnostic::new(
+            ContextDegradedReasonCode::RagContextMissing,
+            "RAG context excerpt 누락: role/stage 검색 결과가 없거나 로드에 실패했습니다.",
+        ));
     }
     if !task.target_files.is_empty()
         && code_context_excerpt
@@ -1281,10 +1408,10 @@ fn build_context_load_diagnostics(
             .filter(|value| !value.is_empty())
             .is_none()
     {
-        diagnostics.push(
-            "Repository code excerpt 누락: targetFiles 경로 매칭 또는 파일 읽기에 실패했습니다."
-                .to_string(),
-        );
+        diagnostics.push(ContextLoadDiagnostic::new(
+            ContextDegradedReasonCode::CodeContextMissing,
+            "Repository code excerpt 누락: targetFiles 경로 매칭 또는 파일 읽기에 실패했습니다.",
+        ));
     }
     if (stage == "WORK" || stage == "REVIEW")
         && plan_context
@@ -1292,20 +1419,20 @@ fn build_context_load_diagnostics(
             .filter(|value| !value.is_empty())
             .is_none()
     {
-        diagnostics.push(
-            "PLAN context 누락: .agentCompany/work/<workId>/plan/*/execution-plan.md 또는 chief-brief.md를 찾지 못했습니다."
-                .to_string(),
-        );
+        diagnostics.push(ContextLoadDiagnostic::new(
+            ContextDegradedReasonCode::PlanContextMissing,
+            "PLAN context 누락: .agentCompany/work/<workId>/plan/*/execution-plan.md 또는 chief-brief.md를 찾지 못했습니다.",
+        ));
     }
     if project_context_summary
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .is_none()
     {
-        diagnostics.push(
-            "project-context.json 누락: init_workspace 프로젝트 분석 결과를 읽지 못했습니다."
-                .to_string(),
-        );
+        diagnostics.push(ContextLoadDiagnostic::new(
+            ContextDegradedReasonCode::ProjectContextMissing,
+            "project-context.json 누락: init_workspace 프로젝트 분석 결과를 읽지 못했습니다.",
+        ));
     }
     diagnostics
 }
@@ -1414,7 +1541,7 @@ pub(super) async fn execute_auto_stage_command(
     let _ = tokio::fs::create_dir_all(&work_output_dir).await;
     let output_dir_str = work_output_dir.to_string_lossy().to_string();
 
-    let rag_excerpt = super::rag_context::search_rag_context_excerpt(
+    let mut rag_excerpt = super::rag_context::search_rag_context_excerpt(
         rag_engine_root,
         workdir,
         &paths.company_dir,
@@ -1434,10 +1561,10 @@ pub(super) async fn execute_auto_stage_command(
         build_repo_code_context_excerpt(&workdir_path, active_task, 3, 5_000).await;
 
     // 프로젝트 구조 컨텍스트 (init 시 저장된 project-context.json)
-    let project_context_summary = project_analyzer::load_project_context(&workdir_path)
+    let mut project_context_summary = project_analyzer::load_project_context(&workdir_path)
         .await
         .map(|ctx| ctx.to_prompt_summary());
-    let context_load_diagnostics = build_context_load_diagnostics(
+    let mut context_load_diagnostics = build_context_load_diagnostics(
         stage,
         active_task,
         rag_excerpt.as_deref(),
@@ -1445,12 +1572,135 @@ pub(super) async fn execute_auto_stage_command(
         plan_context.as_deref(),
         project_context_summary.as_deref(),
     );
-    let context_diagnostics_prompt = if context_load_diagnostics.is_empty() {
+
+    let mut recovery_actions = Vec::<String>::new();
+    let mut recovered_codes = Vec::<String>::new();
+    if context_load_diagnostics
+        .iter()
+        .any(|item| item.code == ContextDegradedReasonCode::RagContextMissing)
+    {
+        super::push_agent_stream_message(
+            push_tx,
+            &workdir_string,
+            &selected_agent.id,
+            &init_request_id,
+            "system",
+            "컨텍스트 자동 복구: RAG 인덱스 재생성 후 1회 재조회합니다.".to_string(),
+        );
+        match super::rag_context::reindex_rag_knowledge_base(
+            rag_engine_root,
+            workdir,
+            &paths.company_dir,
+        )
+        .await
+        {
+            Ok(summary) => {
+                recovery_actions.push(format!(
+                    "RAG reindex 성공: {}",
+                    truncate_with_ellipsis(&summary, 200)
+                ));
+                rag_excerpt = super::rag_context::search_rag_context_excerpt(
+                    rag_engine_root,
+                    workdir,
+                    &paths.company_dir,
+                    stage,
+                    selected_agent.org_level.as_str(),
+                    active_task,
+                )
+                .await;
+                if rag_excerpt
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .is_some()
+                {
+                    recovered_codes.push(
+                        ContextDegradedReasonCode::RagContextMissing
+                            .as_str()
+                            .to_string(),
+                    );
+                }
+            }
+            Err(err) => {
+                recovery_actions.push(format!(
+                    "RAG reindex 실패: {}",
+                    truncate_with_ellipsis(err.as_str(), 200)
+                ));
+            }
+        }
+    }
+    if context_load_diagnostics
+        .iter()
+        .any(|item| item.code == ContextDegradedReasonCode::ProjectContextMissing)
+    {
+        let analyzed = project_analyzer::analyze_project(&workdir_path).await;
+        match project_analyzer::save_project_context(&workdir_path, &analyzed).await {
+            Ok(()) => {
+                project_context_summary = Some(analyzed.to_prompt_summary());
+                recovered_codes.push(
+                    ContextDegradedReasonCode::ProjectContextMissing
+                        .as_str()
+                        .to_string(),
+                );
+                recovery_actions
+                    .push("project-context.json 재분석/저장을 완료했습니다.".to_string());
+            }
+            Err(err) => {
+                recovery_actions.push(format!(
+                    "project-context 재분석 실패: {}",
+                    truncate_with_ellipsis(err.to_string().as_str(), 200)
+                ));
+            }
+        }
+    }
+    if !recovery_actions.is_empty() {
+        super::push_agent_stream_message(
+            push_tx,
+            &workdir_string,
+            &selected_agent.id,
+            &init_request_id,
+            "system",
+            format!("컨텍스트 자동 복구 결과: {}", recovery_actions.join(" | ")),
+        );
+        let _ = super::reporting::append_metrics_event(
+            paths,
+            json!({
+                "eventType": "context.recovery",
+                "timestamp": chrono::Utc::now().to_rfc3339(),
+                "workdir": workdir_string.as_str(),
+                "workId": active_task.work_id.as_str(),
+                "stage": stage,
+                "agent": selected_agent.id.as_str(),
+                "orgLevel": selected_agent.org_level.as_str(),
+                "actions": recovery_actions.clone(),
+                "recoveredReasonCodes": recovered_codes.clone(),
+            }),
+            metrics_max_entries,
+        )
+        .await;
+    }
+    context_load_diagnostics = build_context_load_diagnostics(
+        stage,
+        active_task,
+        rag_excerpt.as_deref(),
+        code_context_excerpt.as_deref(),
+        plan_context.as_deref(),
+        project_context_summary.as_deref(),
+    );
+    let context_reason_codes = context_load_diagnostics
+        .iter()
+        .map(|item| item.code.as_str().to_string())
+        .collect::<Vec<_>>();
+    let context_messages = context_load_diagnostics
+        .iter()
+        .map(|item| item.message.clone())
+        .collect::<Vec<_>>();
+    let context_diagnostics_prompt = if context_messages.is_empty() {
         None
     } else {
-        Some(format!("- {}", context_load_diagnostics.join("\n- ")))
+        Some(format!("- {}", context_messages.join("\n- ")))
     };
-    if !context_load_diagnostics.is_empty() {
+    if !context_messages.is_empty() {
         super::push_agent_stream_message(
             push_tx,
             &workdir_string,
@@ -1459,7 +1709,7 @@ pub(super) async fn execute_auto_stage_command(
             "system",
             format!(
                 "컨텍스트 일부 누락(degraded mode): {}",
-                context_load_diagnostics.join(" | ")
+                context_messages.join(" | ")
             ),
         );
         let _ = super::reporting::append_metrics_event(
@@ -1472,7 +1722,8 @@ pub(super) async fn execute_auto_stage_command(
                 "stage": stage,
                 "agent": selected_agent.id.as_str(),
                 "orgLevel": selected_agent.org_level.as_str(),
-                "reasons": context_load_diagnostics.clone(),
+                "reasonCodes": context_reason_codes.clone(),
+                "reasons": context_messages.clone(),
             }),
             metrics_max_entries,
         )

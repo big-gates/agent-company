@@ -41,6 +41,7 @@ import {
   getRuntimeSettings,
   getRuntimeStatus,
   getRuntimeMetrics,
+  applyRuntimeMemberScorePolicy,
   getRuntimeScalingPolicy,
   getRuntimeScalingStatus,
   getRuntimeWorktrees,
@@ -62,6 +63,8 @@ import type {
   RuntimeEvent,
   RuntimeExecutionSettings,
   RuntimeDirectiveDraftResponse,
+  RuntimeMemberScorePolicy,
+  RuntimeMemberScorePolicyApplyResponse,
   RuntimeOperatingMode,
   RuntimeRiskLevel,
   RuntimeScalingPolicy,
@@ -223,6 +226,21 @@ function splitSimpleDraftItems(raw: string, maxItems = 12) {
 
 function joinSimpleDraftItems(values: string[]) {
   return dedupeNonEmptyStrings(values).join("\n");
+}
+
+function memberScorePolicyDistance(a: RuntimeMemberScorePolicy, b: RuntimeMemberScorePolicy) {
+  return (
+    Math.abs(a.baseImplementationProfileBonus - b.baseImplementationProfileBonus) +
+    Math.abs(a.backendMatchBonus - b.backendMatchBonus) +
+    Math.abs(a.backendFallbackBonus - b.backendFallbackBonus) +
+    Math.abs(a.ragMatchBonus - b.ragMatchBonus) +
+    Math.abs(a.ragFallbackBonus - b.ragFallbackBonus) +
+    Math.abs(a.frontendMatchBonus - b.frontendMatchBonus) +
+    Math.abs(a.frontendFallbackBonus - b.frontendFallbackBonus) +
+    Math.abs(a.qualityMatchBonus - b.qualityMatchBonus) +
+    Math.abs(a.qualityFallbackBonus - b.qualityFallbackBonus) +
+    Math.abs(a.highRiskBonus - b.highRiskBonus)
+  );
 }
 
 function readSeenReportWorkIds(workdir: string): string[] {
@@ -2005,6 +2023,8 @@ export function DashboardPage() {
     useState<RuntimeScalingPolicy>(DEFAULT_SCALING_POLICY);
   const [executionSettingsDraft, setExecutionSettingsDraft] =
     useState<RuntimeExecutionSettings>(DEFAULT_EXECUTION_SETTINGS);
+  const [memberScorePolicyApplyResult, setMemberScorePolicyApplyResult] =
+    useState<RuntimeMemberScorePolicyApplyResponse | null>(null);
   const [approvalActor, setApprovalActor] = useState(() =>
     readLocalStorageValue(APPROVAL_USER_ID_KEY, "ceo-user"),
   );
@@ -2283,6 +2303,9 @@ export function DashboardPage() {
   const contextWarnings = runtimeMetricsQuery.data?.contextWarnings ?? [];
   const latestContextWarning = contextWarnings[0];
   const memberScoreTuning = runtimeMetricsQuery.data?.memberScoreTuning;
+  const memberScoreRecommendationDistance = memberScoreTuning
+    ? memberScorePolicyDistance(memberScoreTuning.current, memberScoreTuning.recommended)
+    : null;
 
   const reportWorkdirOptions = useMemo(
     () =>
@@ -2349,6 +2372,28 @@ export function DashboardPage() {
     onError: (error) => {
       setDirectiveMessage(
         `Capacity 정책 저장 실패: ${toUiErrorMessage(error, "정책 저장 중 오류가 발생했습니다.")}`,
+      );
+    },
+  });
+
+  const applyMemberScorePolicyMutation = useMutation({
+    mutationFn: (policy?: RuntimeMemberScorePolicy) =>
+      applyRuntimeMemberScorePolicy({
+        workdir: normalizedWorkdir,
+        policy,
+      }),
+    onSuccess: (response) => {
+      setMemberScorePolicyApplyResult(response);
+      setDirectiveMessage(
+        `추천 member score 정책 적용 완료 (Δ ${response.recommendationDistanceBefore} -> ${response.recommendationDistanceAfter})`,
+      );
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.runtime.metrics(normalizedWorkdir || "none", 1200),
+      });
+    },
+    onError: (error) => {
+      setDirectiveMessage(
+        `추천 정책 적용 실패: ${toUiErrorMessage(error, "member score 정책 적용 중 오류가 발생했습니다.")}`,
       );
     },
   });
@@ -2697,6 +2742,7 @@ export function DashboardPage() {
       setScalingFeed([]);
       setDirectiveMessage("");
       setActiveExecutionMessage("");
+      setMemberScorePolicyApplyResult(null);
       return;
     }
 
@@ -4492,14 +4538,28 @@ export function DashboardPage() {
                 marginBottom: "8px",
               }}
             >
-              <strong style={{ fontSize: "12px", color: "#e2e8f0" }}>
-                Member Score Auto-Tuning
-              </strong>
-              <span style={{ fontSize: "11px", color: "#94a3b8" }}>
-                {memberScoreTuning
-                  ? `samples=${memberScoreTuning.sampleCount} · confidence=${memberScoreTuning.confidence}`
-                  : "수집 대기"}
-              </span>
+                <strong style={{ fontSize: "12px", color: "#e2e8f0" }}>
+                  Member Score Auto-Tuning
+                </strong>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                  <span style={{ fontSize: "11px", color: "#94a3b8" }}>
+                    {memberScoreTuning
+                      ? `samples=${memberScoreTuning.sampleCount} · confidence=${memberScoreTuning.confidence}`
+                      : "수집 대기"}
+                  </span>
+                  {memberScoreTuning && (
+                    <button
+                      type="button"
+                      className="ceo-compound-suggest-btn"
+                      disabled={applyMemberScorePolicyMutation.isPending || !normalizedWorkdir}
+                      onClick={() =>
+                        applyMemberScorePolicyMutation.mutate(memberScoreTuning.recommended)
+                      }
+                    >
+                      {applyMemberScorePolicyMutation.isPending ? "적용 중..." : "추천 정책 적용"}
+                    </button>
+                  )}
+                </div>
             </div>
             {!memberScoreTuning ? (
               <p className="ceo-feedback-meta" style={{ margin: 0 }}>
@@ -4522,6 +4582,15 @@ export function DashboardPage() {
                   {memberScoreTuning.recommended.qualityMatchBonus}, highRisk=
                   {memberScoreTuning.recommended.highRiskBonus}
                 </p>
+                <p style={{ margin: 0, fontSize: "11px", color: "#a5b4fc" }}>
+                  current Δ(recommended)={memberScoreRecommendationDistance}
+                </p>
+                {memberScorePolicyApplyResult && (
+                  <p style={{ margin: 0, fontSize: "11px", color: "#22d3ee" }}>
+                    last apply Δ: {memberScorePolicyApplyResult.recommendationDistanceBefore} →
+                    {memberScorePolicyApplyResult.recommendationDistanceAfter}
+                  </p>
+                )}
               </div>
             )}
           </div>
