@@ -9784,114 +9784,120 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     let from_stage = STAGES[STAGES.len() - 1];
                     let to_stage = "CYCLE_END";
                     let transition_key = build_transition_key(from_stage, to_stage);
+                    let split_backlog_gate_required =
+                        task_requires_runtime_control_split_backlog_gate(active_task);
+                    let auto_follow_up_enabled = args
+                        .repository
+                        .read_user_settings()
+                        .await
+                        .ok()
+                        .map(|settings| {
+                            normalize_runtime_user_settings(settings)
+                                .execution
+                                .directive_auto_approve
+                        })
+                        .unwrap_or(false);
+                    let follow_up = if auto_follow_up_enabled || split_backlog_gate_required {
+                        build_compound_follow_up_suggestion(
+                            &args.workdir,
+                            &active_task.work_id,
+                            &active_task.title,
+                        )
+                        .await
+                    } else {
+                        None
+                    };
+                    let mut has_registered_follow_up = false;
 
-                    if task_requires_runtime_control_split_backlog_gate(active_task) {
+                    if let Some(follow_up) = follow_up.as_ref() {
+                        has_registered_follow_up =
+                            match read_directive_records_for_paths(&args.paths).await {
+                                Ok(directives) => {
+                                    has_follow_up_directive_record(&directives, &active_task.work_id)
+                                }
+                                Err(err) => {
+                                    let error_line =
+                                        format!("follow-up directive read error: {}", err);
+                                    push_stderr(&args.logs, error_line.clone()).await;
+                                    push_log_message(
+                                        &args.push_tx,
+                                        &workdir_string,
+                                        "stderr",
+                                        &error_line,
+                                    );
+                                    false
+                                }
+                            };
+
+                        if !has_registered_follow_up && auto_follow_up_enabled {
+                            match register_auto_compound_follow_up_directive(
+                                &args.repository,
+                                &args.paths,
+                                &workdir_string,
+                                active_task,
+                                &operating_mode,
+                                &policy_hash,
+                                &follow_up.directive_draft,
+                                args.config.metrics_max_entries,
+                            )
+                            .await
+                            {
+                                Ok(Some(registered)) => {
+                                    let auto_line = format!(
+                                        "[{}] [follow-up-auto] originWorkId={} directiveId={} workId={} (trigger={})",
+                                        Utc::now().to_rfc3339(),
+                                        active_task.work_id,
+                                        registered.directive_id,
+                                        registered.work_id,
+                                        transition_key
+                                    );
+                                    push_stdout(&args.logs, auto_line.clone()).await;
+                                    push_log_message(
+                                        &args.push_tx,
+                                        &workdir_string,
+                                        "stdout",
+                                        &auto_line,
+                                    );
+                                    args.loop_wakeup.notify_one();
+                                    has_registered_follow_up = true;
+                                    push_snapshot(
+                                        &args.push_tx,
+                                        &workdir_string,
+                                        &args.repository,
+                                        &args.paths,
+                                        &args.logs,
+                                        true,
+                                    )
+                                    .await;
+                                }
+                                Ok(None) => {
+                                    has_registered_follow_up = true;
+                                }
+                                Err(err) => {
+                                    let error_line = format!(
+                                        "follow-up directive auto registration failed (workId={}): {}",
+                                        active_task.work_id, err
+                                    );
+                                    push_stderr(&args.logs, error_line.clone()).await;
+                                    push_log_message(
+                                        &args.push_tx,
+                                        &workdir_string,
+                                        "stderr",
+                                        &error_line,
+                                    );
+                                }
+                            }
+                        }
+                    }
+
+                    if split_backlog_gate_required {
                         let split_gate_key = format!(
                             "{}::{}{}",
                             active_task.work_id,
                             transition_key,
                             RUNTIME_CONTROL_SPLIT_BACKLOG_BLOCKED_SUFFIX
                         );
-                        let follow_up = build_compound_follow_up_suggestion(
-                            &args.workdir,
-                            &active_task.work_id,
-                            &active_task.title,
-                        )
-                        .await;
-
-                        if let Some(follow_up) = follow_up {
-                            let mut has_registered_follow_up =
-                                match read_directive_records_for_paths(&args.paths).await {
-                                    Ok(directives) => {
-                                        has_follow_up_directive_record(&directives, &active_task.work_id)
-                                    }
-                                    Err(err) => {
-                                        let error_line =
-                                            format!("follow-up directive read error: {}", err);
-                                        push_stderr(&args.logs, error_line.clone()).await;
-                                        push_log_message(
-                                            &args.push_tx,
-                                            &workdir_string,
-                                            "stderr",
-                                            &error_line,
-                                        );
-                                        false
-                                    }
-                                };
-
-                            if !has_registered_follow_up {
-                                let auto_follow_up_enabled = args
-                                    .repository
-                                    .read_user_settings()
-                                    .await
-                                    .ok()
-                                    .map(|settings| {
-                                        normalize_runtime_user_settings(settings)
-                                            .execution
-                                            .directive_auto_approve
-                                    })
-                                    .unwrap_or(false);
-                                if auto_follow_up_enabled {
-                                    match register_auto_compound_follow_up_directive(
-                                        &args.repository,
-                                        &args.paths,
-                                        &workdir_string,
-                                        active_task,
-                                        &operating_mode,
-                                        &policy_hash,
-                                        &follow_up.directive_draft,
-                                        args.config.metrics_max_entries,
-                                    )
-                                    .await
-                                    {
-                                        Ok(Some(registered)) => {
-                                            let auto_line = format!(
-                                                "[{}] [follow-up-auto] originWorkId={} directiveId={} workId={} (trigger={})",
-                                                Utc::now().to_rfc3339(),
-                                                active_task.work_id,
-                                                registered.directive_id,
-                                                registered.work_id,
-                                                transition_key
-                                            );
-                                            push_stdout(&args.logs, auto_line.clone()).await;
-                                            push_log_message(
-                                                &args.push_tx,
-                                                &workdir_string,
-                                                "stdout",
-                                                &auto_line,
-                                            );
-                                            args.loop_wakeup.notify_one();
-                                            has_registered_follow_up = true;
-                                            push_snapshot(
-                                                &args.push_tx,
-                                                &workdir_string,
-                                                &args.repository,
-                                                &args.paths,
-                                                &args.logs,
-                                                true,
-                                            )
-                                            .await;
-                                        }
-                                        Ok(None) => {
-                                            has_registered_follow_up = true;
-                                        }
-                                        Err(err) => {
-                                            let error_line = format!(
-                                                "follow-up directive auto registration failed (workId={}): {}",
-                                                active_task.work_id, err
-                                            );
-                                            push_stderr(&args.logs, error_line.clone()).await;
-                                            push_log_message(
-                                                &args.push_tx,
-                                                &workdir_string,
-                                                "stderr",
-                                                &error_line,
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-
+                        if let Some(follow_up) = follow_up.as_ref() {
                             if !has_registered_follow_up {
                                 if last_blocked_transition.as_deref() != Some(split_gate_key.as_str()) {
                                     let marker = follow_up_directive_marker(&active_task.work_id);
