@@ -36,6 +36,7 @@ import { listCommunicationLogs } from "@/features/communication-log/api/logs-api
 import { listGoalCards } from "@/features/goal-board/api/goals-api";
 import {
   getCycleReport,
+  getExperienceStats,
   getRuntimeAgentGuidelines,
   getRuntimeOrgChart,
   getRuntimeSettings,
@@ -63,6 +64,7 @@ import {
   deleteTask,
 } from "@/features/runtime-control/api/runtime-api";
 import type {
+  ExperienceStats,
   RuntimeEvent,
   RuntimeExecutionSettings,
   RuntimeDirectiveDraftResponse,
@@ -2321,6 +2323,14 @@ export function DashboardPage() {
     staleTime: 5_000,
     refetchInterval: 30_000,
   });
+  const experienceStatsQuery = useQuery({
+    queryKey: ["runtime", "experience-stats", normalizedWorkdir || "none"],
+    queryFn: () => getExperienceStats(normalizedWorkdir!),
+    enabled: !!normalizedWorkdir,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+  });
+  const experienceStats: ExperienceStats | undefined = experienceStatsQuery.data;
   const stageInputTokenSummaries = runtimeMetricsQuery.data?.stageInputTokens ?? [];
   const stageTokenCalibrationSummaries =
     runtimeMetricsQuery.data?.stageTokenCalibration ?? [];
@@ -4743,6 +4753,163 @@ export function DashboardPage() {
                     {memberScorePolicyRollbackResult.recommendationDistanceAfter}
                   </p>
                 )}
+              </div>
+            )}
+          </div>
+
+          {/* ── Experience Analytics ── */}
+          <div
+            style={{
+              marginTop: "10px",
+              paddingTop: "10px",
+              borderTop: "1px solid rgba(148, 163, 184, 0.18)",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                marginBottom: "8px",
+              }}
+            >
+              <strong style={{ fontSize: "12px", color: "#e2e8f0" }}>
+                Experience Analytics
+              </strong>
+              <span style={{ fontSize: "11px", color: "#94a3b8" }}>
+                {experienceStats
+                  ? `총 ${experienceStats.totalEpisodes}개 에피소드`
+                  : "수집 대기"}
+              </span>
+            </div>
+            {!experienceStats || experienceStats.totalEpisodes === 0 ? (
+              <p className="ceo-feedback-meta" style={{ margin: 0 }}>
+                사이클 완료 후 경험 데이터가 쌓이면 통계가 표시됩니다.
+              </p>
+            ) : (
+              <div style={{ display: "grid", gap: "8px" }}>
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                  <article
+                    style={{
+                      minWidth: "120px",
+                      flex: "1 1 120px",
+                      borderRadius: "10px",
+                      border: "1px solid rgba(148, 163, 184, 0.18)",
+                      background: "rgba(15, 23, 42, 0.5)",
+                      padding: "8px 10px",
+                    }}
+                  >
+                    <div style={{ fontSize: "11px", color: "#94a3b8" }}>평균 파일 정확도</div>
+                    <div style={{ fontSize: "14px", color: "#34d399", fontWeight: 700 }}>
+                      {experienceStats.avgFileAccuracy != null
+                        ? `${(experienceStats.avgFileAccuracy * 100).toFixed(1)}%`
+                        : "—"}
+                    </div>
+                  </article>
+                  <article
+                    style={{
+                      minWidth: "160px",
+                      flex: "2 1 160px",
+                      borderRadius: "10px",
+                      border: "1px solid rgba(148, 163, 184, 0.18)",
+                      background: "rgba(15, 23, 42, 0.5)",
+                      padding: "8px 10px",
+                    }}
+                  >
+                    <div style={{ fontSize: "11px", color: "#94a3b8", marginBottom: "4px" }}>
+                      최근 정확도 트렌드
+                    </div>
+                    <div style={{ display: "flex", gap: "3px", alignItems: "flex-end", height: "24px" }}>
+                      {experienceStats.recentAccuracyTrend.length === 0 ? (
+                        <span style={{ fontSize: "11px", color: "#64748b" }}>데이터 없음</span>
+                      ) : (
+                        experienceStats.recentAccuracyTrend.map((val, i) => (
+                          <div
+                            key={`trend-${i}`}
+                            title={`${(val * 100).toFixed(1)}%`}
+                            style={{
+                              width: "10px",
+                              height: `${Math.max(4, Math.round(val * 24))}px`,
+                              borderRadius: "2px",
+                              background: val >= 0.8 ? "#34d399" : val >= 0.5 ? "#fbbf24" : "#f87171",
+                            }}
+                          />
+                        ))
+                      )}
+                    </div>
+                  </article>
+                </div>
+                {experienceStats.topInsights.length > 0 && (
+                  <div
+                    style={{
+                      borderRadius: "10px",
+                      border: "1px solid rgba(148, 163, 184, 0.18)",
+                      background: "rgba(15, 23, 42, 0.5)",
+                      padding: "8px 10px",
+                    }}
+                  >
+                    <div style={{ fontSize: "11px", color: "#94a3b8", marginBottom: "4px" }}>
+                      자주 등장하는 교훈 (Top {experienceStats.topInsights.length})
+                    </div>
+                    <ul style={{ margin: 0, paddingLeft: "16px", color: "#a5b4fc", fontSize: "11px" }}>
+                      {experienceStats.topInsights.map((insight, i) => (
+                        <li key={`insight-${i}`} style={{ marginBottom: "2px" }}>{insight}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                <div
+                  style={{
+                    borderRadius: "10px",
+                    border: "1px solid rgba(148, 163, 184, 0.18)",
+                    background: "rgba(15, 23, 42, 0.5)",
+                    padding: "8px 10px",
+                  }}
+                >
+                  <div style={{ fontSize: "11px", color: "#94a3b8", marginBottom: "6px" }}>
+                    최근 에피소드
+                  </div>
+                  <div style={{ display: "grid", gap: "4px" }}>
+                    {experienceStats.recentEpisodes.slice(0, 5).map((ep) => (
+                      <div
+                        key={ep.workId}
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          fontSize: "11px",
+                          color: "#cbd5e1",
+                        }}
+                      >
+                        <span
+                          style={{
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                            maxWidth: "160px",
+                          }}
+                          title={ep.taskTitle}
+                        >
+                          {ep.taskTitle}
+                        </span>
+                        <div style={{ display: "flex", gap: "6px", flexShrink: 0 }}>
+                          {ep.fileAccuracy != null && (
+                            <span
+                              style={{
+                                color: ep.fileAccuracy >= 0.8 ? "#34d399" : ep.fileAccuracy >= 0.5 ? "#fbbf24" : "#f87171",
+                              }}
+                            >
+                              {(ep.fileAccuracy * 100).toFixed(0)}%
+                            </span>
+                          )}
+                          {ep.insightsCount > 0 && (
+                            <span style={{ color: "#a5b4fc" }}>{ep.insightsCount}교훈</span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               </div>
             )}
           </div>

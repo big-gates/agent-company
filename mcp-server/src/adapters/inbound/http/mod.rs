@@ -16,6 +16,7 @@ use crate::{
             RuntimeAgentMessageResponse, RuntimeApprovalValidateRequest,
             RuntimeApprovalValidateResponse, RuntimeCommandCancelRequest, RuntimeCommandRequest,
             RuntimeCommandResponse, RuntimeCreateAgentRequest, RuntimeCycleReportResponse,
+            RuntimeExperienceStatsResponse,
             RuntimeDirectiveDraftRequest, RuntimeDirectiveDraftResponse, RuntimeDirectiveRequest,
             RuntimeDirectiveResponse, RuntimeDirectiveStatusResponse,
             RuntimeMemberScorePolicyApplyRequest, RuntimeMemberScorePolicyApplyResponse,
@@ -115,6 +116,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/runtime/tasks/delete", post(delete_task))
         .route("/api/runtime/logs", get(latest_logs))
         .route("/api/runtime/cycle-report", get(cycle_report))
+        .route("/api/runtime/experience-stats", get(experience_stats))
 }
 
 #[derive(Debug, Deserialize)]
@@ -148,6 +150,12 @@ struct ScalingStatusQuery {
 struct CycleReportQuery {
     workdir: Option<String>,
     work_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExperienceStatsQuery {
+    workdir: Option<String>,
 }
 
 #[derive(Debug)]
@@ -826,6 +834,18 @@ async fn cycle_report(
         .get_cycle_report(workdir, work_id)
         .await?;
     Ok(Json(report))
+}
+
+async fn experience_stats(
+    State(state): State<AppState>,
+    Query(query): Query<ExperienceStatsQuery>,
+) -> Result<Json<RuntimeExperienceStatsResponse>, ApiError> {
+    let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
+    let stats = state
+        .runtime_service
+        .get_experience_stats(workdir)
+        .await?;
+    Ok(Json(stats))
 }
 
 fn extract_required_workdir(request: WorkdirRequest) -> Result<String, ApiError> {

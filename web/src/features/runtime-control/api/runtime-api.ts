@@ -1,5 +1,6 @@
 import type {
   CycleReport,
+  ExperienceStats,
   RuntimeApprovalValidateRequest,
   RuntimeApprovalValidateResult,
   RuntimeAgentMessageRequest,
@@ -495,6 +496,11 @@ export async function getCycleReport(workdir: string, workId: string): Promise<C
   return await requestRuntime<CycleReport>(
     `/api/runtime/cycle-report?workdir=${encoded}&workId=${encodedWorkId}`,
   );
+}
+
+export async function getExperienceStats(workdir: string): Promise<ExperienceStats> {
+  const encoded = encodeURIComponent(workdir);
+  return await requestRuntime<ExperienceStats>(`/api/runtime/experience-stats?workdir=${encoded}`);
 }
 
 export function getRuntimeWebSocketUrl() {

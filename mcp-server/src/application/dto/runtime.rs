@@ -828,3 +828,24 @@ pub struct RuntimeErrorPayload {
     pub message: String,
     pub request_id: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeEpisodeSummary {
+    pub work_id: String,
+    pub task_title: String,
+    pub outcome: String,
+    pub file_accuracy: Option<f64>,
+    pub insights_count: usize,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeExperienceStatsResponse {
+    pub total_episodes: usize,
+    pub avg_file_accuracy: Option<f64>,
+    pub recent_accuracy_trend: Vec<f64>,
+    pub top_insights: Vec<String>,
+    pub recent_episodes: Vec<RuntimeEpisodeSummary>,
+}

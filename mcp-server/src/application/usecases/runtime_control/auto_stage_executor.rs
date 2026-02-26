@@ -1865,6 +1865,14 @@ pub(super) async fn execute_auto_stage_command(
     let code_context_excerpt =
         build_repo_code_context_excerpt(&workdir_path, active_task, 3, 5_000).await;
 
+    // PLAN 단계에서만 최근 에피소드 insights를 로드해 학습 루프를 닫는다.
+    let past_insights_str: Option<String> = if stage == "PLAN" {
+        let recent = super::experience_store::load_recent_episodes(workdir, 3).await;
+        format_past_insights_block(&recent)
+    } else {
+        None
+    };
+
     // 프로젝트 구조 컨텍스트 (init 시 저장된 project-context.json)
     let mut project_context_summary = project_analyzer::load_project_context(&workdir_path)
         .await
@@ -2165,6 +2173,7 @@ pub(super) async fn execute_auto_stage_command(
             retry_context.as_deref(),
             project_context_summary.as_deref(),
             context_diagnostics_prompt.as_deref(),
+            past_insights_str.as_deref(),
         );
         let command_with_language = build_agent_instruction(
             &raw_command,
@@ -4105,12 +4114,34 @@ fn detect_failure_kind(reason: &str) -> RuntimeFailureKind {
     }
 }
 
+/// 최근 에피소드들의 insights를 bullet 형식으로 조합한다.
+/// - insights가 모두 비어있으면 None 반환
+/// - 500자 상한 적용
+fn format_past_insights_block(
+    episodes: &[super::experience_store::EpisodeRecord],
+) -> Option<String> {
+    let mut bullets: Vec<String> = Vec::new();
+    for episode in episodes {
+        for insight in &episode.insights {
+            let trimmed = insight.trim();
+            if !trimmed.is_empty() {
+                bullets.push(format!("• {}", trimmed));
+            }
+        }
+    }
+    if bullets.is_empty() {
+        return None;
+    }
+    let joined = bullets.join("\n");
+    Some(truncate_with_ellipsis(&joined, 500).to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_changed_paths_by_fingerprints, collect_forbidden_template_source_paths,
-        collect_out_of_scope_source_paths, compute_target_file_hit_ratio, detect_failure_kind,
-        parse_reason_codes, tagged_failure, RuntimeFailureKind,
+        RuntimeFailureKind, classify_changed_paths_by_fingerprints,
+        collect_forbidden_template_source_paths, collect_out_of_scope_source_paths,
+        compute_target_file_hit_ratio, detect_failure_kind, parse_reason_codes, tagged_failure,
     };
     use std::collections::HashMap;
 

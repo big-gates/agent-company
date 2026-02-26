@@ -3806,6 +3806,85 @@ impl RuntimeControlService {
         }
     }
 
+    /// 경험 저장소의 에피소드 통계를 반환한다.
+    pub async fn get_experience_stats(
+        &self,
+        workdir: String,
+    ) -> Result<crate::application::dto::runtime::RuntimeExperienceStatsResponse, ApplicationError>
+    {
+        use crate::application::dto::runtime::{RuntimeEpisodeSummary, RuntimeExperienceStatsResponse};
+
+        let normalized = normalize_workdir(&workdir)?;
+        let workdir_path = std::path::Path::new(&normalized);
+        let episodes = experience_store::load_recent_episodes(workdir_path, 50).await;
+
+        let total_episodes = episodes.len();
+
+        // 파일 정확도 통계
+        let accuracy_values: Vec<f64> = episodes
+            .iter()
+            .filter_map(|ep| ep.file_accuracy)
+            .collect();
+        let avg_file_accuracy = if accuracy_values.is_empty() {
+            None
+        } else {
+            Some(accuracy_values.iter().sum::<f64>() / accuracy_values.len() as f64)
+        };
+
+        // 최근 10개 정확도 트렌드 (오래된→최신 순)
+        let recent_accuracy_trend: Vec<f64> = {
+            let mut trend: Vec<f64> = episodes
+                .iter()
+                .rev()
+                .filter_map(|ep| ep.file_accuracy)
+                .take(10)
+                .collect();
+            trend.reverse();
+            trend
+        };
+
+        // 상위 5개 인사이트 (출현 빈도 기준)
+        let mut insight_counts: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for ep in &episodes {
+            for insight in &ep.insights {
+                let key = insight.trim().to_string();
+                if !key.is_empty() {
+                    *insight_counts.entry(key).or_insert(0) += 1;
+                }
+            }
+        }
+        let mut sorted_insights: Vec<(String, usize)> = insight_counts.into_iter().collect();
+        sorted_insights.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let top_insights: Vec<String> = sorted_insights
+            .into_iter()
+            .take(5)
+            .map(|(insight, _)| insight)
+            .collect();
+
+        // 최근 에피소드 요약 (최대 20개)
+        let recent_episodes: Vec<RuntimeEpisodeSummary> = episodes
+            .iter()
+            .take(20)
+            .map(|ep| RuntimeEpisodeSummary {
+                work_id: ep.work_id.clone(),
+                task_title: ep.task_title.clone(),
+                outcome: ep.outcome.to_string(),
+                file_accuracy: ep.file_accuracy,
+                insights_count: ep.insights.len(),
+                created_at: ep.created_at.clone(),
+            })
+            .collect();
+
+        Ok(RuntimeExperienceStatsResponse {
+            total_episodes,
+            avg_file_accuracy,
+            recent_accuracy_trend,
+            top_insights,
+            recent_episodes,
+        })
+    }
+
     pub async fn start(&self, workdir: String) -> Result<RuntimeSnapshot, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
         let paths = self.repository.resolve_paths(normalized.clone());

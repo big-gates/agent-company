@@ -60,6 +60,23 @@ export type CycleReport = {
   reportPhaseUpdatedAt?: string;
 };
 
+export type EpisodeSummary = {
+  workId: string;
+  taskTitle: string;
+  outcome: string;
+  fileAccuracy: number | null;
+  insightsCount: number;
+  createdAt: string;
+};
+
+export type ExperienceStats = {
+  totalEpisodes: number;
+  avgFileAccuracy: number | null;
+  recentAccuracyTrend: number[];
+  topInsights: string[];
+  recentEpisodes: EpisodeSummary[];
+};
+
 export type RuntimeSnapshot = {
   workdir: string | null;
   initialized: boolean;
