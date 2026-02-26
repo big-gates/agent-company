@@ -267,6 +267,9 @@ export type RuntimeDirectiveDraftResponse = {
   targetFiles: string[];
   verificationCommands: string[];
   nonGoals: string[];
+  previewSummary?: string;
+  estimatedMinutes?: number;
+  checklistItems?: string[];
   notices?: string[];
 };
 

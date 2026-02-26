@@ -28,6 +28,72 @@ const RUNTIME_STDOUT_CAPTURE_FILE: &str = "_runtime-stream.log";
 const FORBIDDEN_TEMPLATE_SOURCE_PREFIXES: [&str; 2] = ["knowledge-base/", "rag-agent-core/"];
 const WORKTREE_ROOT_DIR: &str = ".agentCompany/worktrees";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RuntimeFailureKind {
+    DirectiveFieldMissing,
+    PlanArtifactMissing,
+    BranchChanged,
+    ForbiddenTemplate,
+    ArtifactOnly,
+    ScopeViolation,
+    TargetFileCoverageLow,
+    VerificationCommandMissing,
+    VerificationCommandSpawnFailed,
+    VerificationCommandTimeout,
+    VerificationCommandFailed,
+    Unknown,
+}
+
+impl RuntimeFailureKind {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::DirectiveFieldMissing => "DirectiveFieldMissing",
+            Self::PlanArtifactMissing => "PlanArtifactMissing",
+            Self::BranchChanged => "BranchChanged",
+            Self::ForbiddenTemplate => "ForbiddenTemplate",
+            Self::ArtifactOnly => "ArtifactOnly",
+            Self::ScopeViolation => "ScopeViolation",
+            Self::TargetFileCoverageLow => "TargetFileCoverageLow",
+            Self::VerificationCommandMissing => "VerificationCommandMissing",
+            Self::VerificationCommandSpawnFailed => "VerificationCommandSpawnFailed",
+            Self::VerificationCommandTimeout => "VerificationCommandTimeout",
+            Self::VerificationCommandFailed => "VerificationCommandFailed",
+            Self::Unknown => "Unknown",
+        }
+    }
+
+    fn retry_guide(self) -> &'static str {
+        match self {
+            Self::DirectiveFieldMissing => {
+                "goal/targetFiles/verificationCommands/nonGoals 필드를 보완한 뒤 다시 실행하세요."
+            }
+            Self::ScopeViolation => {
+                "target files 목록을 재확인하고 범위 밖 변경 파일은 되돌린 뒤 다시 실행하세요."
+            }
+            Self::TargetFileCoverageLow => {
+                "targetFiles 항목 중 미반영 범위를 실제 코드 변경으로 보완한 뒤 재실행하세요."
+            }
+            Self::VerificationCommandFailed
+            | Self::VerificationCommandTimeout
+            | Self::VerificationCommandSpawnFailed
+            | Self::VerificationCommandMissing => {
+                "검증 명령 실패 원인을 먼저 수정한 뒤 동일 명령을 재실행해 통과를 확인하세요."
+            }
+            Self::ArtifactOnly => {
+                "outputDir 문서만 수정하지 말고 프로젝트 소스 파일(.agentCompany/ 밖)을 실제로 변경하세요."
+            }
+            Self::PlanArtifactMissing => {
+                "outputDir에 execution-plan.md를 작성하고 실제 파일 경로를 명시하세요."
+            }
+            _ => "실패 원인을 해결한 뒤 동일 stage를 다시 실행하세요.",
+        }
+    }
+}
+
+fn tagged_failure(kind: RuntimeFailureKind, detail: &str) -> String {
+    format!("failureKind={} {}", kind.as_str(), detail.trim())
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct RuntimeWorktreeSession {
     pub path: PathBuf,
@@ -183,6 +249,33 @@ pub(super) fn collect_out_of_scope_source_paths(
     out_of_scope
 }
 
+pub(super) fn compute_target_file_hit_ratio(
+    target_patterns: &[String],
+    source_paths: &[String],
+) -> f64 {
+    let normalized_patterns = normalize_target_scope_patterns(target_patterns);
+    if normalized_patterns.is_empty() {
+        return 1.0;
+    }
+    if source_paths.is_empty() {
+        return 0.0;
+    }
+
+    let normalized_sources = source_paths
+        .iter()
+        .map(|path| normalize_path_value(path))
+        .collect::<Vec<_>>();
+    let matched = normalized_patterns
+        .iter()
+        .filter(|pattern| {
+            normalized_sources
+                .iter()
+                .any(|path| path_matches_target_scope(path, pattern))
+        })
+        .count();
+    matched as f64 / normalized_patterns.len() as f64
+}
+
 async fn read_git_tracked_files(workdir: &Path) -> Vec<String> {
     let output = Command::new("git")
         .arg("-C")
@@ -204,6 +297,225 @@ async fn read_git_tracked_files(workdir: &Path) -> Vec<String> {
         .filter(|line| !line.is_empty())
         .map(normalize_path_value)
         .collect()
+}
+
+fn extract_task_keywords(task: &WorkTask) -> Vec<String> {
+    let mut seen = HashSet::<String>::new();
+    let source = format!(
+        "{} {} {} {}",
+        task.title,
+        task.goal.clone().unwrap_or_default(),
+        task.dod.join(" "),
+        task.target_files.join(" ")
+    );
+
+    let mut keywords = Vec::<String>::new();
+    for token in source.split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '-') {
+        let lowered = token.trim().to_lowercase();
+        if lowered.len() < 3 {
+            continue;
+        }
+        if matches!(
+            lowered.as_str(),
+            "the"
+                | "and"
+                | "for"
+                | "with"
+                | "this"
+                | "that"
+                | "from"
+                | "file"
+                | "files"
+                | "test"
+                | "tests"
+                | "수정"
+                | "구현"
+                | "검증"
+                | "작업"
+                | "파일"
+        ) {
+            continue;
+        }
+        if seen.insert(lowered.clone()) {
+            keywords.push(lowered);
+        }
+        if keywords.len() >= 18 {
+            break;
+        }
+    }
+    keywords
+}
+
+fn line_contains_keywords(line: &str, keywords: &[String]) -> usize {
+    if keywords.is_empty() {
+        return 0;
+    }
+    let lowered = line.to_lowercase();
+    keywords
+        .iter()
+        .filter(|keyword| lowered.contains(keyword.as_str()))
+        .count()
+}
+
+fn detect_symbol_signature(line: &str, ext: &str) -> Option<String> {
+    let trimmed = line.trim_start();
+    let is_match = match ext {
+        "rs" => {
+            trimmed.starts_with("fn ")
+                || trimmed.starts_with("pub fn ")
+                || trimmed.starts_with("async fn ")
+                || trimmed.starts_with("pub async fn ")
+                || trimmed.starts_with("struct ")
+                || trimmed.starts_with("pub struct ")
+                || trimmed.starts_with("enum ")
+                || trimmed.starts_with("pub enum ")
+                || trimmed.starts_with("trait ")
+                || trimmed.starts_with("pub trait ")
+                || trimmed.starts_with("impl ")
+        }
+        "ts" | "tsx" | "js" | "jsx" => {
+            trimmed.starts_with("function ")
+                || trimmed.starts_with("export function ")
+                || trimmed.starts_with("const ")
+                || trimmed.starts_with("export const ")
+                || trimmed.starts_with("class ")
+                || trimmed.starts_with("export class ")
+                || trimmed.starts_with("interface ")
+                || trimmed.starts_with("export interface ")
+                || trimmed.starts_with("type ")
+                || trimmed.starts_with("export type ")
+        }
+        "py" => trimmed.starts_with("def ") || trimmed.starts_with("class "),
+        _ => false,
+    };
+    if !is_match {
+        return None;
+    }
+
+    Some(truncate_with_ellipsis(trimmed, 120))
+}
+
+fn render_line_window(
+    relative_path: &str,
+    label: &str,
+    lines: &[&str],
+    start: usize,
+    end: usize,
+) -> String {
+    let safe_start = start.min(lines.len());
+    let safe_end = end.min(lines.len()).max(safe_start);
+    let snippet = lines[safe_start..safe_end]
+        .iter()
+        .enumerate()
+        .map(|(offset, line)| {
+            format!(
+                "{:>4}: {}",
+                safe_start + offset + 1,
+                truncate_with_ellipsis(line, 180)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("### {} :: {}\n{}", relative_path, label, snippet)
+}
+
+fn extract_symbol_or_keyword_blocks(
+    relative_path: &str,
+    content: &str,
+    keywords: &[String],
+    max_blocks: usize,
+    max_lines_per_block: usize,
+    max_chars: usize,
+) -> Vec<String> {
+    if max_blocks == 0 || max_lines_per_block == 0 || max_chars == 0 {
+        return Vec::new();
+    }
+
+    let lines = content.lines().collect::<Vec<_>>();
+    if lines.is_empty() {
+        return Vec::new();
+    }
+
+    let extension = relative_path
+        .rsplit('.')
+        .next()
+        .map(|value| value.to_lowercase())
+        .unwrap_or_default();
+    let mut symbol_starts = Vec::<(usize, String)>::new();
+    for (index, line) in lines.iter().enumerate() {
+        if let Some(signature) = detect_symbol_signature(line, extension.as_str()) {
+            symbol_starts.push((index, signature));
+        }
+    }
+
+    let mut blocks = Vec::<String>::new();
+
+    if !symbol_starts.is_empty() {
+        let mut scored = Vec::<(usize, usize, usize, String)>::new();
+        for (idx, (start, signature)) in symbol_starts.iter().enumerate() {
+            let next_start = symbol_starts
+                .get(idx + 1)
+                .map(|item| item.0)
+                .unwrap_or(lines.len());
+            let end = (start + max_lines_per_block)
+                .min(next_start)
+                .min(lines.len());
+            let mut score = line_contains_keywords(signature, keywords);
+            for line in &lines[*start..(*start + 8).min(end)] {
+                score += line_contains_keywords(line, keywords);
+            }
+            scored.push((*start, end, score, signature.clone()));
+        }
+        scored.sort_by(|left, right| right.2.cmp(&left.2).then(left.0.cmp(&right.0)));
+
+        let picked = if scored.iter().any(|item| item.2 > 0) {
+            scored
+                .into_iter()
+                .filter(|item| item.2 > 0)
+                .take(max_blocks)
+                .collect::<Vec<_>>()
+        } else {
+            scored.into_iter().take(max_blocks).collect::<Vec<_>>()
+        };
+
+        for (start, end, _score, signature) in picked {
+            blocks.push(render_line_window(
+                relative_path,
+                &signature,
+                &lines,
+                start,
+                end,
+            ));
+        }
+    } else {
+        let keyword_line = lines
+            .iter()
+            .enumerate()
+            .find(|(_, line)| line_contains_keywords(line, keywords) > 0)
+            .map(|(index, _)| index)
+            .unwrap_or(0);
+        let start = keyword_line.saturating_sub(8);
+        let end = (start + max_lines_per_block).min(lines.len());
+        blocks.push(render_line_window(
+            relative_path,
+            "context excerpt",
+            &lines,
+            start,
+            end,
+        ));
+    }
+
+    let mut output = Vec::<String>::new();
+    let mut current_chars = 0usize;
+    for block in blocks {
+        let next_chars = current_chars + block.len();
+        if !output.is_empty() && next_chars > max_chars {
+            break;
+        }
+        current_chars = next_chars;
+        output.push(block);
+    }
+    output
 }
 
 async fn build_repo_code_context_excerpt(
@@ -237,6 +549,8 @@ async fn build_repo_code_context_excerpt(
         return None;
     }
 
+    let keywords = extract_task_keywords(task);
+    let per_file_char_budget = (max_chars / selected_paths.len().max(1)).max(800);
     let mut blocks = Vec::<String>::new();
     for relative_path in selected_paths {
         let full_path = workdir.join(&relative_path);
@@ -247,14 +561,18 @@ async fn build_repo_code_context_excerpt(
         if trimmed.is_empty() {
             continue;
         }
-        let snippet = trimmed
-            .lines()
-            .take(80)
-            .enumerate()
-            .map(|(index, line)| format!("{:>3}: {}", index + 1, truncate_with_ellipsis(line, 180)))
-            .collect::<Vec<_>>()
-            .join("\n");
-        blocks.push(format!("### {}\n{}", relative_path, snippet));
+        let excerpts = extract_symbol_or_keyword_blocks(
+            &relative_path,
+            trimmed,
+            &keywords,
+            2,
+            36,
+            per_file_char_budget,
+        );
+        if excerpts.is_empty() {
+            continue;
+        }
+        blocks.extend(excerpts);
     }
 
     if blocks.is_empty() {
@@ -526,9 +844,10 @@ pub(super) async fn run_work_verification_commands(
 ) -> Result<(), String> {
     let verification_commands = resolve_work_verification_commands(task, execution_root).await;
     if verification_commands.is_empty() {
-        return Err(
-            "failureKind=VerificationCommandMissing 검증 명령을 확인할 수 없습니다.".to_string(),
-        );
+        return Err(tagged_failure(
+            RuntimeFailureKind::VerificationCommandMissing,
+            "검증 명령을 확인할 수 없습니다.",
+        ));
     }
 
     for command in verification_commands {
@@ -549,9 +868,9 @@ pub(super) async fn run_work_verification_commands(
             .stderr(Stdio::piped())
             .spawn();
         let Ok(child) = child else {
-            return Err(format!(
-                "failureKind=VerificationCommandSpawnFailed 검증 명령 실행 준비 실패: {}",
-                command
+            return Err(tagged_failure(
+                RuntimeFailureKind::VerificationCommandSpawnFailed,
+                format!("검증 명령 실행 준비 실패: {}", command).as_str(),
             ));
         };
 
@@ -562,24 +881,24 @@ pub(super) async fn run_work_verification_commands(
         )
         .await;
         let Ok(output) = output else {
-            return Err(format!(
-                "failureKind=VerificationCommandTimeout 검증 타임아웃: {}",
-                command
+            return Err(tagged_failure(
+                RuntimeFailureKind::VerificationCommandTimeout,
+                format!("검증 타임아웃: {}", command).as_str(),
             ));
         };
         let Ok(output) = output else {
-            return Err(format!(
-                "failureKind=VerificationCommandFailed 검증 명령 실행 실패: {}",
-                command
+            return Err(tagged_failure(
+                RuntimeFailureKind::VerificationCommandFailed,
+                format!("검증 명령 실행 실패: {}", command).as_str(),
             ));
         };
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let detail = truncate_with_ellipsis(stderr.trim(), 240);
-            return Err(format!(
-                "failureKind=VerificationCommandFailed command=`{}` detail={}",
-                command, detail
+            return Err(tagged_failure(
+                RuntimeFailureKind::VerificationCommandFailed,
+                format!("command=`{}` detail={}", command, detail).as_str(),
             ));
         }
 
@@ -598,31 +917,36 @@ pub(super) async fn run_work_verification_commands(
     Ok(())
 }
 
-fn retry_guide_for_failure_kind(kind: &str) -> &'static str {
-    match kind {
-        "ScopeViolation" => {
-            "target files 목록을 재확인하고 범위 밖 변경 파일은 되돌린 뒤 다시 실행하세요."
-        }
-        "VerificationCommandFailed" | "VerificationCommandTimeout" => {
-            "검증 명령 실패 원인을 먼저 수정한 뒤 동일 명령을 재실행해 통과를 확인하세요."
-        }
-        "ArtifactOnly" => {
-            "outputDir 문서만 수정하지 말고 프로젝트 소스 파일(.agentCompany/ 밖)을 실제로 변경하세요."
-        }
-        "PlanArtifactMissing" => {
-            "outputDir에 execution-plan.md를 작성하고 실제 파일 경로를 명시하세요."
-        }
-        _ => "실패 원인을 해결한 뒤 동일 stage를 다시 실행하세요.",
-    }
-}
-
-fn build_retry_context(reason: &str, failure_kind: &str) -> String {
+fn build_retry_context(reason: &str, failure_kind: RuntimeFailureKind) -> String {
     format!(
         "failureKind={}\nreason={}\nretryGuide={}",
-        failure_kind,
+        failure_kind.as_str(),
         truncate_with_ellipsis(reason, 320),
-        retry_guide_for_failure_kind(failure_kind)
+        failure_kind.retry_guide()
     )
+}
+
+fn missing_task_structured_fields(task: &WorkTask) -> Vec<&'static str> {
+    let mut missing = Vec::<&'static str>::new();
+    if task
+        .goal
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .is_none()
+    {
+        missing.push("goal");
+    }
+    if task.target_files.is_empty() {
+        missing.push("targetFiles");
+    }
+    if task.verification_commands.is_empty() {
+        missing.push("verificationCommands");
+    }
+    if task.non_goals.is_empty() {
+        missing.push("nonGoals");
+    }
+    missing
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -640,12 +964,22 @@ pub(super) async fn execute_auto_stage_command(
     policy_hash: &str,
     execution_settings: &RuntimeExecutionSettings,
     metrics_max_entries: usize,
+    work_target_file_hit_ratio_threshold: f64,
     enforce_work_change: bool,
     log_tail_path: Option<PathBuf>,
 ) -> super::CommandExecutionOutcome {
     let workdir_path = execution_workdir.unwrap_or(workdir).to_path_buf();
     let workdir_string = workdir.to_string_lossy().to_string();
     let stage_started_at = std::time::Instant::now();
+
+    let missing_fields = missing_task_structured_fields(active_task);
+    if !missing_fields.is_empty() {
+        let reason = tagged_failure(
+            RuntimeFailureKind::DirectiveFieldMissing,
+            format!("필수 structured fields 누락: {}", missing_fields.join(", ")).as_str(),
+        );
+        return super::CommandExecutionOutcome::failed(reason);
+    }
 
     // --- One-time setup (before any attempt) ---
     let init_request_id = format!("auto-init-{}", uuid::Uuid::new_v4());
@@ -959,7 +1293,7 @@ pub(super) async fn execute_auto_stage_command(
                 "system",
                 format!(
                     "실패 원인 분류: failureKind={} stage={} attempt={}/{}",
-                    failure_kind,
+                    failure_kind.as_str(),
                     stage,
                     attempt + 1,
                     max_attempts,
@@ -990,11 +1324,18 @@ pub(super) async fn execute_auto_stage_command(
                     "stderr",
                     format!("자동 실행 결과 반려: {}", reason),
                 );
-                let failed = super::CommandExecutionOutcome::failed(format!(
-                    "자동 실행 중 git 브랜치 변경이 감지되었습니다 ({} -> {}).",
-                    before_branch, after_branch_label
+                let failed = super::CommandExecutionOutcome::failed(tagged_failure(
+                    RuntimeFailureKind::BranchChanged,
+                    format!(
+                        "자동 실행 중 git 브랜치 변경이 감지되었습니다 ({} -> {}).",
+                        before_branch, after_branch_label
+                    )
+                    .as_str(),
                 ));
-                retry_context = Some(build_retry_context(&reason, "BranchChanged"));
+                retry_context = Some(build_retry_context(
+                    &reason,
+                    RuntimeFailureKind::BranchChanged,
+                ));
                 last_outcome = failed;
                 continue 'attempt_loop;
             }
@@ -1033,8 +1374,14 @@ pub(super) async fn execute_auto_stage_command(
                         forbidden_summary
                     ),
                 );
-                let failed = super::CommandExecutionOutcome::failed(reason.clone());
-                retry_context = Some(build_retry_context(&reason, "ForbiddenTemplate"));
+                let failed = super::CommandExecutionOutcome::failed(tagged_failure(
+                    RuntimeFailureKind::ForbiddenTemplate,
+                    reason.as_str(),
+                ));
+                retry_context = Some(build_retry_context(
+                    &reason,
+                    RuntimeFailureKind::ForbiddenTemplate,
+                ));
                 last_outcome = failed;
                 continue 'attempt_loop;
             }
@@ -1061,9 +1408,14 @@ pub(super) async fn execute_auto_stage_command(
                         reason
                     ),
                 );
-                retry_context = Some(build_retry_context(&reason, "PlanArtifactMissing"));
-                last_outcome =
-                    super::CommandExecutionOutcome::failed("PlanArtifactMissing".to_string());
+                retry_context = Some(build_retry_context(
+                    &reason,
+                    RuntimeFailureKind::PlanArtifactMissing,
+                ));
+                last_outcome = super::CommandExecutionOutcome::failed(tagged_failure(
+                    RuntimeFailureKind::PlanArtifactMissing,
+                    "execution-plan.md 산출물이 누락되었습니다.",
+                ));
                 continue 'attempt_loop;
             }
             return outcome;
@@ -1104,9 +1456,10 @@ pub(super) async fn execute_auto_stage_command(
                 "stderr",
                 format!("WORK 결과 반려: {}", reason),
             );
-            return super::CommandExecutionOutcome::failed(
-                "WORK는 프로젝트 소스 파일 변경이 필수지만 git 상태를 읽지 못해 검증에 실패했습니다.".to_string(),
-            );
+            return super::CommandExecutionOutcome::failed(tagged_failure(
+                RuntimeFailureKind::Unknown,
+                "WORK는 프로젝트 소스 파일 변경이 필수지만 git 상태를 읽지 못해 검증에 실패했습니다.",
+            ));
         };
 
         let Some(after_paths) = post_worktree_paths.as_ref() else {
@@ -1123,9 +1476,10 @@ pub(super) async fn execute_auto_stage_command(
                 "stderr",
                 format!("WORK 결과 반려: {}", reason),
             );
-            return super::CommandExecutionOutcome::failed(
-                "WORK는 프로젝트 소스 파일 변경이 필수지만 git 상태를 읽지 못해 검증에 실패했습니다.".to_string(),
-            );
+            return super::CommandExecutionOutcome::failed(tagged_failure(
+                RuntimeFailureKind::Unknown,
+                "WORK는 프로젝트 소스 파일 변경이 필수지만 git 상태를 읽지 못해 검증에 실패했습니다.",
+            ));
         };
 
         let (new_source_paths, new_artifact_paths, new_runtime_internal_paths) =
@@ -1188,7 +1542,10 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
                 "유효한 WORK 소스 변경이 감지되지 않았습니다. 프로젝트 소스 파일 1개 이상을 수정하세요."
                     .to_string(),
             );
-            retry_context = Some(build_retry_context(&reason, "ArtifactOnly"));
+            retry_context = Some(build_retry_context(
+                &reason,
+                RuntimeFailureKind::ArtifactOnly,
+            ));
             last_outcome = failed;
             continue 'attempt_loop;
         }
@@ -1211,11 +1568,18 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
                     forbidden_summary
                 ),
             );
-            let failed = super::CommandExecutionOutcome::failed(format!(
-                "루트 템플릿 경로는 수정할 수 없습니다. outputDir 또는 .agentCompany/knowledge-base를 사용하세요. 감지된 변경={}",
-                forbidden_summary
+            let failed = super::CommandExecutionOutcome::failed(tagged_failure(
+                RuntimeFailureKind::ForbiddenTemplate,
+                format!(
+                    "루트 템플릿 경로는 수정할 수 없습니다. outputDir 또는 .agentCompany/knowledge-base를 사용하세요. 감지된 변경={}",
+                    forbidden_summary
+                )
+                .as_str(),
             ));
-            retry_context = Some(build_retry_context(&reason, "ForbiddenTemplate"));
+            retry_context = Some(build_retry_context(
+                &reason,
+                RuntimeFailureKind::ForbiddenTemplate,
+            ));
             last_outcome = failed;
             continue 'attempt_loop;
         }
@@ -1240,11 +1604,51 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
                     out_of_scope_summary, scope_summary
                 ),
             );
-            let failed = super::CommandExecutionOutcome::failed(format!(
-                "failureKind=ScopeViolation targetFiles 범위를 벗어난 변경이 감지되었습니다: {}",
-                out_of_scope_summary
+            let failed = super::CommandExecutionOutcome::failed(tagged_failure(
+                RuntimeFailureKind::ScopeViolation,
+                format!(
+                    "targetFiles 범위를 벗어난 변경이 감지되었습니다: {}",
+                    out_of_scope_summary
+                )
+                .as_str(),
             ));
-            retry_context = Some(build_retry_context(&reason, "ScopeViolation"));
+            retry_context = Some(build_retry_context(
+                &reason,
+                RuntimeFailureKind::ScopeViolation,
+            ));
+            last_outcome = failed;
+            continue 'attempt_loop;
+        }
+
+        let target_file_hit_ratio =
+            compute_target_file_hit_ratio(&active_task.target_files, &all_source_paths);
+        if work_target_file_hit_ratio_threshold > 0.0
+            && target_file_hit_ratio + f64::EPSILON < work_target_file_hit_ratio_threshold
+        {
+            let reason = format!(
+                "targetFiles 적중률 미달. ratio={:.2} threshold={:.2}",
+                target_file_hit_ratio, work_target_file_hit_ratio_threshold
+            );
+            super::push_agent_stream_message(
+                push_tx,
+                &workdir_string,
+                &selected_agent.id,
+                "work-coverage-verifier",
+                "stderr",
+                format!("WORK 결과 반려: {}", reason),
+            );
+            let failed = super::CommandExecutionOutcome::failed(tagged_failure(
+                RuntimeFailureKind::TargetFileCoverageLow,
+                format!(
+                    "targetFiles 적중률이 기준보다 낮습니다. ratio={:.2} threshold={:.2}",
+                    target_file_hit_ratio, work_target_file_hit_ratio_threshold
+                )
+                .as_str(),
+            ));
+            retry_context = Some(build_retry_context(
+                &reason,
+                RuntimeFailureKind::TargetFileCoverageLow,
+            ));
             last_outcome = failed;
             continue 'attempt_loop;
         }
@@ -1288,8 +1692,7 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
         );
 
         // P7: correctFileModified 계측 — target_files 중 실제 수정된 비율을 metrics.ndjson에 기록
-        let correct_ratio =
-            compute_correct_file_modified_ratio(&active_task.target_files, &all_source_paths);
+        let correct_ratio = target_file_hit_ratio;
         let _ = super::reporting::append_work_file_accuracy_metric(
             paths,
             &workdir_string,
@@ -1307,29 +1710,6 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
     }
 
     last_outcome
-}
-
-/// P7: target_files 중 실제 수정된 소스 파일 비율 계산 (0.0 ~ 1.0).
-/// target_files가 비어 있으면 측정 불가이므로 1.0 반환.
-fn compute_correct_file_modified_ratio(
-    target_files: &[String],
-    changed_source_paths: &[String],
-) -> f64 {
-    if target_files.is_empty() {
-        return 1.0;
-    }
-    let hit_count = target_files
-        .iter()
-        .filter(|target| {
-            changed_source_paths.iter().any(|changed| {
-                // 정확 일치 또는 suffix 매칭 (상대/절대경로 차이 허용)
-                changed == target.as_str()
-                    || changed.ends_with(target.as_str())
-                    || target.ends_with(changed.as_str())
-            })
-        })
-        .count();
-    hit_count as f64 / target_files.len() as f64
 }
 
 pub(super) async fn read_work_output_artifact_fingerprints(
@@ -2604,31 +2984,37 @@ fn is_forbidden_template_source_path(path: &str) -> bool {
 }
 
 /// P4: 실패 메시지에서 원인 종류를 분류한다.
-fn detect_failure_kind(reason: &str) -> &'static str {
+fn detect_failure_kind(reason: &str) -> RuntimeFailureKind {
     if reason.contains("failureKind=ScopeViolation") || reason.contains("범위 밖") {
-        "ScopeViolation"
-    } else if reason.contains("failureKind=VerificationCommandFailed")
-        || reason.contains("failureKind=VerificationCommandSpawnFailed")
-        || reason.contains("failureKind=VerificationCommandTimeout")
+        RuntimeFailureKind::ScopeViolation
+    } else if reason.contains("failureKind=TargetFileCoverageLow") || reason.contains("적중률 미달")
     {
-        "VerificationCommandFailed"
+        RuntimeFailureKind::TargetFileCoverageLow
+    } else if reason.contains("failureKind=DirectiveFieldMissing")
+        || reason.contains("structured fields 누락")
+    {
+        RuntimeFailureKind::DirectiveFieldMissing
+    } else if reason.contains("failureKind=VerificationCommandMissing") {
+        RuntimeFailureKind::VerificationCommandMissing
+    } else if reason.contains("failureKind=VerificationCommandSpawnFailed") {
+        RuntimeFailureKind::VerificationCommandSpawnFailed
+    } else if reason.contains("failureKind=VerificationCommandTimeout") {
+        RuntimeFailureKind::VerificationCommandTimeout
+    } else if reason.contains("failureKind=VerificationCommandFailed") {
+        RuntimeFailureKind::VerificationCommandFailed
     } else if reason.contains("PlanArtifactMissing") || reason.contains("execution-plan.md") {
-        "PlanArtifactMissing"
+        RuntimeFailureKind::PlanArtifactMissing
     } else if reason.contains("브랜치 변경") {
-        "BranchChanged"
+        RuntimeFailureKind::BranchChanged
     } else if reason.contains("루트 템플릿")
         || reason.contains("knowledge-base/")
         || reason.contains("rag-agent-core/")
     {
-        "ForbiddenTemplate"
+        RuntimeFailureKind::ForbiddenTemplate
     } else if reason.contains("소스 파일") && reason.contains("artifact") {
-        "ArtifactOnly"
-    } else if reason.contains("RAG") || reason.contains("rag") {
-        "RagContextMissing"
-    } else if reason.contains("non-zero exit") || reason.contains("실행 실패") {
-        "CliNonZeroExit"
+        RuntimeFailureKind::ArtifactOnly
     } else {
-        "Unknown"
+        RuntimeFailureKind::Unknown
     }
 }
 
@@ -2636,7 +3022,7 @@ fn detect_failure_kind(reason: &str) -> &'static str {
 mod tests {
     use super::{
         classify_changed_paths_by_fingerprints, collect_forbidden_template_source_paths,
-        collect_out_of_scope_source_paths, detect_failure_kind,
+        collect_out_of_scope_source_paths, compute_target_file_hit_ratio, detect_failure_kind,
     };
     use std::collections::HashMap;
 
@@ -2715,11 +3101,26 @@ mod tests {
     fn detect_failure_kind_recognizes_scope_and_verification_markers() {
         assert_eq!(
             detect_failure_kind("failureKind=ScopeViolation targetFiles 범위를 벗어난 변경"),
-            "ScopeViolation"
+            super::RuntimeFailureKind::ScopeViolation
         );
         assert_eq!(
             detect_failure_kind("failureKind=VerificationCommandFailed command=`cargo test`"),
-            "VerificationCommandFailed"
+            super::RuntimeFailureKind::VerificationCommandFailed
         );
+    }
+
+    #[test]
+    fn compute_target_file_hit_ratio_supports_glob_patterns() {
+        let changed = vec![
+            "web/src/app/routes/dashboard.tsx".to_string(),
+            "mcp-server/src/application/usecases/runtime_control.rs".to_string(),
+        ];
+        let targets = vec![
+            "web/src/**".to_string(),
+            "mcp-server/src/application/usecases/runtime_control.rs".to_string(),
+            "web/src/features/runtime-control/**".to_string(),
+        ];
+        let ratio = compute_target_file_hit_ratio(&targets, &changed);
+        assert!((ratio - (2.0 / 3.0)).abs() < f64::EPSILON);
     }
 }

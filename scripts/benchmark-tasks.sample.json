@@ -1,0 +1,26 @@
+[
+  {
+    "id": "feature-001",
+    "category": "product-feature",
+    "instruction": "web/src/app/routes/dashboard.tsx와 mcp-server/src/application/usecases/runtime_control.rs를 수정해 simple mode 제출 전 검증 미리보기 UX를 개선하고 테스트를 통과시켜 주세요.",
+    "timeoutSec": 900
+  },
+  {
+    "id": "bugfix-001",
+    "category": "bugfix",
+    "instruction": "mcp-server/src/application/usecases/runtime_control/auto_stage_executor.rs에서 verification gate 실패 원인이 누락되는 버그를 수정하고 재현 테스트를 추가해 주세요.",
+    "timeoutSec": 900
+  },
+  {
+    "id": "refactor-001",
+    "category": "refactor",
+    "instruction": "mcp-server/src/application/usecases/runtime_control/organization_routing.rs의 WORK 라우팅 로직을 정리하고 동작 보존 테스트를 추가해 주세요.",
+    "timeoutSec": 900
+  },
+  {
+    "id": "policy-001",
+    "category": "operations-policy",
+    "instruction": "후속 반복 지시가 발생할 때 runtime_control의 guard를 강화하고 관련 단위 테스트를 작성해 주세요.",
+    "timeoutSec": 900
+  }
+]

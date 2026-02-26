@@ -363,6 +363,7 @@ mod tests {
             target_files: Vec::new(),
             verification_commands: Vec::new(),
             non_goals: Vec::new(),
+            work_execution_mode: None,
             assignee: "chief-1".to_string(),
             status: "working".to_string(),
             directive_id: None,

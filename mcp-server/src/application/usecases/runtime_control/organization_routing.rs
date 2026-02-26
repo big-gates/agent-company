@@ -11,6 +11,34 @@ use crate::{
 
 use super::{can_report_to, normalize_task_risk, policy::RISK_LEVEL_HIGH, resolve_runtime_agent};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkExecutionMode {
+    Auto,
+    Single,
+    Multi,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct WorkRoutingPolicy {
+    pub(super) multi_target_files_threshold: usize,
+    pub(super) multi_domain_threshold: usize,
+    pub(super) multi_required_roles_threshold: usize,
+    pub(super) multi_low_risk_member_limit: usize,
+    pub(super) multi_high_risk_member_limit: usize,
+}
+
+impl WorkRoutingPolicy {
+    pub(super) fn sanitized(self) -> Self {
+        Self {
+            multi_target_files_threshold: self.multi_target_files_threshold.max(1),
+            multi_domain_threshold: self.multi_domain_threshold.max(1),
+            multi_required_roles_threshold: self.multi_required_roles_threshold.max(1),
+            multi_low_risk_member_limit: self.multi_low_risk_member_limit.max(1),
+            multi_high_risk_member_limit: self.multi_high_risk_member_limit.max(1),
+        }
+    }
+}
+
 pub(super) fn infer_org_level_from_role_name(role_name: &str) -> String {
     let normalized = role_name.trim().to_lowercase();
     if normalized.contains("chief") {
@@ -347,6 +375,7 @@ pub(super) fn resolve_stage_executors(
     reports_to: &HashMap<String, Option<String>>,
     org_level_by_id: &HashMap<String, String>,
     required_work_roles: Option<&HashSet<String>>,
+    routing_policy: WorkRoutingPolicy,
 ) -> Result<Vec<RuntimeUserAgent>, ApplicationError> {
     let primary = resolve_stage_executor(stage, active_task, agents, reports_to, org_level_by_id)?;
     if stage != "WORK" {
@@ -385,7 +414,15 @@ pub(super) fn resolve_stage_executors(
             .then(left.id.cmp(&right.id))
     });
 
-    let use_multi_member = should_use_multi_member_work_execution(active_task, required_work_roles);
+    let routing_policy = routing_policy.sanitized();
+    let requested_mode = requested_work_execution_mode(active_task);
+    let use_multi_member = match requested_mode {
+        WorkExecutionMode::Single => false,
+        WorkExecutionMode::Multi => true,
+        WorkExecutionMode::Auto => {
+            should_use_multi_member_work_execution(active_task, required_work_roles, routing_policy)
+        }
+    };
     if !use_multi_member {
         let selected_members = select_member_candidates(member_candidates, 1, required_work_roles);
         if let Some(member) = selected_members.into_iter().next() {
@@ -404,9 +441,9 @@ pub(super) fn resolve_stage_executors(
     }
 
     let member_limit = if normalize_task_risk(active_task) == RISK_LEVEL_HIGH {
-        3
+        routing_policy.multi_high_risk_member_limit
     } else {
-        2
+        routing_policy.multi_low_risk_member_limit
     };
     selected.extend(select_member_candidates(
         member_candidates,
@@ -489,6 +526,7 @@ fn dedupe_agents(selected: Vec<RuntimeUserAgent>) -> Vec<RuntimeUserAgent> {
 fn should_use_multi_member_work_execution(
     active_task: &WorkTask,
     required_work_roles: Option<&HashSet<String>>,
+    routing_policy: WorkRoutingPolicy,
 ) -> bool {
     if normalize_task_risk(active_task) == RISK_LEVEL_HIGH {
         return true;
@@ -496,10 +534,12 @@ fn should_use_multi_member_work_execution(
     if active_task.work_id.contains("-readjust-") {
         return true;
     }
-    if active_task.target_files.len() >= 4 {
+    if active_task.target_files.len() >= routing_policy.multi_target_files_threshold {
         return true;
     }
-    if count_target_scope_domains(&active_task.target_files) >= 2 {
+    if count_target_scope_domains(&active_task.target_files)
+        >= routing_policy.multi_domain_threshold
+    {
         return true;
     }
 
@@ -512,7 +552,19 @@ fn should_use_multi_member_work_execution(
         .filter(|value| !value.is_empty())
         .filter(|role| !role.contains("lead") && !role.contains("chief"))
         .collect::<HashSet<_>>();
-    normalized_required_roles.len() >= 2
+    normalized_required_roles.len() >= routing_policy.multi_required_roles_threshold
+}
+
+fn requested_work_execution_mode(task: &WorkTask) -> WorkExecutionMode {
+    let Some(value) = task.work_execution_mode.as_deref() else {
+        return WorkExecutionMode::Auto;
+    };
+
+    match value.trim().to_lowercase().as_str() {
+        "single" | "single-member" | "single_member" | "singlemember" => WorkExecutionMode::Single,
+        "multi" | "multi-agent" | "multi_agent" | "multiagent" => WorkExecutionMode::Multi,
+        _ => WorkExecutionMode::Auto,
+    }
 }
 
 fn count_target_scope_domains(target_files: &[String]) -> usize {

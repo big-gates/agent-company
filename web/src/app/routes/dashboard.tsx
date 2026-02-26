@@ -333,6 +333,16 @@ type SimpleDirectiveDraftEditable = {
   nonGoalsText: string;
 };
 
+type SimpleDraftChecklist = {
+  scopeReviewed: boolean;
+  verificationReviewed: boolean;
+};
+
+const EMPTY_SIMPLE_DRAFT_CHECKLIST: SimpleDraftChecklist = {
+  scopeReviewed: false,
+  verificationReviewed: false,
+};
+
 type StageInboxLevel = "critical" | "attention" | "info";
 
 type StageInboxItem = {
@@ -682,6 +692,12 @@ function classifyBlockedReason(item: StageInboxItem): BlockedReasonCode {
 
   const normalizedReason = (item.rawReason?.trim() || item.reason.trim()).toLowerCase();
   const normalizedSource = normalizeBlockedEventSource(item.source);
+  if (
+    normalizedSource === "directive-structured-fields" ||
+    normalizedReason.includes("failurekind=directivefieldmissing")
+  ) {
+    return "structured-fields-missing";
+  }
 
   if (normalizedSource === "approval-gate-user") {
     return "approval-user-final";
@@ -1779,7 +1795,9 @@ export function DashboardPage() {
     useState<RuntimeDirectiveDraftResponse | null>(null);
   const [simpleDirectiveDraftEdit, setSimpleDirectiveDraftEdit] =
     useState<SimpleDirectiveDraftEditable | null>(null);
-  const [simpleDraftConfirmed, setSimpleDraftConfirmed] = useState(false);
+  const [simpleDraftChecklist, setSimpleDraftChecklist] = useState<SimpleDraftChecklist>(
+    EMPTY_SIMPLE_DRAFT_CHECKLIST,
+  );
   const [directivePriority, setDirectivePriority] = useState<"low" | "medium" | "high">("high");
   const [directiveRiskLevel, setDirectiveRiskLevel] = useState<RuntimeRiskLevel>("low");
   const [directiveOperatingMode, setDirectiveOperatingMode] =
@@ -2112,7 +2130,10 @@ export function DashboardPage() {
     !!simpleDirectiveDraft &&
     !!simpleDirectiveDraftEdit &&
     simpleDirectiveDraft.sourceInstruction.trim() === directiveInstructionTrimmed;
-  const canSubmitSimpleDraft = hasSimpleDraftReady && simpleDraftConfirmed;
+  const canSubmitSimpleDraft =
+    hasSimpleDraftReady &&
+    simpleDraftChecklist.scopeReviewed &&
+    simpleDraftChecklist.verificationReviewed;
 
   const saveScalingPolicyMutation = useMutation({
     mutationFn: (policy: RuntimeScalingPolicy) =>
@@ -2181,7 +2202,7 @@ export function DashboardPage() {
         ),
         nonGoalsText: joinSimpleDraftItems(response.nonGoals ?? []),
       });
-      setSimpleDraftConfirmed(false);
+      setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
       setDirectiveMessage("간단 모드 초안을 생성했습니다. scope/검증을 확인한 뒤 실행해 주세요.");
     },
     onError: (error) => {
@@ -2206,7 +2227,7 @@ export function DashboardPage() {
       setDirectiveInstruction("");
       setSimpleDirectiveDraft(null);
       setSimpleDirectiveDraftEdit(null);
-      setSimpleDraftConfirmed(false);
+      setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
       setDirectiveMessage(`Directive 등록 완료: ${response.directiveId}`);
       void queryClient.invalidateQueries({
         queryKey: queryKeys.runtime.status(normalizedWorkdir),
@@ -3833,7 +3854,7 @@ export function DashboardPage() {
                 draftDirectiveMutation.mutate(trimmed);
                 return;
               }
-              if (!simpleDraftConfirmed) {
+              if (!canSubmitSimpleDraft) {
                 setDirectiveMessage("간단 모드 실행 전 초안 확인 체크를 완료해 주세요.");
                 return;
               }
@@ -3855,7 +3876,7 @@ export function DashboardPage() {
                 setDirectiveInputMode("simple");
                 setSimpleDirectiveDraft(null);
                 setSimpleDirectiveDraftEdit(null);
-                setSimpleDraftConfirmed(false);
+                setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
               }}
             >
               간단 모드
@@ -3867,7 +3888,7 @@ export function DashboardPage() {
                 setDirectiveInputMode("advanced");
                 setSimpleDirectiveDraft(null);
                 setSimpleDirectiveDraftEdit(null);
-                setSimpleDraftConfirmed(false);
+                setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
               }}
             >
               고급 모드
@@ -3889,7 +3910,7 @@ export function DashboardPage() {
               ) {
                 setSimpleDirectiveDraft(null);
                 setSimpleDirectiveDraftEdit(null);
-                setSimpleDraftConfirmed(false);
+                setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
               }
             }}
             placeholder={isSimpleDirectiveMode
@@ -3955,7 +3976,7 @@ export function DashboardPage() {
                 value={simpleDirectiveDraftEdit.goal}
                 onChange={(event) =>
                   {
-                    setSimpleDraftConfirmed(false);
+                    setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
                     setSimpleDirectiveDraftEdit((previous) =>
                       previous
                         ? { ...previous, goal: event.target.value }
@@ -3975,7 +3996,7 @@ export function DashboardPage() {
                 value={simpleDirectiveDraftEdit.targetFilesText}
                 onChange={(event) =>
                   {
-                    setSimpleDraftConfirmed(false);
+                    setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
                     setSimpleDirectiveDraftEdit((previous) =>
                       previous
                         ? { ...previous, targetFilesText: event.target.value }
@@ -3994,7 +4015,7 @@ export function DashboardPage() {
                 value={simpleDirectiveDraftEdit.verificationCommandsText}
                 onChange={(event) =>
                   {
-                    setSimpleDraftConfirmed(false);
+                    setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
                     setSimpleDirectiveDraftEdit((previous) =>
                       previous
                         ? { ...previous, verificationCommandsText: event.target.value }
@@ -4013,7 +4034,7 @@ export function DashboardPage() {
                 value={simpleDirectiveDraftEdit.nonGoalsText}
                 onChange={(event) =>
                   {
-                    setSimpleDraftConfirmed(false);
+                    setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
                     setSimpleDirectiveDraftEdit((previous) =>
                       previous
                         ? { ...previous, nonGoalsText: event.target.value }
@@ -4022,13 +4043,43 @@ export function DashboardPage() {
                   }
                 }
               />
-              <label className="ceo-simple-draft-label" style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+              <p className="ceo-feedback-meta">
+                {simpleDirectiveDraft.previewSummary ??
+                  `예상 소요 ${simpleDirectiveDraft.estimatedMinutes ?? "-"}분 · 수정 범위 ${simpleDirectiveDraft.targetFiles.length}개 · 검증 명령 ${simpleDirectiveDraft.verificationCommands.length}개`}
+              </p>
+              <label
+                className="ceo-simple-draft-label"
+                style={{ display: "flex", gap: "8px", alignItems: "center" }}
+              >
                 <input
                   type="checkbox"
-                  checked={simpleDraftConfirmed}
-                  onChange={(event) => setSimpleDraftConfirmed(event.target.checked)}
+                  checked={simpleDraftChecklist.scopeReviewed}
+                  onChange={(event) =>
+                    setSimpleDraftChecklist((previous) => ({
+                      ...previous,
+                      scopeReviewed: event.target.checked,
+                    }))
+                  }
                 />
-                scope/검증 명령 초안을 확인했고 이 내용으로 실행합니다.
+                {(simpleDirectiveDraft.checklistItems && simpleDirectiveDraft.checklistItems[0]) ||
+                  "Scope(targetFiles) 경로를 확인했습니다."}
+              </label>
+              <label
+                className="ceo-simple-draft-label"
+                style={{ display: "flex", gap: "8px", alignItems: "center" }}
+              >
+                <input
+                  type="checkbox"
+                  checked={simpleDraftChecklist.verificationReviewed}
+                  onChange={(event) =>
+                    setSimpleDraftChecklist((previous) => ({
+                      ...previous,
+                      verificationReviewed: event.target.checked,
+                    }))
+                  }
+                />
+                {(simpleDirectiveDraft.checklistItems && simpleDirectiveDraft.checklistItems[1]) ||
+                  "Verification commands를 실행 가능한 명령으로 확인했습니다."}
               </label>
               {simpleDirectiveDraft.notices && simpleDirectiveDraft.notices.length > 0 && (
                 <p className="ceo-feedback-meta">
@@ -4043,7 +4094,7 @@ export function DashboardPage() {
                     if (!directiveInstructionTrimmed) {
                       return;
                     }
-                    setSimpleDraftConfirmed(false);
+                    setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
                     draftDirectiveMutation.mutate(directiveInstructionTrimmed);
                   }}
                   disabled={draftDirectiveMutation.isPending || !directiveInstructionTrimmed}

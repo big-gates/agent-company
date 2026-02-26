@@ -325,6 +325,19 @@ fn build_follow_up_directive_draft(work_id: &str, title: &str, items: &[String])
         "- 요청: chief가 DoD/승인 게이트를 확정하고 lead/member 실행 계획으로 위임해 주세요."
             .to_string(),
     );
+    lines.push(format!(
+        "goal: {} 관련 후속 기능 개발을 완료하고 검증까지 통과한다.",
+        display_title
+    ));
+    lines.push("targetFiles: mcp-server/src/**, web/src/**".to_string());
+    lines.push(
+        "verificationCommands: cargo test --quiet -p mcp-server, npm -C web run -s typecheck"
+            .to_string(),
+    );
+    lines.push(
+        "nonGoals: 정책 문구/문서만 반복 수정하고 코드 변경 없이 종료하지 않는다.".to_string(),
+    );
+
     lines.join("\n")
 }
 
@@ -378,6 +391,7 @@ mod tests {
             target_files: Vec::new(),
             verification_commands: Vec::new(),
             non_goals: Vec::new(),
+            work_execution_mode: None,
             assignee: "strategy-chief".to_string(),
             status: "pending".to_string(),
             directive_id: Some("directive-123".to_string()),

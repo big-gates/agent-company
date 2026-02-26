@@ -44,10 +44,10 @@ use self::follow_up::{
     task_requires_runtime_control_split_backlog_gate,
 };
 use self::organization_routing::{
-    build_effective_reports_to_map, build_org_chart_groups, build_work_execution_plan,
-    find_first_agent, infer_org_level_from_role_name, org_level_priority, resolve_group_root_id,
-    resolve_stage_executors, resolve_team_lead_id, sorted_agent_refs,
-    summarize_work_execution_plan,
+    WorkRoutingPolicy, build_effective_reports_to_map, build_org_chart_groups,
+    build_work_execution_plan, find_first_agent, infer_org_level_from_role_name,
+    org_level_priority, resolve_group_root_id, resolve_stage_executors, resolve_team_lead_id,
+    sorted_agent_refs, summarize_work_execution_plan,
 };
 use self::policy::{
     ApprovalRuleDef, OPERATING_MODE_GOVERNED, OPERATING_MODE_SILICON_VALLEY, OPERATING_MODES,
@@ -125,6 +125,18 @@ pub struct RuntimeConfig {
     pub rag_reindex_on_init: bool,
     /// 프로젝트 컨텍스트 자동 재분석 주기 (초). 0 이면 비활성화.
     pub project_context_refresh_interval_sec: u64,
+    /// WORK 기본 fast-mode 멀티 전환 기준: target_files 개수
+    pub work_multi_target_files_threshold: usize,
+    /// WORK 기본 fast-mode 멀티 전환 기준: 도메인 개수
+    pub work_multi_domain_threshold: usize,
+    /// WORK 기본 fast-mode 멀티 전환 기준: required roles 개수
+    pub work_multi_required_roles_threshold: usize,
+    /// WORK 멀티 실행 시 low/unknown risk member 수
+    pub work_multi_low_risk_member_limit: usize,
+    /// WORK 멀티 실행 시 high risk member 수
+    pub work_multi_high_risk_member_limit: usize,
+    /// WORK 완료 판정: target_files 적중률 하한 (0.0~1.0)
+    pub work_target_file_hit_ratio_threshold: f64,
 }
 
 impl Default for RuntimeConfig {
@@ -150,6 +162,46 @@ impl Default for RuntimeConfig {
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(300), // 기본 5분
+            work_multi_target_files_threshold: std::env::var(
+                "AGENT_COMPANY_WORK_MULTI_TARGET_FILES_THRESHOLD",
+            )
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|v| *v > 0)
+            .unwrap_or(4),
+            work_multi_domain_threshold: std::env::var("AGENT_COMPANY_WORK_MULTI_DOMAIN_THRESHOLD")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|v| *v > 0)
+                .unwrap_or(2),
+            work_multi_required_roles_threshold: std::env::var(
+                "AGENT_COMPANY_WORK_MULTI_REQUIRED_ROLES_THRESHOLD",
+            )
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|v| *v > 0)
+            .unwrap_or(2),
+            work_multi_low_risk_member_limit: std::env::var(
+                "AGENT_COMPANY_WORK_MULTI_LOW_RISK_MEMBER_LIMIT",
+            )
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|v| *v > 0)
+            .unwrap_or(2),
+            work_multi_high_risk_member_limit: std::env::var(
+                "AGENT_COMPANY_WORK_MULTI_HIGH_RISK_MEMBER_LIMIT",
+            )
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|v| *v > 0)
+            .unwrap_or(3),
+            work_target_file_hit_ratio_threshold: std::env::var(
+                "AGENT_COMPANY_WORK_TARGET_FILE_HIT_RATIO_THRESHOLD",
+            )
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| (0.0..=1.0).contains(v))
+            .unwrap_or(0.7),
         }
     }
 }
@@ -479,6 +531,8 @@ struct DirectiveStructuredFields {
     verification_commands: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     non_goals: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    work_execution_mode: Option<String>,
 }
 
 impl DirectiveStructuredFields {
@@ -490,6 +544,7 @@ impl DirectiveStructuredFields {
             && self.target_files.is_empty()
             && self.verification_commands.is_empty()
             && self.non_goals.is_empty()
+            && self.work_execution_mode.is_none()
     }
 }
 
@@ -1781,6 +1836,17 @@ impl RuntimeControlService {
             &normalized_risk_level,
             &file_candidates,
         );
+        let estimated_minutes = estimate_draft_minutes(
+            &normalized_risk_level,
+            &draft_fields.target_files,
+            &draft_fields.verification_commands,
+        );
+        let preview_summary = Some(format!(
+            "예상 소요 {}분 · 수정 범위 {}개 · 검증 명령 {}개",
+            estimated_minutes,
+            draft_fields.target_files.len(),
+            draft_fields.verification_commands.len()
+        ));
         let draft_instruction =
             merge_instruction_with_structured_fields(&raw_instruction, &draft_fields);
         validate_code_change_only_directive(&draft_instruction)?;
@@ -1793,6 +1859,12 @@ impl RuntimeControlService {
             target_files: draft_fields.target_files,
             verification_commands: draft_fields.verification_commands,
             non_goals: draft_fields.non_goals,
+            preview_summary,
+            estimated_minutes: Some(estimated_minutes),
+            checklist_items: vec![
+                "Scope(targetFiles) 경로를 확인했습니다.".to_string(),
+                "Verification commands를 실행 가능한 명령으로 확인했습니다.".to_string(),
+            ],
             notices,
         })
     }
@@ -1847,6 +1919,7 @@ impl RuntimeControlService {
         } else {
             raw_instruction.clone()
         };
+        validate_required_structured_fields(&structured_fields)?;
         validate_code_change_only_directive(&normalized_instruction)?;
         let task_title = if follow_up_policy_repeat {
             truncate_with_ellipsis(&format!("기능개발 전환: {}", initial_task_title), 120)
@@ -1979,6 +2052,7 @@ impl RuntimeControlService {
                 target_files: structured_fields.target_files.clone(),
                 verification_commands: structured_fields.verification_commands.clone(),
                 non_goals: structured_fields.non_goals.clone(),
+                work_execution_mode: structured_fields.work_execution_mode.clone(),
                 assignee: chief.id.clone(),
                 status: "pending".to_string(),
                 directive_id: Some(directive_id.clone()),
@@ -3170,7 +3244,31 @@ impl RuntimeControlService {
             .await;
             let (follow_up_suggested, follow_up_summary, follow_up_directive_draft) =
                 match follow_up {
-                    Some(item) => (true, Some(item.summary), Some(item.directive_draft)),
+                    Some(item) => {
+                        let directives = read_directive_records_for_paths(
+                            &self.repository.resolve_paths(normalized.clone()),
+                        )
+                        .await
+                        .unwrap_or_default();
+                        let candidate_title =
+                            build_task_title_from_instruction(&item.directive_draft);
+                        if let Some(repeated_directive_id) = find_repeated_follow_up_directive_id(
+                            &directives,
+                            &item.directive_draft,
+                            &candidate_title,
+                        ) {
+                            (
+                                false,
+                                Some(format!(
+                                    "유사 follow-up 반복 감지: {}. 자동 생성은 중단했습니다. 계속하려면 confirmRepeat: true를 추가해 제출하세요.",
+                                    repeated_directive_id
+                                )),
+                                Some(format!("{}\nconfirmRepeat: true", item.directive_draft)),
+                            )
+                        } else {
+                            (true, Some(item.summary), Some(item.directive_draft))
+                        }
+                    }
                     None => (false, None, None),
                 };
             let (report_phase_message, report_phase_updated_at) = match progress {
@@ -4607,6 +4705,7 @@ fn build_readjustment_task(source: &WorkTask, new_work_id: String, reason: &str)
         target_files: source.target_files.clone(),
         verification_commands: source.verification_commands.clone(),
         non_goals: source.non_goals.clone(),
+        work_execution_mode: source.work_execution_mode.clone(),
         assignee: source.assignee.clone(),
         status: "pending".to_string(),
         directive_id: source.directive_id.clone(),
@@ -5296,6 +5395,22 @@ fn is_non_goals_field_key(key: &str) -> bool {
     )
 }
 
+fn is_execution_mode_field_key(key: &str) -> bool {
+    matches!(
+        key,
+        "workexecutionmode"
+            | "executionmode"
+            | "workmode"
+            | "routingmode"
+            | "agentmode"
+            | "forcesingle"
+            | "forcemulti"
+            | "단일실행"
+            | "멀티실행"
+            | "실행모드"
+    )
+}
+
 fn is_repeat_confirmation_field_key(key: &str) -> bool {
     matches!(
         key,
@@ -5312,6 +5427,20 @@ fn parse_boolish(value: &str) -> bool {
         value.trim().to_lowercase().as_str(),
         "1" | "true" | "yes" | "y" | "on" | "확인" | "승인"
     )
+}
+
+fn normalize_work_execution_mode(value: &str) -> Option<String> {
+    let normalized = value.trim().to_lowercase();
+    match normalized.as_str() {
+        "single" | "single-member" | "single_member" | "singlemember" | "단일" | "단일실행" => {
+            Some("single".to_string())
+        }
+        "multi" | "multi-agent" | "multi_agent" | "multiagent" | "병렬" | "멀티" | "멀티실행" => {
+            Some("multi".to_string())
+        }
+        "auto" | "자동" => Some("auto".to_string()),
+        _ => None,
+    }
 }
 
 fn looks_like_target_file_hint(value: &str) -> bool {
@@ -5372,6 +5501,7 @@ fn parse_directive_structured_fields(
         target_files: Vec::new(),
         verification_commands: Vec::new(),
         non_goals: Vec::new(),
+        work_execution_mode: None,
     };
 
     for raw_line in instruction.lines() {
@@ -5403,6 +5533,24 @@ fn parse_directive_structured_fields(
             if is_non_goals_field_key(&normalized_key) {
                 for item in split_structured_directive_values(&value) {
                     push_unique_structured_value(&mut fields.non_goals, &item, 6, 180);
+                }
+                continue;
+            }
+            if is_execution_mode_field_key(&normalized_key) {
+                if normalized_key == "forcesingle" {
+                    if parse_boolish(&value) {
+                        fields.work_execution_mode = Some("single".to_string());
+                    }
+                    continue;
+                }
+                if normalized_key == "forcemulti" {
+                    if parse_boolish(&value) {
+                        fields.work_execution_mode = Some("multi".to_string());
+                    }
+                    continue;
+                }
+                if let Some(mode) = normalize_work_execution_mode(&value) {
+                    fields.work_execution_mode = Some(mode);
                 }
                 continue;
             }
@@ -5713,6 +5861,24 @@ fn infer_simple_mode_non_goals(risk_level: &str) -> Vec<String> {
     items
 }
 
+fn estimate_draft_minutes(
+    risk_level: &str,
+    target_files: &[String],
+    verification_commands: &[String],
+) -> u32 {
+    let mut estimate = 20u32;
+    estimate = estimate.saturating_add((target_files.len().min(8) as u32) * 9);
+    estimate = estimate.saturating_add((verification_commands.len().min(6) as u32) * 7);
+
+    match risk_level.trim().to_lowercase().as_str() {
+        RISK_LEVEL_HIGH => estimate = estimate.saturating_add(25),
+        "medium" => estimate = estimate.saturating_add(12),
+        _ => {}
+    }
+
+    estimate.clamp(20, 240)
+}
+
 fn build_simple_mode_structured_fields(
     mut fields: DirectiveStructuredFields,
     instruction: &str,
@@ -5826,6 +5992,9 @@ fn merge_instruction_with_structured_fields(
             summarize_structured_field_list(&fields.non_goals, 6, 140)
         ));
     }
+    if let Some(mode) = fields.work_execution_mode.as_deref() {
+        lines.push(format!("workExecutionMode: {}", mode));
+    }
 
     lines.join("\n")
 }
@@ -5878,6 +6047,62 @@ fn enforce_feature_development_structured_fields(
     }
 
     fields
+}
+
+fn missing_required_structured_fields(fields: &DirectiveStructuredFields) -> Vec<&'static str> {
+    let mut missing = Vec::<&'static str>::new();
+    if fields
+        .goal
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .is_none()
+    {
+        missing.push("goal");
+    }
+    if fields.target_files.is_empty() {
+        missing.push("targetFiles");
+    }
+    if fields.verification_commands.is_empty() {
+        missing.push("verificationCommands");
+    }
+    if fields.non_goals.is_empty() {
+        missing.push("nonGoals");
+    }
+    missing
+}
+
+fn validate_required_structured_fields(
+    fields: &DirectiveStructuredFields,
+) -> Result<(), ApplicationError> {
+    let missing = missing_required_structured_fields(fields);
+    if missing.is_empty() {
+        return Ok(());
+    }
+
+    Err(ApplicationError::Validation(format!(
+        "지시 실행 차단: 구조화 필수 필드가 누락되었습니다. missing={} (간단 모드에서 초안 생성 후 확인해 주세요.)",
+        missing.join(", ")
+    )))
+}
+
+fn validate_task_required_structured_fields(task: &WorkTask) -> Result<(), String> {
+    let fields = DirectiveStructuredFields {
+        goal: task.goal.clone(),
+        target_files: task.target_files.clone(),
+        verification_commands: task.verification_commands.clone(),
+        non_goals: task.non_goals.clone(),
+        work_execution_mode: task.work_execution_mode.clone(),
+    };
+    let missing = missing_required_structured_fields(&fields);
+    if missing.is_empty() {
+        return Ok(());
+    }
+
+    Err(format!(
+        "failureKind=DirectiveFieldMissing task 실행 차단: structured fields 누락. missing={}",
+        missing.join(", ")
+    ))
 }
 
 fn build_directive_based_dod(
@@ -5970,6 +6195,9 @@ fn merge_instruction_with_forced_feature_conversion(
             summarize_structured_field_list(&fields.non_goals, 4, 140)
         ));
     }
+    if let Some(mode) = fields.work_execution_mode.as_deref() {
+        lines.push(format!("workExecutionMode={}", mode));
+    }
     lines.push("featureConversion=true".to_string());
 
     lines.join("\n")
@@ -6053,6 +6281,69 @@ fn follow_up_titles_are_similar(left: &str, right: &str) -> bool {
     left_ratio >= 0.7 && right_ratio >= 0.7
 }
 
+fn normalize_follow_up_similarity_body(instruction: &str) -> String {
+    let mut parts = Vec::<String>::new();
+    for raw_line in instruction.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some((key, value)) = parse_structured_directive_kv_line(trimmed) {
+            let normalized_key = normalize_structured_directive_key(&key);
+            if matches!(
+                normalized_key.as_str(),
+                "relatedworkid"
+                    | "relatedtitle"
+                    | "internalmarker"
+                    | "confirmrepeat"
+                    | "repeatconfirm"
+                    | "followupconfirm"
+            ) {
+                continue;
+            }
+            parts.push(value);
+            continue;
+        }
+        parts.push(trimmed.to_string());
+    }
+
+    let raw = if parts.is_empty() {
+        instruction.to_string()
+    } else {
+        parts.join(" ")
+    };
+    let normalized = strip_policy_only_hints(&raw.to_lowercase());
+    normalized
+        .chars()
+        .map(|ch| {
+            if ch.is_alphanumeric() || (ch >= '가' && ch <= '힣') {
+                ch
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+}
+
+fn follow_up_bodies_are_similar(left: &str, right: &str) -> bool {
+    let left_tokens = tokenize_alnum(&normalize_follow_up_similarity_body(left))
+        .into_iter()
+        .filter(|token| token.len() >= 3)
+        .collect::<HashSet<_>>();
+    let right_tokens = tokenize_alnum(&normalize_follow_up_similarity_body(right))
+        .into_iter()
+        .filter(|token| token.len() >= 3)
+        .collect::<HashSet<_>>();
+    if left_tokens.is_empty() || right_tokens.is_empty() {
+        return false;
+    }
+
+    let overlap = left_tokens.intersection(&right_tokens).count();
+    let left_ratio = overlap as f64 / left_tokens.len() as f64;
+    let right_ratio = overlap as f64 / right_tokens.len() as f64;
+    left_ratio >= 0.65 && right_ratio >= 0.65
+}
+
 fn find_repeated_follow_up_directive_id(
     directives: &[DirectiveRecord],
     candidate_instruction: &str,
@@ -6074,6 +6365,7 @@ fn find_repeated_follow_up_directive_id(
         .find(|directive| {
             let existing_title = build_task_title_from_instruction(&directive.instruction);
             follow_up_titles_are_similar(&existing_title, candidate_title)
+                && follow_up_bodies_are_similar(&directive.instruction, candidate_instruction)
         })
         .map(|directive| directive.directive_id.clone())
 }
@@ -7021,6 +7313,10 @@ fn collect_out_of_scope_source_paths(
     target_patterns: &[String],
 ) -> Vec<String> {
     auto_stage_executor::collect_out_of_scope_source_paths(source_paths, target_patterns)
+}
+
+fn compute_target_file_hit_ratio(target_patterns: &[String], source_paths: &[String]) -> f64 {
+    auto_stage_executor::compute_target_file_hit_ratio(target_patterns, source_paths)
 }
 
 async fn run_work_verification_commands(
@@ -9404,6 +9700,71 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     last_blocked_transition = Some(blocked_key.to_string());
                     continue;
                 }
+                if let Err(reason) = validate_task_required_structured_fields(active_task) {
+                    let blocked_key = format!("{}::{}::DIRECTIVE_FIELDS", active_task.work_id, stage);
+                    if last_blocked_transition.as_deref() != Some(blocked_key.as_str()) {
+                        let blocked_event = RuntimeEvent {
+                            timestamp: now.clone(),
+                            level: "warning".to_string(),
+                            stage: "BLOCKED".to_string(),
+                            agent: "directive-validator".to_string(),
+                            workdir: workdir_string.clone(),
+                            work_id: active_task.work_id.clone(),
+                            operating_mode: operating_mode.clone(),
+                            risk_level: normalize_task_risk(active_task),
+                            policy_hash: policy_hash.clone(),
+                            title: Some(active_task.title.clone()),
+                            message: format!(
+                                "{} 실행 차단: {} (간단 모드에서 scope/검증 초안을 다시 생성해 주세요.)",
+                                stage, reason
+                            ),
+                            source: Some("directive.structured-fields".to_string()),
+                        };
+                        active_task.status = "blocked".to_string();
+
+                        if let Some(processed) = runtime_state.processed_events.as_mut() {
+                            *processed += 1;
+                        }
+                        runtime_state.updated_at = blocked_event.timestamp.clone();
+                        recent_events.insert(0, blocked_event.clone());
+                        recent_events.truncate(20);
+
+                        let live_state = LiveStateFile {
+                            active_task: Some(active_task.clone()),
+                            last_event: Some(blocked_event.clone()),
+                            recent_events: recent_events.clone(),
+                        };
+
+                        let _ = args.repository.append_event(&args.paths, &blocked_event).await;
+                        let _ = args
+                            .repository
+                            .write_runtime_state(&args.paths, &runtime_state)
+                            .await;
+                        let _ = args.repository.write_live_state(&args.paths, &live_state).await;
+                        let _ = append_metrics_event(
+                            &args.paths,
+                            json!({
+                                "eventType": "stage.execution.blocked",
+                                "timestamp": blocked_event.timestamp,
+                                "workdir": blocked_event.workdir,
+                                "workId": blocked_event.work_id,
+                                "stage": stage,
+                                "failureKind": "DirectiveFieldMissing",
+                                "reason": blocked_event.message,
+                            }),
+                            args.config.metrics_max_entries,
+                        )
+                        .await;
+                    }
+
+                    last_blocked_transition = Some(blocked_key);
+                    stage_index = 0;
+                    task_index = find_next_runnable_task_index(&tasks, task_index + 1)
+                        .unwrap_or(tasks.len());
+                    let _ = write_tasks_with_merge(&args.repository, &args.paths, &tasks).await;
+                    continue;
+                }
+
                 // WORK 단계 시작 전, chief execution-plan.md 에 명시된 Workstream Owner role 중
                 // 미등록된 에이전트를 knowledge-base role doc (없으면 template) 기반으로 자동 생성한다.
                 let mut required_work_roles = HashSet::<String>::new();
@@ -9424,6 +9785,15 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     .iter()
                     .map(|agent| (agent.id.clone(), agent.org_level.clone()))
                     .collect();
+                let routing_policy = WorkRoutingPolicy {
+                    multi_target_files_threshold: args.config.work_multi_target_files_threshold,
+                    multi_domain_threshold: args.config.work_multi_domain_threshold,
+                    multi_required_roles_threshold: args
+                        .config
+                        .work_multi_required_roles_threshold,
+                    multi_low_risk_member_limit: args.config.work_multi_low_risk_member_limit,
+                    multi_high_risk_member_limit: args.config.work_multi_high_risk_member_limit,
+                };
                 let selected_agents = match resolve_stage_executors(
                     stage,
                     active_task,
@@ -9435,6 +9805,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     } else {
                         None
                     },
+                    routing_policy,
                 ) {
                     Ok(value) => value,
                     Err(err) => {
@@ -9772,6 +10143,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 &policy_hash_snapshot,
                                 &execution_settings,
                                 args.config.metrics_max_entries,
+                                args.config.work_target_file_hit_ratio_threshold,
                                 false,
                                 log_tail.clone(),
                             )
@@ -9934,6 +10306,8 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                                         &policy_hash_snapshot,
                                                         &execution_settings,
                                                         args.config.metrics_max_entries,
+                                                        args.config
+                                                            .work_target_file_hit_ratio_threshold,
                                                         false,
                                                         log_tail.clone(),
                                                     )
@@ -10087,6 +10461,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 &policy_hash_snapshot,
                                 &execution_settings,
                                 args.config.metrics_max_entries,
+                                args.config.work_target_file_hit_ratio_threshold,
                                 false,
                                 log_tail.clone(),
                             )
@@ -10247,43 +10622,115 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                                 );
                                             }
                                         } else {
-                                            let verifier_agent = selected_agents_snapshot
+                                            let target_file_hit_ratio = compute_target_file_hit_ratio(
+                                                &task_snapshot.target_files,
+                                                &merged_source_paths,
+                                            );
+                                            let metric_agent = selected_agents_snapshot
                                                 .first()
                                                 .cloned()
-                                                .or_else(|| {
-                                                    work_plan
-                                                        .lead
-                                                        .clone()
-                                                        .or_else(|| work_plan.members.first().cloned())
-                                                });
-                                            if let Some(verifier_agent) = verifier_agent {
-                                                let verification_timeout_ms =
-                                                    resolve_cli_timeout_ms(&execution_settings);
-                                                if let Err(reason) = run_work_verification_commands(
-                                                    &args.push_tx,
+                                                .or_else(|| work_plan.lead.clone())
+                                                .or_else(|| work_plan.members.first().cloned());
+                                            if let Some(metric_agent) = metric_agent {
+                                                let _ = reporting::append_work_file_accuracy_metric(
+                                                    &args.paths,
                                                     &workdir_string,
-                                                    &verifier_agent,
-                                                    "work-verification-gate",
-                                                    execution_git_root,
-                                                    &task_snapshot,
-                                                    verification_timeout_ms,
+                                                    &task_snapshot.work_id,
+                                                    &metric_agent.id,
+                                                    &metric_agent.org_level,
+                                                    target_file_hit_ratio,
+                                                    task_snapshot.target_files.len(),
+                                                    merged_source_paths.len(),
+                                                    args.config.metrics_max_entries,
                                                 )
-                                                .await
-                                                {
-                                                    failed_agent_id = Some(verifier_agent.id.clone());
-                                                    failed_reason = Some(reason.clone());
-                                                    for agent in &selected_agents_snapshot {
-                                                        push_agent_stream_message(
+                                                .await;
+                                            }
+                                            if args.config.work_target_file_hit_ratio_threshold > 0.0
+                                                && target_file_hit_ratio + f64::EPSILON
+                                                    < args.config.work_target_file_hit_ratio_threshold
+                                            {
+                                                failed_agent_id = selected_agents_snapshot
+                                                    .first()
+                                                    .map(|agent| agent.id.clone());
+                                                failed_reason = Some(format!(
+                                                    "failureKind=TargetFileCoverageLow targetFiles 적중률 미달. ratio={:.2} threshold={:.2}",
+                                                    target_file_hit_ratio,
+                                                    args.config.work_target_file_hit_ratio_threshold
+                                                ));
+                                                for agent in &selected_agents_snapshot {
+                                                    push_agent_stream_message(
+                                                        &args.push_tx,
+                                                        &workdir_string,
+                                                        &agent.id,
+                                                        "work-coverage-verifier",
+                                                        "stderr",
+                                                        format!(
+                                                            "WORK 결과 반려(오케스트레이션): failureKind=TargetFileCoverageLow ratio={:.2} threshold={:.2}",
+                                                            target_file_hit_ratio,
+                                                            args.config.work_target_file_hit_ratio_threshold
+                                                        ),
+                                                    );
+                                                }
+                                            }
+                                            if failed_reason.is_none() {
+                                                let verifier_agent = selected_agents_snapshot
+                                                    .first()
+                                                    .cloned()
+                                                    .or_else(|| {
+                                                        work_plan
+                                                            .lead
+                                                            .clone()
+                                                            .or_else(|| {
+                                                                work_plan.members.first().cloned()
+                                                            })
+                                                    });
+                                                if let Some(verifier_agent) = verifier_agent {
+                                                    let verification_timeout_ms =
+                                                        resolve_cli_timeout_ms(&execution_settings);
+                                                    if let Err(reason) =
+                                                        run_work_verification_commands(
                                                             &args.push_tx,
                                                             &workdir_string,
-                                                            &agent.id,
+                                                            &verifier_agent,
                                                             "work-verification-gate",
-                                                            "stderr",
-                                                            format!(
-                                                                "WORK 결과 반려(오케스트레이션): {}",
-                                                                reason
-                                                            ),
-                                                        );
+                                                            execution_git_root,
+                                                            &task_snapshot,
+                                                            verification_timeout_ms,
+                                                        )
+                                                        .await
+                                                    {
+                                                        failed_agent_id =
+                                                            Some(verifier_agent.id.clone());
+                                                        failed_reason = Some(reason.clone());
+                                                        for agent in &selected_agents_snapshot {
+                                                            push_agent_stream_message(
+                                                                &args.push_tx,
+                                                                &workdir_string,
+                                                                &agent.id,
+                                                                "work-verification-gate",
+                                                                "stderr",
+                                                                format!(
+                                                                    "WORK 결과 반려(오케스트레이션): {}",
+                                                                    reason
+                                                                ),
+                                                            );
+                                                        }
+                                                    } else {
+                                                        let summary =
+                                                            summarize_paths(&merged_source_paths, 8);
+                                                        for agent in &selected_agents_snapshot {
+                                                            push_agent_stream_message(
+                                                                &args.push_tx,
+                                                                &workdir_string,
+                                                                &agent.id,
+                                                                "work-change-verifier",
+                                                                "system",
+                                                                format!(
+                                                                    "WORK 소스 변경 확인(오케스트레이션): {}",
+                                                                    summary
+                                                                ),
+                                                            );
+                                                        }
                                                     }
                                                 } else {
                                                     let summary =
@@ -10301,21 +10748,6 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                                             ),
                                                         );
                                                     }
-                                                }
-                                            } else {
-                                                let summary = summarize_paths(&merged_source_paths, 8);
-                                                for agent in &selected_agents_snapshot {
-                                                    push_agent_stream_message(
-                                                        &args.push_tx,
-                                                        &workdir_string,
-                                                        &agent.id,
-                                                        "work-change-verifier",
-                                                        "system",
-                                                        format!(
-                                                            "WORK 소스 변경 확인(오케스트레이션): {}",
-                                                            summary
-                                                        ),
-                                                    );
                                                 }
                                             }
                                         }
@@ -10406,43 +10838,115 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                                 );
                                             }
                                         } else {
-                                            let verifier_agent = selected_agents_snapshot
+                                            let target_file_hit_ratio = compute_target_file_hit_ratio(
+                                                &task_snapshot.target_files,
+                                                &merged_source_paths,
+                                            );
+                                            let metric_agent = selected_agents_snapshot
                                                 .first()
                                                 .cloned()
-                                                .or_else(|| {
-                                                    work_plan
-                                                        .lead
-                                                        .clone()
-                                                        .or_else(|| work_plan.members.first().cloned())
-                                                });
-                                            if let Some(verifier_agent) = verifier_agent {
-                                                let verification_timeout_ms =
-                                                    resolve_cli_timeout_ms(&execution_settings);
-                                                if let Err(reason) = run_work_verification_commands(
-                                                    &args.push_tx,
+                                                .or_else(|| work_plan.lead.clone())
+                                                .or_else(|| work_plan.members.first().cloned());
+                                            if let Some(metric_agent) = metric_agent {
+                                                let _ = reporting::append_work_file_accuracy_metric(
+                                                    &args.paths,
                                                     &workdir_string,
-                                                    &verifier_agent,
-                                                    "work-verification-gate",
-                                                    execution_git_root,
-                                                    &task_snapshot,
-                                                    verification_timeout_ms,
+                                                    &task_snapshot.work_id,
+                                                    &metric_agent.id,
+                                                    &metric_agent.org_level,
+                                                    target_file_hit_ratio,
+                                                    task_snapshot.target_files.len(),
+                                                    merged_source_paths.len(),
+                                                    args.config.metrics_max_entries,
                                                 )
-                                                .await
-                                                {
-                                                    failed_agent_id = Some(verifier_agent.id.clone());
-                                                    failed_reason = Some(reason.clone());
-                                                    for agent in &selected_agents_snapshot {
-                                                        push_agent_stream_message(
+                                                .await;
+                                            }
+                                            if args.config.work_target_file_hit_ratio_threshold > 0.0
+                                                && target_file_hit_ratio + f64::EPSILON
+                                                    < args.config.work_target_file_hit_ratio_threshold
+                                            {
+                                                failed_agent_id = selected_agents_snapshot
+                                                    .first()
+                                                    .map(|agent| agent.id.clone());
+                                                failed_reason = Some(format!(
+                                                    "failureKind=TargetFileCoverageLow targetFiles 적중률 미달. ratio={:.2} threshold={:.2}",
+                                                    target_file_hit_ratio,
+                                                    args.config.work_target_file_hit_ratio_threshold
+                                                ));
+                                                for agent in &selected_agents_snapshot {
+                                                    push_agent_stream_message(
+                                                        &args.push_tx,
+                                                        &workdir_string,
+                                                        &agent.id,
+                                                        "work-coverage-verifier",
+                                                        "stderr",
+                                                        format!(
+                                                            "WORK 결과 반려(오케스트레이션): failureKind=TargetFileCoverageLow ratio={:.2} threshold={:.2}",
+                                                            target_file_hit_ratio,
+                                                            args.config.work_target_file_hit_ratio_threshold
+                                                        ),
+                                                    );
+                                                }
+                                            }
+                                            if failed_reason.is_none() {
+                                                let verifier_agent = selected_agents_snapshot
+                                                    .first()
+                                                    .cloned()
+                                                    .or_else(|| {
+                                                        work_plan
+                                                            .lead
+                                                            .clone()
+                                                            .or_else(|| {
+                                                                work_plan.members.first().cloned()
+                                                            })
+                                                    });
+                                                if let Some(verifier_agent) = verifier_agent {
+                                                    let verification_timeout_ms =
+                                                        resolve_cli_timeout_ms(&execution_settings);
+                                                    if let Err(reason) =
+                                                        run_work_verification_commands(
                                                             &args.push_tx,
                                                             &workdir_string,
-                                                            &agent.id,
+                                                            &verifier_agent,
                                                             "work-verification-gate",
-                                                            "stderr",
-                                                            format!(
-                                                                "WORK 결과 반려(오케스트레이션): {}",
-                                                                reason
-                                                            ),
-                                                        );
+                                                            execution_git_root,
+                                                            &task_snapshot,
+                                                            verification_timeout_ms,
+                                                        )
+                                                        .await
+                                                    {
+                                                        failed_agent_id =
+                                                            Some(verifier_agent.id.clone());
+                                                        failed_reason = Some(reason.clone());
+                                                        for agent in &selected_agents_snapshot {
+                                                            push_agent_stream_message(
+                                                                &args.push_tx,
+                                                                &workdir_string,
+                                                                &agent.id,
+                                                                "work-verification-gate",
+                                                                "stderr",
+                                                                format!(
+                                                                    "WORK 결과 반려(오케스트레이션): {}",
+                                                                    reason
+                                                                ),
+                                                            );
+                                                        }
+                                                    } else {
+                                                        let summary =
+                                                            summarize_paths(&merged_source_paths, 8);
+                                                        for agent in &selected_agents_snapshot {
+                                                            push_agent_stream_message(
+                                                                &args.push_tx,
+                                                                &workdir_string,
+                                                                &agent.id,
+                                                                "work-change-verifier",
+                                                                "system",
+                                                                format!(
+                                                                    "WORK 소스 변경 확인(오케스트레이션, commit fallback): {}",
+                                                                    summary
+                                                                ),
+                                                            );
+                                                        }
                                                     }
                                                 } else {
                                                     let summary =
@@ -10460,21 +10964,6 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                                             ),
                                                         );
                                                     }
-                                                }
-                                            } else {
-                                                let summary = summarize_paths(&merged_source_paths, 8);
-                                                for agent in &selected_agents_snapshot {
-                                                    push_agent_stream_message(
-                                                        &args.push_tx,
-                                                        &workdir_string,
-                                                        &agent.id,
-                                                        "work-change-verifier",
-                                                        "system",
-                                                        format!(
-                                                            "WORK 소스 변경 확인(오케스트레이션, commit fallback): {}",
-                                                            summary
-                                                        ),
-                                                    );
                                                 }
                                             }
                                         }
@@ -10500,6 +10989,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             &policy_hash_snapshot,
                             &execution_settings,
                             args.config.metrics_max_entries,
+                            args.config.work_target_file_hit_ratio_threshold,
                             true,
                             log_tail.clone(),
                         )
@@ -11351,9 +11841,10 @@ mod tests {
     use super::{
         DirectiveRecord, DirectiveStructuredFields, build_readjustment_task,
         build_simple_mode_structured_fields, build_task_title_from_instruction,
-        extract_related_work_id_from_instruction, has_follow_up_directive_record,
-        infer_failed_stage_from_blocked_reason, infer_resume_status_from_pause_message,
-        is_auto_managed_lead, is_readjust_depth_within_limit, is_runtime_stop_cancellation_reason,
+        extract_related_work_id_from_instruction, find_repeated_follow_up_directive_id,
+        has_follow_up_directive_record, infer_failed_stage_from_blocked_reason,
+        infer_resume_status_from_pause_message, is_auto_managed_lead,
+        is_readjust_depth_within_limit, is_runtime_stop_cancellation_reason,
         is_task_pause_cancellation_reason, merge_instruction_with_structured_fields,
         normalize_resume_target_status, parse_directive_structured_fields, retry_status_from_stage,
         validate_code_change_only_directive, work_readjust_depth,
@@ -11372,6 +11863,7 @@ mod tests {
             target_files: Vec::new(),
             verification_commands: Vec::new(),
             non_goals: Vec::new(),
+            work_execution_mode: None,
             assignee: "strategy-chief".to_string(),
             status: "pending".to_string(),
             directive_id: Some("directive-123".to_string()),
@@ -11494,6 +11986,31 @@ mod tests {
     }
 
     #[test]
+    fn repeated_follow_up_detection_requires_title_and_body_similarity() {
+        let directives = vec![sample_directive(
+            "후속 작업 진행 요청: 결제 흐름 안정화\nrelatedWorkId: work-123\ngoal: 결제 API 타임아웃 수정\ntargetFiles: mcp-server/src/payment/mod.rs\nverificationCommands: cargo test --quiet -p mcp-server\nnonGoals: 문서만 수정하지 않는다.",
+        )];
+
+        let similar_candidate = "후속 작업 진행 요청: 결제 흐름 안정화 (related: work-123)\ngoal: 결제 API 타임아웃 수정 및 회귀 테스트\ntargetFiles: mcp-server/src/payment/mod.rs\nverificationCommands: cargo test --quiet -p mcp-server\nnonGoals: 문서만 반복 수정하지 않는다.";
+        let similar_title = build_task_title_from_instruction(similar_candidate);
+        assert_eq!(
+            find_repeated_follow_up_directive_id(&directives, similar_candidate, &similar_title),
+            Some("directive-123".to_string())
+        );
+
+        let different_body_candidate = "후속 작업 진행 요청: 결제 흐름 안정화 (related: work-123)\ngoal: 대시보드 레이아웃 개선\ntargetFiles: web/src/app/routes/dashboard.tsx\nverificationCommands: npm -C web run -s typecheck\nnonGoals: 결제 API 변경은 제외한다.";
+        let different_title = build_task_title_from_instruction(different_body_candidate);
+        assert_eq!(
+            find_repeated_follow_up_directive_id(
+                &directives,
+                different_body_candidate,
+                &different_title,
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn build_task_title_from_instruction_formats_follow_up_title_for_users() {
         let instruction = "후속 작업 진행 요청: 결제 이탈 개선\n- relatedWorkId: work-123\n- internalMarker: [FOLLOW-UP:work-123]";
         let title = build_task_title_from_instruction(instruction);
@@ -11577,6 +12094,7 @@ mod tests {
             target_files: vec![],
             verification_commands: vec![],
             non_goals: vec![],
+            work_execution_mode: None,
         };
         let (draft, _) = build_simple_mode_structured_fields(fields, "결제 장애 수정", "high", &[]);
         assert!(
@@ -11585,6 +12103,37 @@ mod tests {
                 .iter()
                 .any(|item| item.contains("DB 스키마/운영 인프라"))
         );
+    }
+
+    #[test]
+    fn parse_directive_structured_fields_extracts_work_execution_mode() {
+        let parsed = parse_directive_structured_fields(
+            "goal: 결제 안정화\ntargetFiles: mcp-server/src/**\nverificationCommands: cargo test --quiet -p mcp-server\nnonGoals: 문서만 수정 금지\nworkExecutionMode: multi",
+            "결제 안정화",
+        );
+        assert_eq!(parsed.work_execution_mode.as_deref(), Some("multi"));
+    }
+
+    #[test]
+    fn parse_directive_structured_fields_extracts_force_single_flag() {
+        let parsed = parse_directive_structured_fields(
+            "goal: 대시보드 개선\ntargetFiles: web/src/**\nverificationCommands: npm -C web run -s typecheck\nnonGoals: 문서만 수정 금지\nforceSingle: true",
+            "대시보드 개선",
+        );
+        assert_eq!(parsed.work_execution_mode.as_deref(), Some("single"));
+    }
+
+    #[test]
+    fn validate_required_structured_fields_rejects_missing_non_goals() {
+        let fields = DirectiveStructuredFields {
+            goal: Some("테스트 목표".to_string()),
+            target_files: vec!["mcp-server/src/**".to_string()],
+            verification_commands: vec!["cargo test --quiet -p mcp-server".to_string()],
+            non_goals: vec![],
+            work_execution_mode: None,
+        };
+        let result = super::validate_required_structured_fields(&fields);
+        assert!(result.is_err());
     }
 
     #[test]

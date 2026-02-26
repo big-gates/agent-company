@@ -309,6 +309,12 @@ pub struct RuntimeDirectiveDraftResponse {
     pub verification_commands: Vec<String>,
     #[serde(default)]
     pub non_goals: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checklist_items: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notices: Vec<String>,
 }

@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""Runtime A/B benchmark runner.
+
+Usage example:
+  python3 scripts/benchmark-runtime-ab.py \
+    --dataset scripts/benchmark-tasks.sample.json \
+    --baseline-cmd "./scripts/agent-company run-task --mode baseline --instruction '{instruction}' --timeout {timeout_sec}" \
+    --candidate-cmd "./scripts/agent-company run-task --mode candidate --instruction '{instruction}' --timeout {timeout_sec}" \
+    --runs-per-task 3
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import tempfile
+import time
+from dataclasses import dataclass, asdict
+from pathlib import Path
+from typing import Any
+
+
+FAILURE_KIND_RE = re.compile(r"failureKind=([A-Za-z0-9_]+)")
+USER_INTERVENTION_RE = re.compile(
+    r"(confirmRepeat|manual approval|user approval|재지시|수동승인|user confirm)",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class TaskSpec:
+    task_id: str
+    category: str
+    instruction: str
+    timeout_sec: int
+
+
+@dataclass
+class RunResult:
+    variant: str
+    task_id: str
+    category: str
+    run_index: int
+    success: bool
+    duration_sec: float
+    return_code: int
+    blocked_reason: str
+    changed_files: int
+    product_changed_files: int
+    product_code_change_ratio: float
+    user_interventions: int
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Runtime benchmark A/B runner")
+    parser.add_argument("--dataset", required=True, help="JSON dataset path")
+    parser.add_argument("--baseline-cmd", required=True, help="Shell template for baseline")
+    parser.add_argument("--candidate-cmd", required=True, help="Shell template for candidate")
+    parser.add_argument("--runs-per-task", type=int, default=3)
+    parser.add_argument("--timeout-sec", type=int, default=900)
+    parser.add_argument("--repo-root", default=".")
+    parser.add_argument("--output-dir", default="")
+    parser.add_argument("--keep-worktrees", action="store_true")
+    return parser.parse_args()
+
+
+def load_dataset(path: Path, default_timeout_sec: int) -> list[TaskSpec]:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, list):
+        raise ValueError("dataset must be a JSON array")
+
+    tasks: list[TaskSpec] = []
+    for idx, item in enumerate(raw, start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"dataset[{idx}] must be an object")
+        task_id = str(item.get("id") or f"task-{idx:03d}").strip()
+        category = str(item.get("category") or "uncategorized").strip().lower()
+        instruction = str(item.get("instruction") or "").strip()
+        if not instruction:
+            raise ValueError(f"dataset[{idx}] instruction is required")
+        timeout_sec = int(item.get("timeoutSec") or default_timeout_sec)
+        tasks.append(
+            TaskSpec(
+                task_id=task_id,
+                category=category,
+                instruction=instruction,
+                timeout_sec=max(timeout_sec, 10),
+            )
+        )
+    return tasks
+
+
+def run_cmd(cmd: str, cwd: Path, timeout_sec: int) -> tuple[int, str, str, float]:
+    started = time.perf_counter()
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(cwd),
+            shell=True,
+            text=True,
+            capture_output=True,
+            timeout=timeout_sec,
+        )
+        duration = time.perf_counter() - started
+        return proc.returncode, proc.stdout, proc.stderr, duration
+    except subprocess.TimeoutExpired as err:
+        duration = time.perf_counter() - started
+        stdout = err.stdout if isinstance(err.stdout, str) else ""
+        stderr = err.stderr if isinstance(err.stderr, str) else ""
+        return 124, stdout, stderr, duration
+
+
+def detect_blocked_reason(return_code: int, stdout: str, stderr: str) -> str:
+    merged = f"{stdout}\n{stderr}"
+    hit = FAILURE_KIND_RE.search(merged)
+    if hit:
+        return hit.group(1)
+    if return_code == 124:
+        return "Timeout"
+    if return_code == 0:
+        return "None"
+    return f"Exit{abs(return_code)}"
+
+
+def count_user_interventions(stdout: str, stderr: str) -> int:
+    merged = f"{stdout}\n{stderr}"
+    return len(USER_INTERVENTION_RE.findall(merged))
+
+
+def changed_files_stats(worktree: Path) -> tuple[int, int]:
+    proc = subprocess.run(
+        ["git", "-C", str(worktree), "diff", "--name-only", "--no-renames"],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return 0, 0
+
+    files = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    product = [
+        p for p in files if p.startswith("web/src/") or p.startswith("mcp-server/src/")
+    ]
+    return len(files), len(product)
+
+
+def make_worktree(repo_root: Path, worktree_dir: Path) -> None:
+    worktree_dir.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["git", "-C", str(repo_root), "worktree", "add", "--detach", str(worktree_dir), "HEAD"],
+        check=True,
+        text=True,
+    )
+
+
+def remove_worktree(repo_root: Path, worktree_dir: Path) -> None:
+    subprocess.run(
+        ["git", "-C", str(repo_root), "worktree", "remove", "--force", str(worktree_dir)],
+        check=False,
+        text=True,
+    )
+    if worktree_dir.exists():
+        shutil.rmtree(worktree_dir, ignore_errors=True)
+
+
+def render_cmd(template: str, task: TaskSpec, variant: str, run_index: int, worktree: Path) -> str:
+    payload = {
+        "instruction": task.instruction.replace("'", "\\'"),
+        "task_id": task.task_id,
+        "category": task.category,
+        "timeout_sec": task.timeout_sec,
+        "run_index": run_index,
+        "variant": variant,
+        "worktree": str(worktree),
+    }
+    return template.format_map(payload)
+
+
+def median(values: list[float]) -> float:
+    return statistics.median(values) if values else 0.0
+
+
+def summarize_variant(results: list[RunResult], runs_per_task: int) -> dict[str, Any]:
+    total = len(results)
+    successes = [r for r in results if r.success]
+    failed = [r for r in results if not r.success]
+
+    by_task: dict[str, list[RunResult]] = {}
+    for row in results:
+        by_task.setdefault(row.task_id, []).append(row)
+
+    first_pass_total = len(by_task)
+    first_pass_success = sum(
+        1
+        for rows in by_task.values()
+        if any(r.run_index == 1 and r.success for r in rows)
+    )
+
+    blocked_by_reason: dict[str, int] = {}
+    for row in failed:
+        blocked_by_reason[row.blocked_reason] = blocked_by_reason.get(row.blocked_reason, 0) + 1
+
+    product_ratios = [r.product_code_change_ratio for r in results]
+    durations_success = [r.duration_sec for r in successes]
+    user_interventions = [r.user_interventions for r in results]
+
+    return {
+        "runsPerTask": runs_per_task,
+        "totalRuns": total,
+        "taskCount": first_pass_total,
+        "taskSuccessRate": round((len(successes) / total) if total else 0.0, 4),
+        "firstPassSuccessRate": round(
+            (first_pass_success / first_pass_total) if first_pass_total else 0.0, 4
+        ),
+        "medianTimeToGreenSec": round(median(durations_success), 3),
+        "blockedRate": round((len(failed) / total) if total else 0.0, 4),
+        "blockedByReason": blocked_by_reason,
+        "avgProductCodeChangeRatio": round(statistics.mean(product_ratios), 4)
+        if product_ratios
+        else 0.0,
+        "avgUserInterventions": round(statistics.mean(user_interventions), 4)
+        if user_interventions
+        else 0.0,
+    }
+
+
+def pick_winner(baseline: dict[str, Any], candidate: dict[str, Any]) -> str:
+    if (
+        candidate["taskSuccessRate"] > baseline["taskSuccessRate"]
+        and candidate["medianTimeToGreenSec"] < baseline["medianTimeToGreenSec"]
+        and candidate["avgUserInterventions"] < baseline["avgUserInterventions"]
+    ):
+        return "candidate"
+    return "baseline"
+
+
+def main() -> int:
+    args = parse_args()
+    repo_root = Path(args.repo_root).resolve()
+    dataset = load_dataset(Path(args.dataset), args.timeout_sec)
+
+    timestamp = time.strftime("%Y%m%d-%H%M%S")
+    output_dir = (
+        Path(args.output_dir).resolve()
+        if args.output_dir
+        else repo_root.joinpath(".agentCompany", "benchmarks", f"ab-{timestamp}")
+    )
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    temp_root = Path(tempfile.mkdtemp(prefix="agent-company-bench-"))
+    all_results: list[RunResult] = []
+
+    try:
+        for variant, template in [
+            ("baseline", args.baseline_cmd),
+            ("candidate", args.candidate_cmd),
+        ]:
+            for task in dataset:
+                for run_index in range(1, args.runs_per_task + 1):
+                    worktree = temp_root / variant / task.task_id / f"run-{run_index}"
+                    make_worktree(repo_root, worktree)
+                    cmd = render_cmd(template, task, variant, run_index, worktree)
+                    rc, stdout, stderr, duration = run_cmd(cmd, worktree, task.timeout_sec)
+                    changed_total, changed_product = changed_files_stats(worktree)
+
+                    result = RunResult(
+                        variant=variant,
+                        task_id=task.task_id,
+                        category=task.category,
+                        run_index=run_index,
+                        success=(rc == 0),
+                        duration_sec=duration,
+                        return_code=rc,
+                        blocked_reason=detect_blocked_reason(rc, stdout, stderr),
+                        changed_files=changed_total,
+                        product_changed_files=changed_product,
+                        product_code_change_ratio=(
+                            (changed_product / changed_total) if changed_total else 0.0
+                        ),
+                        user_interventions=count_user_interventions(stdout, stderr),
+                    )
+                    all_results.append(result)
+
+                    run_out = output_dir / "runs.ndjson"
+                    with run_out.open("a", encoding="utf-8") as handle:
+                        handle.write(json.dumps(asdict(result), ensure_ascii=False) + "\n")
+
+                    (output_dir / "logs").mkdir(parents=True, exist_ok=True)
+                    (output_dir / "logs" / f"{variant}-{task.task_id}-r{run_index}.stdout.log").write_text(
+                        stdout, encoding="utf-8"
+                    )
+                    (output_dir / "logs" / f"{variant}-{task.task_id}-r{run_index}.stderr.log").write_text(
+                        stderr, encoding="utf-8"
+                    )
+
+                    if not args.keep_worktrees:
+                        remove_worktree(repo_root, worktree)
+
+        baseline_results = [r for r in all_results if r.variant == "baseline"]
+        candidate_results = [r for r in all_results if r.variant == "candidate"]
+        baseline_summary = summarize_variant(baseline_results, args.runs_per_task)
+        candidate_summary = summarize_variant(candidate_results, args.runs_per_task)
+
+        report = {
+            "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "datasetPath": str(Path(args.dataset).resolve()),
+            "repoRoot": str(repo_root),
+            "runsPerTask": args.runs_per_task,
+            "variants": {
+                "baseline": baseline_summary,
+                "candidate": candidate_summary,
+            },
+            "winner": pick_winner(baseline_summary, candidate_summary),
+        }
+        (output_dir / "summary.json").write_text(
+            json.dumps(report, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+        summary_md = [
+            "# Runtime A/B Benchmark Summary",
+            "",
+            f"- dataset: `{report['datasetPath']}`",
+            f"- runs/task: `{args.runs_per_task}`",
+            f"- winner: `{report['winner']}`",
+            "",
+            "## Baseline",
+            f"- Task Success Rate: `{baseline_summary['taskSuccessRate']}`",
+            f"- First-pass Success: `{baseline_summary['firstPassSuccessRate']}`",
+            f"- Median Time-to-Green(s): `{baseline_summary['medianTimeToGreenSec']}`",
+            f"- Blocked Rate: `{baseline_summary['blockedRate']}`",
+            f"- Avg Product Code Change Ratio: `{baseline_summary['avgProductCodeChangeRatio']}`",
+            f"- Avg User Interventions: `{baseline_summary['avgUserInterventions']}`",
+            "",
+            "## Candidate",
+            f"- Task Success Rate: `{candidate_summary['taskSuccessRate']}`",
+            f"- First-pass Success: `{candidate_summary['firstPassSuccessRate']}`",
+            f"- Median Time-to-Green(s): `{candidate_summary['medianTimeToGreenSec']}`",
+            f"- Blocked Rate: `{candidate_summary['blockedRate']}`",
+            f"- Avg Product Code Change Ratio: `{candidate_summary['avgProductCodeChangeRatio']}`",
+            f"- Avg User Interventions: `{candidate_summary['avgUserInterventions']}`",
+            "",
+            "## Blocked By Reason",
+            f"- baseline: `{baseline_summary['blockedByReason']}`",
+            f"- candidate: `{candidate_summary['blockedByReason']}`",
+        ]
+        (output_dir / "summary.md").write_text("\n".join(summary_md), encoding="utf-8")
+    finally:
+        if not args.keep_worktrees:
+            for variant_dir in temp_root.glob("*/*/run-*"):
+                remove_worktree(repo_root, variant_dir)
+            shutil.rmtree(temp_root, ignore_errors=True)
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

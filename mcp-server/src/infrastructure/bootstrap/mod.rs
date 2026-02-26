@@ -44,6 +44,7 @@ pub fn build_app(config: &AppConfig) -> BootstrapResult {
 
     let llm = Arc::new(OpenAiLlmAdapter::from_env());
 
+    let runtime_defaults = RuntimeConfig::default();
     let runtime_service = Arc::new(RuntimeControlService::new(
         repository,
         llm,
@@ -53,8 +54,16 @@ pub fn build_app(config: &AppConfig) -> BootstrapResult {
             metrics_max_entries: config.metrics_max_entries,
             rag_engine_root: config.rag_engine_root.clone(),
             rag_reindex_on_init: config.rag_reindex_on_init,
-            project_context_refresh_interval_sec: RuntimeConfig::default()
+            project_context_refresh_interval_sec: runtime_defaults
                 .project_context_refresh_interval_sec,
+            work_multi_target_files_threshold: runtime_defaults.work_multi_target_files_threshold,
+            work_multi_domain_threshold: runtime_defaults.work_multi_domain_threshold,
+            work_multi_required_roles_threshold: runtime_defaults
+                .work_multi_required_roles_threshold,
+            work_multi_low_risk_member_limit: runtime_defaults.work_multi_low_risk_member_limit,
+            work_multi_high_risk_member_limit: runtime_defaults.work_multi_high_risk_member_limit,
+            work_target_file_hit_ratio_threshold: runtime_defaults
+                .work_target_file_hit_ratio_threshold,
         },
     ));
 

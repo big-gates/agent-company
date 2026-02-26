@@ -508,6 +508,7 @@ mod tests {
             target_files: Vec::new(),
             verification_commands: Vec::new(),
             non_goals: Vec::new(),
+            work_execution_mode: None,
             assignee: "lead".to_string(),
             status: "working".to_string(),
             directive_id: None,
@@ -578,7 +579,8 @@ mod tests {
     #[test]
     fn member_work_query_replaces_task_domain_placeholder() {
         let mut task = sample_task("runtime orchestrator bugfix", vec!["apply fix"]);
-        task.target_files = vec!["mcp-server/src/application/usecases/runtime_control.rs".to_string()];
+        task.target_files =
+            vec!["mcp-server/src/application/usecases/runtime_control.rs".to_string()];
         let query = build_rag_query_for_stage(&task, "member", "WORK");
 
         assert!(query.contains("백엔드 구현 지침, 패턴, 예시"));

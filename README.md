@@ -127,6 +127,21 @@ agent-company start
 `workdir`는 웹에서 생성/초기화하고, `/api/runtime/init` 시점에 해당 workdir의
 RAG 인덱스가 백그라운드로 자동 생성된다.
 
+## A/B 벤치마크 자동화
+
+Baseline vs Candidate를 동일 snapshot/task/timeout으로 반복 실행하려면:
+
+```bash
+python3 scripts/benchmark-runtime-ab.py \
+  --dataset scripts/benchmark-tasks.sample.json \
+  --baseline-cmd "./scripts/agent-company run-task --mode baseline --instruction '{instruction}' --timeout {timeout_sec}" \
+  --candidate-cmd "./scripts/agent-company run-task --mode candidate --instruction '{instruction}' --timeout {timeout_sec}" \
+  --runs-per-task 3
+```
+
+- 결과물: `.agentCompany/benchmarks/ab-<timestamp>/summary.json`, `summary.md`, `runs.ndjson`, `logs/*`
+- KPI: 성공률, First-pass 성공률, Median Time-to-Green, Blocked Rate(by reason), 제품 코드 변경 비율, 사용자 개입 횟수
+
 ## 핵심 문서
 
 - 운영 헌장: `AGENTS.md`

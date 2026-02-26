@@ -30,6 +30,8 @@ pub struct WorkTask {
     pub verification_commands: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub non_goals: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_execution_mode: Option<String>,
     pub assignee: String,
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
