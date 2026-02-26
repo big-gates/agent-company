@@ -587,6 +587,8 @@ pub struct RuntimeContextWarningItem {
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeReasonCodeSummaryItem {
     pub reason_code: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reason_codes: Vec<String>,
     pub count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_kind: Option<String>,
