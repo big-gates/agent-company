@@ -117,6 +117,11 @@ def parse_args() -> argparse.Namespace:
         default=42,
         help="Deterministic seed for bootstrap sampling.",
     )
+    parser.add_argument(
+        "--gate-category-weights",
+        default="product-feature=1.0,bugfix=1.2,refactor=0.9,operations-policy=0.8",
+        help="Category weights in key=value CSV format for weighted KPI checks.",
+    )
     return parser.parse_args()
 
 
@@ -144,6 +149,28 @@ def load_dataset(path: Path, default_timeout_sec: int) -> list[TaskSpec]:
             )
         )
     return tasks
+
+
+def parse_category_weights(raw: str) -> dict[str, float]:
+    parsed: dict[str, float] = {}
+    for token in (raw or "").split(","):
+        item = token.strip()
+        if not item:
+            continue
+        if "=" not in item:
+            continue
+        key, value = item.split("=", 1)
+        normalized_key = key.strip().lower()
+        if not normalized_key:
+            continue
+        try:
+            weight = float(value.strip())
+        except ValueError:
+            continue
+        if weight <= 0:
+            continue
+        parsed[normalized_key] = weight
+    return parsed
 
 
 def run_cmd(cmd: str, cwd: Path, timeout_sec: int) -> tuple[int, str, str, float]:
@@ -236,11 +263,26 @@ def median(values: list[float]) -> float:
     return statistics.median(values) if values else 0.0
 
 
+def first_pass_success_rate(rows: list[RunResult]) -> float:
+    by_task: dict[str, list[RunResult]] = {}
+    for row in rows:
+        by_task.setdefault(row.task_id, []).append(row)
+    if not by_task:
+        return 0.0
+    success = sum(
+        1
+        for task_rows in by_task.values()
+        if any(run.run_index == 1 and run.success for run in task_rows)
+    )
+    return success / len(by_task)
+
+
 def summarize_runs_basic(rows: list[RunResult]) -> dict[str, float]:
     total = len(rows)
     if total == 0:
         return {
             "taskSuccessRate": 0.0,
+            "firstPassSuccessRate": 0.0,
             "blockedRate": 0.0,
             "medianTimeToGreenSec": 0.0,
             "avgUserInterventions": 0.0,
@@ -249,6 +291,7 @@ def summarize_runs_basic(rows: list[RunResult]) -> dict[str, float]:
     durations_success = [row.duration_sec for row in success_rows]
     return {
         "taskSuccessRate": len(success_rows) / total,
+        "firstPassSuccessRate": first_pass_success_rate(rows),
         "blockedRate": (total - len(success_rows)) / total,
         "medianTimeToGreenSec": median(durations_success),
         "avgUserInterventions": statistics.mean(row.user_interventions for row in rows),
@@ -296,6 +339,7 @@ def bootstrap_upper_bounds(
 
     rng = random.Random(seed)
     success_drop_dist: list[float] = []
+    first_pass_drop_dist: list[float] = []
     blocked_increase_dist: list[float] = []
     median_ratio_dist: list[float] = []
     intervention_increase_dist: list[float] = []
@@ -306,6 +350,9 @@ def bootstrap_upper_bounds(
         base = summarize_runs_basic(sampled_baseline)
         cand = summarize_runs_basic(sampled_candidate)
         success_drop_dist.append(base["taskSuccessRate"] - cand["taskSuccessRate"])
+        first_pass_drop_dist.append(
+            base["firstPassSuccessRate"] - cand["firstPassSuccessRate"]
+        )
         blocked_increase_dist.append(cand["blockedRate"] - base["blockedRate"])
         median_ratio_dist.append(
             time_increase_ratio_with_jitter(
@@ -321,13 +368,58 @@ def bootstrap_upper_bounds(
     upper_q = min(max(confidence, 0.5), 0.9999)
     return {
         "successDropUpper": percentile(success_drop_dist, upper_q),
+        "firstPassDropUpper": percentile(first_pass_drop_dist, upper_q),
         "blockedIncreaseUpper": percentile(blocked_increase_dist, upper_q),
         "medianRatioUpper": percentile(median_ratio_dist, upper_q),
         "interventionIncreaseUpper": percentile(intervention_increase_dist, upper_q),
     }
 
 
-def summarize_variant(results: list[RunResult], runs_per_task: int) -> dict[str, Any]:
+def summarize_category_metrics(results: list[RunResult]) -> dict[str, dict[str, float]]:
+    grouped: dict[str, list[RunResult]] = {}
+    for row in results:
+        grouped.setdefault(row.category, []).append(row)
+
+    summarized: dict[str, dict[str, float]] = {}
+    for category, rows in grouped.items():
+        success_rows = [row for row in rows if row.success]
+        summarized[category] = {
+            "totalRuns": len(rows),
+            "taskCount": len({row.task_id for row in rows}),
+            "taskSuccessRate": (len(success_rows) / len(rows)) if rows else 0.0,
+            "firstPassSuccessRate": first_pass_success_rate(rows),
+            "blockedRate": ((len(rows) - len(success_rows)) / len(rows)) if rows else 0.0,
+            "medianTimeToGreenSec": median([row.duration_sec for row in success_rows]),
+            "avgUserInterventions": statistics.mean(row.user_interventions for row in rows)
+            if rows
+            else 0.0,
+        }
+    return summarized
+
+
+def weighted_metric(
+    by_category: dict[str, dict[str, float]],
+    metric_key: str,
+    category_weights: dict[str, float],
+) -> float:
+    weighted_sum = 0.0
+    total_weight = 0.0
+    for category, summary in by_category.items():
+        base_weight = category_weights.get(category, 1.0)
+        if base_weight <= 0:
+            continue
+        category_task_count = max(1.0, float(summary.get("taskCount", 0.0)))
+        effective_weight = base_weight * category_task_count
+        weighted_sum += effective_weight * float(summary.get(metric_key, 0.0))
+        total_weight += effective_weight
+    if total_weight <= 0:
+        return 0.0
+    return weighted_sum / total_weight
+
+
+def summarize_variant(
+    results: list[RunResult], runs_per_task: int, category_weights: dict[str, float]
+) -> dict[str, Any]:
     total = len(results)
     successes = [r for r in results if r.success]
     failed = [r for r in results if not r.success]
@@ -350,6 +442,7 @@ def summarize_variant(results: list[RunResult], runs_per_task: int) -> dict[str,
     product_ratios = [r.product_code_change_ratio for r in results]
     durations_success = [r.duration_sec for r in successes]
     user_interventions = [r.user_interventions for r in results]
+    by_category = summarize_category_metrics(results)
 
     return {
         "runsPerTask": runs_per_task,
@@ -368,6 +461,34 @@ def summarize_variant(results: list[RunResult], runs_per_task: int) -> dict[str,
         "avgUserInterventions": round(statistics.mean(user_interventions), 4)
         if user_interventions
         else 0.0,
+        "weightedTaskSuccessRate": round(
+            weighted_metric(by_category, "taskSuccessRate", category_weights), 4
+        ),
+        "weightedFirstPassSuccessRate": round(
+            weighted_metric(by_category, "firstPassSuccessRate", category_weights), 4
+        ),
+        "weightedBlockedRate": round(
+            weighted_metric(by_category, "blockedRate", category_weights), 4
+        ),
+        "weightedMedianTimeToGreenSec": round(
+            weighted_metric(by_category, "medianTimeToGreenSec", category_weights), 3
+        ),
+        "weightedAvgUserInterventions": round(
+            weighted_metric(by_category, "avgUserInterventions", category_weights), 4
+        ),
+        "byCategory": {
+            category: {
+                "totalRuns": int(item["totalRuns"]),
+                "taskCount": int(item["taskCount"]),
+                "taskSuccessRate": round(float(item["taskSuccessRate"]), 4),
+                "firstPassSuccessRate": round(float(item["firstPassSuccessRate"]), 4),
+                "blockedRate": round(float(item["blockedRate"]), 4),
+                "medianTimeToGreenSec": round(float(item["medianTimeToGreenSec"]), 3),
+                "avgUserInterventions": round(float(item["avgUserInterventions"]), 4),
+                "weight": round(float(category_weights.get(category, 1.0)), 4),
+            }
+            for category, item in sorted(by_category.items())
+        },
     }
 
 
@@ -432,11 +553,14 @@ def evaluate_regression_gate(
     )
 
     first_pass_drop = float(baseline["firstPassSuccessRate"]) - float(candidate["firstPassSuccessRate"])
+    first_pass_upper = bootstrap_upper.get("firstPassDropUpper", first_pass_drop)
     checks.append(
         {
             "name": "first_pass_success_drop",
-            "ok": first_pass_drop <= max_first_pass_drop,
+            "ok": first_pass_drop <= max_first_pass_drop
+            and first_pass_upper <= max_first_pass_drop,
             "actualDrop": round(first_pass_drop, 6),
+            "ciUpperDrop": round(first_pass_upper, 6),
             "allowedDrop": max_first_pass_drop,
         }
     )
@@ -493,6 +617,72 @@ def evaluate_regression_gate(
         }
     )
 
+    weighted_success_drop = float(baseline["weightedTaskSuccessRate"]) - float(
+        candidate["weightedTaskSuccessRate"]
+    )
+    checks.append(
+        {
+            "name": "weighted_task_success_rate_drop",
+            "ok": weighted_success_drop <= max_success_rate_drop,
+            "actualDrop": round(weighted_success_drop, 6),
+            "allowedDrop": max_success_rate_drop,
+        }
+    )
+
+    weighted_first_pass_drop = float(baseline["weightedFirstPassSuccessRate"]) - float(
+        candidate["weightedFirstPassSuccessRate"]
+    )
+    checks.append(
+        {
+            "name": "weighted_first_pass_success_drop",
+            "ok": weighted_first_pass_drop <= max_first_pass_drop,
+            "actualDrop": round(weighted_first_pass_drop, 6),
+            "allowedDrop": max_first_pass_drop,
+        }
+    )
+
+    weighted_blocked_increase = float(candidate["weightedBlockedRate"]) - float(
+        baseline["weightedBlockedRate"]
+    )
+    checks.append(
+        {
+            "name": "weighted_blocked_rate_increase",
+            "ok": weighted_blocked_increase <= max_blocked_rate_increase,
+            "actualIncrease": round(weighted_blocked_increase, 6),
+            "allowedIncrease": max_blocked_rate_increase,
+        }
+    )
+
+    weighted_time_increase_ratio = time_increase_ratio_with_jitter(
+        float(baseline["weightedMedianTimeToGreenSec"]),
+        float(candidate["weightedMedianTimeToGreenSec"]),
+        median_time_jitter_sec,
+    )
+    checks.append(
+        {
+            "name": "weighted_median_time_increase_ratio",
+            "ok": weighted_time_increase_ratio <= max_median_time_increase_ratio,
+            "actualIncreaseRatio": (
+                "inf"
+                if weighted_time_increase_ratio == float("inf")
+                else round(weighted_time_increase_ratio, 6)
+            ),
+            "allowedIncreaseRatio": max_median_time_increase_ratio,
+        }
+    )
+
+    weighted_intervention_increase = float(candidate["weightedAvgUserInterventions"]) - float(
+        baseline["weightedAvgUserInterventions"]
+    )
+    checks.append(
+        {
+            "name": "weighted_user_intervention_increase",
+            "ok": weighted_intervention_increase <= max_user_interventions_increase,
+            "actualIncrease": round(weighted_intervention_increase, 6),
+            "allowedIncrease": max_user_interventions_increase,
+        }
+    )
+
     passed = all(check["ok"] for check in checks)
     return {
         "enabled": True,
@@ -518,6 +708,7 @@ def main() -> int:
     args = parse_args()
     repo_root = Path(args.repo_root).resolve()
     dataset = load_dataset(Path(args.dataset), args.timeout_sec)
+    category_weights = parse_category_weights(args.gate_category_weights)
     resolved_gate_min_runs = (
         args.gate_min_runs
         if int(args.gate_min_runs) > 0
@@ -583,8 +774,12 @@ def main() -> int:
 
         baseline_results = [r for r in all_results if r.variant == "baseline"]
         candidate_results = [r for r in all_results if r.variant == "candidate"]
-        baseline_summary = summarize_variant(baseline_results, args.runs_per_task)
-        candidate_summary = summarize_variant(candidate_results, args.runs_per_task)
+        baseline_summary = summarize_variant(
+            baseline_results, args.runs_per_task, category_weights
+        )
+        candidate_summary = summarize_variant(
+            candidate_results, args.runs_per_task, category_weights
+        )
 
         regression_gate = None
         if args.regression_gate or args.fail_on_regression:
@@ -612,6 +807,7 @@ def main() -> int:
             "datasetPath": str(Path(args.dataset).resolve()),
             "repoRoot": str(repo_root),
             "runsPerTask": args.runs_per_task,
+            "categoryWeights": category_weights,
             "variants": {
                 "baseline": baseline_summary,
                 "candidate": candidate_summary,
@@ -638,6 +834,9 @@ def main() -> int:
             f"- Blocked Rate: `{baseline_summary['blockedRate']}`",
             f"- Avg Product Code Change Ratio: `{baseline_summary['avgProductCodeChangeRatio']}`",
             f"- Avg User Interventions: `{baseline_summary['avgUserInterventions']}`",
+            f"- Weighted Task Success Rate: `{baseline_summary['weightedTaskSuccessRate']}`",
+            f"- Weighted First-pass Success: `{baseline_summary['weightedFirstPassSuccessRate']}`",
+            f"- Weighted Median Time-to-Green(s): `{baseline_summary['weightedMedianTimeToGreenSec']}`",
             "",
             "## Candidate",
             f"- Task Success Rate: `{candidate_summary['taskSuccessRate']}`",
@@ -646,10 +845,16 @@ def main() -> int:
             f"- Blocked Rate: `{candidate_summary['blockedRate']}`",
             f"- Avg Product Code Change Ratio: `{candidate_summary['avgProductCodeChangeRatio']}`",
             f"- Avg User Interventions: `{candidate_summary['avgUserInterventions']}`",
+            f"- Weighted Task Success Rate: `{candidate_summary['weightedTaskSuccessRate']}`",
+            f"- Weighted First-pass Success: `{candidate_summary['weightedFirstPassSuccessRate']}`",
+            f"- Weighted Median Time-to-Green(s): `{candidate_summary['weightedMedianTimeToGreenSec']}`",
             "",
             "## Blocked By Reason",
             f"- baseline: `{baseline_summary['blockedByReason']}`",
             f"- candidate: `{candidate_summary['blockedByReason']}`",
+            "",
+            "## Category Weights",
+            f"- {category_weights}",
         ]
         if regression_gate is not None:
             summary_md.extend(

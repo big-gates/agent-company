@@ -297,6 +297,27 @@ pub struct RuntimeDirectiveResponse {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RuntimeDirectiveStatusResponse {
+    pub ok: bool,
+    pub request_id: String,
+    pub workdir: String,
+    pub directive_id: String,
+    pub status: String,
+    pub terminal: bool,
+    pub task_count: usize,
+    pub completed_tasks: usize,
+    pub blocked_tasks: usize,
+    pub active_tasks: usize,
+    #[serde(default)]
+    pub work_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RuntimeDirectiveDraftResponse {
     pub ok: bool,
     pub source_instruction: String,
@@ -577,6 +598,66 @@ pub struct RuntimeMemberScorePolicyApplyRequest {
     pub workdir: Option<String>,
     #[serde(default)]
     pub policy: Option<RuntimeMemberScorePolicyItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<String>,
+    #[serde(default)]
+    pub force: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeMemberScorePolicyPreviewRequest {
+    pub workdir: Option<String>,
+    #[serde(default)]
+    pub policy: Option<RuntimeMemberScorePolicyItem>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeMemberScorePolicyPreviewResponse {
+    pub ok: bool,
+    pub request_id: String,
+    pub message: String,
+    pub workdir: String,
+    pub current: RuntimeMemberScorePolicyItem,
+    pub proposed: RuntimeMemberScorePolicyItem,
+    pub before: RuntimeMemberScoreTuningSummary,
+    pub projected_after: RuntimeMemberScoreTuningSummary,
+    pub recommendation_distance_before: i32,
+    pub recommendation_distance_after: i32,
+    pub requires_approval: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeMemberScorePolicyApproveRequest {
+    pub workdir: Option<String>,
+    #[serde(default)]
+    pub policy: Option<RuntimeMemberScorePolicyItem>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeMemberScorePolicyApproveResponse {
+    pub ok: bool,
+    pub request_id: String,
+    pub message: String,
+    pub workdir: String,
+    pub approval_id: String,
+    pub approval_expires_at: String,
+    pub proposed: RuntimeMemberScorePolicyItem,
+    pub before: RuntimeMemberScoreTuningSummary,
+    pub projected_after: RuntimeMemberScoreTuningSummary,
+    pub recommendation_distance_before: i32,
+    pub recommendation_distance_after: i32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeMemberScorePolicyRollbackRequest {
+    pub workdir: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -588,6 +669,21 @@ pub struct RuntimeMemberScorePolicyApplyResponse {
     pub workdir: String,
     pub policy_path: String,
     pub applied: RuntimeMemberScorePolicyItem,
+    pub before: RuntimeMemberScoreTuningSummary,
+    pub after: RuntimeMemberScoreTuningSummary,
+    pub recommendation_distance_before: i32,
+    pub recommendation_distance_after: i32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeMemberScorePolicyRollbackResponse {
+    pub ok: bool,
+    pub request_id: String,
+    pub message: String,
+    pub workdir: String,
+    pub policy_path: String,
+    pub rolled_back_to: RuntimeMemberScorePolicyItem,
     pub before: RuntimeMemberScoreTuningSummary,
     pub after: RuntimeMemberScoreTuningSummary,
     pub recommendation_distance_before: i32,

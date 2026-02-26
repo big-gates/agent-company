@@ -138,7 +138,8 @@ python3 scripts/benchmark-runtime-ab.py \
   --candidate-cmd "./scripts/agent-company run-task --mode candidate --workdir {worktree} --instruction '{instruction}' --timeout {timeout_sec}" \
   --runs-per-task 3 \
   --regression-gate \
-  --gate-min-runs 0
+  --gate-min-runs 0 \
+  --gate-category-weights "product-feature=1.0,bugfix=1.2,refactor=0.9,operations-policy=0.8"
 ```
 
 - 결과물: `.agentCompany/benchmarks/ab-<timestamp>/summary.json`, `summary.md`, `runs.ndjson`, `logs/*`
@@ -148,8 +149,8 @@ python3 scripts/benchmark-runtime-ab.py \
 야간 자동 실행(회귀 게이트 포함):
 
 ```bash
-export RUNTIME_BENCH_BASELINE_CMD="./scripts/agent-company run-task --mode baseline --instruction '{instruction}' --timeout {timeout_sec}"
-export RUNTIME_BENCH_CANDIDATE_CMD="./scripts/agent-company run-task --mode candidate --instruction '{instruction}' --timeout {timeout_sec}"
+export RUNTIME_BENCH_BASELINE_CMD="./scripts/agent-company run-task --mode baseline --workdir {worktree} --instruction '{instruction}' --timeout {timeout_sec}"
+export RUNTIME_BENCH_CANDIDATE_CMD="./scripts/agent-company run-task --mode candidate --workdir {worktree} --instruction '{instruction}' --timeout {timeout_sec}"
 ./scripts/nightly-runtime-benchmark.sh
 ```
 

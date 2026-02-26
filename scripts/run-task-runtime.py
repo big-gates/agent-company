@@ -118,35 +118,11 @@ def request_json(
         raise RuntimeError(f"invalid json response from {url}: {raw[:400]}") from err
 
 
-def extract_blocked_reason(snapshot: dict[str, Any], target_work_ids: set[str]) -> str:
-    events = snapshot.get("events")
-    if not isinstance(events, list):
-        return "blocked"
-    for event in events:
-        if not isinstance(event, dict):
-            continue
-        if event.get("workId") not in target_work_ids:
-            continue
-        stage = normalize_status(event.get("stage"))
-        if stage != "blocked":
-            continue
-        message = event.get("message")
-        if isinstance(message, str) and message.strip():
-            return message.strip()
+def extract_blocked_reason(status_payload: dict[str, Any]) -> str:
+    blocked_reason = status_payload.get("blockedReason")
+    if isinstance(blocked_reason, str) and blocked_reason.strip():
+        return blocked_reason.strip()
     return "blocked"
-
-
-def find_directive_tasks(snapshot: dict[str, Any], directive_id: str) -> list[dict[str, Any]]:
-    tasks = snapshot.get("tasks")
-    if not isinstance(tasks, list):
-        return []
-    matched: list[dict[str, Any]] = []
-    for task in tasks:
-        if not isinstance(task, dict):
-            continue
-        if task.get("directiveId") == directive_id:
-            matched.append(task)
-    return matched
 
 
 def main() -> int:
@@ -214,36 +190,40 @@ def main() -> int:
 
     deadline = time.monotonic() + timeout_sec
     status_url = (
-        f"{api_base}/api/runtime/status?"
+        f"{api_base}/api/runtime/directives/{urllib.parse.quote(directive_id, safe='')}/status?"
         f"workdir={urllib.parse.quote(workdir, safe='')}"
     )
 
-    seen_work_ids: set[str] = set()
+    seen_work_ids: list[str] = []
 
     while time.monotonic() < deadline:
-        snapshot = request_json("GET", status_url)
-        if not isinstance(snapshot, dict):
+        directive_status = request_json("GET", status_url)
+        if not isinstance(directive_status, dict):
             time.sleep(poll_interval)
             continue
 
-        tasks = find_directive_tasks(snapshot, directive_id)
-        if not tasks:
+        status = normalize_status(directive_status.get("status"))
+        terminal = bool(directive_status.get("terminal"))
+        work_ids = directive_status.get("workIds")
+        if isinstance(work_ids, list):
+            seen_work_ids = sorted(
+                {
+                    str(work_id)
+                    for work_id in work_ids
+                    if isinstance(work_id, str) and work_id.strip()
+                }
+            )
+
+        if not status:
             time.sleep(poll_interval)
             continue
 
-        statuses = [normalize_status(task.get("status")) for task in tasks]
-        seen_work_ids = {
-            str(task.get("workId"))
-            for task in tasks
-            if isinstance(task.get("workId"), str) and str(task.get("workId")).strip()
-        }
-
-        if any(status in BLOCKED_STATUSES for status in statuses):
-            reason = extract_blocked_reason(snapshot, seen_work_ids)
+        if terminal and status in BLOCKED_STATUSES:
+            reason = extract_blocked_reason(directive_status)
             print(f"[run-task] blocked: {reason}")
             return 2
 
-        if statuses and all(status in COMPLETED_STATUSES for status in statuses):
+        if terminal and status in COMPLETED_STATUSES:
             print("[run-task] completed")
             return 0
 
@@ -251,7 +231,7 @@ def main() -> int:
 
     print(
         f"[run-task] timeout after {timeout_sec}s "
-        f"directiveId={directive_id} workIds={sorted(seen_work_ids)}"
+        f"directiveId={directive_id} workIds={seen_work_ids}"
     )
     return 124
 

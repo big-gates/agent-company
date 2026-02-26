@@ -3,7 +3,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::UNIX_EPOCH,
 };
 
@@ -28,6 +28,10 @@ use super::project_analyzer;
 const RUNTIME_STDOUT_CAPTURE_FILE: &str = "_runtime-stream.log";
 const FORBIDDEN_TEMPLATE_SOURCE_PREFIXES: [&str; 2] = ["knowledge-base/", "rag-agent-core/"];
 const WORKTREE_ROOT_DIR: &str = ".agentCompany/worktrees";
+const LEAD_HANDOFF_SCHEMA_VERSION: &str = "1.0";
+const CONTEXT_RECOVERY_COOLDOWN_SECONDS: i64 = 600;
+static CONTEXT_RECOVERY_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+static CONTEXT_RECOVERY_LAST_ATTEMPTS: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RuntimeFailureKind {
@@ -208,12 +212,14 @@ async fn read_plan_context_from_agent_dir(
 #[derive(Debug, Clone, Copy)]
 struct LeadArtifactValidationRule {
     file_name: &'static str,
+    required_artifact_type: &'static str,
     required_headings: &'static [&'static str],
     required_table_header: &'static [&'static str],
 }
 
 #[derive(Debug, Default)]
 struct ParsedMarkdownStructure {
+    front_matter: HashMap<String, String>,
     headings: HashSet<String>,
     table_headers: Vec<Vec<String>>,
 }
@@ -261,8 +267,42 @@ fn is_markdown_table_divider(line: &str) -> bool {
     })
 }
 
+fn parse_markdown_front_matter(content: &str) -> HashMap<String, String> {
+    let mut lines = content.lines();
+    let Some(first_line) = lines.next() else {
+        return HashMap::new();
+    };
+    if first_line.trim() != "---" {
+        return HashMap::new();
+    }
+
+    let mut front_matter = HashMap::<String, String>::new();
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed == "---" {
+            break;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((key, value)) = trimmed.split_once(':') else {
+            continue;
+        };
+        front_matter.insert(
+            normalize_markdown_token(key),
+            value
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .to_string(),
+        );
+    }
+    front_matter
+}
+
 fn parse_markdown_structure(content: &str) -> ParsedMarkdownStructure {
     let lines = content.lines().collect::<Vec<_>>();
+    let front_matter = parse_markdown_front_matter(content);
     let mut headings = HashSet::<String>::new();
     let mut table_headers = Vec::<Vec<String>>::new();
 
@@ -291,6 +331,7 @@ fn parse_markdown_structure(content: &str) -> ParsedMarkdownStructure {
     }
 
     ParsedMarkdownStructure {
+        front_matter,
         headings,
         table_headers,
     }
@@ -300,11 +341,13 @@ async fn validate_lead_work_handoff_artifacts(output_dir: &Path) -> Result<(), V
     const RULES: &[LeadArtifactValidationRule] = &[
         LeadArtifactValidationRule {
             file_name: "work-breakdown.md",
+            required_artifact_type: "work-breakdown",
             required_headings: &["work breakdown", "scope matrix", "file lock strategy"],
             required_table_header: &["role", "target files", "task", "dod"],
         },
         LeadArtifactValidationRule {
             file_name: "member-handoff.md",
+            required_artifact_type: "member-handoff",
             required_headings: &["member handoff", "delegation matrix", "escalation rules"],
             required_table_header: &[
                 "to(role)",
@@ -315,6 +358,7 @@ async fn validate_lead_work_handoff_artifacts(output_dir: &Path) -> Result<(), V
         },
         LeadArtifactValidationRule {
             file_name: "verification-plan.md",
+            required_artifact_type: "verification-plan",
             required_headings: &["verification plan", "command matrix", "failure handling"],
             required_table_header: &["command", "scope", "expected signal", "owner"],
         },
@@ -328,6 +372,28 @@ async fn validate_lead_work_handoff_artifacts(output_dir: &Path) -> Result<(), V
             continue;
         };
         let parsed = parse_markdown_structure(&content);
+        let schema_version = parsed
+            .front_matter
+            .get("schemaversion")
+            .map(|value| value.trim())
+            .unwrap_or("");
+        if schema_version != LEAD_HANDOFF_SCHEMA_VERSION {
+            issues.push(format!(
+                "{} front-matter schemaVersion 누락/불일치: expected `{}`",
+                rule.file_name, LEAD_HANDOFF_SCHEMA_VERSION
+            ));
+        }
+        let artifact_type = parsed
+            .front_matter
+            .get("artifacttype")
+            .map(|value| value.trim().to_lowercase())
+            .unwrap_or_default();
+        if artifact_type != rule.required_artifact_type {
+            issues.push(format!(
+                "{} front-matter artifactType 누락/불일치: expected `{}`",
+                rule.file_name, rule.required_artifact_type
+            ));
+        }
         for heading in rule.required_headings {
             let expected = normalize_markdown_token(heading);
             if !parsed.headings.contains(expected.as_str()) {
@@ -1437,6 +1503,42 @@ fn build_context_load_diagnostics(
     diagnostics
 }
 
+fn context_recovery_locks() -> &'static Mutex<HashMap<String, Arc<Mutex<()>>>> {
+    CONTEXT_RECOVERY_LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn context_recovery_last_attempts() -> &'static Mutex<HashMap<String, i64>> {
+    CONTEXT_RECOVERY_LAST_ATTEMPTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+async fn acquire_context_recovery_lock(workdir: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    let lock = {
+        let mut locks = context_recovery_locks().lock().await;
+        locks
+            .entry(workdir.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    };
+    lock.lock_owned().await
+}
+
+async fn should_attempt_context_recovery(
+    workdir: &str,
+    code: ContextDegradedReasonCode,
+) -> (bool, i64) {
+    let now_ts = chrono::Utc::now().timestamp();
+    let key = format!("{}::{}", workdir, code.as_str());
+    let mut attempts = context_recovery_last_attempts().lock().await;
+    if let Some(last_attempt_ts) = attempts.get(&key) {
+        let elapsed = now_ts.saturating_sub(*last_attempt_ts);
+        if elapsed < CONTEXT_RECOVERY_COOLDOWN_SECONDS {
+            return (false, CONTEXT_RECOVERY_COOLDOWN_SECONDS - elapsed);
+        }
+    }
+    attempts.insert(key, now_ts);
+    (true, 0)
+}
+
 fn missing_task_structured_fields(task: &WorkTask) -> Vec<&'static str> {
     let mut missing = Vec::<&'static str>::new();
     if task
@@ -1575,57 +1677,81 @@ pub(super) async fn execute_auto_stage_command(
 
     let mut recovery_actions = Vec::<String>::new();
     let mut recovered_codes = Vec::<String>::new();
+    let needs_recovery = context_load_diagnostics.iter().any(|item| {
+        matches!(
+            item.code,
+            ContextDegradedReasonCode::RagContextMissing
+                | ContextDegradedReasonCode::ProjectContextMissing
+        )
+    });
+    let _recovery_guard = if needs_recovery {
+        Some(acquire_context_recovery_lock(&workdir_string).await)
+    } else {
+        None
+    };
     if context_load_diagnostics
         .iter()
         .any(|item| item.code == ContextDegradedReasonCode::RagContextMissing)
     {
-        super::push_agent_stream_message(
-            push_tx,
+        let (should_attempt, cooldown_remaining) = should_attempt_context_recovery(
             &workdir_string,
-            &selected_agent.id,
-            &init_request_id,
-            "system",
-            "컨텍스트 자동 복구: RAG 인덱스 재생성 후 1회 재조회합니다.".to_string(),
-        );
-        match super::rag_context::reindex_rag_knowledge_base(
-            rag_engine_root,
-            workdir,
-            &paths.company_dir,
+            ContextDegradedReasonCode::RagContextMissing,
         )
-        .await
-        {
-            Ok(summary) => {
-                recovery_actions.push(format!(
-                    "RAG reindex 성공: {}",
-                    truncate_with_ellipsis(&summary, 200)
-                ));
-                rag_excerpt = super::rag_context::search_rag_context_excerpt(
-                    rag_engine_root,
-                    workdir,
-                    &paths.company_dir,
-                    stage,
-                    selected_agent.org_level.as_str(),
-                    active_task,
-                )
-                .await;
-                if rag_excerpt
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .is_some()
-                {
-                    recovered_codes.push(
-                        ContextDegradedReasonCode::RagContextMissing
-                            .as_str()
-                            .to_string(),
-                    );
+        .await;
+        if !should_attempt {
+            recovery_actions.push(format!(
+                "RAG reindex 생략(cooldown {}s 남음)",
+                cooldown_remaining
+            ));
+        } else {
+            super::push_agent_stream_message(
+                push_tx,
+                &workdir_string,
+                &selected_agent.id,
+                &init_request_id,
+                "system",
+                "컨텍스트 자동 복구: RAG 인덱스 재생성 후 1회 재조회합니다.".to_string(),
+            );
+            match super::rag_context::reindex_rag_knowledge_base(
+                rag_engine_root,
+                workdir,
+                &paths.company_dir,
+            )
+            .await
+            {
+                Ok(summary) => {
+                    recovery_actions.push(format!(
+                        "RAG reindex 성공: {}",
+                        truncate_with_ellipsis(&summary, 200)
+                    ));
+                    rag_excerpt = super::rag_context::search_rag_context_excerpt(
+                        rag_engine_root,
+                        workdir,
+                        &paths.company_dir,
+                        stage,
+                        selected_agent.org_level.as_str(),
+                        active_task,
+                    )
+                    .await;
+                    if rag_excerpt
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .is_some()
+                    {
+                        recovered_codes.push(
+                            ContextDegradedReasonCode::RagContextMissing
+                                .as_str()
+                                .to_string(),
+                        );
+                    }
                 }
-            }
-            Err(err) => {
-                recovery_actions.push(format!(
-                    "RAG reindex 실패: {}",
-                    truncate_with_ellipsis(err.as_str(), 200)
-                ));
+                Err(err) => {
+                    recovery_actions.push(format!(
+                        "RAG reindex 실패: {}",
+                        truncate_with_ellipsis(err.as_str(), 200)
+                    ));
+                }
             }
         }
     }
@@ -1633,23 +1759,35 @@ pub(super) async fn execute_auto_stage_command(
         .iter()
         .any(|item| item.code == ContextDegradedReasonCode::ProjectContextMissing)
     {
-        let analyzed = project_analyzer::analyze_project(&workdir_path).await;
-        match project_analyzer::save_project_context(&workdir_path, &analyzed).await {
-            Ok(()) => {
-                project_context_summary = Some(analyzed.to_prompt_summary());
-                recovered_codes.push(
-                    ContextDegradedReasonCode::ProjectContextMissing
-                        .as_str()
-                        .to_string(),
-                );
-                recovery_actions
-                    .push("project-context.json 재분석/저장을 완료했습니다.".to_string());
-            }
-            Err(err) => {
-                recovery_actions.push(format!(
-                    "project-context 재분석 실패: {}",
-                    truncate_with_ellipsis(err.to_string().as_str(), 200)
-                ));
+        let (should_attempt, cooldown_remaining) = should_attempt_context_recovery(
+            &workdir_string,
+            ContextDegradedReasonCode::ProjectContextMissing,
+        )
+        .await;
+        if !should_attempt {
+            recovery_actions.push(format!(
+                "project-context 재분석 생략(cooldown {}s 남음)",
+                cooldown_remaining
+            ));
+        } else {
+            let analyzed = project_analyzer::analyze_project(&workdir_path).await;
+            match project_analyzer::save_project_context(&workdir_path, &analyzed).await {
+                Ok(()) => {
+                    project_context_summary = Some(analyzed.to_prompt_summary());
+                    recovered_codes.push(
+                        ContextDegradedReasonCode::ProjectContextMissing
+                            .as_str()
+                            .to_string(),
+                    );
+                    recovery_actions
+                        .push("project-context.json 재분석/저장을 완료했습니다.".to_string());
+                }
+                Err(err) => {
+                    recovery_actions.push(format!(
+                        "project-context 재분석 실패: {}",
+                        truncate_with_ellipsis(err.to_string().as_str(), 200)
+                    ));
+                }
             }
         }
     }

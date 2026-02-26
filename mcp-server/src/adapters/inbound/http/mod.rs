@@ -17,16 +17,20 @@ use crate::{
             RuntimeApprovalValidateResponse, RuntimeCommandCancelRequest, RuntimeCommandRequest,
             RuntimeCommandResponse, RuntimeCreateAgentRequest, RuntimeCycleReportResponse,
             RuntimeDirectiveDraftRequest, RuntimeDirectiveDraftResponse, RuntimeDirectiveRequest,
-            RuntimeDirectiveResponse, RuntimeMemberScorePolicyApplyRequest,
-            RuntimeMemberScorePolicyApplyResponse, RuntimeMetricsResponse,
-            RuntimeOperatingModeRequest, RuntimeOperatingModeResponse, RuntimeOrgChartResponse,
-            RuntimeProvidersResponse, RuntimeSaveAgentLayoutRequest, RuntimeScalingPolicyRequest,
-            RuntimeScalingPolicyResponse, RuntimeScalingPolicySaveResponse,
-            RuntimeScalingReconcileRequest, RuntimeScalingReconcileResponse,
-            RuntimeScalingStatusResponse, RuntimeSettingsRequest, RuntimeSettingsResponse,
-            RuntimeSnapshot, RuntimeTaskActionRequest, RuntimeUpdateAgentRequest,
-            RuntimeUserApprovalRequest, RuntimeUserApprovalResponse, RuntimeWorktreeDeleteRequest,
-            RuntimeWorktreeDeleteResponse, RuntimeWorktreesResponse, WorkdirRequest,
+            RuntimeDirectiveResponse, RuntimeDirectiveStatusResponse,
+            RuntimeMemberScorePolicyApplyRequest, RuntimeMemberScorePolicyApplyResponse,
+            RuntimeMemberScorePolicyApproveRequest, RuntimeMemberScorePolicyApproveResponse,
+            RuntimeMemberScorePolicyPreviewRequest, RuntimeMemberScorePolicyPreviewResponse,
+            RuntimeMemberScorePolicyRollbackRequest, RuntimeMemberScorePolicyRollbackResponse,
+            RuntimeMetricsResponse, RuntimeOperatingModeRequest, RuntimeOperatingModeResponse,
+            RuntimeOrgChartResponse, RuntimeProvidersResponse, RuntimeSaveAgentLayoutRequest,
+            RuntimeScalingPolicyRequest, RuntimeScalingPolicyResponse,
+            RuntimeScalingPolicySaveResponse, RuntimeScalingReconcileRequest,
+            RuntimeScalingReconcileResponse, RuntimeScalingStatusResponse, RuntimeSettingsRequest,
+            RuntimeSettingsResponse, RuntimeSnapshot, RuntimeTaskActionRequest,
+            RuntimeUpdateAgentRequest, RuntimeUserApprovalRequest, RuntimeUserApprovalResponse,
+            RuntimeWorktreeDeleteRequest, RuntimeWorktreeDeleteResponse, RuntimeWorktreesResponse,
+            WorkdirRequest,
         },
         errors::ApplicationError,
         ports::outbound::{ResetMode, RuntimeUserAgent, RuntimeUserLayout},
@@ -54,8 +58,20 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/runtime/metrics", get(runtime_metrics))
         .route(
+            "/api/runtime/member-score-policy/preview",
+            post(preview_member_score_policy),
+        )
+        .route(
+            "/api/runtime/member-score-policy/approve",
+            post(approve_member_score_policy),
+        )
+        .route(
             "/api/runtime/member-score-policy/apply",
             post(apply_member_score_policy),
+        )
+        .route(
+            "/api/runtime/member-score-policy/rollback",
+            post(rollback_member_score_policy),
         )
         .route("/api/runtime/agent-guidelines", get(agent_guidelines))
         .route("/api/runtime/org-chart", get(org_chart))
@@ -64,6 +80,10 @@ pub fn router() -> Router<AppState> {
             post(create_directive_draft),
         )
         .route("/api/runtime/directives", post(create_directive))
+        .route(
+            "/api/runtime/directives/{directive_id}/status",
+            get(directive_status),
+        )
         .route(
             "/api/runtime/scaling/policy",
             get(scaling_policy).post(save_scaling_policy),
@@ -263,6 +283,30 @@ async fn runtime_metrics(
     Ok(Json(response))
 }
 
+async fn preview_member_score_policy(
+    State(state): State<AppState>,
+    Json(request): Json<RuntimeMemberScorePolicyPreviewRequest>,
+) -> Result<Json<RuntimeMemberScorePolicyPreviewResponse>, ApiError> {
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let response = state
+        .runtime_service
+        .preview_member_score_policy(workdir, request.policy)
+        .await?;
+    Ok(Json(response))
+}
+
+async fn approve_member_score_policy(
+    State(state): State<AppState>,
+    Json(request): Json<RuntimeMemberScorePolicyApproveRequest>,
+) -> Result<Json<RuntimeMemberScorePolicyApproveResponse>, ApiError> {
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let response = state
+        .runtime_service
+        .approve_member_score_policy(workdir, request.policy)
+        .await?;
+    Ok(Json(response))
+}
+
 async fn apply_member_score_policy(
     State(state): State<AppState>,
     Json(request): Json<RuntimeMemberScorePolicyApplyRequest>,
@@ -270,7 +314,24 @@ async fn apply_member_score_policy(
     let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
     let response = state
         .runtime_service
-        .apply_member_score_policy(workdir, request.policy)
+        .apply_member_score_policy(
+            workdir,
+            request.policy,
+            request.approval_id,
+            request.force.unwrap_or(false),
+        )
+        .await?;
+    Ok(Json(response))
+}
+
+async fn rollback_member_score_policy(
+    State(state): State<AppState>,
+    Json(request): Json<RuntimeMemberScorePolicyRollbackRequest>,
+) -> Result<Json<RuntimeMemberScorePolicyRollbackResponse>, ApiError> {
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let response = state
+        .runtime_service
+        .rollback_member_score_policy(workdir, request.note)
         .await?;
     Ok(Json(response))
 }
@@ -322,6 +383,19 @@ async fn create_directive(
             request.target_chiefs,
             request.due_by,
         )
+        .await?;
+    Ok(Json(response))
+}
+
+async fn directive_status(
+    State(state): State<AppState>,
+    Path(directive_id): Path<String>,
+    Query(query): Query<StatusQuery>,
+) -> Result<Json<RuntimeDirectiveStatusResponse>, ApiError> {
+    let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
+    let response = state
+        .runtime_service
+        .directive_status(workdir, directive_id)
         .await?;
     Ok(Json(response))
 }

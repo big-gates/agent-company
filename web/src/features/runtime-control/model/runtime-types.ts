@@ -253,6 +253,8 @@ export type RuntimeMemberScorePolicy = {
 export type RuntimeMemberScorePolicyApplyRequest = {
   workdir: string;
   policy?: RuntimeMemberScorePolicy;
+  approvalId?: string;
+  force?: boolean;
 };
 
 export type RuntimeMemberScorePolicyApplyResponse = {
@@ -262,6 +264,62 @@ export type RuntimeMemberScorePolicyApplyResponse = {
   workdir: string;
   policyPath: string;
   applied: RuntimeMemberScorePolicy;
+  before: RuntimeMemberScoreTuningSummary;
+  after: RuntimeMemberScoreTuningSummary;
+  recommendationDistanceBefore: number;
+  recommendationDistanceAfter: number;
+};
+
+export type RuntimeMemberScorePolicyPreviewRequest = {
+  workdir: string;
+  policy?: RuntimeMemberScorePolicy;
+};
+
+export type RuntimeMemberScorePolicyPreviewResponse = {
+  ok: boolean;
+  requestId: string;
+  message: string;
+  workdir: string;
+  current: RuntimeMemberScorePolicy;
+  proposed: RuntimeMemberScorePolicy;
+  before: RuntimeMemberScoreTuningSummary;
+  projectedAfter: RuntimeMemberScoreTuningSummary;
+  recommendationDistanceBefore: number;
+  recommendationDistanceAfter: number;
+  requiresApproval: boolean;
+};
+
+export type RuntimeMemberScorePolicyApproveRequest = {
+  workdir: string;
+  policy?: RuntimeMemberScorePolicy;
+};
+
+export type RuntimeMemberScorePolicyApproveResponse = {
+  ok: boolean;
+  requestId: string;
+  message: string;
+  workdir: string;
+  approvalId: string;
+  approvalExpiresAt: string;
+  proposed: RuntimeMemberScorePolicy;
+  before: RuntimeMemberScoreTuningSummary;
+  projectedAfter: RuntimeMemberScoreTuningSummary;
+  recommendationDistanceBefore: number;
+  recommendationDistanceAfter: number;
+};
+
+export type RuntimeMemberScorePolicyRollbackRequest = {
+  workdir: string;
+  note?: string;
+};
+
+export type RuntimeMemberScorePolicyRollbackResponse = {
+  ok: boolean;
+  requestId: string;
+  message: string;
+  workdir: string;
+  policyPath: string;
+  rolledBackTo: RuntimeMemberScorePolicy;
   before: RuntimeMemberScoreTuningSummary;
   after: RuntimeMemberScoreTuningSummary;
   recommendationDistanceBefore: number;

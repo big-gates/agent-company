@@ -5,6 +5,7 @@ use std::{
 };
 
 use chrono::Utc;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
     fs::{self, OpenOptions},
@@ -26,6 +27,7 @@ const METRICS_TRIM_BYTES_PER_ENTRY_ESTIMATE: u64 = 480;
 const METRICS_SEGMENT_DIR_NAME: &str = "metrics";
 const METRICS_SEGMENT_PREFIX: &str = "metrics-";
 const METRICS_SEGMENT_SUFFIX: &str = ".ndjson";
+const METRICS_MANIFEST_FILE: &str = "index-manifest.json";
 const METRICS_SEGMENT_MAX_BYTES: u64 = 2 * 1024 * 1024;
 static METRICS_APPEND_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -38,6 +40,59 @@ fn metrics_segment_dir(paths: &RuntimePaths) -> PathBuf {
         .company_dir
         .join("logs")
         .join(METRICS_SEGMENT_DIR_NAME)
+}
+
+fn metrics_manifest_path(segment_dir: &Path) -> PathBuf {
+    segment_dir.join(METRICS_MANIFEST_FILE)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MetricsSegmentManifestEntry {
+    file_name: String,
+    #[serde(default)]
+    approx_lines: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_timestamp: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_timestamp: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MetricsSegmentManifest {
+    version: u8,
+    #[serde(default)]
+    segments: Vec<MetricsSegmentManifestEntry>,
+}
+
+impl Default for MetricsSegmentManifest {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            segments: Vec::new(),
+        }
+    }
+}
+
+async fn read_metrics_manifest(segment_dir: &Path) -> MetricsSegmentManifest {
+    let path = metrics_manifest_path(segment_dir);
+    let Ok(raw) = fs::read_to_string(path).await else {
+        return MetricsSegmentManifest::default();
+    };
+    serde_json::from_str::<MetricsSegmentManifest>(&raw).unwrap_or_default()
+}
+
+async fn write_metrics_manifest(
+    segment_dir: &Path,
+    manifest: &MetricsSegmentManifest,
+) -> Result<(), ApplicationError> {
+    let path = metrics_manifest_path(segment_dir);
+    let encoded = serde_json::to_string_pretty(manifest)?;
+    fs::write(path, format!("{encoded}\n")).await?;
+    Ok(())
 }
 
 async fn list_segment_files(segment_dir: &Path) -> Vec<PathBuf> {
@@ -63,15 +118,68 @@ fn segment_keep_count(max_entries: usize) -> usize {
     (max_entries / 1_500).clamp(8, 96)
 }
 
-async fn pick_active_segment_file(segment_dir: &Path) -> Result<PathBuf, ApplicationError> {
-    let mut existing = list_segment_files(segment_dir).await;
-    if let Some(last) = existing.pop() {
+fn manifest_segment_paths(segment_dir: &Path, manifest: &MetricsSegmentManifest) -> Vec<PathBuf> {
+    let mut paths = manifest
+        .segments
+        .iter()
+        .map(|item| segment_dir.join(&item.file_name))
+        .collect::<Vec<_>>();
+    paths.retain(|path| path.exists());
+    paths
+}
+
+fn sync_manifest_entries_from_files(manifest: &mut MetricsSegmentManifest, segments: &[PathBuf]) {
+    let mut known = HashMap::<String, MetricsSegmentManifestEntry>::new();
+    for entry in manifest.segments.drain(..) {
+        known.insert(entry.file_name.clone(), entry);
+    }
+
+    let mut synced = Vec::<MetricsSegmentManifestEntry>::new();
+    for path in segments {
+        let Some(file_name) = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        if let Some(entry) = known.remove(file_name.as_str()) {
+            synced.push(entry);
+        } else {
+            synced.push(MetricsSegmentManifestEntry {
+                file_name,
+                ..Default::default()
+            });
+        }
+    }
+    manifest.segments = synced;
+}
+
+async fn pick_active_segment_file(
+    segment_dir: &Path,
+    manifest: &mut MetricsSegmentManifest,
+) -> Result<PathBuf, ApplicationError> {
+    if let Some(last_entry) = manifest.segments.last() {
+        let last = segment_dir.join(&last_entry.file_name);
         let size = fs::metadata(&last)
             .await
             .map(|value| value.len())
             .unwrap_or(0);
         if size < METRICS_SEGMENT_MAX_BYTES {
             return Ok(last);
+        }
+    }
+    let existing = list_segment_files(segment_dir).await;
+    if !existing.is_empty() {
+        sync_manifest_entries_from_files(manifest, &existing);
+        if let Some(last) = existing.last() {
+            let size = fs::metadata(last)
+                .await
+                .map(|value| value.len())
+                .unwrap_or(0);
+            if size < METRICS_SEGMENT_MAX_BYTES {
+                return Ok(last.to_path_buf());
+            }
         }
     }
     let file_name = format!(
@@ -110,17 +218,21 @@ async fn should_trim_metrics_file(path: &Path, max_entries: usize) -> bool {
 async fn prune_segment_files(
     segment_dir: &Path,
     max_entries: usize,
-) -> Result<(), ApplicationError> {
+) -> Result<Vec<String>, ApplicationError> {
     let mut segments = list_segment_files(segment_dir).await;
     let keep = segment_keep_count(max_entries.max(1));
     if segments.len() <= keep {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let overflow = segments.len().saturating_sub(keep);
+    let mut removed = Vec::<String>::new();
     for path in segments.drain(..overflow) {
+        if let Some(file_name) = path.file_name().and_then(|value| value.to_str()) {
+            removed.push(file_name.to_string());
+        }
         let _ = fs::remove_file(path).await;
     }
-    Ok(())
+    Ok(removed)
 }
 
 fn parse_metrics_lines(raw: &str) -> Vec<Value> {
@@ -141,7 +253,15 @@ pub(super) async fn read_recent_metrics_events(
 ) -> Result<(String, Vec<Value>), ApplicationError> {
     let safe_limit = limit.max(1).min(50_000);
     let segment_dir = metrics_segment_dir(paths);
-    let segments = list_segment_files(&segment_dir).await;
+    let mut manifest = read_metrics_manifest(&segment_dir).await;
+    let mut segments = manifest_segment_paths(&segment_dir, &manifest);
+    if segments.is_empty() {
+        segments = list_segment_files(&segment_dir).await;
+        if !segments.is_empty() {
+            sync_manifest_entries_from_files(&mut manifest, &segments);
+            let _ = write_metrics_manifest(&segment_dir, &manifest).await;
+        }
+    }
     if !segments.is_empty() {
         let mut selected_rev = Vec::<Value>::new();
         for path in segments.iter().rev() {
@@ -181,7 +301,8 @@ pub(super) async fn append_metrics_event(
 ) -> Result<(), ApplicationError> {
     let segment_dir = metrics_segment_dir(paths);
     fs::create_dir_all(&segment_dir).await?;
-    let metrics_path = pick_active_segment_file(&segment_dir).await?;
+    let mut manifest = read_metrics_manifest(&segment_dir).await;
+    let metrics_path = pick_active_segment_file(&segment_dir, &mut manifest).await?;
 
     let encoded = serde_json::to_string(&event)?;
     let mut file = OpenOptions::new()
@@ -192,8 +313,55 @@ pub(super) async fn append_metrics_event(
     file.write_all(encoded.as_bytes()).await?;
     file.write_all(b"\n").await?;
     file.flush().await?;
+    let file_name = metrics_path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_string();
+    if let Some(entry) = manifest
+        .segments
+        .iter_mut()
+        .find(|item| item.file_name == file_name)
+    {
+        entry.approx_lines = entry.approx_lines.saturating_add(1);
+        let event_ts = event
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if entry.first_timestamp.is_none() {
+            entry.first_timestamp = event_ts.clone();
+        }
+        if event_ts.is_some() {
+            entry.last_timestamp = event_ts;
+        }
+        entry.updated_at = Some(Utc::now().to_rfc3339());
+    } else {
+        manifest.segments.push(MetricsSegmentManifestEntry {
+            file_name: file_name.clone(),
+            approx_lines: 1,
+            first_timestamp: event
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            last_timestamp: event
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            updated_at: Some(Utc::now().to_rfc3339()),
+        });
+    }
+    manifest
+        .segments
+        .sort_by(|left, right| left.file_name.cmp(&right.file_name));
     if should_trim_metrics_file(&metrics_path, max_entries.max(1)).await {
-        let _ = prune_segment_files(&segment_dir, max_entries.max(1)).await;
+        if let Ok(removed) = prune_segment_files(&segment_dir, max_entries.max(1)).await {
+            manifest
+                .segments
+                .retain(|item| !removed.contains(&item.file_name));
+        }
+    }
+    if let Err(err) = write_metrics_manifest(&segment_dir, &manifest).await {
+        return Err(err);
     }
     Ok(())
 }

@@ -41,7 +41,10 @@ import {
   getRuntimeSettings,
   getRuntimeStatus,
   getRuntimeMetrics,
+  previewRuntimeMemberScorePolicy,
+  approveRuntimeMemberScorePolicy,
   applyRuntimeMemberScorePolicy,
+  rollbackRuntimeMemberScorePolicy,
   getRuntimeScalingPolicy,
   getRuntimeScalingStatus,
   getRuntimeWorktrees,
@@ -63,8 +66,11 @@ import type {
   RuntimeEvent,
   RuntimeExecutionSettings,
   RuntimeDirectiveDraftResponse,
+  RuntimeMemberScorePolicyApproveResponse,
+  RuntimeMemberScorePolicyPreviewResponse,
   RuntimeMemberScorePolicy,
   RuntimeMemberScorePolicyApplyResponse,
+  RuntimeMemberScorePolicyRollbackResponse,
   RuntimeOperatingMode,
   RuntimeRiskLevel,
   RuntimeScalingPolicy,
@@ -2023,8 +2029,14 @@ export function DashboardPage() {
     useState<RuntimeScalingPolicy>(DEFAULT_SCALING_POLICY);
   const [executionSettingsDraft, setExecutionSettingsDraft] =
     useState<RuntimeExecutionSettings>(DEFAULT_EXECUTION_SETTINGS);
+  const [memberScorePolicyPreviewResult, setMemberScorePolicyPreviewResult] =
+    useState<RuntimeMemberScorePolicyPreviewResponse | null>(null);
+  const [memberScorePolicyApproveResult, setMemberScorePolicyApproveResult] =
+    useState<RuntimeMemberScorePolicyApproveResponse | null>(null);
   const [memberScorePolicyApplyResult, setMemberScorePolicyApplyResult] =
     useState<RuntimeMemberScorePolicyApplyResponse | null>(null);
+  const [memberScorePolicyRollbackResult, setMemberScorePolicyRollbackResult] =
+    useState<RuntimeMemberScorePolicyRollbackResponse | null>(null);
   const [approvalActor, setApprovalActor] = useState(() =>
     readLocalStorageValue(APPROVAL_USER_ID_KEY, "ceo-user"),
   );
@@ -2376,11 +2388,50 @@ export function DashboardPage() {
     },
   });
 
-  const applyMemberScorePolicyMutation = useMutation({
+  const previewMemberScorePolicyMutation = useMutation({
     mutationFn: (policy?: RuntimeMemberScorePolicy) =>
-      applyRuntimeMemberScorePolicy({
+      previewRuntimeMemberScorePolicy({
         workdir: normalizedWorkdir,
         policy,
+      }),
+    onSuccess: (response) => {
+      setMemberScorePolicyPreviewResult(response);
+      setDirectiveMessage(
+        `추천 정책 드라이런 완료 (Δ ${response.recommendationDistanceBefore} -> ${response.recommendationDistanceAfter})`,
+      );
+    },
+    onError: (error) => {
+      setDirectiveMessage(
+        `추천 정책 드라이런 실패: ${toUiErrorMessage(error, "member score dry-run 중 오류가 발생했습니다.")}`,
+      );
+    },
+  });
+
+  const approveMemberScorePolicyMutation = useMutation({
+    mutationFn: (policy?: RuntimeMemberScorePolicy) =>
+      approveRuntimeMemberScorePolicy({
+        workdir: normalizedWorkdir,
+        policy,
+      }),
+    onSuccess: (response) => {
+      setMemberScorePolicyApproveResult(response);
+      setDirectiveMessage(
+        `정책 승인 토큰 발급 완료: ${response.approvalId} (만료 ${response.approvalExpiresAt})`,
+      );
+    },
+    onError: (error) => {
+      setDirectiveMessage(
+        `추천 정책 승인 실패: ${toUiErrorMessage(error, "member score approve 중 오류가 발생했습니다.")}`,
+      );
+    },
+  });
+
+  const applyMemberScorePolicyMutation = useMutation({
+    mutationFn: (payload: { policy?: RuntimeMemberScorePolicy; approvalId?: string }) =>
+      applyRuntimeMemberScorePolicy({
+        workdir: normalizedWorkdir,
+        policy: payload.policy,
+        approvalId: payload.approvalId,
       }),
     onSuccess: (response) => {
       setMemberScorePolicyApplyResult(response);
@@ -2394,6 +2445,28 @@ export function DashboardPage() {
     onError: (error) => {
       setDirectiveMessage(
         `추천 정책 적용 실패: ${toUiErrorMessage(error, "member score 정책 적용 중 오류가 발생했습니다.")}`,
+      );
+    },
+  });
+
+  const rollbackMemberScorePolicyMutation = useMutation({
+    mutationFn: (note?: string) =>
+      rollbackRuntimeMemberScorePolicy({
+        workdir: normalizedWorkdir,
+        note,
+      }),
+    onSuccess: (response) => {
+      setMemberScorePolicyRollbackResult(response);
+      setDirectiveMessage(
+        `member score 정책 롤백 완료 (Δ ${response.recommendationDistanceBefore} -> ${response.recommendationDistanceAfter})`,
+      );
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.runtime.metrics(normalizedWorkdir || "none", 1200),
+      });
+    },
+    onError: (error) => {
+      setDirectiveMessage(
+        `정책 롤백 실패: ${toUiErrorMessage(error, "member score 롤백 중 오류가 발생했습니다.")}`,
       );
     },
   });
@@ -2742,7 +2815,10 @@ export function DashboardPage() {
       setScalingFeed([]);
       setDirectiveMessage("");
       setActiveExecutionMessage("");
+      setMemberScorePolicyPreviewResult(null);
+      setMemberScorePolicyApproveResult(null);
       setMemberScorePolicyApplyResult(null);
+      setMemberScorePolicyRollbackResult(null);
       return;
     }
 
@@ -4541,23 +4617,60 @@ export function DashboardPage() {
                 <strong style={{ fontSize: "12px", color: "#e2e8f0" }}>
                   Member Score Auto-Tuning
                 </strong>
-                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                   <span style={{ fontSize: "11px", color: "#94a3b8" }}>
                     {memberScoreTuning
                       ? `samples=${memberScoreTuning.sampleCount} · confidence=${memberScoreTuning.confidence}`
                       : "수집 대기"}
                   </span>
                   {memberScoreTuning && (
-                    <button
-                      type="button"
-                      className="ceo-compound-suggest-btn"
-                      disabled={applyMemberScorePolicyMutation.isPending || !normalizedWorkdir}
-                      onClick={() =>
-                        applyMemberScorePolicyMutation.mutate(memberScoreTuning.recommended)
-                      }
-                    >
-                      {applyMemberScorePolicyMutation.isPending ? "적용 중..." : "추천 정책 적용"}
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="ceo-compound-suggest-btn"
+                        disabled={previewMemberScorePolicyMutation.isPending || !normalizedWorkdir}
+                        onClick={() =>
+                          previewMemberScorePolicyMutation.mutate(memberScoreTuning.recommended)
+                        }
+                      >
+                        {previewMemberScorePolicyMutation.isPending ? "드라이런 중..." : "드라이런"}
+                      </button>
+                      <button
+                        type="button"
+                        className="ceo-compound-suggest-btn"
+                        disabled={approveMemberScorePolicyMutation.isPending || !normalizedWorkdir}
+                        onClick={() =>
+                          approveMemberScorePolicyMutation.mutate(memberScoreTuning.recommended)
+                        }
+                      >
+                        {approveMemberScorePolicyMutation.isPending ? "승인 중..." : "승인"}
+                      </button>
+                      <button
+                        type="button"
+                        className="ceo-compound-suggest-btn"
+                        disabled={
+                          applyMemberScorePolicyMutation.isPending ||
+                          !normalizedWorkdir ||
+                          !memberScorePolicyApproveResult?.approvalId
+                        }
+                        onClick={() =>
+                          applyMemberScorePolicyMutation.mutate({
+                            policy: memberScoreTuning.recommended,
+                            approvalId: memberScorePolicyApproveResult?.approvalId,
+                          })
+                        }
+                      >
+                        {applyMemberScorePolicyMutation.isPending ? "적용 중..." : "적용"}
+                      </button>
+                      <button
+                        type="button"
+                        className="ceo-compound-suggest-btn"
+                        disabled={rollbackMemberScorePolicyMutation.isPending || !normalizedWorkdir}
+                        onClick={() => rollbackMemberScorePolicyMutation.mutate("dashboard one-click")}
+                      >
+                        {rollbackMemberScorePolicyMutation.isPending ? "롤백 중..." : "롤백"}
+                      </button>
+                    </>
                   )}
                 </div>
             </div>
@@ -4585,10 +4698,28 @@ export function DashboardPage() {
                 <p style={{ margin: 0, fontSize: "11px", color: "#a5b4fc" }}>
                   current Δ(recommended)={memberScoreRecommendationDistance}
                 </p>
+                {memberScorePolicyPreviewResult && (
+                  <p style={{ margin: 0, fontSize: "11px", color: "#67e8f9" }}>
+                    last preview Δ: {memberScorePolicyPreviewResult.recommendationDistanceBefore} →
+                    {memberScorePolicyPreviewResult.recommendationDistanceAfter}
+                  </p>
+                )}
+                {memberScorePolicyApproveResult && (
+                  <p style={{ margin: 0, fontSize: "11px", color: "#7dd3fc" }}>
+                    approvalId={memberScorePolicyApproveResult.approvalId} (exp{" "}
+                    {memberScorePolicyApproveResult.approvalExpiresAt})
+                  </p>
+                )}
                 {memberScorePolicyApplyResult && (
                   <p style={{ margin: 0, fontSize: "11px", color: "#22d3ee" }}>
                     last apply Δ: {memberScorePolicyApplyResult.recommendationDistanceBefore} →
                     {memberScorePolicyApplyResult.recommendationDistanceAfter}
+                  </p>
+                )}
+                {memberScorePolicyRollbackResult && (
+                  <p style={{ margin: 0, fontSize: "11px", color: "#5eead4" }}>
+                    last rollback Δ: {memberScorePolicyRollbackResult.recommendationDistanceBefore} →
+                    {memberScorePolicyRollbackResult.recommendationDistanceAfter}
                   </p>
                 )}
               </div>

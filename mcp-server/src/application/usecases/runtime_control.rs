@@ -45,7 +45,11 @@ use self::follow_up::{
     is_runtime_control_split_backlog_follow_up_instruction,
     task_requires_runtime_control_split_backlog_gate,
 };
-use self::member_score_policy::{read_policy_override, write_policy_override};
+use self::member_score_policy::{
+    PendingPolicyApproval, PolicyHistoryEntry, append_policy_history, clear_pending_approval,
+    default_approval_expiry, policy_fingerprint, read_pending_approval, read_policy_history,
+    read_policy_override, write_pending_approval, write_policy_override,
+};
 use self::organization_routing::{
     WorkMemberScoringPolicy, WorkRoutingPolicy, build_effective_reports_to_map,
     build_org_chart_groups, build_work_execution_plan, find_first_agent,
@@ -85,9 +89,11 @@ use crate::{
                 RuntimeAgentMessageResponse, RuntimeAgentStreamPayload, RuntimeApprovalRuleItem,
                 RuntimeApprovalValidateApprover, RuntimeApprovalValidateResponse,
                 RuntimeCommandResponse, RuntimeDirectiveDraftResponse, RuntimeDirectiveResponse,
-                RuntimeErrorPayload, RuntimeExecutionSettingsRequest,
-                RuntimeExecutionSettingsResponse, RuntimeLogPayload,
-                RuntimeMemberScorePolicyApplyResponse, RuntimeMemberScorePolicyItem,
+                RuntimeDirectiveStatusResponse, RuntimeErrorPayload,
+                RuntimeExecutionSettingsRequest, RuntimeExecutionSettingsResponse,
+                RuntimeLogPayload, RuntimeMemberScorePolicyApplyResponse,
+                RuntimeMemberScorePolicyApproveResponse, RuntimeMemberScorePolicyItem,
+                RuntimeMemberScorePolicyPreviewResponse, RuntimeMemberScorePolicyRollbackResponse,
                 RuntimeMetricsResponse, RuntimeOperatingModeResponse, RuntimeOrgChartNodeItem,
                 RuntimeOrgChartResponse, RuntimeProvidersResponse, RuntimeScalingDecisionItem,
                 RuntimeScalingLeadStatus, RuntimeScalingMembersStatus, RuntimeScalingPolicyItem,
@@ -791,6 +797,16 @@ fn member_score_policy_distance(
         + (left.high_risk_bonus - right.high_risk_bonus).abs()
 }
 
+#[derive(Debug, Clone)]
+struct MemberScorePolicyPreviewData {
+    current: RuntimeMemberScorePolicyItem,
+    proposed: RuntimeMemberScorePolicyItem,
+    before: crate::application::dto::runtime::RuntimeMemberScoreTuningSummary,
+    projected_after: crate::application::dto::runtime::RuntimeMemberScoreTuningSummary,
+    recommendation_distance_before: i32,
+    recommendation_distance_after: i32,
+}
+
 impl RuntimeControlService {
     pub fn new(
         repository: Arc<dyn RuntimeRepository>,
@@ -1099,6 +1115,31 @@ impl RuntimeControlService {
         })
     }
 
+    async fn build_member_score_policy_preview_data(
+        &self,
+        paths: &RuntimePaths,
+        policy: Option<RuntimeMemberScorePolicyItem>,
+    ) -> Result<MemberScorePolicyPreviewData, ApplicationError> {
+        let (_, events) = read_recent_metrics_events(paths, 5_000).await?;
+        let current = self.resolve_effective_member_score_policy(paths).await?;
+        let before = summarize_member_score_tuning(&events, current.clone());
+        let proposed =
+            sanitize_member_score_policy(policy.unwrap_or_else(|| before.recommended.clone()));
+        let projected_after = summarize_member_score_tuning(&events, proposed.clone());
+        let recommendation_distance_before =
+            member_score_policy_distance(&before.current, &before.recommended);
+        let recommendation_distance_after =
+            member_score_policy_distance(&proposed, &before.recommended);
+        Ok(MemberScorePolicyPreviewData {
+            current,
+            proposed,
+            before,
+            projected_after,
+            recommendation_distance_before,
+            recommendation_distance_after,
+        })
+    }
+
     async fn resolve_effective_member_score_policy(
         &self,
         paths: &RuntimePaths,
@@ -1115,27 +1156,146 @@ impl RuntimeControlService {
         }
     }
 
+    pub async fn preview_member_score_policy(
+        &self,
+        workdir: String,
+        policy: Option<RuntimeMemberScorePolicyItem>,
+    ) -> Result<RuntimeMemberScorePolicyPreviewResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let paths = self.repository.resolve_paths(normalized.clone());
+        let request_id = format!("member-score-policy-preview-{}", uuid::Uuid::new_v4());
+        let preview = self
+            .build_member_score_policy_preview_data(&paths, policy)
+            .await?;
+        Ok(RuntimeMemberScorePolicyPreviewResponse {
+            ok: true,
+            request_id,
+            message: "member score policy dry-run 비교를 완료했습니다.".to_string(),
+            workdir: normalized.to_string_lossy().to_string(),
+            current: preview.current,
+            proposed: preview.proposed,
+            before: preview.before,
+            projected_after: preview.projected_after,
+            recommendation_distance_before: preview.recommendation_distance_before,
+            recommendation_distance_after: preview.recommendation_distance_after,
+            requires_approval: true,
+        })
+    }
+
+    pub async fn approve_member_score_policy(
+        &self,
+        workdir: String,
+        policy: Option<RuntimeMemberScorePolicyItem>,
+    ) -> Result<RuntimeMemberScorePolicyApproveResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let paths = self.repository.resolve_paths(normalized.clone());
+        let request_id = format!("member-score-policy-approve-{}", uuid::Uuid::new_v4());
+        let preview = self
+            .build_member_score_policy_preview_data(&paths, policy)
+            .await?;
+        let approval_id = format!("msp-approval-{}", uuid::Uuid::new_v4());
+        let approval_expires_at = default_approval_expiry();
+        let pending = PendingPolicyApproval {
+            approval_id: approval_id.clone(),
+            created_at: Utc::now().to_rfc3339(),
+            expires_at: approval_expires_at.clone(),
+            policy_hash: policy_fingerprint(&preview.proposed),
+            policy: preview.proposed.clone(),
+        };
+        let _ = write_pending_approval(&paths, &pending).await?;
+
+        Ok(RuntimeMemberScorePolicyApproveResponse {
+            ok: true,
+            request_id,
+            message: "member score policy 승인 토큰을 발급했습니다.".to_string(),
+            workdir: normalized.to_string_lossy().to_string(),
+            approval_id,
+            approval_expires_at,
+            proposed: preview.proposed,
+            before: preview.before,
+            projected_after: preview.projected_after,
+            recommendation_distance_before: preview.recommendation_distance_before,
+            recommendation_distance_after: preview.recommendation_distance_after,
+        })
+    }
+
     pub async fn apply_member_score_policy(
         &self,
         workdir: String,
         policy: Option<RuntimeMemberScorePolicyItem>,
+        approval_id: Option<String>,
+        force: bool,
     ) -> Result<RuntimeMemberScorePolicyApplyResponse, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
         let paths = self.repository.resolve_paths(normalized.clone());
         let workdir_key = normalized.to_string_lossy().to_string();
         let request_id = format!("member-score-policy-{}", uuid::Uuid::new_v4());
+        let preview = self
+            .build_member_score_policy_preview_data(&paths, policy)
+            .await?;
+        let approved_id = approval_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
 
-        let (_, events) = read_recent_metrics_events(&paths, 5_000).await?;
-        let effective_current = self.resolve_effective_member_score_policy(&paths).await?;
-        let before = summarize_member_score_tuning(&events, effective_current.clone());
-        let applied =
-            sanitize_member_score_policy(policy.unwrap_or_else(|| before.recommended.clone()));
+        if !force {
+            let approved_id_value = approved_id.clone().ok_or_else(|| {
+                ApplicationError::Validation(
+                    "apply 전에 approve를 실행하고 approvalId를 전달해 주세요.".to_string(),
+                )
+            })?;
+            let pending = read_pending_approval(&paths).await?.ok_or_else(|| {
+                ApplicationError::Validation(
+                    "유효한 승인 토큰이 없습니다. preview -> approve -> apply 순서로 진행해 주세요."
+                        .to_string(),
+                )
+            })?;
+            if pending.approval_id != approved_id_value {
+                return Err(ApplicationError::Validation(format!(
+                    "approvalId 불일치: expected={}, actual={}",
+                    pending.approval_id, approved_id_value
+                )));
+            }
+            let expires_at = chrono::DateTime::parse_from_rfc3339(&pending.expires_at)
+                .ok()
+                .map(|value| value.with_timezone(&Utc));
+            if expires_at.map(|value| value <= Utc::now()).unwrap_or(true) {
+                return Err(ApplicationError::Validation(
+                    "approvalId가 만료되었습니다. 다시 approve를 실행해 주세요.".to_string(),
+                ));
+            }
+            let expected_hash = policy_fingerprint(&preview.proposed);
+            if pending.policy_hash != expected_hash {
+                return Err(ApplicationError::Validation(
+                    "approve 이후 정책 값이 변경되었습니다. 다시 approve를 실행해 주세요."
+                        .to_string(),
+                ));
+            }
+        }
+
+        let applied = preview.proposed.clone();
         let policy_path = write_policy_override(&paths, &applied).await?;
-        let after = summarize_member_score_tuning(&events, applied.clone());
-        let recommendation_distance_before =
-            member_score_policy_distance(&before.current, &before.recommended);
-        let recommendation_distance_after =
-            member_score_policy_distance(&applied, &before.recommended);
+        let after = preview.projected_after.clone();
+        let recommendation_distance_before = preview.recommendation_distance_before;
+        let recommendation_distance_after = preview.recommendation_distance_after;
+        clear_pending_approval(&paths).await;
+        let _ = append_policy_history(
+            &paths,
+            &PolicyHistoryEntry {
+                entry_id: format!("member-score-policy-history-{}", uuid::Uuid::new_v4()),
+                timestamp: Utc::now().to_rfc3339(),
+                action: "apply".to_string(),
+                request_id: request_id.clone(),
+                approval_id: approved_id.clone(),
+                note: None,
+                previous_policy: Some(preview.current.clone()),
+                applied_policy: applied.clone(),
+                recommendation_distance_before,
+                recommendation_distance_after,
+            },
+        )
+        .await;
 
         if let Err(err) = append_metrics_event(
             &paths,
@@ -1145,12 +1305,14 @@ impl RuntimeControlService {
                 "workdir": workdir_key.as_str(),
                 "requestId": request_id.as_str(),
                 "policyPath": policy_path.as_str(),
+                "approvalId": approved_id.clone(),
+                "force": force,
                 "policy": applied.clone(),
                 "before": {
-                    "sampleCount": before.sample_count,
-                    "blockedRate": before.blocked_rate,
-                    "avgFileAccuracy": before.avg_file_accuracy,
-                    "reworkRate": before.rework_rate,
+                    "sampleCount": preview.before.sample_count,
+                    "blockedRate": preview.before.blocked_rate,
+                    "avgFileAccuracy": preview.before.avg_file_accuracy,
+                    "reworkRate": preview.before.rework_rate,
                 },
                 "recommendationDistanceBefore": recommendation_distance_before,
                 "recommendationDistanceAfter": recommendation_distance_after,
@@ -1169,10 +1331,92 @@ impl RuntimeControlService {
             workdir: workdir_key,
             policy_path,
             applied,
-            before,
+            before: preview.before,
             after,
             recommendation_distance_before,
             recommendation_distance_after,
+        })
+    }
+
+    pub async fn rollback_member_score_policy(
+        &self,
+        workdir: String,
+        note: Option<String>,
+    ) -> Result<RuntimeMemberScorePolicyRollbackResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let paths = self.repository.resolve_paths(normalized.clone());
+        let workdir_key = normalized.to_string_lossy().to_string();
+        let request_id = format!("member-score-policy-rollback-{}", uuid::Uuid::new_v4());
+        let history = read_policy_history(&paths, 200).await?;
+        let rollback_target = history
+            .iter()
+            .rev()
+            .find_map(|entry| entry.previous_policy.clone())
+            .ok_or_else(|| {
+                ApplicationError::Validation(
+                    "rollback 가능한 member score policy 이력이 없습니다.".to_string(),
+                )
+            })?;
+        let preview = self
+            .build_member_score_policy_preview_data(&paths, Some(rollback_target.clone()))
+            .await?;
+        let policy_path = write_policy_override(&paths, &rollback_target).await?;
+        clear_pending_approval(&paths).await;
+        let _ = append_policy_history(
+            &paths,
+            &PolicyHistoryEntry {
+                entry_id: format!("member-score-policy-history-{}", uuid::Uuid::new_v4()),
+                timestamp: Utc::now().to_rfc3339(),
+                action: "rollback".to_string(),
+                request_id: request_id.clone(),
+                approval_id: None,
+                note: note
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string),
+                previous_policy: Some(preview.current.clone()),
+                applied_policy: rollback_target.clone(),
+                recommendation_distance_before: preview.recommendation_distance_before,
+                recommendation_distance_after: preview.recommendation_distance_after,
+            },
+        )
+        .await;
+
+        if let Err(err) = append_metrics_event(
+            &paths,
+            json!({
+                "eventType": "member-score-policy.rollback",
+                "timestamp": Utc::now().to_rfc3339(),
+                "workdir": workdir_key.as_str(),
+                "requestId": request_id.as_str(),
+                "policyPath": policy_path.as_str(),
+                "rolledBackTo": rollback_target.clone(),
+                "note": note,
+                "recommendationDistanceBefore": preview.recommendation_distance_before,
+                "recommendationDistanceAfter": preview.recommendation_distance_after,
+            }),
+            self.config.metrics_max_entries,
+        )
+        .await
+        {
+            warn!(
+                "failed to append member score rollback metric event: {}",
+                err
+            );
+        }
+
+        Ok(RuntimeMemberScorePolicyRollbackResponse {
+            ok: true,
+            request_id,
+            message: "member score policy를 직전 상태로 롤백했습니다.".to_string(),
+            workdir: workdir_key,
+            policy_path,
+            rolled_back_to: rollback_target,
+            before: preview.before,
+            after: preview.projected_after,
+            recommendation_distance_before: preview.recommendation_distance_before,
+            recommendation_distance_after: preview.recommendation_distance_after,
         })
     }
 
@@ -3374,6 +3618,85 @@ impl RuntimeControlService {
 
         self.snapshot_for_workdir(normalized, &paths, log_ref, None, is_running)
             .await
+    }
+
+    pub async fn directive_status(
+        &self,
+        workdir: String,
+        directive_id: String,
+    ) -> Result<RuntimeDirectiveStatusResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let paths = self.repository.resolve_paths(normalized.clone());
+        let tasks = self.repository.read_tasks(&paths).await?;
+        let directive_tasks = tasks
+            .iter()
+            .filter(|task| task.directive_id.as_deref() == Some(directive_id.as_str()))
+            .collect::<Vec<_>>();
+        if directive_tasks.is_empty() {
+            return Err(ApplicationError::NotFound(format!(
+                "directive를 찾을 수 없습니다: {}",
+                directive_id
+            )));
+        }
+
+        let task_count = directive_tasks.len();
+        let completed_tasks = directive_tasks
+            .iter()
+            .filter(|task| is_done_task_status(&task.status))
+            .count();
+        let blocked_tasks = directive_tasks
+            .iter()
+            .filter(|task| task.status.trim().eq_ignore_ascii_case("blocked"))
+            .count();
+        let active_tasks = task_count.saturating_sub(completed_tasks + blocked_tasks);
+        let terminal = blocked_tasks > 0 || completed_tasks == task_count;
+        let status = if blocked_tasks > 0 {
+            "blocked"
+        } else if completed_tasks == task_count {
+            "completed"
+        } else if active_tasks > 0 {
+            "running"
+        } else {
+            "pending"
+        }
+        .to_string();
+
+        let work_ids = directive_tasks
+            .iter()
+            .map(|task| task.work_id.clone())
+            .collect::<Vec<_>>();
+        let work_id_set = work_ids.iter().cloned().collect::<HashSet<_>>();
+        let related_events = self
+            .repository
+            .read_events_tail(&paths, 2_000)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|event| work_id_set.contains(event.work_id.as_str()))
+            .collect::<Vec<_>>();
+        let last_stage = related_events.last().map(|event| event.stage.clone());
+        let blocked_reason = related_events
+            .iter()
+            .rev()
+            .find(|event| event.stage.trim().eq_ignore_ascii_case("BLOCKED"))
+            .map(|event| event.message.clone())
+            .filter(|value| !value.trim().is_empty());
+
+        Ok(RuntimeDirectiveStatusResponse {
+            ok: true,
+            request_id: format!("directive-status-{}", uuid::Uuid::new_v4()),
+            workdir: normalized.to_string_lossy().to_string(),
+            directive_id,
+            status,
+            terminal,
+            task_count,
+            completed_tasks,
+            blocked_tasks,
+            active_tasks,
+            work_ids,
+            last_stage,
+            blocked_reason,
+        })
     }
 
     /// WORK 단계 통합 로그 파일(latest.log) 내용을 반환한다.

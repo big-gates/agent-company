@@ -324,6 +324,10 @@ fn build_work_role_instruction(stage: &str, agent: &RuntimeUserAgent, task: &Wor
 - 예외적으로 직접 수정이 필요할 때만 최소 변경(가급적 단일 파일/핵심 라인)으로 처리하고 근거를 outputDir에 남기세요.\n\
 - outputDir에 `work-breakdown.md`, `member-handoff.md`, `verification-plan.md` 3개를 우선 작성하고 **아래 고정 포맷을 그대로 준수**하세요.\n\
 - `work-breakdown.md` 필수 포맷:\n\
+  ---\n\
+  schemaVersion: \"1.0\"\n\
+  artifactType: \"work-breakdown\"\n\
+  ---\n\
   # Work Breakdown\n\
   ## Scope Matrix\n\
   | Role | Target Files | Task | DoD |\n\
@@ -332,6 +336,10 @@ fn build_work_role_instruction(stage: &str, agent: &RuntimeUserAgent, task: &Wor
   ## File Lock Strategy\n\
   - 잠금 순서와 충돌 회피 규칙\n\
 - `member-handoff.md` 필수 포맷:\n\
+  ---\n\
+  schemaVersion: \"1.0\"\n\
+  artifactType: \"member-handoff\"\n\
+  ---\n\
   # Member Handoff\n\
   ## Delegation Matrix\n\
   | To(Role) | Input Files | Change Instructions | Verification |\n\
@@ -340,6 +348,10 @@ fn build_work_role_instruction(stage: &str, agent: &RuntimeUserAgent, task: &Wor
   ## Escalation Rules\n\
   - 충돌/블로커 발생 시 보고 경로\n\
 - `verification-plan.md` 필수 포맷:\n\
+  ---\n\
+  schemaVersion: \"1.0\"\n\
+  artifactType: \"verification-plan\"\n\
+  ---\n\
   # Verification Plan\n\
   ## Command Matrix\n\
   | Command | Scope | Expected Signal | Owner |\n\

@@ -9,8 +9,14 @@ import type {
   RuntimeDirectiveDraftResponse,
   RuntimeDirectiveRequest,
   RuntimeDirectiveResponse,
+  RuntimeMemberScorePolicyApproveRequest,
+  RuntimeMemberScorePolicyApproveResponse,
   RuntimeMemberScorePolicyApplyRequest,
   RuntimeMemberScorePolicyApplyResponse,
+  RuntimeMemberScorePolicyPreviewRequest,
+  RuntimeMemberScorePolicyPreviewResponse,
+  RuntimeMemberScorePolicyRollbackRequest,
+  RuntimeMemberScorePolicyRollbackResponse,
   RuntimeScalingPolicy,
   RuntimeScalingPolicyResponse,
   RuntimeScalingPolicySaveResponse,
@@ -266,6 +272,42 @@ export async function applyRuntimeMemberScorePolicy(
 ) {
   return await requestRuntime<RuntimeMemberScorePolicyApplyResponse>(
     "/api/runtime/member-score-policy/apply",
+    {
+      method: "POST",
+      body: JSON.stringify(request),
+    },
+  );
+}
+
+export async function previewRuntimeMemberScorePolicy(
+  request: RuntimeMemberScorePolicyPreviewRequest,
+) {
+  return await requestRuntime<RuntimeMemberScorePolicyPreviewResponse>(
+    "/api/runtime/member-score-policy/preview",
+    {
+      method: "POST",
+      body: JSON.stringify(request),
+    },
+  );
+}
+
+export async function approveRuntimeMemberScorePolicy(
+  request: RuntimeMemberScorePolicyApproveRequest,
+) {
+  return await requestRuntime<RuntimeMemberScorePolicyApproveResponse>(
+    "/api/runtime/member-score-policy/approve",
+    {
+      method: "POST",
+      body: JSON.stringify(request),
+    },
+  );
+}
+
+export async function rollbackRuntimeMemberScorePolicy(
+  request: RuntimeMemberScorePolicyRollbackRequest,
+) {
+  return await requestRuntime<RuntimeMemberScorePolicyRollbackResponse>(
+    "/api/runtime/member-score-policy/rollback",
     {
       method: "POST",
       body: JSON.stringify(request),
