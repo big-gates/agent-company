@@ -3744,6 +3744,11 @@ fn classify_work_change_path(
         return;
     }
 
+    if is_runtime_reporting_artifact_path(path, work_id) {
+        artifact_paths.insert(path.to_string());
+        return;
+    }
+
     if path.starts_with(".agentCompany/") {
         return;
     }
@@ -3816,6 +3821,10 @@ fn is_runtime_internal_output_capture_path(path: &str, work_id: &str) -> bool {
         && path.ends_with(&format!("/{}", RUNTIME_STDOUT_CAPTURE_FILE))
 }
 
+fn is_runtime_reporting_artifact_path(path: &str, work_id: &str) -> bool {
+    path == format!("docs/plans/{}-worklog.md", work_id)
+}
+
 fn is_forbidden_template_source_path(path: &str) -> bool {
     FORBIDDEN_TEMPLATE_SOURCE_PREFIXES.iter().any(|prefix| {
         if let Some(root) = prefix.strip_suffix('/') {
@@ -3868,10 +3877,11 @@ fn detect_failure_kind(reason: &str) -> RuntimeFailureKind {
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_changed_paths_by_fingerprints, collect_forbidden_template_source_paths,
-        collect_out_of_scope_source_paths, compute_target_file_hit_ratio, detect_failure_kind,
+        classify_changed_paths_by_fingerprints, classify_new_work_changes,
+        collect_forbidden_template_source_paths, collect_out_of_scope_source_paths,
+        compute_target_file_hit_ratio, detect_failure_kind,
     };
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
     #[test]
     fn classify_changed_paths_by_fingerprints_detects_added_modified_and_removed() {
@@ -3942,6 +3952,24 @@ mod tests {
         ];
         let out = collect_out_of_scope_source_paths(&changed, &scope);
         assert_eq!(out, vec!["README.md".to_string()]);
+    }
+
+    #[test]
+    fn classify_new_work_changes_treats_runtime_worklog_as_artifact() {
+        let before = HashSet::from(["README.md".to_string()]);
+        let after = HashSet::from([
+            "README.md".to_string(),
+            "docs/plans/work-123-worklog.md".to_string(),
+            "mcp-server/src/main.rs".to_string(),
+        ]);
+        let (sources, artifacts, internal) = classify_new_work_changes(&before, &after, "work-123");
+
+        assert_eq!(sources, vec!["mcp-server/src/main.rs".to_string()]);
+        assert_eq!(
+            artifacts,
+            vec!["docs/plans/work-123-worklog.md".to_string()]
+        );
+        assert!(internal.is_empty());
     }
 
     #[test]

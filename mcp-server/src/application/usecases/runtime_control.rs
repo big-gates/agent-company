@@ -4837,6 +4837,146 @@ async fn write_tasks_with_merge(
     Ok(())
 }
 
+#[derive(Debug, Clone)]
+struct AutoFollowUpRegistrationResult {
+    directive_id: String,
+    work_id: String,
+}
+
+fn next_follow_up_work_id(tasks: &[WorkTask], source_work_id: &str) -> String {
+    let base = format!(
+        "{}-follow-up-{}",
+        source_work_id,
+        work_id_timestamp_suffix()
+    );
+    if !tasks.iter().any(|task| task.work_id == base) {
+        return base;
+    }
+
+    let mut index = 2usize;
+    loop {
+        let candidate = format!("{}-{}", base, index);
+        if !tasks.iter().any(|task| task.work_id == candidate) {
+            return candidate;
+        }
+        index += 1;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn register_auto_compound_follow_up_directive(
+    repository: &Arc<dyn RuntimeRepository>,
+    paths: &RuntimePaths,
+    workdir: &str,
+    source_task: &WorkTask,
+    operating_mode: &str,
+    policy_hash: &str,
+    follow_up_draft: &str,
+    metrics_max_entries: usize,
+) -> Result<Option<AutoFollowUpRegistrationResult>, ApplicationError> {
+    let mut directives = read_directive_records_for_paths(paths).await?;
+    if has_follow_up_directive_record(&directives, &source_task.work_id) {
+        return Ok(None);
+    }
+
+    let task_title = build_task_title_from_instruction(follow_up_draft);
+    let mut structured_fields = parse_directive_structured_fields(follow_up_draft, &task_title);
+    structured_fields = enforce_feature_development_structured_fields(structured_fields);
+    validate_required_structured_fields(&structured_fields)?;
+    let directive_dod = build_directive_based_dod(&structured_fields, true);
+    let structured_fields_for_record =
+        (!structured_fields.is_empty()).then_some(structured_fields.clone());
+
+    let now = Utc::now().to_rfc3339();
+    let due_by = (Utc::now() + chrono::Duration::hours(24)).to_rfc3339();
+    let directive_id = format!("directive-auto-follow-up-{}", uuid::Uuid::new_v4());
+    let risk_level = source_task
+        .risk_level
+        .clone()
+        .unwrap_or_else(|| normalize_task_risk(source_task));
+
+    directives.insert(
+        0,
+        DirectiveRecord {
+            directive_id: directive_id.clone(),
+            workdir: workdir.to_string(),
+            issued_by: "system-auto-follow-up".to_string(),
+            instruction: follow_up_draft.to_string(),
+            structured_fields: structured_fields_for_record,
+            priority: "high".to_string(),
+            operating_mode: operating_mode.to_string(),
+            risk_level: risk_level.clone(),
+            status: DIRECTIVE_STATUS_ROUTED.to_string(),
+            target_chiefs: vec![source_task.assignee.clone()],
+            due_by: due_by.clone(),
+            created_at: now.clone(),
+            updated_at: now.clone(),
+        },
+    );
+    write_directive_records_for_paths(paths, &directives).await?;
+
+    let mut tasks = repository.read_tasks(paths).await?;
+    let work_id = next_follow_up_work_id(&tasks, &source_task.work_id);
+    tasks.push(WorkTask {
+        work_id: work_id.clone(),
+        title: task_title.clone(),
+        dod: directive_dod,
+        goal: structured_fields.goal.clone(),
+        target_files: structured_fields.target_files.clone(),
+        verification_commands: structured_fields.verification_commands.clone(),
+        non_goals: structured_fields.non_goals.clone(),
+        work_execution_mode: Some("single".to_string()),
+        assignee: source_task.assignee.clone(),
+        status: "pending".to_string(),
+        directive_id: Some(directive_id.clone()),
+        risk_level: Some(risk_level.clone()),
+        due_by: Some(due_by),
+    });
+    write_tasks_with_merge(repository, paths, &tasks).await?;
+
+    if let Err(err) = append_auto_approval_events(
+        paths,
+        workdir,
+        &directive_id,
+        &work_id,
+        operating_mode,
+        &risk_level,
+        policy_hash,
+        &source_task.assignee,
+        "system-auto-follow-up",
+        metrics_max_entries,
+    )
+    .await
+    {
+        warn!(
+            "auto follow-up approval event append failed (directiveId={}, workId={}): {}",
+            directive_id, work_id, err
+        );
+    }
+
+    let _ = append_metrics_event(
+        paths,
+        json!({
+            "eventType": "directive.auto-follow-up.created",
+            "timestamp": Utc::now().to_rfc3339(),
+            "workdir": workdir,
+            "directiveId": directive_id,
+            "workId": work_id,
+            "originWorkId": source_task.work_id,
+            "operatingMode": operating_mode,
+            "riskLevel": risk_level,
+            "policyHash": policy_hash,
+        }),
+        metrics_max_entries,
+    )
+    .await;
+
+    Ok(Some(AutoFollowUpRegistrationResult {
+        directive_id,
+        work_id,
+    }))
+}
+
 fn scaling_policy_path(paths: &RuntimePaths) -> PathBuf {
     paths.company_dir.join("state").join("capacity-policy.json")
 }
@@ -5067,6 +5207,9 @@ fn build_readjustment_task(source: &WorkTask, new_work_id: String, reason: &str)
         "기존 blocked work를 직접 보정하지 않고 새 task로 재조정한다.".to_string(),
         "프로젝트 소스 코드(.agentCompany/ 밖) 변경과 검증 결과를 남긴다.".to_string(),
         format!("실패 원인 교정: {}", root_reason),
+        "실행 경로/권한/시스템 리소스를 점검한다.".to_string(),
+        "동시 실행 수를 제한한 뒤 재시도한다.".to_string(),
+        "복구 결과와 재실행 로그를 보고한다.".to_string(),
     ];
 
     if task_requires_runtime_control_split_backlog_gate(source) {
@@ -5084,7 +5227,7 @@ fn build_readjustment_task(source: &WorkTask, new_work_id: String, reason: &str)
         target_files: source.target_files.clone(),
         verification_commands: source.verification_commands.clone(),
         non_goals: source.non_goals.clone(),
-        work_execution_mode: source.work_execution_mode.clone(),
+        work_execution_mode: Some("single".to_string()),
         assignee: source.assignee.clone(),
         status: "pending".to_string(),
         directive_id: source.directive_id.clone(),
@@ -7379,6 +7522,19 @@ fn should_auto_execute_stage(stage: &str) -> bool {
     default_auto_execute_stage(&normalized_stage)
 }
 
+fn resolve_work_member_parallel_limit(member_count: usize) -> usize {
+    if member_count == 0 {
+        return 0;
+    }
+
+    env::var("AGENT_COMPANY_WORK_MEMBER_PARALLEL_LIMIT")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|value| *value > 0)
+        .map(|value| value.min(member_count))
+        .unwrap_or_else(|| member_count.min(2).max(1))
+}
+
 async fn read_git_changed_paths(workdir: &Path) -> Option<HashSet<String>> {
     auto_stage_executor::read_git_changed_paths(workdir).await
 }
@@ -9201,7 +9357,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         .await;
 
                         if let Some(follow_up) = follow_up {
-                            let has_registered_follow_up =
+                            let mut has_registered_follow_up =
                                 match read_directive_records_for_paths(&args.paths).await {
                                     Ok(directives) => {
                                         has_follow_up_directive_record(&directives, &active_task.work_id)
@@ -9219,6 +9375,79 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                         false
                                     }
                                 };
+
+                            if !has_registered_follow_up {
+                                let auto_follow_up_enabled = args
+                                    .repository
+                                    .read_user_settings()
+                                    .await
+                                    .ok()
+                                    .map(|settings| {
+                                        normalize_runtime_user_settings(settings)
+                                            .execution
+                                            .directive_auto_approve
+                                    })
+                                    .unwrap_or(false);
+                                if auto_follow_up_enabled {
+                                    match register_auto_compound_follow_up_directive(
+                                        &args.repository,
+                                        &args.paths,
+                                        &workdir_string,
+                                        active_task,
+                                        &operating_mode,
+                                        &policy_hash,
+                                        &follow_up.directive_draft,
+                                        args.config.metrics_max_entries,
+                                    )
+                                    .await
+                                    {
+                                        Ok(Some(registered)) => {
+                                            let auto_line = format!(
+                                                "[{}] [follow-up-auto] originWorkId={} directiveId={} workId={} (trigger={})",
+                                                Utc::now().to_rfc3339(),
+                                                active_task.work_id,
+                                                registered.directive_id,
+                                                registered.work_id,
+                                                transition_key
+                                            );
+                                            push_stdout(&args.logs, auto_line.clone()).await;
+                                            push_log_message(
+                                                &args.push_tx,
+                                                &workdir_string,
+                                                "stdout",
+                                                &auto_line,
+                                            );
+                                            args.loop_wakeup.notify_one();
+                                            has_registered_follow_up = true;
+                                            push_snapshot(
+                                                &args.push_tx,
+                                                &workdir_string,
+                                                &args.repository,
+                                                &args.paths,
+                                                &args.logs,
+                                                true,
+                                            )
+                                            .await;
+                                        }
+                                        Ok(None) => {
+                                            has_registered_follow_up = true;
+                                        }
+                                        Err(err) => {
+                                            let error_line = format!(
+                                                "follow-up directive auto registration failed (workId={}): {}",
+                                                active_task.work_id, err
+                                            );
+                                            push_stderr(&args.logs, error_line.clone()).await;
+                                            push_log_message(
+                                                &args.push_tx,
+                                                &workdir_string,
+                                                "stderr",
+                                                &error_line,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
 
                             if !has_registered_follow_up {
                                 if last_blocked_transition.as_deref() != Some(split_gate_key.as_str()) {
@@ -10489,11 +10718,14 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 }
 
                                 if failed_reason.is_none() && !member_sessions.is_empty() {
+                                    let member_parallel_limit =
+                                        resolve_work_member_parallel_limit(member_sessions.len());
                                     let parallel_line = format!(
-                                        "[{}] [work-orchestrator] {} member 병렬 실행 시작: {}명",
+                                        "[{}] [work-orchestrator] {} member 병렬 실행 시작: {}명 (limit={})",
                                         Utc::now().to_rfc3339(),
                                         task_snapshot.work_id,
-                                        member_sessions.len()
+                                        member_sessions.len(),
+                                        member_parallel_limit
                                     );
                                     push_stdout(&args.logs, parallel_line.clone()).await;
                                     push_log_message(
@@ -10503,10 +10735,13 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                         &parallel_line,
                                     );
 
-                                    let member_results = join_all(
-                                        member_sessions
-                                            .iter()
-                                            .map(|(member_agent, member_session)| async {
+                                    for batch in member_sessions.chunks(member_parallel_limit) {
+                                        if failed_reason.is_some() {
+                                            break;
+                                        }
+
+                                        let member_results = join_all(
+                                            batch.iter().map(|(member_agent, member_session)| async {
                                                 push_agent_stream_message(
                                                     &args.push_tx,
                                                     &workdir_string,
@@ -10546,95 +10781,97 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                                     member_outcome,
                                                 )
                                             }),
-                                    )
-                                    .await;
-
-                                    for (member_agent, member_session, member_outcome) in
-                                        member_results
-                                    {
-                                        if failed_reason.is_some() {
-                                            break;
-                                        }
-
-                                        if !member_outcome.is_success() {
-                                            failed_agent_id = Some(member_agent.id.clone());
-                                            failed_reason = Some(
-                                                member_outcome
-                                                    .message()
-                                                    .unwrap_or("원인을 확인할 수 없습니다.")
-                                                    .to_string(),
-                                            );
-                                            break;
-                                        }
-
-                                        let member_checkpoint_message = format!(
-                                            "work({}): member {} checkpoint",
-                                            task_snapshot.work_id, member_agent.id
-                                        );
-                                        let member_commit = match checkpoint_runtime_worktree_commit(
-                                            member_session.path.as_path(),
-                                            &member_checkpoint_message,
                                         )
-                                        .await
+                                        .await;
+
+                                        for (member_agent, member_session, member_outcome) in
+                                            member_results
                                         {
-                                            Ok(commit) => commit,
-                                            Err(error) => {
-                                                failed_agent_id = Some(member_agent.id.clone());
-                                                failed_reason = Some(format!(
-                                                    "WORK 멤버 체크포인트 커밋 실패(member={}): {}",
-                                                    member_agent.id, error
-                                                ));
+                                            if failed_reason.is_some() {
                                                 break;
                                             }
-                                        };
 
-                                        let Some(member_commit) = member_commit else {
-                                            let no_change_line = format!(
-                                                "[{}] [work-orchestrator] member 결과 skip(변경 없음) workId={} member={}",
-                                                Utc::now().to_rfc3339(),
-                                                task_snapshot.work_id,
-                                                member_agent.id
-                                            );
-                                            push_stdout(&args.logs, no_change_line.clone()).await;
-                                            push_log_message(
-                                                &args.push_tx,
-                                                &workdir_string,
-                                                "stdout",
-                                                &no_change_line,
-                                            );
-                                            continue;
-                                        };
+                                            if !member_outcome.is_success() {
+                                                failed_agent_id = Some(member_agent.id.clone());
+                                                failed_reason = Some(
+                                                    member_outcome
+                                                        .message()
+                                                        .unwrap_or("원인을 확인할 수 없습니다.")
+                                                        .to_string(),
+                                                );
+                                                break;
+                                            }
 
-                                        match merge_runtime_branch_into_worktree(
-                                            integration_worktree_path.as_path(),
-                                            &member_session.branch,
-                                        )
-                                        .await
-                                        {
-                                            Ok(merged_commit) => {
-                                                let merged_line = format!(
-                                                    "[{}] [work-orchestrator] member 결과 병합 완료 workId={} member={} memberCommit={} mergedHead={}",
+                                            let member_checkpoint_message = format!(
+                                                "work({}): member {} checkpoint",
+                                                task_snapshot.work_id, member_agent.id
+                                            );
+                                            let member_commit =
+                                                match checkpoint_runtime_worktree_commit(
+                                                    member_session.path.as_path(),
+                                                    &member_checkpoint_message,
+                                                )
+                                                .await
+                                                {
+                                                    Ok(commit) => commit,
+                                                    Err(error) => {
+                                                        failed_agent_id = Some(member_agent.id.clone());
+                                                        failed_reason = Some(format!(
+                                                            "WORK 멤버 체크포인트 커밋 실패(member={}): {}",
+                                                            member_agent.id, error
+                                                        ));
+                                                        break;
+                                                    }
+                                                };
+
+                                            let Some(member_commit) = member_commit else {
+                                                let no_change_line = format!(
+                                                    "[{}] [work-orchestrator] member 결과 skip(변경 없음) workId={} member={}",
                                                     Utc::now().to_rfc3339(),
                                                     task_snapshot.work_id,
-                                                    member_agent.id,
-                                                    member_commit,
-                                                    merged_commit
+                                                    member_agent.id
                                                 );
-                                                push_stdout(&args.logs, merged_line.clone()).await;
+                                                push_stdout(&args.logs, no_change_line.clone()).await;
                                                 push_log_message(
                                                     &args.push_tx,
                                                     &workdir_string,
                                                     "stdout",
-                                                    &merged_line,
+                                                    &no_change_line,
                                                 );
-                                            }
-                                            Err(error) => {
-                                                failed_agent_id = Some(member_agent.id.clone());
-                                                failed_reason = Some(format!(
-                                                    "WORK 멤버 결과 병합 실패(member={}): {}",
-                                                    member_agent.id, error
-                                                ));
-                                                break;
+                                                continue;
+                                            };
+
+                                            match merge_runtime_branch_into_worktree(
+                                                integration_worktree_path.as_path(),
+                                                &member_session.branch,
+                                            )
+                                            .await
+                                            {
+                                                Ok(merged_commit) => {
+                                                    let merged_line = format!(
+                                                        "[{}] [work-orchestrator] member 결과 병합 완료 workId={} member={} memberCommit={} mergedHead={}",
+                                                        Utc::now().to_rfc3339(),
+                                                        task_snapshot.work_id,
+                                                        member_agent.id,
+                                                        member_commit,
+                                                        merged_commit
+                                                    );
+                                                    push_stdout(&args.logs, merged_line.clone()).await;
+                                                    push_log_message(
+                                                        &args.push_tx,
+                                                        &workdir_string,
+                                                        "stdout",
+                                                        &merged_line,
+                                                    );
+                                                }
+                                                Err(error) => {
+                                                    failed_agent_id = Some(member_agent.id.clone());
+                                                    failed_reason = Some(format!(
+                                                        "WORK 멤버 결과 병합 실패(member={}): {}",
+                                                        member_agent.id, error
+                                                    ));
+                                                    break;
+                                                }
                                             }
                                         }
                                     }
