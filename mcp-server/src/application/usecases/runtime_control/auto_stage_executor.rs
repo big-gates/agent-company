@@ -38,6 +38,7 @@ pub(super) enum RuntimeFailureKind {
     DirectiveFieldMissing,
     PlanArtifactMissing,
     LeadHandoffInvalid,
+    RagContextMissing,
     BranchChanged,
     ForbiddenTemplate,
     ArtifactOnly,
@@ -56,6 +57,7 @@ impl RuntimeFailureKind {
             Self::DirectiveFieldMissing => "DirectiveFieldMissing",
             Self::PlanArtifactMissing => "PlanArtifactMissing",
             Self::LeadHandoffInvalid => "LeadHandoffInvalid",
+            Self::RagContextMissing => "RagContextMissing",
             Self::BranchChanged => "BranchChanged",
             Self::ForbiddenTemplate => "ForbiddenTemplate",
             Self::ArtifactOnly => "ArtifactOnly",
@@ -95,13 +97,68 @@ impl RuntimeFailureKind {
             Self::LeadHandoffInvalid => {
                 "lead 산출물(work-breakdown/member-handoff/verification-plan)의 필수 섹션/표 포맷을 맞춘 뒤 다시 실행하세요."
             }
+            Self::RagContextMissing => {
+                "RAG 컨텍스트가 비어 있습니다. 재인덱싱을 수행하고 role/stage 쿼리 패턴을 점검한 뒤 재실행하세요."
+            }
             _ => "실패 원인을 해결한 뒤 동일 stage를 다시 실행하세요.",
         }
     }
 }
 
+fn parse_reason_codes(reason: &str) -> Vec<String> {
+    let marker = "reasonCodes=[";
+    let Some(index) = reason.find(marker) else {
+        return Vec::new();
+    };
+    let suffix = &reason[index + marker.len()..];
+    let Some(end_index) = suffix.find(']') else {
+        return Vec::new();
+    };
+
+    let mut seen = HashSet::<String>::new();
+    suffix[..end_index]
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .filter(|value| seen.insert(value.clone()))
+        .collect::<Vec<_>>()
+}
+
+fn attach_reason_codes(reason: &str, extra_codes: &[String]) -> String {
+    if extra_codes.is_empty() || reason.contains("reasonCodes=[") {
+        return reason.trim().to_string();
+    }
+
+    let mut seen = HashSet::<String>::new();
+    let codes = extra_codes
+        .iter()
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .filter_map(|value| {
+            let normalized = value.to_string();
+            seen.insert(normalized.clone()).then_some(normalized)
+        })
+        .collect::<Vec<_>>();
+
+    if codes.is_empty() {
+        reason.trim().to_string()
+    } else {
+        format!("{} reasonCodes=[{}]", reason.trim(), codes.join(","))
+    }
+}
+
 fn tagged_failure(kind: RuntimeFailureKind, detail: &str) -> String {
-    format!("failureKind={} {}", kind.as_str(), detail.trim())
+    let mut reason_codes = parse_reason_codes(detail);
+    if reason_codes.is_empty() {
+        reason_codes.push(kind.as_str().to_string());
+    }
+    format!(
+        "failureKind={} reasonCodes=[{}] {}",
+        kind.as_str(),
+        reason_codes.join(","),
+        detail.trim()
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -1407,9 +1464,14 @@ pub(super) async fn run_work_verification_commands(
 }
 
 fn build_retry_context(reason: &str, failure_kind: RuntimeFailureKind) -> String {
+    let mut reason_codes = parse_reason_codes(reason);
+    if reason_codes.is_empty() {
+        reason_codes.push(failure_kind.as_str().to_string());
+    }
     format!(
-        "failureKind={}\nreason={}\nretryGuide={}",
+        "failureKind={}\nreasonCodes=[{}]\nreason={}\nretryGuide={}",
         failure_kind.as_str(),
+        reason_codes.join(","),
         truncate_with_ellipsis(reason, 320),
         failure_kind.retry_guide()
     )
@@ -1829,6 +1891,9 @@ pub(super) async fn execute_auto_stage_command(
         .iter()
         .map(|item| item.code.as_str().to_string())
         .collect::<Vec<_>>();
+    let rag_context_missing_after_recovery = context_reason_codes
+        .iter()
+        .any(|value| value == ContextDegradedReasonCode::RagContextMissing.as_str());
     let context_messages = context_load_diagnostics
         .iter()
         .map(|item| item.message.clone())
@@ -1867,6 +1932,17 @@ pub(super) async fn execute_auto_stage_command(
         )
         .await;
     }
+    if rag_context_missing_after_recovery {
+        super::push_agent_stream_message(
+            push_tx,
+            &workdir_string,
+            &selected_agent.id,
+            &init_request_id,
+            "system",
+            "RagContextMissing 지속 감지: 재인덱싱 후에도 context가 비어 있어 stage 자동실행 재시도를 1회 추가합니다."
+                .to_string(),
+        );
+    }
 
     let pre_worktree_snapshot = {
         if let Some(paths) = read_git_changed_paths(&workdir_path).await {
@@ -1892,12 +1968,14 @@ pub(super) async fn execute_auto_stage_command(
     let risk_level = super::normalize_task_risk(active_task);
     let stdout_capture_path = work_output_dir.join(RUNTIME_STDOUT_CAPTURE_FILE);
 
-    // --- Retry loop: P2 — PLAN도 1회 재시도 허용, WORK+enforce는 3회 ---
-    let max_attempts: u32 = match stage {
+    // --- Retry loop: PLAN도 1회 재시도 허용, WORK+enforce는 3회 ---
+    // RagContextMissing이 복구되지 않으면 재인덱싱 이후 1회 추가 재시도한다.
+    let base_attempts: u32 = match stage {
         "WORK" if enforce_work_change => 3,
         "PLAN" => 2,
         _ => 1,
     };
+    let max_attempts = base_attempts + u32::from(rag_context_missing_after_recovery);
     let mut retry_context: Option<String> = None;
     let mut last_outcome =
         super::CommandExecutionOutcome::failed("자동 실행이 시작되지 않았습니다.".to_string());
@@ -2099,7 +2177,9 @@ pub(super) async fn execute_auto_stage_command(
                 .message()
                 .map(|m| m.to_string())
                 .unwrap_or_else(|| "CLI 실행 실패".to_string());
-            let failure_kind = detect_failure_kind(&reason);
+            let reason_with_context = attach_reason_codes(&reason, &context_reason_codes);
+            let failure_kind = detect_failure_kind(&reason_with_context);
+            let normalized_reason = tagged_failure(failure_kind, &reason_with_context);
             super::push_agent_stream_message(
                 push_tx,
                 &workdir_string,
@@ -2114,8 +2194,8 @@ pub(super) async fn execute_auto_stage_command(
                     max_attempts,
                 ),
             );
-            retry_context = Some(build_retry_context(&reason, failure_kind));
-            last_outcome = outcome;
+            retry_context = Some(build_retry_context(&normalized_reason, failure_kind));
+            last_outcome = super::CommandExecutionOutcome::failed(normalized_reason);
             continue 'attempt_loop;
         }
 
@@ -3828,7 +3908,11 @@ fn is_forbidden_template_source_path(path: &str) -> bool {
 
 /// P4: 실패 메시지에서 원인 종류를 분류한다.
 fn detect_failure_kind(reason: &str) -> RuntimeFailureKind {
-    if reason.contains("failureKind=ScopeViolation") || reason.contains("범위 밖") {
+    if reason.contains("failureKind=RagContextMissing")
+        || reason.contains("reasonCodes=[RagContextMissing")
+    {
+        RuntimeFailureKind::RagContextMissing
+    } else if reason.contains("failureKind=ScopeViolation") || reason.contains("범위 밖") {
         RuntimeFailureKind::ScopeViolation
     } else if reason.contains("failureKind=TargetFileCoverageLow") || reason.contains("적중률 미달")
     {
@@ -3946,6 +4030,12 @@ mod tests {
 
     #[test]
     fn detect_failure_kind_recognizes_scope_and_verification_markers() {
+        assert_eq!(
+            detect_failure_kind(
+                "failureKind=RagContextMissing reasonCodes=[RagContextMissing] RAG context 누락",
+            ),
+            super::RuntimeFailureKind::RagContextMissing
+        );
         assert_eq!(
             detect_failure_kind("failureKind=ScopeViolation targetFiles 범위를 벗어난 변경"),
             super::RuntimeFailureKind::ScopeViolation
