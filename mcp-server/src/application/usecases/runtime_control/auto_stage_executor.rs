@@ -1807,9 +1807,9 @@ pub(super) async fn execute_auto_stage_command(
                 "stderr",
                 format!("자동 실행 provider 결정 실패: {}", error),
             );
-            return super::CommandExecutionOutcome::failed(format!(
-                "자동 실행 provider 결정 실패: {}",
-                error
+            return super::CommandExecutionOutcome::failed(tagged_failure(
+                RuntimeFailureKind::Unknown,
+                format!("자동 실행 provider 결정 실패: {}", error).as_str(),
             ));
         }
     };
@@ -1826,9 +1826,13 @@ pub(super) async fn execute_auto_stage_command(
                 provider_binary
             ),
         );
-        return super::CommandExecutionOutcome::failed(format!(
-            "자동 실행 불가: `{}` CLI가 설치되어 있지 않습니다.",
-            provider_binary
+        return super::CommandExecutionOutcome::failed(tagged_failure(
+            RuntimeFailureKind::Unknown,
+            format!(
+                "자동 실행 불가: `{}` CLI가 설치되어 있지 않습니다.",
+                provider_binary
+            )
+            .as_str(),
         ));
     }
 
@@ -2217,9 +2221,9 @@ pub(super) async fn execute_auto_stage_command(
                     "stderr",
                     format!("자동 실행 명령 생성 실패: {}", error),
                 );
-                return super::CommandExecutionOutcome::failed(format!(
-                    "자동 실행 명령 생성 실패: {}",
-                    error
+                return super::CommandExecutionOutcome::failed(tagged_failure(
+                    RuntimeFailureKind::Unknown,
+                    format!("자동 실행 명령 생성 실패: {}", error).as_str(),
                 ));
             }
         };
@@ -2609,10 +2613,10 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
                     artifact_summary, runtime_summary, committed_summary
                 ),
             );
-            let failed = super::CommandExecutionOutcome::failed(
-                "유효한 WORK 소스 변경이 감지되지 않았습니다. 프로젝트 소스 파일 1개 이상을 수정하세요."
-                    .to_string(),
-            );
+            let failed = super::CommandExecutionOutcome::failed(tagged_failure(
+                RuntimeFailureKind::ArtifactOnly,
+                "유효한 WORK 소스 변경이 감지되지 않았습니다. 프로젝트 소스 파일 1개 이상을 수정하세요.",
+            ));
             retry_context = Some(build_retry_context(
                 &reason,
                 RuntimeFailureKind::ArtifactOnly,
