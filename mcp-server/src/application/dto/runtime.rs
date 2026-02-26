@@ -589,9 +589,17 @@ pub struct RuntimeReasonCodeSummaryItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_timestamp: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_attempts: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_successes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_recovered_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
