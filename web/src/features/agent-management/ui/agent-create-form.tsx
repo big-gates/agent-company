@@ -32,6 +32,27 @@ const defaultValues: AgentFormValues = {
 };
 
 const providerOptions: AgentType[] = ["codex", "claude", "gemini"];
+const preferredProviderByOrgLevel: Record<OrgLevel, AgentType> = {
+  chief: "claude",
+  lead: "codex",
+  member: "codex",
+};
+
+function resolveRecommendedProvider(
+  orgLevel: OrgLevel,
+  providerStatusMap: Map<AgentType, { creatable: boolean; reason?: string }>,
+) {
+  const preferred = preferredProviderByOrgLevel[orgLevel];
+  if (providerStatusMap.get(preferred)?.creatable) {
+    return preferred;
+  }
+
+  return (
+    providerOptions.find((provider) => providerStatusMap.get(provider)?.creatable) ||
+    preferred
+  );
+}
+
 const fallbackGuidelineRoles: RuntimeAgentGuidelineRole[] = [
   {
     roleName: "strategy-chief",
@@ -120,23 +141,29 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
 
     const current = form.getValues("type");
     const currentStatus = providerStatusMap.get(current);
-    if (currentStatus?.creatable) {
+    const dirtyType = !!form.formState.dirtyFields.type;
+    const recommended = resolveRecommendedProvider(selectedOrgLevel, providerStatusMap);
+
+    if (currentStatus?.creatable && dirtyType) {
+      return;
+    }
+    if (current === recommended && currentStatus?.creatable) {
       return;
     }
 
-    const firstAvailable = providerOptions.find(
-      (provider) => providerStatusMap.get(provider)?.creatable,
-    );
-
-    if (firstAvailable) {
-      form.setValue("type", firstAvailable, {
-        shouldDirty: true,
-        shouldTouch: true,
-        shouldValidate: true,
-      });
-      form.clearErrors("type");
-    }
-  }, [form, providerStatusMap, providersQuery.data]);
+    form.setValue("type", recommended, {
+      shouldDirty: false,
+      shouldTouch: true,
+      shouldValidate: true,
+    });
+    form.clearErrors("type");
+  }, [
+    form,
+    providerStatusMap,
+    providersQuery.data,
+    selectedOrgLevel,
+    form.formState.dirtyFields.type,
+  ]);
 
   useEffect(() => {
     if (!guidelineQuery.data) {
@@ -225,6 +252,9 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
             );
           })}
         </select>
+        <span style={{ fontSize: "12px", color: "var(--ac-ref-color-slate400, #94a3b8)" }}>
+          기본 전략: chief=claude(기획/리스크), lead/member=codex(코딩). 필요 시 변경 가능.
+        </span>
         <span className="error">{getFieldErrorMessage(form.formState.errors.type)}</span>
       </div>
 

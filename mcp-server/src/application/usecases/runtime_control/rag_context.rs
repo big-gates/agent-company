@@ -11,7 +11,7 @@ use crate::domain::runtime::{
     entities::WorkTask,
     rag_context_policy::{
         build_rag_query_for_stage, compact_multiline_context, extract_rag_hint_line,
-        normalize_stage_for_rag, truncate_with_ellipsis,
+        normalize_stage_for_rag, recommended_rag_top_k_for_stage, truncate_with_ellipsis,
     },
 };
 
@@ -113,6 +113,8 @@ pub(super) async fn search_rag_context_excerpt(
     if query.is_empty() {
         return None;
     }
+    let recommended_top_k = recommended_rag_top_k_for_stage(role, stage);
+    let top_k = budget.rag_top_k.max(recommended_top_k);
 
     let rag_data_dir = workdir.join(".agentCompany").join("rag-engine-data");
     let rag_docs_root = company_dir.join("knowledge-base");
@@ -123,7 +125,7 @@ pub(super) async fn search_rag_context_excerpt(
         query: &query,
         role,
         rag_stage,
-        top_k: budget.rag_top_k,
+        top_k,
         rag_data_dir: &rag_data_dir,
         rag_docs_root: &rag_docs_root,
     };

@@ -12,6 +12,8 @@ use crate::application::{
 
 const DEFAULT_OPENAI_RESPONSES_URL: &str = "https://api.openai.com/v1/responses";
 const DEFAULT_MODEL: &str = "gpt-4.1-mini";
+const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 1_024;
+const DEFAULT_MAX_OUTPUT_CHARS: usize = 1_600;
 
 #[derive(Debug, Clone)]
 pub struct OpenAiLlmAdapter {
@@ -19,6 +21,8 @@ pub struct OpenAiLlmAdapter {
     base_url: String,
     model: String,
     timeout_ms: u64,
+    max_output_tokens: u32,
+    max_output_chars: usize,
     api_key: Option<String>,
 }
 
@@ -32,6 +36,16 @@ impl OpenAiLlmAdapter {
             .ok()
             .and_then(|value| value.parse::<u64>().ok())
             .unwrap_or(8_000);
+        let max_output_tokens = env::var("AGENT_COMPANY_LLM_MAX_OUTPUT_TOKENS")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            .filter(|value| *value >= 64)
+            .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS);
+        let max_output_chars = env::var("AGENT_COMPANY_LLM_MAX_OUTPUT_CHARS")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .map(|value| if value == 0 { usize::MAX } else { value })
+            .unwrap_or(DEFAULT_MAX_OUTPUT_CHARS);
 
         let api_key = env::var("OPENAI_API_KEY").ok().and_then(|value| {
             let trimmed = value.trim().to_string();
@@ -47,6 +61,8 @@ impl OpenAiLlmAdapter {
             base_url,
             model,
             timeout_ms,
+            max_output_tokens,
+            max_output_chars,
             api_key,
         }
     }
@@ -56,8 +72,8 @@ impl OpenAiLlmAdapter {
             "당신은 Virtual AI Agent Company의 실행 에이전트이다.".to_string(),
             format!("role-prompt-version: {}", input.role_prompt_version),
             input.role_prompt.clone(),
-            "반드시 한국어로 짧고 실행 가능한 진행 메시지 1문장만 작성한다.".to_string(),
-            "출력은 120자 이내, 불필요한 수식어 금지, 단계(stage)와 다음 행동이 드러나야 한다."
+            "반드시 한국어로 실행 가능한 진행 메시지를 작성한다.".to_string(),
+            "단계(stage), 다음 행동, 핵심 리스크를 빠뜨리지 말고 실행 가능한 메시지로 작성한다."
                 .to_string(),
             "민감정보/시크릿/API 키/개인정보는 절대 출력하지 않는다.".to_string(),
         ]
@@ -140,7 +156,7 @@ impl LlmPort for OpenAiLlmAdapter {
         let request_body = json!({
             "model": self.model,
             "temperature": 0.3,
-            "max_output_tokens": 120,
+            "max_output_tokens": self.max_output_tokens,
             "input": [
                 {
                     "role": "system",
@@ -178,7 +194,15 @@ impl LlmPort for OpenAiLlmAdapter {
             return Ok(None);
         };
 
-        let limited = text.chars().take(120).collect::<String>();
+        let limited = limit_output_chars(&text, self.max_output_chars);
         Ok(Some(limited))
     }
+}
+
+fn limit_output_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+
+    text.chars().take(max_chars).collect::<String>()
 }

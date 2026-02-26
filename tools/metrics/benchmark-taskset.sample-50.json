@@ -1,0 +1,310 @@
+{
+  "requiredCounts": {
+    "product": 20,
+    "bugfix": 10,
+    "refactor": 10,
+    "opsPolicy": 10
+  },
+  "tasks": [
+    {
+      "id": "product-001",
+      "category": "product",
+      "timeoutSec": 1800,
+      "instruction": "대시보드 지시 입력 UX를 개선하고 simple/advanced 모드 안내를 명확히 한다."
+    },
+    {
+      "id": "product-002",
+      "category": "product",
+      "timeoutSec": 1800,
+      "instruction": "Directive 등록 후 실행 상태 피드백 메시지를 단계별로 개선한다."
+    },
+    {
+      "id": "product-003",
+      "category": "product",
+      "timeoutSec": 1800,
+      "instruction": "승인 인박스의 전환 조건 설명 문구를 사용자 관점으로 재작성한다."
+    },
+    {
+      "id": "product-004",
+      "category": "product",
+      "timeoutSec": 1800,
+      "instruction": "Goal 보드에서 blocked 카드의 원인 태그를 시각적으로 구분한다."
+    },
+    {
+      "id": "product-005",
+      "category": "product",
+      "timeoutSec": 1800,
+      "instruction": "자동 후속 directive 추천을 검토 가능한 체크리스트 UI로 확장한다."
+    },
+    {
+      "id": "product-006",
+      "category": "product",
+      "timeoutSec": 1800,
+      "instruction": "Runtime 설정 패널의 설명 텍스트를 비개발자 중심으로 단순화한다."
+    },
+    {
+      "id": "product-007",
+      "category": "product",
+      "timeoutSec": 1800,
+      "instruction": "보고서 허브에서 workId별 필터와 정렬 옵션을 추가한다."
+    },
+    {
+      "id": "product-008",
+      "category": "product",
+      "timeoutSec": 1800,
+      "instruction": "조직도 패널에서 chief group 전환 UX를 개선하고 상태를 유지한다."
+    },
+    {
+      "id": "product-009",
+      "category": "product",
+      "timeoutSec": 1800,
+      "instruction": "수동 승인 입력 폼의 유효성 오류 메시지를 구체화한다."
+    },
+    {
+      "id": "product-010",
+      "category": "product",
+      "timeoutSec": 1800,
+      "instruction": "WORK 단계 진행률 표시를 stage 이벤트 기반으로 안정화한다."
+    },
+    {
+      "id": "product-011",
+      "category": "product",
+      "timeoutSec": 1800,
+      "instruction": "지시 텍스트 영역 placeholder를 운영 모드별로 차등 제공한다."
+    },
+    {
+      "id": "product-012",
+      "category": "product",
+      "timeoutSec": 1800,
+      "instruction": "자동 실행 로그 뷰어의 검색/하이라이트 기능을 추가한다."
+    },
+    {
+      "id": "product-013",
+      "category": "product",
+      "timeoutSec": 1800,
+      "instruction": "Directive 초안 생성 후 수정 이력 표시를 추가한다."
+    },
+    {
+      "id": "product-014",
+      "category": "product",
+      "timeoutSec": 1800,
+      "instruction": "follow-up 제안 카드를 반영/무시 액션으로 분리한다."
+    },
+    {
+      "id": "product-015",
+      "category": "product",
+      "timeoutSec": 1800,
+      "instruction": "runtime metrics 카드에 first-pass 관련 요약을 노출한다."
+    },
+    {
+      "id": "product-016",
+      "category": "product",
+      "timeoutSec": 1800,
+      "instruction": "capacity 정책 저장 성공/실패 토스트 메시지 품질을 개선한다."
+    },
+    {
+      "id": "product-017",
+      "category": "product",
+      "timeoutSec": 1800,
+      "instruction": "RAG 재인덱싱 진행 상태를 단계(progress)로 시각화한다."
+    },
+    {
+      "id": "product-018",
+      "category": "product",
+      "timeoutSec": 1800,
+      "instruction": "작업 목록에서 high-risk task를 우선 배치하는 정렬 옵션을 추가한다."
+    },
+    {
+      "id": "product-019",
+      "category": "product",
+      "timeoutSec": 1800,
+      "instruction": "조직도 노드 상세에 primary KPI 요약을 노출한다."
+    },
+    {
+      "id": "product-020",
+      "category": "product",
+      "timeoutSec": 1800,
+      "instruction": "CEO 대시보드에서 directive 실행 버튼의 상태 전이를 더 명확히 한다."
+    },
+    {
+      "id": "bugfix-001",
+      "category": "bugfix",
+      "timeoutSec": 1800,
+      "instruction": "follow-up 반복 감지에서 유사 제목이 누락되는 케이스를 재현하고 수정한다."
+    },
+    {
+      "id": "bugfix-002",
+      "category": "bugfix",
+      "timeoutSec": 1800,
+      "instruction": "simple 모드 초안 생성 후 입력 텍스트 변경 시 stale draft 잔존 버그를 수정한다."
+    },
+    {
+      "id": "bugfix-003",
+      "category": "bugfix",
+      "timeoutSec": 1800,
+      "instruction": "directive 제출 시 dueBy 기본값이 누락되는 경계 케이스를 수정한다."
+    },
+    {
+      "id": "bugfix-004",
+      "category": "bugfix",
+      "timeoutSec": 1800,
+      "instruction": "runtime snapshot 이벤트에서 transitionKey 누락 파싱 오류를 수정한다."
+    },
+    {
+      "id": "bugfix-005",
+      "category": "bugfix",
+      "timeoutSec": 1800,
+      "instruction": "org chart 조회 시 groupId가 비어 있는 노드 처리 버그를 수정한다."
+    },
+    {
+      "id": "bugfix-006",
+      "category": "bugfix",
+      "timeoutSec": 1800,
+      "instruction": "RAG 검색 실패 시 stderr 노이즈가 UI에 과도하게 노출되는 버그를 수정한다."
+    },
+    {
+      "id": "bugfix-007",
+      "category": "bugfix",
+      "timeoutSec": 1800,
+      "instruction": "manual command 실행 후 cancel 상태 정리가 누락되는 버그를 수정한다."
+    },
+    {
+      "id": "bugfix-008",
+      "category": "bugfix",
+      "timeoutSec": 1800,
+      "instruction": "task readjustment 생성 시 source workId 연결이 틀리는 케이스를 수정한다."
+    },
+    {
+      "id": "bugfix-009",
+      "category": "bugfix",
+      "timeoutSec": 1800,
+      "instruction": "approval 이벤트 중복 기록으로 blocked rate가 왜곡되는 문제를 수정한다."
+    },
+    {
+      "id": "bugfix-010",
+      "category": "bugfix",
+      "timeoutSec": 1800,
+      "instruction": "WORK 완료 판정에서 artifact-only 변경 검출 오탐 케이스를 수정한다."
+    },
+    {
+      "id": "refactor-001",
+      "category": "refactor",
+      "timeoutSec": 1800,
+      "instruction": "runtime_control.rs의 directive 파싱 유틸을 모듈로 분리하고 회귀 테스트를 추가한다."
+    },
+    {
+      "id": "refactor-002",
+      "category": "refactor",
+      "timeoutSec": 1800,
+      "instruction": "follow_up 로직의 제목 정규화/유사도 계산 코드를 함수 단위로 정리한다."
+    },
+    {
+      "id": "refactor-003",
+      "category": "refactor",
+      "timeoutSec": 1800,
+      "instruction": "stage_prompting 구성 코드를 역할별 블록 생성 함수로 리팩터링한다."
+    },
+    {
+      "id": "refactor-004",
+      "category": "refactor",
+      "timeoutSec": 1800,
+      "instruction": "RAG context 검색과 캐시 로직을 책임 단위로 분리한다."
+    },
+    {
+      "id": "refactor-005",
+      "category": "refactor",
+      "timeoutSec": 1800,
+      "instruction": "organization_routing의 member score 계산 코드를 가독성 중심으로 재구성한다."
+    },
+    {
+      "id": "refactor-006",
+      "category": "refactor",
+      "timeoutSec": 1800,
+      "instruction": "runtime metrics 집계 코드에서 중복 파싱 로직을 통합한다."
+    },
+    {
+      "id": "refactor-007",
+      "category": "refactor",
+      "timeoutSec": 1800,
+      "instruction": "dashboard.tsx의 directive 제출 플로우를 custom hook으로 분리한다."
+    },
+    {
+      "id": "refactor-008",
+      "category": "refactor",
+      "timeoutSec": 1800,
+      "instruction": "agent create form의 provider 선택 로직을 테스트 가능한 유틸로 분리한다."
+    },
+    {
+      "id": "refactor-009",
+      "category": "refactor",
+      "timeoutSec": 1800,
+      "instruction": "runtime settings 저장/복원 로직의 중복 코드를 정리한다."
+    },
+    {
+      "id": "refactor-010",
+      "category": "refactor",
+      "timeoutSec": 1800,
+      "instruction": "benchmark 스크립트의 공통 API 호출 유틸을 분리해 재사용한다."
+    },
+    {
+      "id": "ops-policy-001",
+      "category": "opsPolicy",
+      "timeoutSec": 1200,
+      "instruction": "승인 매트릭스 검증 실패 시 차단 사유 문구를 표준 템플릿으로 통일한다."
+    },
+    {
+      "id": "ops-policy-002",
+      "category": "opsPolicy",
+      "timeoutSec": 1200,
+      "instruction": "directive 제출 정책 문서를 업데이트하고 런타임 경고 문구와 동기화한다."
+    },
+    {
+      "id": "ops-policy-003",
+      "category": "opsPolicy",
+      "timeoutSec": 1200,
+      "instruction": "follow-up 자동 생성 차단 조건을 운영 가이드에 반영한다."
+    },
+    {
+      "id": "ops-policy-004",
+      "category": "opsPolicy",
+      "timeoutSec": 1200,
+      "instruction": "고위험 작업 승인 절차를 governed/silicon-valley 모드별로 점검한다."
+    },
+    {
+      "id": "ops-policy-005",
+      "category": "opsPolicy",
+      "timeoutSec": 1200,
+      "instruction": "cycle-end 사용자 승인 필수 조건의 로그/문서 문구를 일치시킨다."
+    },
+    {
+      "id": "ops-policy-006",
+      "category": "opsPolicy",
+      "timeoutSec": 1200,
+      "instruction": "RAG 재인덱싱 실패 대응 절차를 운영 문서와 시스템 로그에 반영한다."
+    },
+    {
+      "id": "ops-policy-007",
+      "category": "opsPolicy",
+      "timeoutSec": 1200,
+      "instruction": "agent 생성 기본 전략(chief/lead/member provider)을 가이드에 명문화한다."
+    },
+    {
+      "id": "ops-policy-008",
+      "category": "opsPolicy",
+      "timeoutSec": 1200,
+      "instruction": "artifact-only 금지 정책 위반 시 안내 문구와 차단 사유를 정비한다."
+    },
+    {
+      "id": "ops-policy-009",
+      "category": "opsPolicy",
+      "timeoutSec": 1200,
+      "instruction": "blocked reason taxonomy를 KPI 집계 기준과 맞게 정규화한다."
+    },
+    {
+      "id": "ops-policy-010",
+      "category": "opsPolicy",
+      "timeoutSec": 1200,
+      "instruction": "벤치마크 실행 전 사전 점검 체크리스트를 운영 문서로 추가한다."
+    }
+  ]
+}

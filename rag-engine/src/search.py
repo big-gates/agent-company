@@ -14,18 +14,19 @@ _RRF_K = 60
 
 # 역할×단계 기반 도메인 힌트
 _ROLE_STAGE_DOMAIN_HINTS: dict[str, list[str]] = {
-    "chief:plan": ["governance", "agents", "operations"],
-    "chief:work": ["governance", "technical", "agents"],
-    "chief:review": ["governance", "history", "agents"],
-    "chief:compound": ["governance", "agents", "operations", "technical"],
-    "lead:plan": ["agents", "governance", "technical"],
-    "lead:work": ["agents", "technical", "operations"],
-    "lead:review": ["agents", "history", "governance"],
-    "lead:compound": ["agents", "technical", "governance", "operations"],
-    "member:plan": ["agents", "technical"],
-    "member:work": ["technical", "agents", "operations"],
-    "member:review": ["history", "technical", "agents"],
-    "member:compound": ["technical", "agents", "operations"],
+    # rag-agent-core/context-model/query-patterns.md (36 patterns) 기준
+    "chief:plan": ["governance", "operations", "agents"],
+    "chief:work": ["governance", "agents", "operations"],
+    "chief:review": ["governance", "operations", "agents"],
+    "chief:compound": ["history", "rag_pipeline", "technical"],
+    "lead:plan": ["governance", "agents"],
+    "lead:work": ["technical", "operations", "agents", "governance"],
+    "lead:review": ["agents", "technical", "governance", "operations"],
+    "lead:compound": ["history"],
+    "member:plan": ["agents", "technical", "governance"],
+    "member:work": ["technical", "governance", "history"],
+    "member:review": ["agents", "technical"],
+    "member:compound": ["history", "agents"],
 }
 
 

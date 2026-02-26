@@ -9,10 +9,10 @@ use super::{
 };
 
 const LANGUAGE_MAX_CHARS: usize = 64;
-const STREAM_CONTENT_MAX_CHARS: usize = 4_000;
-const DOD_ITEM_MAX_CHARS: usize = 180;
-const COLLAB_ITEM_MAX_CHARS: usize = 160;
-const ARTIFACT_ITEM_MAX_CHARS: usize = 120;
+const STREAM_CONTENT_MAX_CHARS: usize = 24_000;
+const DOD_ITEM_MAX_CHARS: usize = 320;
+const COLLAB_ITEM_MAX_CHARS: usize = 260;
+const ARTIFACT_ITEM_MAX_CHARS: usize = 220;
 const COMPACTION_MARKER: &str = "\n...\n[중간 지시 생략: 컨텍스트 압축]\n...\n";
 
 #[derive(Debug, Clone, Copy)]
@@ -228,24 +228,24 @@ fn append_language_guide(command: &str, language: Option<&str>) -> String {
 
 fn dod_item_limit(org_level: &str) -> usize {
     match resolve_org_level(org_level) {
-        RuntimeOrgLevel::Chief => 8,
-        RuntimeOrgLevel::Member => 5,
-        RuntimeOrgLevel::Lead => 6,
+        RuntimeOrgLevel::Chief => 14,
+        RuntimeOrgLevel::Member => 10,
+        RuntimeOrgLevel::Lead => 12,
     }
 }
 
 fn collaboration_item_limit(org_level: &str) -> usize {
     match resolve_org_level(org_level) {
-        RuntimeOrgLevel::Chief => 4,
-        RuntimeOrgLevel::Member => 2,
-        RuntimeOrgLevel::Lead => 3,
+        RuntimeOrgLevel::Chief => 6,
+        RuntimeOrgLevel::Member => 4,
+        RuntimeOrgLevel::Lead => 5,
     }
 }
 
 fn artifact_item_limit(stage: &str) -> usize {
     match resolve_runtime_stage(stage) {
-        RuntimeStage::Plan | RuntimeStage::Review => 4,
-        _ => 3,
+        RuntimeStage::Plan | RuntimeStage::Review => 6,
+        _ => 5,
     }
 }
 
@@ -279,8 +279,8 @@ fn truncate_preserving_edges(value: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        InstructionPolicyContext, build_agent_instruction, truncate_stream_payload,
-        validate_optional_language,
+        InstructionPolicyContext, STREAM_CONTENT_MAX_CHARS, build_agent_instruction,
+        truncate_stream_payload, validate_optional_language,
     };
 
     #[test]
@@ -322,7 +322,7 @@ mod tests {
     #[test]
     fn build_agent_instruction_limits_dod_items_for_member() {
         let rendered = build_agent_instruction(
-            "DoD:\n- a\n- b\n- c\n- d\n- e\n- f\n- g",
+            "DoD:\n- a\n- b\n- c\n- d\n- e\n- f\n- g\n- h\n- i\n- j\n- k\n- l",
             InstructionPolicyContext {
                 org_level: "member",
                 stage: "WORK",
@@ -330,9 +330,9 @@ mod tests {
             },
         );
 
-        assert!(rendered.contains("- e"));
-        assert!(!rendered.contains("- f"));
-        assert!(!rendered.contains("- g"));
+        assert!(rendered.contains("- j"));
+        assert!(!rendered.contains("- k"));
+        assert!(!rendered.contains("- l"));
     }
 
     #[test]
@@ -353,7 +353,7 @@ mod tests {
     #[test]
     fn build_agent_instruction_limits_collaboration_and_artifacts() {
         let rendered = build_agent_instruction(
-            "협업 규칙:\n- a\n- b\n- c\n- d\n\n권장 산출물(현재 stage 기준):\n- x\n- y\n- z\n- zz",
+            "협업 규칙:\n- a\n- b\n- c\n- d\n- e\n\n권장 산출물(현재 stage 기준):\n- x\n- y\n- z\n- zz\n- zzz\n- zzzz",
             InstructionPolicyContext {
                 org_level: "member",
                 stage: "WORK",
@@ -362,10 +362,10 @@ mod tests {
         );
 
         assert!(rendered.contains("- a"));
-        assert!(rendered.contains("- b"));
-        assert!(!rendered.contains("- c"));
-        assert!(rendered.contains("- z"));
-        assert!(!rendered.contains("- zz"));
+        assert!(rendered.contains("- d"));
+        assert!(!rendered.contains("- e"));
+        assert!(rendered.contains("- zzz"));
+        assert!(!rendered.contains("- zzzz"));
     }
 
     #[test]
@@ -386,9 +386,9 @@ mod tests {
 
     #[test]
     fn truncate_stream_payload_limits_length() {
-        let payload = "x".repeat(4_050);
+        let payload = "x".repeat(STREAM_CONTENT_MAX_CHARS + 50);
         let rendered = truncate_stream_payload(&payload);
         assert!(rendered.ends_with(" ..."));
-        assert!(rendered.chars().count() <= 4_004);
+        assert!(rendered.chars().count() <= STREAM_CONTENT_MAX_CHARS + 4);
     }
 }

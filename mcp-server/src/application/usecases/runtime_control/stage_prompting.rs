@@ -5,6 +5,7 @@ use crate::{
             agent_instruction_profile, compact_list_items, compact_title, parse_bulleted_items,
             render_bulleted_items, stage_report_focus_hint,
         },
+        context_budget_policy::runtime_context_budget,
         services::{stage_collaboration_instruction, stage_required_outputs},
     },
 };
@@ -18,6 +19,7 @@ pub(super) fn build_auto_stage_command(
     operating_mode: &str,
     policy_hash: &str,
     output_dir: &str,
+    rag_excerpt: Option<&str>,
 ) -> String {
     let profile = agent_instruction_profile(agent.org_level.as_str(), stage);
     let compacted_title = compact_title(task.title.as_str(), profile.max_title_chars);
@@ -43,6 +45,48 @@ pub(super) fn build_auto_stage_command(
         profile.max_dod_item_chars,
     );
     let reporting_hint = stage_report_focus_hint(stage);
+    let goal_line = task
+        .goal
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| compact_title(value, 220))
+        .unwrap_or_else(|| compacted_title.clone());
+    let target_files_lines = if task.target_files.is_empty() {
+        "- (미지정) 작업 시작 전 실제 수정 파일 경로를 명시".to_string()
+    } else {
+        render_bulleted_items(&compact_list_items(
+            &task.target_files,
+            6,
+            profile.max_dod_item_chars,
+        ))
+    };
+    let verification_lines = if task.verification_commands.is_empty() {
+        "- (미지정) 적절한 검증 명령을 직접 선정해 실행".to_string()
+    } else {
+        render_bulleted_items(&compact_list_items(
+            &task.verification_commands,
+            6,
+            profile.max_dod_item_chars,
+        ))
+    };
+    let non_goals_lines = if task.non_goals.is_empty() {
+        "- (없음) 작업 중 비범위 항목이 생기면 즉시 명시".to_string()
+    } else {
+        render_bulleted_items(&compact_list_items(
+            &task.non_goals,
+            4,
+            profile.max_dod_item_chars,
+        ))
+    };
+    let rag_context_limit = runtime_context_budget(agent.org_level.as_str(), stage)
+        .rag_context_max_chars
+        .max(1_200);
+    let rag_context_block = rag_excerpt
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| compact_title(value, rag_context_limit))
+        .unwrap_or_else(|| "조회 결과 없음".to_string());
     let work_role_instruction = build_work_role_instruction(stage, agent, task);
     let cycle_end_commit_instruction = build_cycle_end_commit_instruction(stage);
     let work_role_instruction_block = if work_role_instruction.is_empty() {
@@ -63,6 +107,21 @@ title={title}\n\
 outputDir={output_dir}\n\
 DoD:\n\
 {dod_lines}\n\
+\n\
+Directive Goal:\n\
+- {goal_line}\n\
+\n\
+Target Files:\n\
+{target_files_lines}\n\
+\n\
+Verification Commands:\n\
+{verification_lines}\n\
+\n\
+Non-Goals:\n\
+{non_goals_lines}\n\
+\n\
+RAG Context Excerpt (role/stage):\n\
+{rag_context_block}\n\
 \n\
 협업 규칙:\n\
 - chief -> lead -> member 보고 체계를 준수하세요.\n\
@@ -95,6 +154,11 @@ DoD:\n\
         agent_name = agent.display_name,
         title = compacted_title,
         output_dir = output_dir,
+        goal_line = goal_line,
+        target_files_lines = target_files_lines,
+        verification_lines = verification_lines,
+        non_goals_lines = non_goals_lines,
+        rag_context_block = rag_context_block,
         collaboration_instruction = collaboration_instruction,
         required_outputs = required_outputs,
         reporting_hint = reporting_hint,
@@ -169,6 +233,10 @@ mod tests {
             work_id: "work-abc".to_string(),
             title: "워크플로우 최적화".to_string(),
             dod: vec!["속도 개선".to_string()],
+            goal: None,
+            target_files: Vec::new(),
+            verification_commands: Vec::new(),
+            non_goals: Vec::new(),
             assignee: "chief-1".to_string(),
             status: "working".to_string(),
             directive_id: None,
@@ -204,11 +272,13 @@ mod tests {
             "governed",
             "policy-hash",
             ".agentCompany/work/work-abc/work/lead-1",
+            Some("Lead는 work-breakdown 기반으로 멤버 위임을 우선한다."),
         );
 
         assert!(command.contains("lead의 1차 임무는 분해/위임/검증 계획 수립입니다."));
         assert!(command.contains("직접 코드 수정은 기본적으로 지양"));
         assert!(command.contains("work-breakdown.md"));
         assert!(command.contains("member-handoff.md"));
+        assert!(command.contains("RAG Context Excerpt"));
     }
 }
