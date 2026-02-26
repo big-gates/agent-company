@@ -1795,6 +1795,18 @@ function toUiErrorMessage(error: unknown, fallback: string) {
   return fallback;
 }
 
+function isAutoFollowUpNonRetryableError(message: string) {
+  const normalized = message.toLowerCase();
+  return (
+    normalized.includes("런타임 api 호출 실패 (400,") ||
+    normalized.includes("런타임 api 호출 실패 (401,") ||
+    normalized.includes("런타임 api 호출 실패 (403,") ||
+    normalized.includes("런타임 api 호출 실패 (404,") ||
+    normalized.includes("런타임 api 호출 실패 (409,") ||
+    normalized.includes("검증 실패:")
+  );
+}
+
 function summarizeActiveTask(snapshot: RuntimeSnapshot) {
   const liveState = snapshot.liveState;
   if (!liveState || typeof liveState !== "object") {
@@ -3892,10 +3904,19 @@ export function DashboardPage() {
       })
       .catch((error) => {
         autoFollowUpSubmittedKeysRef.current.delete(submissionKey);
+        const errorMessage = toUiErrorMessage(error, "directive 실행 오류");
+        if (isAutoFollowUpNonRetryableError(errorMessage)) {
+          autoFollowUpRetryAfterMsRef.current = 0;
+          autoFollowUpStopAfterCurrentRef.current = false;
+          setAutoFollowUpEnabledForCurrentWorkdir(false);
+          setDirectiveMessage(
+            `[자동 후속] 실행 실패: ${errorMessage} (비재시도 오류로 자동 연쇄 실행을 중지했습니다.)`,
+          );
+          return;
+        }
+
         autoFollowUpRetryAfterMsRef.current = Date.now() + 10_000;
-        setDirectiveMessage(
-          `[자동 후속] 실행 실패: ${toUiErrorMessage(error, "directive 실행 오류")} (10초 후 재시도)`,
-        );
+        setDirectiveMessage(`[자동 후속] 실행 실패: ${errorMessage} (10초 후 재시도)`);
       })
       .finally(() => {
         autoFollowUpSubmittingRef.current = false;
