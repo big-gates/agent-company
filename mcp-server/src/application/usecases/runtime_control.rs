@@ -5470,13 +5470,70 @@ async fn scan_workdir_file_candidates(workdir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// P3: 한글 키워드를 영어 파일 힌트로 변환한다.
+/// 한글 지시는 `contains()`로 파일 경로와 매칭이 어려우므로 영어 동의어로 치환 후 토큰 탐색.
+fn translate_korean_keywords(text: &str) -> String {
+    const MAPPINGS: &[(&str, &str)] = &[
+        ("대시보드", "dashboard"),
+        ("에이전트", "agent"),
+        ("지시", "directive"),
+        ("런타임", "runtime"),
+        ("설정", "settings config"),
+        ("프롬프트", "prompt"),
+        ("보고서", "report"),
+        ("사이클", "cycle"),
+        ("단계", "stage"),
+        ("승인", "approval"),
+        ("검증", "verification"),
+        ("실행", "execution"),
+        ("로그", "log"),
+        ("토큰", "token"),
+        ("벤치마크", "benchmark"),
+        ("메트릭", "metric"),
+        ("워크스페이스", "workspace"),
+        ("파이프라인", "pipeline"),
+        ("임베딩", "embedding"),
+        ("검색", "search retrieval"),
+        ("인덱스", "index"),
+        ("지식베이스", "knowledge"),
+        ("사용자", "user"),
+        ("화면", "ui screen"),
+        ("버튼", "button"),
+        ("모달", "modal"),
+        ("카드", "card"),
+        ("목록", "list"),
+        ("테이블", "table"),
+        ("차트", "chart"),
+        ("알림", "notification"),
+        ("조직", "organization"),
+        ("페르소나", "persona"),
+        ("에러", "error"),
+        ("버그", "bug"),
+        ("개선", "improve"),
+        ("추가", "add"),
+        ("수정", "fix update"),
+        ("삭제", "delete remove"),
+    ];
+    let mut result = text.to_string();
+    for (korean, english) in MAPPINGS {
+        result = result.replace(korean, english);
+    }
+    result
+}
+
 fn infer_simple_mode_target_files(instruction: &str, file_candidates: &[String]) -> Vec<String> {
-    let normalized = instruction.to_lowercase();
+    // P3: 한글 키워드를 영어로 변환한 뒤 토큰 추출 (한글은 파일 경로 contains 매칭 실패)
+    let translated = translate_korean_keywords(instruction);
+    let normalized = translated.to_lowercase();
 
     // Try to match instruction keywords against actual file paths from git
     if !file_candidates.is_empty() {
         // Extract meaningful tokens from instruction (words 3+ chars, skip common stop words)
-        let stop_words = ["the", "and", "for", "with", "that", "this", "from", "into", "해서", "하고", "하면", "에서", "으로", "를", "을", "의", "이", "가"];
+        let stop_words = [
+            "the", "and", "for", "with", "that", "this", "from", "into",
+            "해서", "하고", "하면", "에서", "으로", "를", "을", "의", "이", "가",
+            "하다", "한다", "했다", "하세요", "합니다", "있다", "있는",
+        ];
         let tokens: Vec<&str> = normalized
             .split(|ch: char| !ch.is_alphanumeric() && ch != '-' && ch != '_' && ch != '.')
             .filter(|token| token.len() >= 3 && !stop_words.contains(token))
@@ -6615,9 +6672,38 @@ fn resolve_cli_args(
         return Ok(args);
     }
 
+    // P1: claude에 --system 플래그를 주입해 핵심 역할/제약을 system prompt로 분리한다.
+    // user message보다 system prompt가 LLM에 더 강하게 작동하므로 소스 파일 변경 등 핵심 규칙을 여기에 배치.
+    if provider_binary == "claude" {
+        let system_prompt = build_claude_system_prompt();
+        // 인수 순서: [extra_args..., --system, <system>, prompt]
+        // append_provider_extra_args가 splice(0..0)으로 앞에 삽입하므로
+        // 먼저 [--system, <system>, prompt] 를 만들고 extra_args를 앞에 삽입한다.
+        let mut args = vec![
+            "--system".to_string(),
+            system_prompt,
+            trimmed.to_string(),
+        ];
+        append_provider_extra_args(provider_binary, execution_settings, &mut args)?;
+        return Ok(args);
+    }
+
     let mut args = vec![trimmed.to_string()];
     append_provider_extra_args(provider_binary, execution_settings, &mut args)?;
     Ok(args)
+}
+
+/// P1: claude CLI에 전달하는 system prompt.
+/// 소스 파일 직접 수정, outputDir 용도 구분 등 핵심 제약을 user message와 분리해 주입한다.
+fn build_claude_system_prompt() -> String {
+    "당신은 소프트웨어 엔지니어링 전문가입니다.\n\
+핵심 규칙:\n\
+- 코드 변경은 반드시 프로젝트 소스 파일(.agentCompany/ 외부)을 직접 수정하세요\n\
+- outputDir는 계획서·보고서·로그 전용입니다. 소스 코드를 outputDir에만 작성하면 실패로 처리됩니다\n\
+- 파일 수정 전 항상 해당 파일의 현재 내용을 읽어서 컨텍스트를 파악하세요\n\
+- 검증 명령을 실제로 실행하고 결과를 확인하세요\n\
+- 작업 전 git ls-files로 실제 존재하는 파일을 먼저 확인하세요"
+        .to_string()
 }
 
 fn provider_extra_args_from_settings<'a>(

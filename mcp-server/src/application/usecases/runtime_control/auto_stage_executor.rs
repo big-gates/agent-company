@@ -45,55 +45,57 @@ pub(super) struct RuntimeWorktreeInfo {
 async fn read_plan_stage_context(
     workdir: &Path,
     work_id: &str,
-    agent: &RuntimeUserAgent,
+    _agent: &RuntimeUserAgent,
 ) -> Option<String> {
-    let plan_base = workdir
-        .join(".agentCompany")
-        .join("work")
-        .join(work_id)
-        .join("plan")
-        .join(&agent.id);
+    // P0-B: 모든 에이전트 서브디렉토리를 탐색해 execution-plan.md / chief-brief.md 를 수집한다.
+    // (이전 코드는 현재 에이전트 ID 디렉토리만 탐색해서 chief 이외 에이전트가 WORK를 맡을 때 탐색 실패)
+    const CHAR_LIMIT: usize = 8_000;
+    const PRIORITY_FILES: &[&str] = &["execution-plan.md", "chief-brief.md"];
 
-    // Try agent-specific files first, then any .md in the plan dir
-    let candidates: Vec<PathBuf> = vec![
-        plan_base.join("execution-plan.md"),
-        plan_base.join("chief-brief.md"),
-    ];
-
-    for candidate in &candidates {
-        if let Ok(content) = fs::read_to_string(candidate).await {
-            let trimmed = content.trim();
-            if !trimmed.is_empty() {
-                let chars: String = trimmed.chars().take(3_000).collect();
-                return Some(chars);
-            }
-        }
-    }
-
-    // Fallback: any .md in the plan dir
     let plan_parent = workdir
         .join(".agentCompany")
         .join("work")
         .join(work_id)
         .join("plan");
-    let mut dir_entries = match fs::read_dir(&plan_parent).await {
-        Ok(entries) => entries,
-        Err(_) => return None,
-    };
-    while let Ok(Some(entry)) = dir_entries.next_entry().await {
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) == Some("md") {
-            if let Ok(content) = fs::read_to_string(&path).await {
+
+    // 모든 에이전트 서브디렉토리를 정렬 수집
+    let mut agent_dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(mut entries) = fs::read_dir(&plan_parent).await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            if let Ok(ft) = entry.file_type().await {
+                if ft.is_dir() {
+                    agent_dirs.push(entry.path());
+                }
+            }
+        }
+    }
+    agent_dirs.sort();
+
+    let mut all_content = String::new();
+    for agent_dir in &agent_dirs {
+        for fname in PRIORITY_FILES {
+            let candidate = agent_dir.join(fname);
+            if let Ok(content) = fs::read_to_string(&candidate).await {
                 let trimmed = content.trim();
                 if !trimmed.is_empty() {
-                    let chars: String = trimmed.chars().take(3_000).collect();
-                    return Some(chars);
+                    if !all_content.is_empty() {
+                        all_content.push_str("\n\n---\n\n");
+                    }
+                    all_content.push_str(trimmed);
+                    if all_content.chars().count() >= CHAR_LIMIT {
+                        let chars: String = all_content.chars().take(CHAR_LIMIT).collect();
+                        return Some(chars);
+                    }
                 }
             }
         }
     }
 
-    None
+    if all_content.is_empty() {
+        None
+    } else {
+        Some(all_content)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -208,11 +210,11 @@ pub(super) async fn execute_auto_stage_command(
     let risk_level = super::normalize_task_risk(active_task);
     let stdout_capture_path = work_output_dir.join(RUNTIME_STDOUT_CAPTURE_FILE);
 
-    // --- Retry loop: max 2 retries (3 total) for WORK+enforce, else 1 attempt ---
-    let max_attempts: u32 = if stage == "WORK" && enforce_work_change {
-        3
-    } else {
-        1
+    // --- Retry loop: P2 — PLAN도 1회 재시도 허용, WORK+enforce는 3회 ---
+    let max_attempts: u32 = match stage {
+        "WORK" if enforce_work_change => 3,
+        "PLAN" => 2,
+        _ => 1,
     };
     let mut retry_context: Option<String> = None;
     let mut last_outcome =
@@ -408,6 +410,22 @@ pub(super) async fn execute_auto_stage_command(
                 .message()
                 .map(|m| m.to_string())
                 .unwrap_or_else(|| "CLI 실행 실패".to_string());
+            // P4: 실패 원인 분류 로깅
+            let failure_kind = detect_failure_kind(&reason);
+            super::push_agent_stream_message(
+                push_tx,
+                &workdir_string,
+                &selected_agent.id,
+                &request_id,
+                "system",
+                format!(
+                    "실패 원인 분류: failureKind={} stage={} attempt={}/{}",
+                    failure_kind,
+                    stage,
+                    attempt + 1,
+                    max_attempts,
+                ),
+            );
             retry_context = Some(truncate_with_ellipsis(&reason, 400));
             last_outcome = outcome;
             continue 'attempt_loop;
@@ -481,6 +499,35 @@ pub(super) async fn execute_auto_stage_command(
                 last_outcome = failed;
                 continue 'attempt_loop;
             }
+        }
+
+        // --- P2: PLAN 단계 — execution-plan.md 생성 여부 검증 후 재시도 ---
+        if stage == "PLAN" {
+            let plan_file = work_output_dir.join("execution-plan.md");
+            let plan_exists = tokio::fs::try_exists(&plan_file).await.unwrap_or(false);
+            if !plan_exists {
+                let reason = "PLAN 산출물(execution-plan.md)이 outputDir에 없습니다. \
+                    git ls-files로 파일 목록을 확인하고 execution-plan.md를 반드시 작성하세요."
+                    .to_string();
+                super::push_agent_stream_message(
+                    push_tx,
+                    &workdir_string,
+                    &selected_agent.id,
+                    "plan-output-verifier",
+                    "stderr",
+                    format!(
+                        "PLAN 결과 반려: failureKind=PlanArtifactMissing attempt={}/{} {}",
+                        attempt + 1,
+                        max_attempts,
+                        reason
+                    ),
+                );
+                retry_context = Some(reason.clone());
+                last_outcome =
+                    super::CommandExecutionOutcome::failed("PlanArtifactMissing".to_string());
+                continue 'attempt_loop;
+            }
+            return outcome;
         }
 
         // --- For non-WORK or non-enforced: return immediately ---
@@ -1918,6 +1965,25 @@ fn is_forbidden_template_source_path(path: &str) -> bool {
             path == *prefix || path.starts_with(prefix)
         }
     })
+}
+
+/// P4: 실패 메시지에서 원인 종류를 분류한다.
+fn detect_failure_kind(reason: &str) -> &'static str {
+    if reason.contains("PlanArtifactMissing") || reason.contains("execution-plan.md") {
+        "PlanArtifactMissing"
+    } else if reason.contains("브랜치 변경") {
+        "BranchChanged"
+    } else if reason.contains("루트 템플릿") || reason.contains("knowledge-base/") || reason.contains("rag-agent-core/") {
+        "ForbiddenTemplate"
+    } else if reason.contains("소스 파일") && reason.contains("artifact") {
+        "ArtifactOnly"
+    } else if reason.contains("RAG") || reason.contains("rag") {
+        "RagContextMissing"
+    } else if reason.contains("non-zero exit") || reason.contains("실행 실패") {
+        "CliNonZeroExit"
+    } else {
+        "Unknown"
+    }
 }
 
 #[cfg(test)]

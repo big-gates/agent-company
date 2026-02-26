@@ -96,13 +96,13 @@ pub(super) fn build_auto_stage_command(
         format!("\nWORK 역할 지침:\n{}\n", work_role_instruction)
     };
 
-    // PLAN context block (injected for WORK and REVIEW stages)
+    // P0-B: PLAN 컨텍스트를 최상단에 배치 (WORK/REVIEW에서 에이전트가 가장 먼저 읽도록)
     let plan_context_block = plan_context
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(|value| {
             format!(
-                "\n[PLAN Stage Output — 이 계획을 기반으로 작업하세요]\n{}\n",
+                "[PLAN Stage Output — 반드시 이 계획의 파일 경로를 기반으로 작업하세요]\n{}\n\n",
                 value
             )
         })
@@ -120,6 +120,9 @@ pub(super) fn build_auto_stage_command(
         })
         .unwrap_or_default();
 
+    // P0-A + P0-B: stage별 맞춤 지시 (PLAN은 git ls-files 기반 파일 탐색 강제)
+    let stage_instructions = build_stage_instructions(stage, output_dir, cycle_end_commit_instruction);
+
     format!(
         "Virtual AI Agent Company 자동 실행 지시.\n\
 stage={stage}\n\
@@ -131,6 +134,7 @@ policyHash={policy_hash}\n\
 title={title}\n\
 outputDir={output_dir}\n\
 \n\
+{plan_context_block}\
 [최우선 작업 정보]\n\
 Directive Goal:\n\
 - {goal_line}\n\
@@ -146,7 +150,6 @@ DoD:\n\
 \n\
 Non-Goals:\n\
 {non_goals_lines}\n\
-{plan_context_block}\
 {retry_context_block}\
 \n\
 [참고 컨텍스트]\n\
@@ -164,17 +167,7 @@ RAG Context Excerpt (role/stage):\n\
 {required_outputs}\n\
 \n\
 지시:\n\
-1) 현재 workdir에서 실제 파일 수정/생성을 통해 제목과 DoD를 충족하세요.\n\
-2) 필요한 검증 명령을 실행하고 실패 시 원인을 수정하세요.\n\
-3) 산출물 문서(계획서·리뷰 보고서·통합 결과 등)는 outputDir에 저장하세요.\n\
-{cycle_end_commit_instruction}\
-4) 금지: git branch/worktree 조작(switch/checkout -b/worktree/rebase/cherry-pick) / .agentCompany 상태파일 직접수정 / 루트 템플릿 경로(knowledge-base/, rag-agent-core/) 변경\n\
-5) WORK 완료 근거: 프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경 필수(artifact-only 금지)\n\
-6) 마지막 응답은 반드시 아래 형식으로 작성하세요.\n\
-- 변경 요약\n\
-- 변경 파일 목록(파일 경로 명시 필수)\n\
-- 실행/검증 명령과 결과(성공/실패 포함)\n\
-- 남은 리스크",
+{stage_instructions}",
         work_id = task.work_id,
         role = agent.role_name,
         agent_name = agent.display_name,
@@ -189,11 +182,82 @@ RAG Context Excerpt (role/stage):\n\
         collaboration_instruction = collaboration_instruction,
         required_outputs = required_outputs,
         reporting_hint = reporting_hint,
-        cycle_end_commit_instruction = cycle_end_commit_instruction,
         work_role_instruction_block = work_role_instruction_block,
         plan_context_block = plan_context_block,
         retry_context_block = retry_context_block,
+        stage_instructions = stage_instructions,
     )
+}
+
+/// P0-A: stage별 맞춤 지시를 반환한다.
+/// - PLAN: git ls-files 기반 파일 탐색 후 execution-plan.md 작성 강제
+/// - WORK: 소스 파일 변경 필수 + artifact-only 금지
+/// - COMPOUND: 통합 + 커밋 포함
+/// - 나머지 (REVIEW 등): 범용 지시
+fn build_stage_instructions(stage: &str, output_dir: &str, cycle_end_commit_instruction: &str) -> String {
+    match stage {
+        "PLAN" => format!(
+            "1) 먼저 `git ls-files | grep -E '\\.(rs|tsx?|ts|py|json|toml|yaml|yml|md|css)$'` 를 실행해 \
+프로젝트에 실제 존재하는 파일 목록을 확인하세요.\n\
+2) 위 목록에서 이번 작업과 관련된 파일을 **정확한 경로**로 특정하세요. glob 패턴(예: src/**) 사용 금지.\n\
+3) `execution-plan.md` 파일을 outputDir({output_dir})에 반드시 작성하세요. 아래 형식을 따르세요:\n\
+   ## 수정 파일 목록\n\
+   - `실제/경로/파일.확장자` — 변경 이유 (1줄)\n\
+   ## 검증 명령\n\
+   - `실행 가능한 검증 명령`\n\
+4) PLAN 단계에서 소스 파일을 수정하면 안 됩니다. 계획 수립만 하고 산출물은 outputDir에만 저장하세요.\n\
+5) git ls-files 결과에 없는 경로를 기록하면 WORK 단계가 실패합니다. 실제 존재하는 경로만 사용하세요.\n\
+6) 마지막 응답은 반드시 아래 형식으로 작성하세요.\n\
+- 분석 요약\n\
+- 수정 예정 파일 목록(git ls-files로 확인된 실제 경로)\n\
+- 검증 계획\n\
+- 예상 리스크",
+            output_dir = output_dir,
+        ),
+        "WORK" => format!(
+            "1) 현재 workdir에서 실제 소스 파일 수정/생성을 통해 제목과 DoD를 충족하세요.\n\
+2) 필요한 검증 명령을 실행하고 실패 시 원인을 수정하세요.\n\
+3) 산출물 문서(계획서·리뷰 보고서·로그 등)는 outputDir({output_dir})에 저장하세요.\n\
+{cycle_end_commit}\
+4) 금지: git branch/worktree 조작(switch/checkout -b/worktree/rebase/cherry-pick) / \
+.agentCompany 상태파일 직접수정 / 루트 템플릿 경로(knowledge-base/, rag-agent-core/) 변경\n\
+5) WORK 완료 근거: 프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경 필수(artifact-only 금지)\n\
+6) 마지막 응답은 반드시 아래 형식으로 작성하세요.\n\
+- 변경 요약\n\
+- 변경 파일 목록(파일 경로 명시 필수)\n\
+- 실행/검증 명령과 결과(성공/실패 포함)\n\
+- 남은 리스크",
+            output_dir = output_dir,
+            cycle_end_commit = cycle_end_commit_instruction,
+        ),
+        "COMPOUND" => format!(
+            "1) 모든 에이전트의 WORK 결과를 검토·통합하고 최종 검증을 수행하세요.\n\
+2) 충돌하는 변경이 있으면 해소하고 최종 상태를 확정하세요.\n\
+3) 산출물 문서는 outputDir({output_dir})에 저장하세요.\n\
+{cycle_end_commit}\
+4) 금지: git branch/worktree 조작 / .agentCompany 상태파일 직접수정 / 루트 템플릿 경로 변경\n\
+5) 마지막 응답은 반드시 아래 형식으로 작성하세요.\n\
+- 통합 요약\n\
+- 최종 변경 파일 목록\n\
+- 검증 명령과 결과\n\
+- 커밋 해시\n\
+- 남은 리스크",
+            output_dir = output_dir,
+            cycle_end_commit = cycle_end_commit_instruction,
+        ),
+        _ => format!(  // REVIEW, ADDITIONAL_WORK 등
+            "1) 현재 workdir에서 제목과 DoD에 따라 작업을 수행하세요.\n\
+2) 필요한 검증 명령을 실행하세요.\n\
+3) 산출물 문서는 outputDir({output_dir})에 저장하세요.\n\
+4) 금지: git branch/worktree 조작 / .agentCompany 상태파일 직접수정 / 루트 템플릿 경로 변경\n\
+5) 마지막 응답은 반드시 아래 형식으로 작성하세요.\n\
+- 작업 요약\n\
+- 처리 파일 목록\n\
+- 검증 명령과 결과\n\
+- 남은 리스크",
+            output_dir = output_dir,
+        ),
+    }
 }
 
 fn build_work_role_instruction(stage: &str, agent: &RuntimeUserAgent, task: &WorkTask) -> String {
