@@ -13,6 +13,8 @@ export type Agent = {
   groupId: string;
   teamId?: string | null;
   createdAt: string;
+  /** Phase 59: per-agent model override (e.g. "claude-opus-4-5", "gemini-2.0-flash") */
+  modelOverride?: string | null;
 };
 
 export type CreateAgentInput = Pick<
@@ -20,4 +22,6 @@ export type CreateAgentInput = Pick<
   "type" | "displayName" | "personaSummary" | "orgLevel" | "roleName" | "primaryGoal"
 > & {
   reportsTo?: string | null;
+  /** Phase 59: optional model override for this agent */
+  modelOverride?: string | null;
 };

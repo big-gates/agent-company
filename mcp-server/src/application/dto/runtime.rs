@@ -163,6 +163,8 @@ pub struct RuntimeCreateAgentRequest {
     pub limitations: Vec<String>,
     #[serde(default)]
     pub primary_kpis: Vec<String>,
+    /// Phase 59: per-agent model override
+    pub model_override: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -182,6 +184,8 @@ pub struct RuntimeUpdateAgentRequest {
     pub strengths: Option<Vec<String>>,
     pub limitations: Option<Vec<String>>,
     pub primary_kpis: Option<Vec<String>>,
+    /// Phase 59: per-agent model override (None = keep existing)
+    pub model_override: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -470,6 +470,23 @@ export async function resumeTask(workdir: string, workId: string) {
   );
 }
 
+// Phase 57: Runtime loop pause/resume
+export type PauseResumeRequest = { workdir: string };
+
+export async function pauseRuntime(workdir: string): Promise<{ ok: boolean; status: string }> {
+  return await requestRuntime<{ ok: boolean; status: string }>("/api/runtime/pause", {
+    method: "POST",
+    body: JSON.stringify({ workdir }),
+  });
+}
+
+export async function resumeRuntime(workdir: string): Promise<{ ok: boolean; status: string }> {
+  return await requestRuntime<{ ok: boolean; status: string }>("/api/runtime/resume", {
+    method: "POST",
+    body: JSON.stringify({ workdir }),
+  });
+}
+
 export async function retryTask(workdir: string, workId: string) {
   return await requestRuntime<import("@/features/runtime-control/model/runtime-types").RuntimeSnapshot>(
     "/api/runtime/tasks/retry",

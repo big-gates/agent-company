@@ -29,6 +29,7 @@ const defaultValues: AgentFormValues = {
   orgLevel: "member",
   roleName: "",
   primaryGoal: "",
+  modelOverride: "",
 };
 
 const providerOptions: AgentType[] = ["codex", "claude", "gemini"];
@@ -212,6 +213,7 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
         ...defaultValues,
         orgLevel: orgLevelOptions[0] ?? "member",
         roleName: roleOptions[0]?.roleName ?? "",
+        modelOverride: "",
       });
       onSuccess();
     },
@@ -323,6 +325,19 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
         />
         <span className="error">
           {getFieldErrorMessage(form.formState.errors.primaryGoal)}
+        </span>
+      </div>
+
+      {/* Phase 59: Per-role Model Override */}
+      <div className="form-field">
+        <label htmlFor="modelOverride">Model Override (Phase 59)</label>
+        <input
+          id="modelOverride"
+          placeholder="예: claude-opus-4-5  (비워두면 자동 선택)"
+          {...form.register("modelOverride")}
+        />
+        <span style={{ fontSize: "12px", color: "var(--ac-ref-color-slate400, #94a3b8)" }}>
+          비워두면 역할 기반 자동 선택 (chief=opus, lead=sonnet). 수동 지정 시 모든 단계에 적용됨.
         </span>
       </div>
 

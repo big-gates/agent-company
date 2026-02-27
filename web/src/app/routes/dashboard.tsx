@@ -67,6 +67,8 @@ import {
   resumeTask,
   retryTask,
   deleteTask,
+  pauseRuntime,
+  resumeRuntime,
 } from "@/features/runtime-control/api/runtime-api";
 import type {
   AgentExperienceSummary,
@@ -2156,6 +2158,10 @@ export function DashboardPage() {
   const [reportingPulses, setReportingPulses] = useState<Array<{ from: string; to: string; id: string }>>([]);
   const [commandPulses, setCommandPulses] = useState<Array<{ from: string; to: string; id: string }>>([]);
   const [receivingState, setReceivingState] = useState<Record<string, boolean>>({});
+  // Phase 57: runtime-level pause state
+  const [runtimePaused, setRuntimePaused] = useState(false);
+  // Phase 60: per-agent progress percent from WORK stdout (workId -> pct)
+  const [agentProgressMap, setAgentProgressMap] = useState<Record<string, number>>({});
   const previousActivityRef = useRef<Record<string, boolean>>({});
   const storedPositionIdsRef = useRef<Set<string>>(new Set());
   const layoutFetchSeqRef = useRef(0);
@@ -2847,6 +2853,17 @@ export function DashboardPage() {
     },
   });
 
+  // Phase 57: runtime-level pause/resume mutations
+  const pauseRuntimeMutation = useMutation({
+    mutationFn: () => pauseRuntime(normalizedWorkdir),
+    onSuccess: () => setRuntimePaused(true),
+  });
+
+  const resumeRuntimeMutation = useMutation({
+    mutationFn: () => resumeRuntime(normalizedWorkdir),
+    onSuccess: () => setRuntimePaused(false),
+  });
+
   const pauseTaskMutation = useMutation({
     mutationFn: (workId: string) => pauseTask(normalizedWorkdir, workId),
     onSuccess: (snapshot) => {
@@ -3287,6 +3304,22 @@ export function DashboardPage() {
           parsed.payload.line.includes("[cycle-summary] 저장 완료")
         ) {
           setReportRefetchKey((k) => k + 1);
+        }
+
+        // Phase 60: WORK 진행률 스트리밍 — stream="progress", line="PROGRESS:{pct}:{desc}"
+        if (
+          parsed.type === "runtime:log" &&
+          parsed.payload.workdir === normalizedWorkdir &&
+          parsed.payload.stream === "progress" &&
+          parsed.payload.line.startsWith("PROGRESS:")
+        ) {
+          const parts = parsed.payload.line.split(":");
+          // format: PROGRESS:{pct}:{desc}
+          const pct = parts[1] ? parseInt(parts[1], 10) : NaN;
+          const workId = parsed.payload.workId ?? "";
+          if (!isNaN(pct) && pct >= 0 && pct <= 100 && workId) {
+            setAgentProgressMap((prev) => ({ ...prev, [workId]: pct }));
+          }
         }
       } catch {
         // no-op
@@ -4644,6 +4677,34 @@ export function DashboardPage() {
             <p className="ceo-feedback-warn">[복잡도 경고] {directiveComplexityWarning}</p>
           )}
           {activeExecutionMessage && <p className="ceo-feedback-meta">{activeExecutionMessage}</p>}
+          {/* Phase 57: Runtime-level Pause / Resume */}
+          {normalizedWorkdir && (
+            <div className="ceo-runtime-pause-row" style={{ display: "flex", gap: "8px", marginTop: "6px" }}>
+              <button
+                type="button"
+                className="ceo-action-btn"
+                disabled={runtimePaused || pauseRuntimeMutation.isPending || !normalizedWorkdir}
+                onClick={() => pauseRuntimeMutation.mutate()}
+                title="런타임 루프를 일시정지합니다 (진행 중인 CLI 실행은 완료됩니다)"
+              >
+                ⏸ 일시정지
+              </button>
+              <button
+                type="button"
+                className="ceo-action-btn"
+                disabled={!runtimePaused || resumeRuntimeMutation.isPending || !normalizedWorkdir}
+                onClick={() => resumeRuntimeMutation.mutate()}
+                title="일시정지된 런타임 루프를 재개합니다"
+              >
+                ▶ 재개
+              </button>
+              {runtimePaused && (
+                <span style={{ color: "#f59e0b", fontSize: "12px", alignSelf: "center" }}>
+                  ⏸ 런타임 일시정지 중
+                </span>
+              )}
+            </div>
+          )}
           {!hasChiefTarget && (
             <p className="ceo-feedback-warn">
               chief 에이전트가 없습니다. 사이드바에서 에이전트를 먼저 생성해 주세요.
@@ -5746,6 +5807,31 @@ export function DashboardPage() {
                     <p className="ceo-task-work-id" title={task.workId}>
                       workId: {task.workId}
                     </p>
+                    {/* Phase 60: WORK 진행률 바 */}
+                    {!isDone && agentProgressMap[task.workId] !== undefined && (
+                      <div style={{ marginTop: "6px" }}>
+                        <div
+                          style={{
+                            height: "4px",
+                            borderRadius: "2px",
+                            background: "#1e293b",
+                            overflow: "hidden",
+                          }}
+                        >
+                          <div
+                            style={{
+                              height: "100%",
+                              width: `${agentProgressMap[task.workId]}%`,
+                              background: "#38bdf8",
+                              transition: "width 0.3s ease",
+                            }}
+                          />
+                        </div>
+                        <span style={{ fontSize: "11px", color: "#94a3b8" }}>
+                          WORK {agentProgressMap[task.workId]}%
+                        </span>
+                      </div>
+                    )}
                     {relatedWorkId && (
                       <p className="ceo-task-related" title={relatedWorkId}>
                         related: {relatedWorkId}

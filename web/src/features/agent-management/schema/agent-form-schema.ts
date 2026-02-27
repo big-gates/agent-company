@@ -10,6 +10,8 @@ export const agentFormSchema = z.object({
   orgLevel: z.enum(["chief", "lead", "member"]),
   roleName: z.string().min(2, "역할 이름은 2자 이상이어야 합니다."),
   primaryGoal: z.string().min(5, "주요 목표는 5자 이상이어야 합니다."),
+  /** Phase 59: optional model override (empty string = no override) */
+  modelOverride: z.string().optional(),
 });
 
 export type AgentFormValues = z.infer<typeof agentFormSchema>;

@@ -287,6 +287,34 @@ pub(super) struct RagStageContext<'a> {
     pub(super) task: &'a WorkTask,
 }
 
+// Phase 56: RAG + KB parallel search — read KB README alongside RAG query to reduce latency.
+async fn read_kb_overview(company_dir: &Path, stage: &str) -> Option<String> {
+    // Read the most relevant KB doc for this stage directly (no RAG latency)
+    let kb_root = company_dir.join("knowledge-base");
+    let candidates: &[&str] = match stage {
+        "PLAN" => &[
+            "governance/org-chart.md",
+            "README.md",
+            "operations/session-management.md",
+        ],
+        "WORK" => &["technical/README.md", "README.md"],
+        "REVIEW" => &["governance/approval-rules.md", "README.md"],
+        "COMPOUND" => &["governance/charter.md", "README.md"],
+        _ => &["README.md"],
+    };
+    for candidate in candidates {
+        let path = kb_root.join(candidate);
+        if let Ok(content) = tokio::fs::read_to_string(&path).await {
+            let trimmed = content.trim();
+            if !trimmed.is_empty() {
+                let excerpt = truncate_with_ellipsis(trimmed, 800);
+                return Some(format!("[KB/{candidate}]\n{excerpt}"));
+            }
+        }
+    }
+    None
+}
+
 pub(super) async fn build_llm_guideline_excerpt_with_rag(
     base_guideline: &str,
     context: &RagStageContext<'_>,
@@ -302,22 +330,38 @@ pub(super) async fn build_llm_guideline_excerpt_with_rag(
 
     let budget = runtime_context_budget(context.role, context.stage);
     let base = base_guideline.to_string();
-    let Some(rag_excerpt) = search_rag_context_excerpt(
-        context.rag_engine_root,
-        context.workdir,
-        context.company_dir,
-        context.stage,
-        context.role,
-        context.task,
-    )
-    .await
-    else {
-        cache.insert(cache_key, base.clone());
-        return base;
+
+    // Phase 56: RAG + KB parallel search — run both in parallel to reduce latency
+    let (rag_result, kb_result) = tokio::join!(
+        search_rag_context_excerpt(
+            context.rag_engine_root,
+            context.workdir,
+            context.company_dir,
+            context.stage,
+            context.role,
+            context.task,
+        ),
+        read_kb_overview(context.company_dir, context.stage),
+    );
+
+    // RAG takes priority; KB is appended as secondary context block
+    let combined = match (rag_result, kb_result) {
+        (Some(rag_excerpt), Some(kb_overview)) => {
+            format!("{base_guideline}\n\n## Runtime RAG Context\n{rag_excerpt}\n\n## KB Direct Context\n{kb_overview}")
+        }
+        (Some(rag_excerpt), None) => {
+            format!("{base_guideline}\n\n## Runtime RAG Context\n{rag_excerpt}")
+        }
+        (None, Some(kb_overview)) => {
+            format!("{base_guideline}\n\n## KB Direct Context\n{kb_overview}")
+        }
+        (None, None) => {
+            cache.insert(cache_key, base.clone());
+            return base;
+        }
     };
 
-    let merged = format!("{base_guideline}\n\n## Runtime RAG Context\n{rag_excerpt}");
-    let final_excerpt = truncate_with_ellipsis(&merged, budget.llm_guideline_max_chars);
+    let final_excerpt = truncate_with_ellipsis(&combined, budget.llm_guideline_max_chars);
     cache.insert(cache_key, final_excerpt.clone());
     final_excerpt
 }

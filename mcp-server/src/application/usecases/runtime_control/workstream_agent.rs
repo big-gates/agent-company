@@ -179,6 +179,7 @@ fn resolve_effective_member_parent_id(
         strengths: vec![],
         limitations: vec![],
         primary_kpis: vec![],
+        model_override: None,
     };
     push_log_message(
         push_tx,
@@ -240,6 +241,7 @@ async fn build_missing_member_agents(
             strengths: vec![],
             limitations: vec![],
             primary_kpis: vec![],
+            model_override: None,
         };
         push_log_message(
             push_tx,

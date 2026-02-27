@@ -627,8 +627,11 @@ export type RuntimeSocketMessage =
       type: "runtime:log";
       payload: {
         workdir: string;
-        stream: "stdout" | "stderr";
+        /** Phase 60: "progress" stream added for WORK stdout progress events */
+        stream: "stdout" | "stderr" | "progress";
         line: string;
+        /** Phase 60: present on progress stream events */
+        workId?: string;
         timestamp: string;
       };
     }

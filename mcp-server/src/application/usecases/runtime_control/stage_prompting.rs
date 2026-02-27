@@ -33,6 +33,7 @@ pub(super) fn build_auto_stage_command(
     workstream_template: Option<&str>,  // param 19 — PLAN 복잡도 기반 워크스트림 구조 힌트 (Phase 36)
     diff_stat: Option<&str>,            // param 20 — REVIEW diff stat 전용 블록 (Phase 37)
     agentic_plan_ctx: Option<&str>,     // param 21 — Chief PLAN agentic context (Phase 46)
+    snapshot_context: Option<&str>,     // param 22 — Phase 58 WORK 이전 실행 스냅샷 (WORK 전용)
 ) -> String {
     let profile = agent_instruction_profile(agent.org_level.as_str(), stage);
     let compacted_title = compact_title(task.title.as_str(), profile.max_title_chars);
@@ -288,6 +289,17 @@ pub(super) fn build_auto_stage_command(
         String::new()
     };
 
+    // Phase 58: WORK 이전 실행 스냅샷 블록 (재시도 컨텍스트 보강)
+    let snapshot_context_block = if stage == "WORK" {
+        snapshot_context
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(|v| format!("\n{}\n", v))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
     // P0-A + P0-B: stage별 맞춤 지시 (PLAN은 git ls-files 기반 파일 탐색 강제)
     let stage_instructions =
         build_stage_instructions(stage, output_dir, cycle_end_commit_instruction);
@@ -328,6 +340,7 @@ Non-Goals:\n\
 {failure_hints_block}\
 {review_checklist_block}\
 {learned_verifications_block}\
+{snapshot_context_block}\
 \n\
 [참고 컨텍스트]{project_context_block}\
 {diff_stat_block}\
@@ -380,6 +393,7 @@ Repository Code Context (target-files):\n\
         stage_instructions = stage_instructions,
         project_context_block = project_context_block,
         context_diagnostics_block = context_diagnostics_block,
+        snapshot_context_block = snapshot_context_block,
     )
 }
 
@@ -698,6 +712,7 @@ mod tests {
             None, // param 19 — workstream_template
             None, // param 20 — diff_stat
             None, // param 21 — agentic_plan_ctx
+            None, // param 22 — snapshot_context (Phase 58)
         );
 
         assert!(command.contains("lead의 1차 임무는 분해/위임/검증 계획 수립입니다."));
@@ -738,6 +753,7 @@ mod tests {
             None, // param 19 — workstream_template
             None, // param 20 — diff_stat
             None, // param 21 — agentic_plan_ctx
+            None, // param 22 — snapshot_context (Phase 58)
         );
 
         let goal_pos = command.find("테스트 목표").unwrap_or(usize::MAX);
@@ -769,6 +785,7 @@ mod tests {
             None, // param 19 — workstream_template
             None, // param 20 — diff_stat
             None, // param 21 — agentic_plan_ctx
+            None, // param 22 — snapshot_context (Phase 58)
         );
 
         assert!(command.contains("[PLAN Stage Output"));
@@ -799,6 +816,7 @@ mod tests {
             None, // param 19 — workstream_template
             None, // param 20 — diff_stat
             None, // param 21 — agentic_plan_ctx
+            None, // param 22 — snapshot_context (Phase 58)
         );
 
         assert!(command.contains("[재시도 컨텍스트"));
@@ -829,6 +847,7 @@ mod tests {
             None, // param 19 — workstream_template
             None, // param 20 — diff_stat
             None, // param 21 — agentic_plan_ctx
+            None, // param 22 — snapshot_context (Phase 58)
         );
 
         assert!(command.contains("Repository Code Context"));

@@ -24,6 +24,10 @@ fn default_base_branch() -> String {
     "main".to_string()
 }
 
+fn default_auto_plan_model_scaling() -> bool {
+    false
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeExecutionSettings {
@@ -44,6 +48,10 @@ pub struct RuntimeExecutionSettings {
     /// None 또는 빈 문자열이면 기본 모델을 사용한다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_model_override: Option<String>,
+    /// Phase 56: PLAN 단계 복잡도 기반 자동 모델 스케일링 (claude 전용).
+    /// true이면 task complexity >= 30 시 claude-opus-4-6 자동 선택.
+    #[serde(default = "default_auto_plan_model_scaling")]
+    pub auto_plan_model_scaling: bool,
 }
 
 impl Default for RuntimeExecutionSettings {
@@ -66,6 +74,7 @@ impl Default for RuntimeExecutionSettings {
             //      바로 다음 인자를 프롬프트 값으로 받는다 (gemini -y -p <prompt>)
             gemini_extra_args: "-y -p".to_string(),
             plan_model_override: None,
+            auto_plan_model_scaling: false,
         }
     }
 }
@@ -118,6 +127,11 @@ pub struct RuntimeUserAgent {
     pub limitations: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub primary_kpis: Vec<String>,
+    /// Phase 59: Per-agent model override.
+    /// For claude: if None, auto-select by org_level (chief→opus, lead→sonnet, member→haiku).
+    /// For codex/gemini: if Some, inject --model flag; if None, use CLI default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_override: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
