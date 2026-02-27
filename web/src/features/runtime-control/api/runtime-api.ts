@@ -2,6 +2,7 @@ import type {
   AgentHeatmap,
   CycleCompletion,
   CycleReport,
+  DirectiveHistory,
   ExperienceStats,
   ExperienceTimeline,
   NextDirectiveSuggestion,
@@ -536,6 +537,12 @@ export async function getAgentHeatmap(workdir: string): Promise<AgentHeatmap> {
 export async function getCycleCompletion(workdir: string): Promise<CycleCompletion> {
   const encoded = encodeURIComponent(workdir);
   return await requestRuntime<CycleCompletion>(`/api/runtime/cycle-completion?workdir=${encoded}`);
+}
+
+// Phase 49: CEO 지시 이력
+export async function getDirectiveHistory(workdir: string): Promise<DirectiveHistory> {
+  const encoded = encodeURIComponent(workdir);
+  return await requestRuntime<DirectiveHistory>(`/api/runtime/directives/history?workdir=${encoded}`);
 }
 
 export function getRuntimeWebSocketUrl() {

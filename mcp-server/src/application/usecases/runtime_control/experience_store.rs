@@ -913,3 +913,143 @@ pub(super) async fn load_agent_expertise(workdir: &Path) -> AgentExpertiseScores
     };
     serde_json::from_str(&raw).unwrap_or_default()
 }
+
+// ── Phase 50: 에이전트 성능 보고서 자동 생성 ─────────────────────────────────────
+
+/// 에피소드 수가 10의 배수일 때 에이전트 성능 보고서를 자동 생성한다 (Phase 50).
+/// {workdir}/.agentCompany/knowledge-base/history/performance-report-{YYYY-WW}.md 로 저장.
+pub(super) async fn maybe_generate_performance_report(workdir: &Path) {
+    // 전체 에피소드 로드
+    let episodes = load_recent_episodes(workdir, 500).await;
+    let count = episodes.len();
+
+    // 10의 배수가 아니면 스킵
+    if count == 0 || count % 10 != 0 {
+        return;
+    }
+
+    // ISO 주차 계산
+    let now = Utc::now();
+    let iso_week = now.format("%G-W%V").to_string();
+
+    // 에이전트별 통계 집계
+    let mut agent_stats: std::collections::HashMap<String, (usize, usize, std::collections::HashMap<String, usize>)> =
+        std::collections::HashMap::new();
+    // agent_id -> (total, success_count, failure_kind_counts)
+
+    for ep in &episodes {
+        let entry = agent_stats.entry(ep.assignee.clone()).or_insert((0, 0, std::collections::HashMap::new()));
+        entry.0 += 1;
+        if ep.outcome.is_success() {
+            entry.1 += 1;
+        } else if let EpisodeOutcome::Failed { reason } = &ep.outcome {
+            let kind = reason
+                .split_whitespace()
+                .find(|tok| tok.starts_with("failureKind="))
+                .and_then(|tok| tok.strip_prefix("failureKind="))
+                .unwrap_or("Unknown")
+                .to_string();
+            *entry.2.entry(kind).or_insert(0) += 1;
+        }
+    }
+
+    // 에이전트 통계 테이블 생성
+    let mut agent_rows: Vec<String> = agent_stats
+        .iter()
+        .map(|(agent, (total, success, fail_kinds))| {
+            let rate = if *total > 0 { *success * 100 / total } else { 0 };
+            let top_fail = fail_kinds
+                .iter()
+                .max_by_key(|(_, v)| *v)
+                .map(|(k, _)| k.as_str())
+                .unwrap_or("—")
+                .to_string();
+            format!("| {agent} | {total} | {rate}% | {top_fail} |")
+        })
+        .collect();
+    agent_rows.sort();
+
+    // 전체 실패 유형 집계
+    let mut global_fail_kinds: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for ep in &episodes {
+        if let EpisodeOutcome::Failed { reason } = &ep.outcome {
+            let kind = reason
+                .split_whitespace()
+                .find(|tok| tok.starts_with("failureKind="))
+                .and_then(|tok| tok.strip_prefix("failureKind="))
+                .unwrap_or("Unknown")
+                .to_string();
+            *global_fail_kinds.entry(kind).or_insert(0) += 1;
+        }
+    }
+    let total_failures: usize = global_fail_kinds.values().sum();
+    let mut fail_rows: Vec<String> = global_fail_kinds
+        .iter()
+        .map(|(kind, n)| {
+            let pct = if total_failures > 0 { n * 100 / total_failures } else { 0 };
+            format!("| {kind} | {n} | {pct}% |")
+        })
+        .collect();
+    fail_rows.sort_by(|a, b| b.cmp(a));
+
+    // 최근 인사이트 (최근 20 에피소드에서 추출)
+    let recent_insights: Vec<String> = episodes
+        .iter()
+        .take(20)
+        .flat_map(|ep| ep.insights.iter().cloned())
+        .take(3)
+        .collect();
+    let insights_md = if recent_insights.is_empty() {
+        "- (인사이트 없음)".to_string()
+    } else {
+        recent_insights.iter().map(|s| format!("- {s}")).collect::<Vec<_>>().join("\n")
+    };
+
+    let agent_table = if agent_rows.is_empty() {
+        "| (데이터 없음) | — | — | — |".to_string()
+    } else {
+        agent_rows.join("\n")
+    };
+
+    let fail_table = if fail_rows.is_empty() {
+        "| (데이터 없음) | — | — |".to_string()
+    } else {
+        fail_rows.join("\n")
+    };
+
+    let report = format!(
+        "# Agent Performance Report\n\
+        \n\
+        Generated: {now}\n\
+        Episodes Analyzed: {count}\n\
+        \n\
+        ## Agent Stats\n\
+        | Agent | Episodes | Success Rate | Top Failure |\n\
+        |-------|----------|-------------|-------------|\n\
+        {agent_table}\n\
+        \n\
+        ## Top Failure Patterns\n\
+        | Failure Kind | Count | % |\n\
+        |--------------|-------|---|\n\
+        {fail_table}\n\
+        \n\
+        ## Recent Insights\n\
+        {insights_md}\n"
+    );
+
+    // 저장 경로: {workdir}/.agentCompany/knowledge-base/history/
+    let history_dir = workdir
+        .join(".agentCompany")
+        .join("knowledge-base")
+        .join("history");
+    if let Err(e) = fs::create_dir_all(&history_dir).await {
+        tracing::warn!("[phase-50] history 디렉토리 생성 실패: {e}");
+        return;
+    }
+
+    let report_path = history_dir.join(format!("performance-report-{iso_week}.md"));
+    match fs::write(&report_path, report).await {
+        Ok(_) => tracing::info!("[phase-50] 성능 보고서 저장: {}", report_path.display()),
+        Err(e) => tracing::warn!("[phase-50] 성능 보고서 저장 실패: {e}"),
+    }
+}

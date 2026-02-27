@@ -4224,6 +4224,86 @@ impl RuntimeControlService {
         })
     }
 
+    /// Phase 49: CEO 지시 이력 — 모든 에피소드를 directive_id 기준으로 그룹화해 이력을 반환한다.
+    pub async fn get_directive_history(
+        &self,
+        workdir: String,
+    ) -> Result<
+        crate::application::dto::runtime::RuntimeDirectiveHistoryResponse,
+        ApplicationError,
+    > {
+        use crate::application::dto::runtime::{
+            RuntimeDirectiveHistoryItem, RuntimeDirectiveHistoryResponse,
+        };
+
+        let normalized = normalize_workdir(&workdir)?;
+        let workdir_path = std::path::Path::new(&normalized);
+
+        let episodes = experience_store::load_recent_episodes(workdir_path, 500).await;
+
+        // directive_id 기준 그룹화
+        let mut directive_map: std::collections::HashMap<
+            String,
+            Vec<&experience_store::EpisodeRecord>,
+        > = std::collections::HashMap::new();
+        for ep in &episodes {
+            let key = ep
+                .directive_id
+                .clone()
+                .unwrap_or_else(|| ep.work_id.clone());
+            directive_map.entry(key).or_default().push(ep);
+        }
+
+        let mut items: Vec<RuntimeDirectiveHistoryItem> = directive_map
+            .into_iter()
+            .map(|(directive_id, eps)| {
+                let episode_count = eps.len() as u32;
+                let success_count = eps.iter().filter(|ep| ep.outcome.is_success()).count() as u32;
+                let failure_count = episode_count - success_count;
+                // task_title에서 지시 미리보기 (첫 번째 에피소드 기준)
+                let instruction_preview = eps
+                    .first()
+                    .map(|ep| {
+                        let title = ep.task_title.as_str();
+                        if title.chars().count() > 80 {
+                            let truncated: String = title.chars().take(80).collect();
+                            format!("{}…", truncated)
+                        } else {
+                            title.to_string()
+                        }
+                    })
+                    .unwrap_or_default();
+                // 가장 최근 에피소드 기준 생성일 및 결과
+                let (created_at, last_outcome) = eps
+                    .iter()
+                    .max_by(|a, b| a.created_at.cmp(&b.created_at))
+                    .map(|ep| (ep.created_at.clone(), ep.outcome.to_string()))
+                    .unwrap_or_default();
+                RuntimeDirectiveHistoryItem {
+                    directive_id,
+                    instruction_preview,
+                    created_at,
+                    episode_count,
+                    success_count,
+                    failure_count,
+                    last_outcome,
+                }
+            })
+            .collect();
+
+        // 최신 순 정렬
+        items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        items.truncate(20);
+
+        let total = items.len();
+        let workdir_str = normalized.to_string_lossy().to_string();
+        Ok(RuntimeDirectiveHistoryResponse {
+            workdir: workdir_str,
+            items,
+            total,
+        })
+    }
+
     pub async fn start(&self, workdir: String) -> Result<RuntimeSnapshot, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
         let paths = self.repository.resolve_paths(normalized.clone());
@@ -9637,6 +9717,14 @@ async fn run_experience_and_reflection(args: ExperienceReflectionSpawnArgs) {
                 experience_store::update_agent_expertise(&exp_workdir, &exp_episode).await;
             });
         }
+    }
+
+    // Phase 50: 에피소드 10개마다 성능 보고서 자동 생성 (백그라운드)
+    {
+        let perf_workdir = workdir.clone();
+        tokio::spawn(async move {
+            experience_store::maybe_generate_performance_report(&perf_workdir).await;
+        });
     }
 
     // Phase 9: 에피소드 5개마다 consolidated-insights.md 재생성 (백그라운드)

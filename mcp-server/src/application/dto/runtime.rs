@@ -955,3 +955,24 @@ pub struct CycleCompletionDayItem {
     pub success: usize,
     pub failure: usize,
 }
+
+// Phase 49: CEO 지시 이력 API
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeDirectiveHistoryItem {
+    pub directive_id: String,
+    pub instruction_preview: String,
+    pub created_at: String,
+    pub episode_count: u32,
+    pub success_count: u32,
+    pub failure_count: u32,
+    pub last_outcome: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeDirectiveHistoryResponse {
+    pub workdir: String,
+    pub items: Vec<RuntimeDirectiveHistoryItem>,
+    pub total: usize,
+}

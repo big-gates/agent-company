@@ -125,6 +125,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/runtime/agent-heatmap", get(agent_heatmap))
         .route("/api/runtime/cycle-completion", get(cycle_completion))
+        .route("/api/runtime/directives/history", get(directive_history))
 }
 
 #[derive(Debug, Deserialize)]
@@ -927,6 +928,24 @@ async fn cycle_completion(
 > {
     let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
     let result = state.runtime_service.get_cycle_completion(workdir).await?;
+    Ok(Json(result))
+}
+
+// Phase 49: CEO 지시 이력
+#[derive(Debug, serde::Deserialize)]
+struct DirectiveHistoryQuery {
+    workdir: Option<String>,
+}
+
+async fn directive_history(
+    State(state): State<AppState>,
+    Query(query): Query<DirectiveHistoryQuery>,
+) -> Result<
+    Json<crate::application::dto::runtime::RuntimeDirectiveHistoryResponse>,
+    ApiError,
+> {
+    let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
+    let result = state.runtime_service.get_directive_history(workdir).await?;
     Ok(Json(result))
 }
 
