@@ -1,5 +1,6 @@
 import type {
   AgentHeatmap,
+  CycleCompletion,
   CycleReport,
   ExperienceStats,
   ExperienceTimeline,
@@ -529,6 +530,12 @@ export async function getNextDirectiveSuggestion(
 export async function getAgentHeatmap(workdir: string): Promise<AgentHeatmap> {
   const encoded = encodeURIComponent(workdir);
   return await requestRuntime<AgentHeatmap>(`/api/runtime/agent-heatmap?workdir=${encoded}`);
+}
+
+// Phase 42: 사이클 완료율
+export async function getCycleCompletion(workdir: string): Promise<CycleCompletion> {
+  const encoded = encodeURIComponent(workdir);
+  return await requestRuntime<CycleCompletion>(`/api/runtime/cycle-completion?workdir=${encoded}`);
 }
 
 export function getRuntimeWebSocketUrl() {

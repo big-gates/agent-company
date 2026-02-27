@@ -934,3 +934,24 @@ pub struct RuntimeAgentHeatmapResponse {
     pub rows: Vec<RuntimeAgentHeatmapRow>,
     pub stages: Vec<String>,
 }
+
+// ── Phase 42: 사이클 완료율 ──────────────────────────────────────────────────
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeCycleCompletionResponse {
+    pub workdir: String,
+    pub total_cycles: usize,
+    pub success_count: usize,
+    pub failure_count: usize,
+    pub success_rate: f64,
+    pub recent_trend: Vec<CycleCompletionDayItem>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CycleCompletionDayItem {
+    pub date: String,
+    pub success: usize,
+    pub failure: usize,
+}

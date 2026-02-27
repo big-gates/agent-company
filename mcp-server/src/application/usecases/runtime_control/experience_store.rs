@@ -765,3 +765,151 @@ pub(super) async fn generate_next_directive_suggestion(
 
     Some((suggestion, reason, work_id))
 }
+
+// ── Phase 44: 에이전트 전문성 자동 태깅 ─────────────────────────────────────
+
+const EXPERTISE_SCORES_FILE: &str = "expertise-scores.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AgentExpertiseScores {
+    /// key: agent_id
+    pub scores: std::collections::HashMap<String, AgentDomainScore>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AgentDomainScore {
+    pub backend: u32,
+    pub frontend: u32,
+    pub test: u32,
+    pub infra: u32,
+    pub total_episodes: u32,
+}
+
+impl AgentDomainScore {
+    /// 가장 높은 전문 도메인 이름을 반환한다.
+    pub(super) fn dominant_domain(&self) -> Option<&'static str> {
+        let max = self.backend.max(self.frontend).max(self.test).max(self.infra);
+        if max == 0 {
+            return None;
+        }
+        if self.backend == max {
+            Some("backend")
+        } else if self.frontend == max {
+            Some("frontend")
+        } else if self.test == max {
+            Some("test")
+        } else {
+            Some("infra")
+        }
+    }
+
+    /// dominant_domain이 target과 일치하면 보너스 점수를 반환한다 (WorkRouting용).
+    pub(super) fn domain_match_bonus(&self, target_domain: &str) -> i32 {
+        match self.dominant_domain() {
+            Some(d) if d == target_domain => 8,
+            _ => 0,
+        }
+    }
+}
+
+/// changed_files 경로를 분석해 도메인 분류를 반환한다 (Phase 44).
+fn classify_file_domain(path: &str) -> Option<&'static str> {
+    let lower = path.to_lowercase();
+    // test 패턴
+    if lower.contains("test")
+        || lower.contains("spec")
+        || lower.ends_with(".test.ts")
+        || lower.ends_with(".spec.ts")
+        || lower.ends_with(".test.rs")
+    {
+        return Some("test");
+    }
+    // infra 패턴
+    if lower.contains("infra")
+        || lower.contains("deploy")
+        || lower.contains("docker")
+        || lower.ends_with(".yaml")
+        || lower.ends_with(".yml")
+        || lower.ends_with(".toml")
+        || lower.ends_with("dockerfile")
+    {
+        return Some("infra");
+    }
+    // frontend 패턴
+    if lower.ends_with(".tsx")
+        || lower.ends_with(".jsx")
+        || lower.ends_with(".css")
+        || lower.ends_with(".scss")
+        || lower.contains("/web/")
+        || lower.contains("/ui/")
+        || lower.contains("/components/")
+        || lower.contains("/frontend/")
+    {
+        return Some("frontend");
+    }
+    // backend 패턴
+    if lower.ends_with(".rs")
+        || lower.contains("/api/")
+        || lower.contains("/server/")
+        || lower.contains("/backend/")
+        || lower.contains("/routes/")
+        || lower.ends_with(".go")
+        || (lower.ends_with(".py") && !lower.contains("test"))
+    {
+        return Some("backend");
+    }
+    None
+}
+
+/// 성공한 에피소드의 changed_files로 에이전트 전문성 점수를 업데이트한다 (Phase 44).
+pub(super) async fn update_agent_expertise(workdir: &Path, episode: &EpisodeRecord) {
+    if episode.changed_files.is_empty() || !episode.outcome.is_success() {
+        return;
+    }
+
+    let scores_path = workdir
+        .join(".agentCompany")
+        .join(EXPERIENCE_STORE_DIR)
+        .join(EXPERTISE_SCORES_FILE);
+
+    let mut expertise: AgentExpertiseScores =
+        if let Ok(raw) = fs::read_to_string(&scores_path).await {
+            serde_json::from_str(&raw).unwrap_or_default()
+        } else {
+            AgentExpertiseScores::default()
+        };
+
+    let entry = expertise
+        .scores
+        .entry(episode.assignee.clone())
+        .or_default();
+    entry.total_episodes += 1;
+
+    for file_path_str in &episode.changed_files {
+        match classify_file_domain(file_path_str) {
+            Some("backend") => entry.backend += 1,
+            Some("frontend") => entry.frontend += 1,
+            Some("test") => entry.test += 1,
+            Some("infra") => entry.infra += 1,
+            _ => {}
+        }
+    }
+
+    if let Ok(encoded) = serde_json::to_string_pretty(&expertise) {
+        let _ = fs::write(&scores_path, format!("{encoded}\n")).await;
+    }
+}
+
+/// 에이전트 전문성 점수를 로드한다 (Phase 44).
+pub(super) async fn load_agent_expertise(workdir: &Path) -> AgentExpertiseScores {
+    let scores_path = workdir
+        .join(".agentCompany")
+        .join(EXPERIENCE_STORE_DIR)
+        .join(EXPERTISE_SCORES_FILE);
+    let Ok(raw) = fs::read_to_string(&scores_path).await else {
+        return AgentExpertiseScores::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}

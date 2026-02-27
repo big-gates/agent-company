@@ -4157,6 +4157,73 @@ impl RuntimeControlService {
         })
     }
 
+    // Phase 42: 사이클 완료율 API
+    pub async fn get_cycle_completion(
+        &self,
+        workdir: String,
+    ) -> Result<
+        crate::application::dto::runtime::RuntimeCycleCompletionResponse,
+        ApplicationError,
+    > {
+        use crate::application::dto::runtime::{
+            CycleCompletionDayItem, RuntimeCycleCompletionResponse,
+        };
+
+        let normalized = normalize_workdir(&workdir)?;
+        let workdir_path = std::path::Path::new(&normalized);
+
+        let episodes = experience_store::load_recent_episodes(workdir_path, 500).await;
+
+        let total = episodes.len();
+        let success_count = episodes.iter().filter(|ep| ep.outcome.is_success()).count();
+        let failure_count = total - success_count;
+        let success_rate = if total == 0 {
+            0.0
+        } else {
+            success_count as f64 / total as f64
+        };
+
+        // 최근 14일 일별 집계
+        let today = chrono::Utc::now().date_naive();
+        let mut day_map: std::collections::HashMap<String, (usize, usize)> = (0..14)
+            .map(|i| {
+                let date = today - chrono::Duration::days(i);
+                (date.format("%Y-%m-%d").to_string(), (0usize, 0usize))
+            })
+            .collect();
+
+        for ep in &episodes {
+            let date_str: String = ep.created_at.split('T').next().unwrap_or("").to_string();
+            if let Some(entry) = day_map.get_mut(&date_str) {
+                if ep.outcome.is_success() {
+                    entry.0 += 1;
+                } else {
+                    entry.1 += 1;
+                }
+            }
+        }
+
+        let mut recent_trend: Vec<CycleCompletionDayItem> = day_map
+            .into_iter()
+            .map(|(date, (s, f))| CycleCompletionDayItem {
+                date,
+                success: s,
+                failure: f,
+            })
+            .collect();
+        recent_trend.sort_by(|a, b| a.date.cmp(&b.date));
+
+        let workdir_str = normalized.to_string_lossy().to_string();
+        Ok(RuntimeCycleCompletionResponse {
+            workdir: workdir_str,
+            total_cycles: total,
+            success_count,
+            failure_count,
+            success_rate,
+            recent_trend,
+        })
+    }
+
     pub async fn start(&self, workdir: String) -> Result<RuntimeSnapshot, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
         let paths = self.repository.resolve_paths(normalized.clone());
@@ -9560,6 +9627,15 @@ async fn run_experience_and_reflection(args: ExperienceReflectionSpawnArgs) {
         // Phase 14: 성공 사이클의 검증 명령어 학습
         if !verification_commands.is_empty() {
             experience_store::save_learned_verifications(&workdir, &verification_commands).await;
+        }
+
+        // Phase 44: 성공 에피소드 전문성 태깅 업데이트 (백그라운드)
+        {
+            let exp_workdir = workdir.clone();
+            let exp_episode = episode.clone();
+            tokio::spawn(async move {
+                experience_store::update_agent_expertise(&exp_workdir, &exp_episode).await;
+            });
         }
     }
 

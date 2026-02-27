@@ -124,6 +124,7 @@ pub fn router() -> Router<AppState> {
             get(next_directive_suggestion),
         )
         .route("/api/runtime/agent-heatmap", get(agent_heatmap))
+        .route("/api/runtime/cycle-completion", get(cycle_completion))
 }
 
 #[derive(Debug, Deserialize)]
@@ -909,6 +910,24 @@ async fn agent_heatmap(
     let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
     let heatmap = state.runtime_service.get_agent_heatmap(workdir).await?;
     Ok(Json(heatmap))
+}
+
+// Phase 42: 사이클 완료율
+#[derive(Debug, serde::Deserialize)]
+struct CycleCompletionQuery {
+    workdir: Option<String>,
+}
+
+async fn cycle_completion(
+    State(state): State<AppState>,
+    Query(query): Query<CycleCompletionQuery>,
+) -> Result<
+    Json<crate::application::dto::runtime::RuntimeCycleCompletionResponse>,
+    ApiError,
+> {
+    let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
+    let result = state.runtime_service.get_cycle_completion(workdir).await?;
+    Ok(Json(result))
 }
 
 fn extract_required_workdir(request: WorkdirRequest) -> Result<String, ApiError> {

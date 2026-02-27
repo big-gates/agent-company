@@ -127,6 +127,22 @@ export type AgentHeatmap = {
   stages: string[];
 };
 
+// Phase 42: 사이클 완료율
+export type CycleCompletionDayItem = {
+  date: string;
+  success: number;
+  failure: number;
+};
+
+export type CycleCompletion = {
+  workdir: string;
+  totalCycles: number;
+  successCount: number;
+  failureCount: number;
+  successRate: number;
+  recentTrend: CycleCompletionDayItem[];
+};
+
 export type RuntimeSnapshot = {
   workdir: string | null;
   initialized: boolean;
