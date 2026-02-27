@@ -2344,10 +2344,34 @@ pub(super) async fn execute_auto_stage_command(
             );
         }
 
+        // Phase 27: claude 전용 동적 system prompt 빌드 (에이전트 persona + 과거 실패 패턴 반영)
+        let dynamic_system_prompt: Option<String> = if provider_binary == "claude" {
+            let recent_eps =
+                super::experience_store::load_recent_episodes(workdir, 20).await;
+            let agent_eps: Vec<_> = recent_eps
+                .iter()
+                .filter(|ep| ep.assignee == selected_agent.id)
+                .cloned()
+                .collect();
+            let failure_kinds = super::experience_store::extract_failure_kinds(&agent_eps);
+            Some(super::build_claude_system_prompt_dynamic(
+                Some(selected_agent),
+                if failure_kinds.is_empty() {
+                    None
+                } else {
+                    Some(failure_kinds.as_slice())
+                },
+                Some(stage),
+            ))
+        } else {
+            None
+        };
+
         let cli_args = match super::resolve_cli_args(
             &provider_binary,
             &command_with_language,
             execution_settings,
+            dynamic_system_prompt,
         ) {
             Ok(value) => value,
             Err(error) => {
@@ -2650,33 +2674,84 @@ pub(super) async fn execute_auto_stage_command(
                 continue 'attempt_loop;
             }
 
-            // --- P0: reasoning-trace.md 소프트 체크 (경고만, 실패로 처리하지 않음) ---
+            // --- Phase 26: reasoning-trace.md 품질 게이트 ---
             let reasoning_trace_file = work_output_dir.join("reasoning-trace.md");
-            let reasoning_exists = tokio::fs::try_exists(&reasoning_trace_file).await.unwrap_or(false);
+            let reasoning_content = tokio::fs::read_to_string(&reasoning_trace_file).await.unwrap_or_default();
+            let reasoning_exists = !reasoning_content.trim().is_empty();
+
             if !reasoning_exists {
                 super::push_agent_stream_message(
                     push_tx,
                     &workdir_string,
                     &selected_agent.id,
-                    "plan-reasoning-check",
+                    "plan-reasoning-gate",
                     "system",
                     format!(
-                        "[reasoning-trace 경고] reasoning-trace.md가 없습니다. \
-                        다음 사이클에서는 접근법 비교와 추론 과정을 reasoning-trace.md에 기록하세요. \
+                        "[Phase 26] reasoning-trace.md 없음 — 추론 단계 없이 진행. \
+                        접근법 비교·선택 근거를 reasoning-trace.md에 기록하면 WORK 성공률이 향상됩니다. \
                         (attempt={}/{})",
                         attempt + 1,
                         max_attempts,
                     ),
                 );
             } else {
+                let rt_score = score_reasoning_trace(&reasoning_content);
                 super::push_agent_stream_message(
                     push_tx,
                     &workdir_string,
                     &selected_agent.id,
-                    "plan-reasoning-check",
+                    "plan-reasoning-gate",
                     "system",
                     format!(
-                        "[reasoning-trace 확인] reasoning-trace.md 생성 확인 (attempt={}/{})",
+                        "[Phase 26] reasoning-trace 품질: score={}/100 attempt={}/{}",
+                        rt_score,
+                        attempt + 1,
+                        max_attempts,
+                    ),
+                );
+
+                // 품질 점수 40 미만이면 재시도 (마지막 시도가 아닌 경우)
+                if rt_score < 40 && attempt + 1 < max_attempts {
+                    let reason = format!(
+                        "reasoning-trace.md 품질 점수({}/100)가 기준(40) 미만입니다. \
+                        목표 요약, 접근법 비교(표 형식 권장), 선택한 접근법과 근거, 예상 리스크 섹션을 모두 포함하세요.",
+                        rt_score
+                    );
+                    super::push_agent_stream_message(
+                        push_tx,
+                        &workdir_string,
+                        &selected_agent.id,
+                        "plan-reasoning-gate",
+                        "stderr",
+                        format!(
+                            "[Phase 26] PLAN 결과 반려: reasoning-trace 품질 부족 score={} attempt={}/{}",
+                            rt_score,
+                            attempt + 1,
+                            max_attempts,
+                        ),
+                    );
+                    retry_context = Some(build_retry_context(
+                        &reason,
+                        RuntimeFailureKind::PlanArtifactMissing,
+                    ));
+                    last_outcome = super::CommandExecutionOutcome::failed(tagged_failure(
+                        RuntimeFailureKind::PlanArtifactMissing,
+                        &format!("reasoning-trace 품질 부족 (score={}/100)", rt_score),
+                    ));
+                    continue 'attempt_loop;
+                }
+
+                // Phase 29: 신뢰도 점수 로깅
+                let confidence_score = score_plan_confidence(&reasoning_content);
+                super::push_agent_stream_message(
+                    push_tx,
+                    &workdir_string,
+                    &selected_agent.id,
+                    "plan-confidence-score",
+                    "system",
+                    format!(
+                        "[Phase 29] PLAN 신뢰도: confidence={}/100 (증거기반 탐색 평가) attempt={}/{}",
+                        confidence_score,
                         attempt + 1,
                         max_attempts,
                     ),
@@ -2998,6 +3073,25 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
             metrics_max_entries,
         )
         .await;
+
+        // Phase 30: 추론 일관성 검증 — chief 추론 접근법 vs 실제 변경 파일 매칭률 확인
+        if let Some(consistency_warning) = check_reasoning_consistency(
+            workdir,
+            &active_task.work_id,
+            &all_source_paths,
+            &selected_agent.id,
+        )
+        .await
+        {
+            super::push_agent_stream_message(
+                push_tx,
+                &workdir_string,
+                &selected_agent.id,
+                "reasoning-consistency-check",
+                "system",
+                consistency_warning,
+            );
+        }
 
         return outcome;
     }
@@ -4577,6 +4671,289 @@ fn score_plan_quality(content: &str) -> u32 {
     }
 
     score
+}
+
+/// Phase 26: reasoning-trace.md 품질을 0-100점으로 채점한다.
+///
+/// 각 섹션 25점 (총 100점):
+/// 1. 목표 요약 섹션 포함
+/// 2. 접근법 비교 섹션 포함 (표 형식 권장)
+/// 3. 선택한 접근법 + 근거 섹션 포함
+/// 4. 예상 리스크 섹션 포함 + 최소 150자
+pub(super) fn score_reasoning_trace(content: &str) -> u32 {
+    let lower = content.to_lowercase();
+    let mut score: u32 = 0;
+
+    // 1. 목표 요약 섹션
+    if lower.contains("목표 요약") || lower.contains("목표요약") || lower.contains("## 목표") || lower.contains("objective") {
+        score += 25;
+    }
+
+    // 2. 접근법 비교 섹션 (표 또는 목록)
+    if lower.contains("접근법 비교") || lower.contains("## 접근") || (lower.contains("접근법") && lower.contains("|")) {
+        score += 25;
+    }
+
+    // 3. 선택한 접근법 + 선택 근거
+    if (lower.contains("선택한 접근법") || lower.contains("## 선택")) && (lower.contains("근거") || lower.contains("이유") || lower.contains("because")) {
+        score += 25;
+    }
+
+    // 4. 예상 리스크 섹션 + 최소 150자
+    if content.len() >= 150 && (lower.contains("예상 리스크") || lower.contains("## 리스크") || lower.contains("risk")) {
+        score += 25;
+    }
+
+    score
+}
+
+/// Phase 29: reasoning-trace.md 증거 기반 신뢰도(confidence)를 0-100으로 채점한다.
+///
+/// 실제로 "탐색"한 증거가 있을수록 높은 점수:
+/// 1. 핵심 파일을 직접 읽은 흔적 (head/cat/read 명령어)
+/// 2. 접근법을 2개 이상 비교
+/// 3. 리스크 완화 방법이 구체적 (코드·명령 언급)
+/// 4. 검증 가능한 예측 포함 (예: "테스트 통과", "빌드 성공")
+/// 반환값이 높을수록 WORK max_attempts를 줄여 빠르게 실행 가능.
+pub(super) fn score_plan_confidence(reasoning_trace_content: &str) -> u32 {
+    if reasoning_trace_content.trim().is_empty() {
+        return 0;
+    }
+    let lower = reasoning_trace_content.to_lowercase();
+    let mut score: u32 = 0;
+
+    // 1. 파일 탐색 증거 (head/cat/read 명령어 흔적)
+    if lower.contains("head -n") || lower.contains("cat ") || lower.contains("read ")
+        || lower.contains("파일을 읽") || lower.contains("확인했") || lower.contains("살펴봤")
+    {
+        score += 25;
+    }
+
+    // 2. 접근법 2개 이상 비교 (표의 행이 2개 이상 or "A안"/"B안" 또는 "방법 1"/"방법 2")
+    let approach_count = lower.matches("| a |").count()
+        + lower.matches("| b |").count()
+        + lower.matches("접근법 a").count()
+        + lower.matches("접근법 b").count()
+        + lower.matches("방법 1").count()
+        + lower.matches("방법 2").count()
+        + lower.matches("option 1").count()
+        + lower.matches("option 2").count();
+    if approach_count >= 2 {
+        score += 25;
+    }
+
+    // 3. 구체적인 리스크 완화 (코드·명령·파일 경로 언급)
+    if (lower.contains("완화") || lower.contains("mitigation") || lower.contains("해결"))
+        && (lower.contains(".rs") || lower.contains(".ts") || lower.contains("cargo") || lower.contains("npm") || lower.contains("test"))
+    {
+        score += 25;
+    }
+
+    // 4. 검증 가능한 예측 (테스트/빌드/명령 결과 언급)
+    if lower.contains("테스트 통과") || lower.contains("빌드 성공") || lower.contains("cargo check")
+        || lower.contains("cargo test") || lower.contains("npm test") || lower.contains("exit 0")
+        || lower.contains("예상 결과")
+    {
+        score += 25;
+    }
+
+    score
+}
+
+/// Phase 28: outputDir의 review-report.md에서 High 리스크 항목을 파싱한다.
+///
+/// review-report.md의 리스크 목록 표에서 등급이 'H' (High)인 항목을 추출.
+/// 반환값: High 리스크 요약 문자열 (None이면 High 리스크 없음)
+pub(super) async fn parse_review_report_high_risks(output_dir: &Path) -> Option<String> {
+    let report_path = output_dir.join("review-report.md");
+    let content = tokio::fs::read_to_string(&report_path).await.ok()?;
+
+    let lower = content.to_lowercase();
+    if !lower.contains("review-report") && !lower.contains("리스크") && !lower.contains("risk") {
+        return None;
+    }
+
+    let mut high_risks: Vec<String> = Vec::new();
+    let mut in_risk_section = false;
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+
+        // 리스크 섹션 시작 감지
+        if trimmed.to_lowercase().contains("리스크") || trimmed.to_lowercase().contains("risk") {
+            if trimmed.starts_with('#') || trimmed.starts_with("##") {
+                in_risk_section = true;
+                continue;
+            }
+        }
+
+        // 다음 섹션이 나오면 종료
+        if in_risk_section && trimmed.starts_with("##") && !trimmed.to_lowercase().contains("리스크") && !trimmed.to_lowercase().contains("risk") {
+            break;
+        }
+
+        if !in_risk_section {
+            continue;
+        }
+
+        // 표 행에서 H/High 등급 감지
+        // 형식: | 리스크 설명 | H | 완화 방법 |  또는  | ... | High | ... |
+        if trimmed.contains('|') {
+            let cells: Vec<&str> = trimmed.trim_matches('|').split('|').collect();
+            // 셀 중 하나가 "H" 또는 "High" (대소문자 무시)
+            let is_high = cells.iter().any(|cell| {
+                let c = cell.trim().to_uppercase();
+                c == "H" || c == "HIGH" || c == "(H)" || c == "[H]"
+            });
+            if is_high && cells.len() >= 2 {
+                // 첫 번째 셀을 리스크 설명으로 사용
+                let risk_desc = cells[0].trim();
+                if !risk_desc.is_empty() && risk_desc != "리스크" && risk_desc != "Risk" {
+                    high_risks.push(truncate_with_ellipsis(risk_desc, 80).to_string());
+                }
+            }
+        }
+
+        // 목록 형식 (- [H] 또는 - **High**)
+        if trimmed.starts_with('-') {
+            let rest = trimmed.trim_start_matches('-').trim().to_lowercase();
+            if rest.starts_with("[h]") || rest.starts_with("high:") || rest.starts_with("(h)") || rest.starts_with("**h") {
+                let desc = trimmed.trim_start_matches('-').trim();
+                high_risks.push(truncate_with_ellipsis(desc, 80).to_string());
+            }
+        }
+    }
+
+    // 내용 자체에 "High" 리스크 관련 키워드가 포함돼도 감지 (표 형식이 아닐 때 폴백)
+    if high_risks.is_empty() {
+        let has_high_keyword = lower.contains("high risk") || lower.contains("high 리스크")
+            || lower.contains("| h |") || lower.contains("| high |")
+            || lower.contains("등급: h") || lower.contains("등급: high");
+        if has_high_keyword {
+            high_risks.push("review-report.md에 High 리스크 항목이 감지되었습니다.".to_string());
+        }
+    }
+
+    if high_risks.is_empty() {
+        return None;
+    }
+
+    Some(format!(
+        "High 리스크 {}건: {}",
+        high_risks.len(),
+        high_risks.join(" / ")
+    ))
+}
+
+/// Phase 30: WORK 완료 후 chief의 reasoning-trace.md에서 "선택한 접근법" 키워드를 추출한다.
+///
+/// 반환값: (접근법 키워드 목록, 원본 섹션 텍스트)
+pub(super) async fn extract_reasoning_approach(
+    workdir: &Path,
+    work_id: &str,
+) -> Option<(Vec<String>, String)> {
+    // chief의 PLAN 산출물에서 reasoning-trace.md 탐색
+    let plan_parent = workdir
+        .join(".agentCompany")
+        .join("work")
+        .join(work_id)
+        .join("plan");
+
+    let Ok(mut entries) = tokio::fs::read_dir(&plan_parent).await else {
+        return None;
+    };
+
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let candidate = entry.path().join("reasoning-trace.md");
+        let Ok(content) = tokio::fs::read_to_string(&candidate).await else {
+            continue;
+        };
+
+        // "선택한 접근법" 섹션 추출
+        let mut in_section = false;
+        let mut section_lines: Vec<String> = Vec::new();
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.to_lowercase().contains("선택한 접근법") || trimmed.to_lowercase().contains("## 선택") {
+                in_section = true;
+                continue;
+            }
+            if in_section {
+                if trimmed.starts_with("##") {
+                    break;
+                }
+                if !trimmed.is_empty() {
+                    section_lines.push(trimmed.to_string());
+                }
+            }
+        }
+
+        if section_lines.is_empty() {
+            continue;
+        }
+
+        let section_text = section_lines.join(" ");
+        // 키워드 추출: 따옴표/백틱으로 감싸진 식별자, 파일 확장자 포함 단어
+        let keywords: Vec<String> = section_text
+            .split_whitespace()
+            .filter(|word| {
+                let w = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '-' && c != '.');
+                w.len() >= 4 && !matches!(w.to_lowercase().as_str(), "the" | "and" | "for" | "with" | "that" | "this" | "from" | "into" | "using" | "있다" | "한다" | "것을" | "방법")
+            })
+            .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '-' && c != '.').to_lowercase())
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+
+        return Some((keywords, truncate_with_ellipsis(&section_text, 300).to_string()));
+    }
+
+    None
+}
+
+/// Phase 30: member WORK 결과와 reasoning-trace의 선택 접근법 일관성을 검증한다.
+///
+/// 불일치 감지 시 경고 문자열 반환 (None이면 일관성 OK 또는 추론 추적 없음).
+pub(super) async fn check_reasoning_consistency(
+    workdir: &Path,
+    work_id: &str,
+    changed_source_paths: &[String],
+    agent_id: &str,
+) -> Option<String> {
+    // chief의 reasoning-trace 접근법 키워드 추출
+    let (approach_keywords, approach_text) = extract_reasoning_approach(workdir, work_id).await?;
+
+    if approach_keywords.is_empty() || changed_source_paths.is_empty() {
+        return None;
+    }
+
+    // 변경된 파일 경로에서 키워드 매칭 확인
+    let changed_paths_lower: Vec<String> = changed_source_paths
+        .iter()
+        .map(|p| p.to_lowercase())
+        .collect();
+
+    let matched = approach_keywords.iter().filter(|kw| {
+        changed_paths_lower.iter().any(|path| path.contains(kw.as_str()))
+    }).count();
+
+    let total = approach_keywords.len().min(8); // 상위 8개만 비교
+    let match_ratio = if total > 0 { matched as f64 / total as f64 } else { 1.0 };
+
+    // 매칭률 30% 미만이면 불일치 경고
+    if match_ratio < 0.30 && total >= 3 {
+        Some(format!(
+            "[Phase 30] 추론 일관성 경고 (agent={}): 선택 접근법 키워드 매칭률 {:.0}% ({}/{}). \
+            chief 추론: \"{}\". 변경 파일이 선택 접근법 방향과 다를 수 있습니다.",
+            agent_id,
+            match_ratio * 100.0,
+            matched,
+            total,
+            truncate_with_ellipsis(&approach_text, 120),
+        ))
+    } else {
+        None
+    }
 }
 
 /// PLAN 단계에서 유사 directive 에피소드의 교훈을 포맷 (Phase 15 + Phase 21).

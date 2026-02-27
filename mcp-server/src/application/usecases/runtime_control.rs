@@ -4446,6 +4446,7 @@ impl RuntimeControlService {
             &provider_binary,
             &command_with_language,
             &execution_settings,
+            None, // 수동 stage 실행은 정적 system prompt 사용
         )?;
         let request_id = format!("req-{}", uuid::Uuid::new_v4());
         let timeout_ms = resolve_cli_timeout_ms(&execution_settings);
@@ -7686,6 +7687,7 @@ fn resolve_cli_args(
     provider_binary: &str,
     raw_command: &str,
     execution_settings: &RuntimeExecutionSettings,
+    system_prompt_override: Option<String>,
 ) -> Result<Vec<String>, ApplicationError> {
     let trimmed = raw_command.trim();
     if trimmed.is_empty() {
@@ -7725,10 +7727,10 @@ fn resolve_cli_args(
         return Ok(args);
     }
 
-    // P1: claude에 --system 플래그를 주입해 핵심 역할/제약을 system prompt로 분리한다.
-    // user message보다 system prompt가 LLM에 더 강하게 작동하므로 소스 파일 변경 등 핵심 규칙을 여기에 배치.
+    // P1/Phase 27: claude에 --system 플래그를 주입해 핵심 역할/제약을 system prompt로 분리한다.
+    // system_prompt_override가 있으면 동적 프롬프트(Phase 27), 없으면 정적 기본 프롬프트(P1) 사용.
     if provider_binary == "claude" {
-        let system_prompt = build_claude_system_prompt();
+        let system_prompt = system_prompt_override.unwrap_or_else(build_claude_system_prompt);
         // 인수 순서: [extra_args..., --system, <system>, prompt]
         // append_provider_extra_args가 splice(0..0)으로 앞에 삽입하므로
         // 먼저 [--system, <system>, prompt] 를 만들고 extra_args를 앞에 삽입한다.
@@ -7742,17 +7744,97 @@ fn resolve_cli_args(
     Ok(args)
 }
 
-/// P1: claude CLI에 전달하는 system prompt.
+/// P1: claude CLI에 전달하는 정적 base system prompt.
 /// 소스 파일 직접 수정, outputDir 용도 구분 등 핵심 제약을 user message와 분리해 주입한다.
 fn build_claude_system_prompt() -> String {
-    "당신은 소프트웨어 엔지니어링 전문가입니다.\n\
-핵심 규칙:\n\
+    build_claude_system_prompt_dynamic(None, None, None)
+}
+
+/// Phase 27: 에이전트 정보와 과거 실패 패턴을 반영한 동적 system prompt 빌더.
+///
+/// - agent: RuntimeUserAgent 정보 (org_level, role_name, strengths, limitations)
+/// - past_failures: 최근 실패 failure_kind 목록 (상위 3개)
+/// - stage: 현재 실행 단계 (PLAN/WORK/REVIEW/COMPOUND)
+fn build_claude_system_prompt_dynamic(
+    agent: Option<&crate::application::ports::outbound::RuntimeUserAgent>,
+    past_failures: Option<&[String]>,
+    stage: Option<&str>,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+
+    // 기본 역할 선언 (에이전트 개인화)
+    let role_intro = if let Some(ag) = agent {
+        let org_desc = match ag.org_level.as_str() {
+            "chief" => "전략 총괄 책임자(Chief)로서",
+            "lead" => "기술 리드(Lead)로서",
+            "member" => "구현 담당 엔지니어(Member)로서",
+            _ => "소프트웨어 엔지니어로서",
+        };
+        format!(
+            "당신은 {} 소프트웨어 엔지니어링 전문가입니다.\n역할: {} ({})",
+            org_desc, ag.role_name, ag.display_name
+        )
+    } else {
+        "당신은 소프트웨어 엔지니어링 전문가입니다.".to_string()
+    };
+    parts.push(role_intro);
+
+    // 에이전트 강점/한계 주입 (있을 때만)
+    if let Some(ag) = agent {
+        if !ag.strengths.is_empty() {
+            parts.push(format!("강점: {}", ag.strengths.join(", ")));
+        }
+        if !ag.limitations.is_empty() {
+            parts.push(format!(
+                "주의 (한계): {} — 이 한계를 인지하고 보완 전략을 사용하세요.",
+                ag.limitations.join(", ")
+            ));
+        }
+    }
+
+    // 단계별 역할 집중 지시
+    if let Some(st) = stage {
+        let stage_focus = match st {
+            "PLAN" => "현재 단계: PLAN — 구현하기 전에 반드시 핵심 파일을 읽고, 접근법을 비교 분석한 뒤 계획을 수립하세요.",
+            "WORK" => "현재 단계: WORK — 반드시 실제 소스 파일을 변경하세요. outputDir에만 작성하면 실패로 처리됩니다.",
+            "REVIEW" => "현재 단계: REVIEW — 계획 대비 실제 변경사항을 비교하고 검증 명령을 실제로 실행하세요.",
+            "COMPOUND" => "현재 단계: COMPOUND — 모든 변경을 통합·검증하고 커밋하세요.",
+            _ => "",
+        };
+        if !stage_focus.is_empty() {
+            parts.push(stage_focus.to_string());
+        }
+    }
+
+    // 핵심 불변 규칙
+    parts.push(
+        "핵심 규칙:\n\
 - 코드 변경은 반드시 프로젝트 소스 파일(.agentCompany/ 외부)을 직접 수정하세요\n\
 - outputDir는 계획서·보고서·로그 전용입니다. 소스 코드를 outputDir에만 작성하면 실패로 처리됩니다\n\
 - 파일 수정 전 항상 해당 파일의 현재 내용을 읽어서 컨텍스트를 파악하세요\n\
 - 검증 명령을 실제로 실행하고 결과를 확인하세요\n\
 - 작업 전 git ls-files로 실제 존재하는 파일을 먼저 확인하세요"
-        .to_string()
+            .to_string(),
+    );
+
+    // 과거 실패 패턴 주입 (상위 3개)
+    if let Some(failures) = past_failures {
+        let relevant: Vec<&String> = failures.iter().take(3).collect();
+        if !relevant.is_empty() {
+            let failure_lines = relevant
+                .iter()
+                .enumerate()
+                .map(|(i, f)| format!("{}. {}", i + 1, f))
+                .collect::<Vec<_>>()
+                .join("\n");
+            parts.push(format!(
+                "반드시 피해야 할 과거 실패 패턴 (최근 빈도순):\n{}",
+                failure_lines
+            ));
+        }
+    }
+
+    parts.join("\n")
 }
 
 fn provider_extra_args_from_settings<'a>(
@@ -12649,6 +12731,41 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         }
                     }
 
+                    // Phase 28: REVIEW 성공 후 review-report.md에서 High 리스크 감지 → ADDITIONAL_WORK 자동 복귀
+                    if failed_reason.is_none() && stage_execution_key == "REVIEW" {
+                        let chief_agent_id = selected_agents_snapshot
+                            .first()
+                            .map(|a| a.id.clone())
+                            .unwrap_or_default();
+                        let review_output_dir = args
+                            .workdir
+                            .join(".agentCompany")
+                            .join("work")
+                            .join(&task_snapshot.work_id)
+                            .join("review")
+                            .join(&chief_agent_id);
+                        if let Some(risk_summary) =
+                            auto_stage_executor::parse_review_report_high_risks(&review_output_dir)
+                                .await
+                        {
+                            let phase28_line = format!(
+                                "[Phase28] REVIEW High 리스크 감지 → ADDITIONAL_WORK 복귀: {}",
+                                risk_summary
+                            );
+                            push_stdout(&args.logs, phase28_line.clone()).await;
+                            push_log_message(
+                                &args.push_tx,
+                                &workdir_string,
+                                "stdout",
+                                &phase28_line,
+                            );
+                            failed_agent_id = Some(chief_agent_id);
+                            failed_reason = Some(format!(
+                                "failureKind=HighRiskReview {}", risk_summary
+                            ));
+                        }
+                    }
+
                     if let Some(reason) = failed_reason.as_deref() {
                         let failed_agent = failed_agent_id
                             .clone()
@@ -13039,7 +13156,8 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             push_stdout(&args.logs, blocked_line.clone()).await;
                             push_log_message(&args.push_tx, &workdir_string, "stdout", &blocked_line);
 
-                            if stage_execution_key == "WORK"
+                            // Phase 28: REVIEW High-Risk도 WORK 실패와 동일하게 ADDITIONAL_WORK readjustment 생성
+                            if (stage_execution_key == "WORK" || stage_execution_key == "REVIEW")
                                 && !has_open_readjustment_task(&tasks, &active_work_id)
                             {
                                 let max_readjust_depth = resolve_max_readjust_depth();
