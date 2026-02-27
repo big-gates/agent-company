@@ -127,6 +127,9 @@ pub fn router() -> Router<AppState> {
         .route("/api/runtime/agent-heatmap", get(agent_heatmap))
         .route("/api/runtime/cycle-completion", get(cycle_completion))
         .route("/api/runtime/directives/history", get(directive_history))
+        // Phase 57: runtime loop pause/resume
+        .route("/api/runtime/pause", post(pause_runtime))
+        .route("/api/runtime/resume", post(resume_runtime))
 }
 
 #[derive(Debug, Deserialize)]
@@ -717,6 +720,7 @@ async fn create_agent(
             strengths: request.strengths,
             limitations: request.limitations,
             primary_kpis: request.primary_kpis,
+            model_override: request.model_override, // Phase 59
         })
         .await?;
     Ok(Json(agent))
@@ -744,6 +748,7 @@ async fn update_agent(
             strengths: request.strengths,
             limitations: request.limitations,
             primary_kpis: request.primary_kpis,
+            model_override: request.model_override, // Phase 59
         })
         .await?;
     Ok(Json(agent))
@@ -835,6 +840,26 @@ async fn delete_task(
     let work_id = extract_required_string(request.work_id, "workId를 지정해 주세요.")?;
     let snapshot = state.runtime_service.delete_task(workdir, work_id).await?;
     Ok(Json(snapshot))
+}
+
+/// Phase 57: Pause the runtime loop for a workdir.
+async fn pause_runtime(
+    State(state): State<AppState>,
+    Json(request): Json<RuntimeTaskActionRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    state.runtime_service.pause_runtime(workdir).await?;
+    Ok(Json(json!({ "ok": true, "status": "paused" })))
+}
+
+/// Phase 57: Resume the runtime loop for a workdir.
+async fn resume_runtime(
+    State(state): State<AppState>,
+    Json(request): Json<RuntimeTaskActionRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    state.runtime_service.resume_runtime(workdir).await?;
+    Ok(Json(json!({ "ok": true, "status": "resumed" })))
 }
 
 async fn latest_logs(

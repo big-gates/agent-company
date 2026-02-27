@@ -24,6 +24,10 @@ fn default_base_branch() -> String {
     "main".to_string()
 }
 
+fn default_auto_plan_model_scaling() -> bool {
+    false
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeExecutionSettings {
@@ -47,7 +51,7 @@ pub struct RuntimeExecutionSettings {
     /// Phase 56: 복잡도 기반 자동 모델 선택 (claude 전용).
     /// true이면 task complexity >= 30 인 PLAN 단계에서 자동으로 claude-opus-4-6을 사용한다.
     /// plan_model_override가 설정된 경우 그것이 우선된다.
-    #[serde(default)]
+    #[serde(default = "default_auto_plan_model_scaling")]
     pub auto_plan_model_scaling: bool,
 }
 
@@ -124,6 +128,11 @@ pub struct RuntimeUserAgent {
     pub limitations: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub primary_kpis: Vec<String>,
+    /// Phase 59: Per-agent model override.
+    /// For claude: if None, auto-select by org_level (chief→opus, lead→sonnet, member→haiku).
+    /// For codex/gemini: if Some, inject --model flag; if None, use CLI default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_override: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]

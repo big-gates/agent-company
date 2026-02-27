@@ -369,6 +369,8 @@ struct RuntimeExecutionState {
     active_runtimes: HashMap<String, ActiveRuntime>,
     last_active_workdir: Option<String>,
     active_commands: HashMap<String, ActiveCommand>,
+    /// Phase 57: workdirs whose runtime loop is paused (loop skips iteration while in this set)
+    paused_workdirs: HashSet<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -748,6 +750,8 @@ pub struct CreateAgentInput {
     pub strengths: Vec<String>,
     pub limitations: Vec<String>,
     pub primary_kpis: Vec<String>,
+    /// Phase 59: per-agent model override
+    pub model_override: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -766,6 +770,8 @@ pub struct UpdateAgentInput {
     pub strengths: Option<Vec<String>>,
     pub limitations: Option<Vec<String>>,
     pub primary_kpis: Option<Vec<String>>,
+    /// Phase 59: per-agent model override (None = keep existing)
+    pub model_override: Option<String>,
 }
 
 fn runtime_member_score_policy_from_config(config: &RuntimeConfig) -> RuntimeMemberScorePolicyItem {
@@ -1983,6 +1989,7 @@ impl RuntimeControlService {
             strengths,
             limitations,
             primary_kpis,
+            model_override,
         } = input;
         let normalized = normalize_workdir(&workdir)?;
         let key = normalized.to_string_lossy().to_string();
@@ -2003,6 +2010,7 @@ impl RuntimeControlService {
             strengths,
             limitations,
             primary_kpis,
+            model_override: model_override.filter(|m| !m.trim().is_empty()),
         };
 
         let mut settings = self.repository.read_user_agents().await?;
@@ -2056,6 +2064,7 @@ impl RuntimeControlService {
             strengths,
             limitations,
             primary_kpis,
+            model_override,
         } = input;
         let normalized = normalize_workdir(&workdir)?;
         let key = normalized.to_string_lossy().to_string();
@@ -2121,6 +2130,14 @@ impl RuntimeControlService {
         }
         if let Some(value) = primary_kpis {
             bucket[index].primary_kpis = value;
+        }
+        // Phase 59: update model_override if provided
+        if let Some(value) = model_override {
+            bucket[index].model_override = if value.trim().is_empty() {
+                None
+            } else {
+                Some(value)
+            };
         }
         if bucket[index].org_level == "chief" {
             bucket[index].reports_to = None;
@@ -2977,6 +2994,7 @@ impl RuntimeControlService {
                             strengths: vec![],
                             limitations: vec![],
                             primary_kpis: vec![],
+                            model_override: None,
                         };
                         bucket.push(agent);
                         created += 1;
@@ -3041,6 +3059,7 @@ impl RuntimeControlService {
                             strengths: vec![],
                             limitations: vec![],
                             primary_kpis: vec![],
+                            model_override: None,
                         };
                         bucket.push(lead);
                         applied.push(RuntimeScalingDecisionItem {
@@ -3229,6 +3248,7 @@ impl RuntimeControlService {
                     strengths: vec![],
                     limitations: vec![],
                     primary_kpis: vec![],
+                    model_override: None,
                 },
             );
             changed = true;
@@ -3577,6 +3597,45 @@ impl RuntimeControlService {
         }
 
         self.start(workdir_key).await
+    }
+
+    /// Phase 57: Pause the runtime loop for a workdir.
+    /// The loop will sleep 500ms per iteration and skip all work while paused.
+    pub async fn pause_runtime(&self, workdir: String) -> Result<(), ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let workdir_key = normalized.to_string_lossy().to_string();
+        {
+            let mut state = self.state.lock().await;
+            state.paused_workdirs.insert(workdir_key.clone());
+        }
+        push_log_message(
+            &self.push_tx,
+            &workdir_key,
+            "stdout",
+            "[Phase 57] 런타임 루프 일시정지됨 (paused). /api/runtime/resume 로 재개하세요.",
+        );
+        Ok(())
+    }
+
+    /// Phase 57: Resume the runtime loop for a workdir.
+    pub async fn resume_runtime(&self, workdir: String) -> Result<(), ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let workdir_key = normalized.to_string_lossy().to_string();
+        {
+            let mut state = self.state.lock().await;
+            state.paused_workdirs.remove(&workdir_key);
+        }
+        // Wake the loop so it resumes immediately
+        if let Some(wakeup) = self.loop_wakeups.lock().await.get(&workdir_key) {
+            wakeup.notify_one();
+        }
+        push_log_message(
+            &self.push_tx,
+            &workdir_key,
+            "stdout",
+            "[Phase 57] 런타임 루프 재개됨 (resumed).",
+        );
+        Ok(())
     }
 
     pub async fn delete_task(
@@ -10296,6 +10355,16 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                 )
                 .await;
             } => {
+                // Phase 57: 루프 일시정지 체크 — paused_workdirs에 포함된 경우 이번 iteration 스킵
+                {
+                    let state = args.execution_state.lock().await;
+                    if state.paused_workdirs.contains(&workdir_string) {
+                        drop(state);
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        continue;
+                    }
+                }
+
                 // 프로젝트 컨텍스트 주기 재분석
                 let refresh_interval = args.config.project_context_refresh_interval_sec;
                 if refresh_interval > 0

@@ -2519,6 +2519,15 @@ pub(super) async fn execute_auto_stage_command(
         }
     }
 
+    // Phase 58: WORK 단계 첫 시도 전 이전 실행 스냅샷을 로드한다.
+    // 재시도 시 이전 실행의 stdout 내용을 프롬프트에 주입해 컨텍스트를 보강한다.
+    let initial_snapshot_context: Option<String> = if stage == "WORK" {
+        load_last_work_snapshot(workdir, &active_task.work_id).await
+    } else {
+        None
+    };
+    let mut snapshot_context_str: Option<String> = initial_snapshot_context;
+
     'attempt_loop: for attempt in 0..max_attempts {
         if attempt > 0 {
             let reason = retry_context.as_deref().unwrap_or("알 수 없는 오류");
@@ -2561,6 +2570,7 @@ pub(super) async fn execute_auto_stage_command(
             workstream_template_str.as_deref(),  // param 19 — Phase 36
             diff_stat_str.as_deref(),            // param 20 — Phase 37
             agentic_plan_ctx.as_deref(),         // param 21 — Phase 46
+            snapshot_context_str.as_deref(),     // param 22 — Phase 58 WORK 스냅샷
         );
         let command_with_language = build_agent_instruction(
             &raw_command,
@@ -2628,61 +2638,121 @@ pub(super) async fn execute_auto_stage_command(
         // Phase 52 + 56: PLAN 단계 model override — claude 전용 --model 플래그 주입
         // Phase 52: plan_model_override 수동 설정 시 항상 사용
         // Phase 56: auto_plan_model_scaling=true + complexity>=30 이면 opus-4-6 자동 선택
+        // Phase 59: 에이전트별 model_override 또는 역할 기반 자동 모델 선택
         let plan_model_settings_storage: RuntimeExecutionSettings;
-        let effective_execution_settings: &RuntimeExecutionSettings =
-            if stage == "PLAN" && provider_binary == "claude" {
-                let explicit_model: Option<String> = execution_settings
-                    .plan_model_override
-                    .as_deref()
-                    .filter(|m| !m.is_empty())
-                    .map(str::to_string);
+        let effective_execution_settings: &RuntimeExecutionSettings = {
+            // Priority: agent.model_override > plan_model_override (PLAN only) > auto scaling (PLAN only) > role-based (claude only)
+            let agent_model_override: Option<String> = selected_agent
+                .model_override
+                .as_deref()
+                .filter(|m| !m.trim().is_empty())
+                .map(str::to_string);
 
-                let auto_model: Option<String> =
-                    if explicit_model.is_none() && execution_settings.auto_plan_model_scaling {
-                        let complexity =
-                            super::organization_routing::compute_task_complexity_score(active_task);
-                        if complexity >= 30 {
-                            Some("claude-opus-4-6".to_string())
+            let model_to_inject: Option<(String, &str)> = if provider_binary == "claude" {
+                if let Some(ref model) = agent_model_override {
+                    // Phase 59: agent-level model override — highest priority, all stages
+                    Some((model.clone(), "에이전트 수동 override (Phase 59)"))
+                } else if stage == "PLAN" {
+                    let explicit_model: Option<String> = execution_settings
+                        .plan_model_override
+                        .as_deref()
+                        .filter(|m| !m.is_empty())
+                        .map(str::to_string);
+                    let auto_model: Option<String> =
+                        if explicit_model.is_none() && execution_settings.auto_plan_model_scaling {
+                            let complexity =
+                                super::organization_routing::compute_task_complexity_score(active_task);
+                            if complexity >= 30 {
+                                Some("claude-opus-4-6".to_string())
+                            } else {
+                                None
+                            }
                         } else {
                             None
-                        }
+                        };
+                    if let Some(m) = explicit_model {
+                        Some((m, "PLAN 수동 override (Phase 52)"))
+                    } else if let Some(m) = auto_model {
+                        Some((m, "PLAN 자동 선택·복잡도 (Phase 56)"))
                     } else {
-                        None
-                    };
+                        // Phase 59: role-based auto-selection for claude PLAN
+                        let role_model = match selected_agent.org_level.as_str() {
+                            "chief" => Some(("claude-opus-4-6".to_string(), "역할 자동 선택 chief (Phase 59)")),
+                            "lead" => Some(("claude-sonnet-4-6".to_string(), "역할 자동 선택 lead (Phase 59)")),
+                            _ => None,
+                        };
+                        role_model
+                    }
+                } else {
+                    // Phase 59: role-based auto-selection for non-PLAN stages
+                    match selected_agent.org_level.as_str() {
+                        "chief" => Some(("claude-opus-4-6".to_string(), "역할 자동 선택 chief (Phase 59)")),
+                        "lead" => Some(("claude-sonnet-4-6".to_string(), "역할 자동 선택 lead (Phase 59)")),
+                        _ => None, // member uses CLI default (haiku or whatever claude default is)
+                    }
+                }
+            } else if provider_binary == "codex" || provider_binary == "gemini" {
+                // Phase 59: for codex/gemini, only inject if agent has explicit model_override
+                agent_model_override.map(|m| (m, "에이전트 model_override"))
+            } else {
+                None
+            };
 
-                let is_auto = explicit_model.is_none() && auto_model.is_some();
-                let model_to_use: Option<String> = explicit_model.or(auto_model);
-
-                if let Some(ref model) = model_to_use {
-                    plan_model_settings_storage = RuntimeExecutionSettings {
-                        claude_extra_args: format!(
+            if let Some((ref model, source)) = model_to_inject {
+                let new_extra = match provider_binary.as_str() {
+                    "claude" => format!(
+                        "{} --model {}",
+                        execution_settings.claude_extra_args.trim(),
+                        model
+                    ),
+                    "codex" => {
+                        // codex: extra args are inserted after "exec", before prompt
+                        // existing extra args already have -s danger-full-access; append --model
+                        format!(
                             "{} --model {}",
-                            execution_settings.claude_extra_args.trim(),
+                            execution_settings.codex_extra_args.trim(),
                             model
-                        ),
+                        )
+                    }
+                    "gemini" => format!(
+                        "{} --model {}",
+                        execution_settings.gemini_extra_args.trim(),
+                        model
+                    ),
+                    _ => String::new(),
+                };
+                plan_model_settings_storage = match provider_binary.as_str() {
+                    "claude" => RuntimeExecutionSettings {
+                        claude_extra_args: new_extra,
                         plan_model_override: None,
                         auto_plan_model_scaling: false,
                         ..execution_settings.clone()
-                    };
-                    super::push_agent_stream_message(
-                        push_tx,
-                        &workdir_string,
-                        &selected_agent.id,
-                        &request_id,
-                        "system",
-                        format!(
-                            "[Phase {phase}] PLAN 단계 모델 {source}: --model {model}",
-                            phase = if is_auto { "56" } else { "52" },
-                            source = if is_auto { "자동 선택(복잡도)" } else { "수동 override" },
-                        ),
-                    );
-                    &plan_model_settings_storage
-                } else {
-                    execution_settings
-                }
+                    },
+                    "codex" => RuntimeExecutionSettings {
+                        codex_extra_args: new_extra,
+                        ..execution_settings.clone()
+                    },
+                    "gemini" => RuntimeExecutionSettings {
+                        gemini_extra_args: new_extra,
+                        ..execution_settings.clone()
+                    },
+                    _ => execution_settings.clone(),
+                };
+                super::push_agent_stream_message(
+                    push_tx,
+                    &workdir_string,
+                    &selected_agent.id,
+                    &request_id,
+                    "system",
+                    format!(
+                        "[Phase 59] 모델 선택: --model {model} (근거: {source})",
+                    ),
+                );
+                &plan_model_settings_storage
             } else {
                 execution_settings
-            };
+            }
+        };
 
         let cli_args = match super::resolve_cli_args(
             &provider_binary,
@@ -2840,6 +2910,13 @@ pub(super) async fn execute_auto_stage_command(
                     };
                     retry_context = Some(updated);
                 }
+            }
+            // Phase 58: WORK 실패 시 stdout 스냅샷 저장 → 재시도 시 컨텍스트로 활용
+            if stage == "WORK" {
+                save_work_snapshot(workdir, &active_task.work_id, &stdout_capture_path).await;
+                // 다음 attempt에서 로드할 수 있도록 즉시 반영
+                snapshot_context_str =
+                    load_last_work_snapshot(workdir, &active_task.work_id).await;
             }
             last_outcome = super::CommandExecutionOutcome::failed(normalized_reason);
             continue 'attempt_loop;
@@ -3746,6 +3823,17 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
             &stdout_capture_path,
         )
         .await;
+
+        // Phase 60: WORK stdout에서 진행률 패턴 감지 → RuntimeLog level=progress 이벤트 방출
+        if stage == "WORK" {
+            emit_progress_events_from_stdout(
+                push_tx,
+                &workdir_string,
+                &active_task.work_id,
+                &stdout_capture_path,
+            )
+            .await;
+        }
 
         // Phase 43: REVIEW 단계 완료 시 품질 점수 계산 및 metrics 기록
         if stage == "REVIEW" {
@@ -6856,5 +6944,184 @@ pub(super) async fn maybe_create_pr(
         None
     } else {
         Some(pr_url)
+    }
+}
+
+// ── Phase 58: WORK 단계 중간 스냅샷 ──────────────────────────────────────────
+
+/// Phase 58: WORK CLI 실행 후 stdout을 스냅샷 파일로 저장한다.
+/// 재시도 시 이 파일을 읽어 이전 실행 컨텍스트를 프롬프트에 주입한다.
+pub(super) async fn save_work_snapshot(workdir: &Path, work_id: &str, stdout_capture_path: &Path) {
+    let Ok(content) = tokio::fs::read_to_string(stdout_capture_path).await else {
+        return;
+    };
+    if content.trim().is_empty() {
+        return;
+    }
+    let snap_dir = workdir
+        .join(".agentCompany")
+        .join("work")
+        .join(work_id)
+        .join("snapshots");
+    let _ = tokio::fs::create_dir_all(&snap_dir).await;
+    let ts = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let path = snap_dir.join(format!("work-{}.txt", ts));
+    // Truncate to last 8000 chars to avoid huge files
+    let truncated = if content.len() > 8_000 {
+        &content[content.len() - 8_000..]
+    } else {
+        &content
+    };
+    let _ = tokio::fs::write(&path, truncated).await;
+}
+
+/// Phase 58: 가장 최근 WORK 스냅샷을 로드하여 이전 실행 컨텍스트 블록을 반환한다.
+pub(super) async fn load_last_work_snapshot(workdir: &Path, work_id: &str) -> Option<String> {
+    let snap_dir = workdir
+        .join(".agentCompany")
+        .join("work")
+        .join(work_id)
+        .join("snapshots");
+    let mut entries = tokio::fs::read_dir(&snap_dir).await.ok()?;
+    let mut files: Vec<String> = Vec::new();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with("work-") && name.ends_with(".txt") {
+            files.push(name);
+        }
+    }
+    if files.is_empty() {
+        return None;
+    }
+    // sort by name (timestamp prefix), take last
+    files.sort();
+    let last_file = files.last()?;
+    let path = snap_dir.join(last_file);
+    let content = tokio::fs::read_to_string(&path).await.ok()?;
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let excerpt = truncate_with_ellipsis(trimmed, 3_000);
+    Some(format!("[이전 실행 스냅샷 — 마지막 WORK 출력, 재시도 참고]\n{}", excerpt))
+}
+
+// ── Phase 60: WORK stdout 진행률 감지 ────────────────────────────────────────
+
+/// Phase 60: stdout 라인에서 진행률 퍼센트를 추출한다.
+/// 지원 패턴:
+///   - "[N/M]" or "(N/M)" → N/M*100 %
+///   - "Step N of M" / "step N/M" → N/M*100 %
+///   - "NN%" 또는 "NN %" → NN
+pub(super) fn detect_progress_percent(line: &str) -> Option<u8> {
+    // Pattern: NN% or NN %
+    {
+        let mut last_pct: Option<u8> = None;
+        for token in line.split_whitespace() {
+            let token = token.trim_end_matches('%');
+            if let Ok(n) = token.parse::<u8>() {
+                if line.contains('%') && n <= 100 {
+                    last_pct = Some(n);
+                }
+            }
+        }
+        if let Some(pct) = last_pct {
+            return Some(pct);
+        }
+    }
+
+    // Pattern: [N/M] or (N/M)
+    for (open, close) in [('[', ']'), ('(', ')')] {
+        if let Some(start) = line.find(open) {
+            if let Some(end) = line[start + 1..].find(close) {
+                let inner = &line[start + 1..start + 1 + end];
+                if let Some((a, b)) = inner.split_once('/') {
+                    if let (Ok(n), Ok(d)) = (a.trim().parse::<u64>(), b.trim().parse::<u64>()) {
+                        if d > 0 && n <= d {
+                            return Some(((n * 100) / d).min(100) as u8);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Pattern: "Step N of M" / "step N of M"
+    let lower = line.to_lowercase();
+    if lower.contains("step") && lower.contains(" of ") {
+        let parts: Vec<&str> = lower.split_whitespace().collect();
+        for i in 0..parts.len().saturating_sub(2) {
+            if parts[i] == "step" {
+                if let Ok(n) = parts.get(i + 1).unwrap_or(&"").trim_end_matches(':').parse::<u64>() {
+                    if parts.get(i + 2) == Some(&"of") {
+                        if let Ok(d) = parts.get(i + 3).unwrap_or(&"").parse::<u64>() {
+                            if d > 0 && n <= d {
+                                return Some(((n * 100) / d).min(100) as u8);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+/// Phase 60: WORK stdout에서 진행률 패턴을 감지하고 WebSocket으로 progress 이벤트를 방출한다.
+/// `stream = "progress"`, `line = "PROGRESS:{pct}:{desc}"` 형식으로 `runtime:log` 이벤트를 전송한다.
+/// 중복 퍼센트는 건너뛰며 최대 20개 이벤트로 제한한다.
+pub(super) async fn emit_progress_events_from_stdout(
+    push_tx: &broadcast::Sender<super::WsPushEvent>,
+    workdir: &str,
+    work_id: &str,
+    stdout_capture_path: &Path,
+) {
+    let Ok(stdout) = tokio::fs::read_to_string(stdout_capture_path).await else {
+        return;
+    };
+    if stdout.trim().is_empty() {
+        return;
+    }
+
+    let mut emitted_count = 0usize;
+    let mut last_pct: Option<u8> = None;
+
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(pct) = detect_progress_percent(trimmed) {
+            // Skip if same percentage as last emitted (avoid duplicate noise)
+            if last_pct == Some(pct) {
+                continue;
+            }
+            last_pct = Some(pct);
+
+            // Truncate description to keep event compact
+            let desc = truncate_with_ellipsis(trimmed, 120);
+            let message = format!("PROGRESS:{}:{}", pct, desc);
+
+            let payload = serde_json::json!({
+                "type": "runtime:log",
+                "data": {
+                    "workdir": workdir,
+                    "stream": "progress",
+                    "line": message,
+                    "workId": work_id,
+                    "timestamp": chrono::Utc::now().to_rfc3339(),
+                }
+            });
+            let _ = push_tx.send(super::WsPushEvent {
+                workdir: Some(workdir.to_string()),
+                payload,
+            });
+
+            emitted_count += 1;
+            if emitted_count >= 20 {
+                break;
+            }
+        }
     }
 }
