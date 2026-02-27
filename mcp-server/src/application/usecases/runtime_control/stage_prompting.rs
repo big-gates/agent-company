@@ -348,10 +348,29 @@ fn build_stage_instructions(
 ) -> String {
     match stage {
         "PLAN" => format!(
-            "1) 먼저 `git ls-files | grep -E '\\.(rs|tsx?|ts|py|json|toml|yaml|yml|md|css)$'` 를 실행해 \
+            "0) [추론 단계 — 계획 작성 전 필수 수행]\n\
+   먼저 아래 질문에 답하며 추론 과정을 진행하세요 (소스 파일 수정 금지):\n\
+   a) 목표 핵심 요약: 이 작업이 해결하는 핵심 문제를 1~2문장으로 정리하세요.\n\
+   b) 핵심 파일 탐색: 작업 관련 파일 2~4개를 `head -n 80`으로 직접 읽고 현재 구조를 파악하세요.\n\
+   c) 접근법 비교: 가능한 구현 접근법 2~3가지를 나열하고 각각의 장단점을 비교하세요.\n\
+   d) 접근법 선택: 최선의 접근법을 선택하고 근거를 명시하세요.\n\
+   e) 위험 예상: 이 변경으로 깨질 수 있는 기존 동작 2~3가지를 예상하고 완화 방법을 기술하세요.\n\
+   위 추론 과정을 `reasoning-trace.md`로 outputDir({output_dir})에 저장하세요. 형식:\n\
+   ## 목표 요약\n\
+   (1~2문장)\n\
+   ## 접근법 비교\n\
+   | 접근법 | 장점 | 단점 |\n\
+   |---|---|---|\n\
+   | A | ... | ... |\n\
+   ## 선택한 접근법\n\
+   (선택 이유와 근거)\n\
+   ## 예상 리스크\n\
+   - 리스크 1: (완화 방법)\n\
+1) `git ls-files | grep -E '\\.(rs|tsx?|ts|py|json|toml|yaml|yml|md|css)$'` 를 실행해 \
 프로젝트에 실제 존재하는 파일 목록을 확인하세요.\n\
 2) 위 목록에서 이번 작업과 관련된 파일을 **정확한 경로**로 특정하세요. glob 패턴(예: src/**) 사용 금지.\n\
-3) `execution-plan.md` 파일을 outputDir({output_dir})에 반드시 작성하세요. 아래 형식을 따르세요:\n\
+3) `execution-plan.md`와 `reasoning-trace.md`를 outputDir({output_dir})에 반드시 작성하세요.\n\
+   execution-plan.md 형식:\n\
    ## 수정 파일 목록\n\
    - `실제/경로/파일.확장자` — 변경 이유 (1줄)\n\
    ## 검증 명령\n\
@@ -366,7 +385,7 @@ fn build_stage_instructions(
 4) PLAN 단계에서 소스 파일을 수정하면 안 됩니다. 계획 수립만 하고 산출물은 outputDir에만 저장하세요.\n\
 5) git ls-files 결과에 없는 경로를 기록하면 WORK 단계가 실패합니다. 실제 존재하는 경로만 사용하세요.\n\
 6) 마지막 응답은 반드시 아래 형식으로 작성하세요.\n\
-- 분석 요약\n\
+- 추론 요약 (선택한 접근법과 근거)\n\
 - 수정 예정 파일 목록(git ls-files로 확인된 실제 경로)\n\
 - 검증 계획\n\
 - Workstream 표 (분리 가능한 경우)\n\

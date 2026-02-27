@@ -3864,24 +3864,9 @@ impl RuntimeControlService {
             trend
         };
 
-        // 상위 5개 인사이트 (출현 빈도 기준)
-        let mut insight_counts: std::collections::HashMap<String, usize> =
-            std::collections::HashMap::new();
-        for ep in &episodes {
-            for insight in &ep.insights {
-                let key = insight.trim().to_string();
-                if !key.is_empty() {
-                    *insight_counts.entry(key).or_insert(0) += 1;
-                }
-            }
-        }
-        let mut sorted_insights: Vec<(String, usize)> = insight_counts.into_iter().collect();
-        sorted_insights.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        let top_insights: Vec<String> = sorted_insights
-            .into_iter()
-            .take(5)
-            .map(|(insight, _)| insight)
-            .collect();
+        // 상위 5개 인사이트 — Phase 22: 최신성 가중치 기반 랭킹 (≤7d×1.0, ≤30d×0.7, >30d×0.3)
+        let top_insights =
+            experience_store::ranked_insights_with_decay(&episodes, 5);
 
         // 최근 에피소드 요약 (최대 20개)
         let recent_episodes: Vec<RuntimeEpisodeSummary> = episodes
@@ -9240,6 +9225,8 @@ struct ExperienceReflectionSpawnArgs {
     workdir_string: String,
     logs: Arc<RwLock<LogBuffers>>,
     verification_commands: Vec<String>,
+    /// Phase 21: 마지막 커밋에서 변경된 파일 목록
+    changed_files: Vec<String>,
 }
 
 /// CYCLE_END 이후 백그라운드에서 EpisodeRecord를 저장하고 반성문을 생성한다.
@@ -9257,6 +9244,7 @@ async fn run_experience_and_reflection(args: ExperienceReflectionSpawnArgs) {
         workdir_string,
         logs,
         verification_commands,
+        changed_files,
     } = args;
 
     // 1. file_accuracy 읽기
@@ -9273,6 +9261,7 @@ async fn run_experience_and_reflection(args: ExperienceReflectionSpawnArgs) {
         verification_passed: None,
         insights: Vec::new(),
         kb_patches: Vec::new(),
+        changed_files,
         created_at: Utc::now().to_rfc3339(),
     };
 
@@ -9371,6 +9360,28 @@ async fn run_experience_and_reflection(args: ExperienceReflectionSpawnArgs) {
         trigger: format!("reflection:{work_id}"),
     })
     .await;
+}
+
+/// Phase 21: 마지막 커밋에서 변경된 파일 목록을 반환한다 (`git diff HEAD~1 --name-only`).
+/// 실패하거나 히스토리가 없으면 빈 목록을 반환한다.
+async fn read_last_commit_changed_files(workdir: &std::path::Path) -> Vec<String> {
+    let Ok(output) = tokio::process::Command::new("git")
+        .args(["diff", "HEAD~1", "--name-only"])
+        .current_dir(workdir)
+        .output()
+        .await
+    else {
+        return vec![];
+    };
+    if !output.status.success() {
+        return vec![];
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .take(30)
+        .collect()
 }
 
 /// Phase 19: 반성문 insights를 knowledge-base/history/auto-insights-YYYYMM.md에 누적 기록한다.
@@ -10772,6 +10783,9 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         let ep_directive_id = active_task.directive_id.clone();
                         let ep_assignee = active_task.assignee.clone();
                         let ep_verification_commands = active_task.verification_commands.clone();
+                        // Phase 21: 마지막 커밋의 변경 파일 목록 수집
+                        let ep_changed_files =
+                            read_last_commit_changed_files(&args.workdir).await;
                         let ep_workdir = args.workdir.clone();
                         let ep_company_dir = args.paths.company_dir.clone();
                         let ep_paths = args.paths.clone();
@@ -10793,6 +10807,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 workdir_string: ep_workdir_string,
                                 logs: ep_logs,
                                 verification_commands: ep_verification_commands,
+                                changed_files: ep_changed_files,
                             })
                             .await
                         });

@@ -2217,6 +2217,39 @@ pub(super) async fn execute_auto_stage_command(
     let mut last_outcome =
         super::CommandExecutionOutcome::failed("자동 실행이 시작되지 않았습니다.".to_string());
 
+    // Phase 20: WORK Context Scoring — WORK 착수 전 컨텍스트 품질 점수를 계산해 로깅
+    if stage == "WORK" {
+        let ctx_score = score_work_context(
+            rag_excerpt.as_deref(),
+            plan_context.as_deref(),
+            code_context_excerpt.as_deref(),
+        );
+        let rag_pts: u32 = if rag_excerpt.is_some() { 30 } else { 0 };
+        let plan_pts: u32 = if plan_context.is_some() { 40 } else { 0 };
+        let code_pts: u32 = if code_context_excerpt.is_some() { 30 } else { 0 };
+        let score_msg = format!(
+            "WORK 컨텍스트 품질: score={}/100 (RAG+{} plan+{} code+{})",
+            ctx_score, rag_pts, plan_pts, code_pts
+        );
+        super::push_agent_stream_message(
+            push_tx,
+            &workdir_string,
+            &selected_agent.id,
+            "work-context-scorer",
+            "system",
+            score_msg,
+        );
+        if ctx_score < 40 {
+            // 컨텍스트가 부족한 경우 초기 retry_context에 경고 삽입
+            let warning = format!(
+                "컨텍스트 품질 경고 (score={}/100): RAG 검색 결과와 PLAN 산출물이 부족합니다. \
+                 git ls-files로 파일 목록을 직접 확인하고 targetFiles 경로를 명시적으로 검증하세요.",
+                ctx_score
+            );
+            retry_context = Some(warning);
+        }
+    }
+
     'attempt_loop: for attempt in 0..max_attempts {
         if attempt > 0 {
             let reason = retry_context.as_deref().unwrap_or("알 수 없는 오류");
@@ -2947,6 +2980,7 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
                 verification_passed: Some(false),
                 insights: Vec::new(),
                 kb_patches: Vec::new(),
+                changed_files: Vec::new(),
                 created_at: chrono::Utc::now().to_rfc3339(),
             };
             let _ = super::experience_store::save_episode(&ep_workdir, &episode).await;
@@ -4274,24 +4308,21 @@ fn detect_failure_kind(reason: &str) -> RuntimeFailureKind {
     }
 }
 
-/// 최근 에피소드들의 insights를 bullet 형식으로 조합한다.
+/// 최근 에피소드들의 insights를 최신성 가중치 랭킹으로 조합한다 (Phase 22).
+/// - dedup + 최신성 가중치(≤7d×1.0, ≤30d×0.7, >30d×0.3)
 /// - insights가 모두 비어있으면 None 반환
 /// - 500자 상한 적용
 fn format_past_insights_block(
     episodes: &[super::experience_store::EpisodeRecord],
 ) -> Option<String> {
-    let mut bullets: Vec<String> = Vec::new();
-    for episode in episodes {
-        for insight in &episode.insights {
-            let trimmed = insight.trim();
-            if !trimmed.is_empty() {
-                bullets.push(format!("• {}", trimmed));
-            }
-        }
-    }
-    if bullets.is_empty() {
+    let ranked = super::experience_store::ranked_insights_with_decay(episodes, 10);
+    if ranked.is_empty() {
         return None;
     }
+    let bullets: Vec<String> = ranked
+        .into_iter()
+        .map(|insight| format!("• {}", insight))
+        .collect();
     let joined = bullets.join("\n");
     Some(truncate_with_ellipsis(&joined, 500).to_string())
 }
@@ -4393,6 +4424,28 @@ fn format_failure_hints_block(
     Some(truncate_with_ellipsis(&joined, 300).to_string())
 }
 
+/// Phase 20: WORK 단계 컨텍스트 품질을 0-100으로 채점한다.
+/// - RAG excerpt 있음: +30
+/// - PLAN context 있음: +40
+/// - Code context 있음: +30
+fn score_work_context(
+    rag_excerpt: Option<&str>,
+    plan_context: Option<&str>,
+    code_context: Option<&str>,
+) -> u32 {
+    let mut score: u32 = 0;
+    if rag_excerpt.is_some_and(|s| !s.trim().is_empty()) {
+        score += 30;
+    }
+    if plan_context.is_some_and(|s| !s.trim().is_empty()) {
+        score += 40;
+    }
+    if code_context.is_some_and(|s| !s.trim().is_empty()) {
+        score += 30;
+    }
+    score
+}
+
 /// Phase 17: execution-plan.md 품질을 0-100 점으로 채점한다.
 ///
 /// 각 항목 25점:
@@ -4427,7 +4480,7 @@ fn score_plan_quality(content: &str) -> u32 {
     score
 }
 
-/// PLAN 단계에서 유사 directive 에피소드의 교훈을 포맷 (Phase 15).
+/// PLAN 단계에서 유사 directive 에피소드의 교훈을 포맷 (Phase 15 + Phase 21).
 fn format_cross_directive_block(
     episodes: &[super::experience_store::EpisodeRecord],
 ) -> Option<String> {
@@ -4439,16 +4492,32 @@ fn format_cross_directive_block(
         if ep.insights.is_empty() {
             continue;
         }
-        // 에피소드 제목 + 첫 번째 insight 요약
+        // Phase 15: 에피소드 제목 + 첫 번째 insight
         let title_summary = truncate_with_ellipsis(ep.task_title.trim(), 60);
         let insight = truncate_with_ellipsis(ep.insights[0].trim(), 120);
-        lines.push(format!("• [{}]: {}", title_summary, insight));
+        let mut entry = format!("• [{}]: {}", title_summary, insight);
+        // Phase 21: 변경 파일 힌트 (최대 4개)
+        if !ep.changed_files.is_empty() {
+            let files: Vec<_> = ep.changed_files.iter().take(4).collect();
+            let files_str = files
+                .iter()
+                .map(|f| f.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let more = if ep.changed_files.len() > 4 {
+                format!(" 외 {}개", ep.changed_files.len() - 4)
+            } else {
+                String::new()
+            };
+            entry.push_str(&format!("\n  (이전 변경 파일: {}{})", files_str, more));
+        }
+        lines.push(entry);
     }
     if lines.is_empty() {
         return None;
     }
     let joined = lines.join("\n");
-    Some(truncate_with_ellipsis(&joined, 600).to_string())
+    Some(truncate_with_ellipsis(&joined, 700).to_string())
 }
 
 /// PLAN 단계에서 학습된 검증 명령어 목록을 포맷 (Phase 14).

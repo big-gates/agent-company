@@ -57,6 +57,9 @@ pub(super) struct EpisodeRecord {
     pub insights: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kb_patches: Vec<String>,
+    /// Phase 21: 이 사이클에서 변경된 파일 목록 (git diff HEAD~1 --name-only)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_files: Vec<String>,
     pub created_at: String,
 }
 
@@ -456,6 +459,48 @@ fn jaccard_similarity(
         return 0.0;
     }
     intersection as f64 / union as f64
+}
+
+// ── Phase 22: Insight Dedup + Ranking ───────────────────────────────────────
+
+/// 에피소드 목록에서 가중치(최신성) 기반으로 인사이트를 랭킹 후 상위 `top_n`개 반환한다.
+///
+/// 시간 가중치:
+/// - ≤ 7일: 1.0
+/// - 8–30일: 0.7
+/// - > 30일: 0.3
+pub(super) fn ranked_insights_with_decay(episodes: &[EpisodeRecord], top_n: usize) -> Vec<String> {
+    let now = Utc::now();
+    let mut scores: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+
+    for ep in episodes {
+        let days_old = chrono::DateTime::parse_from_rfc3339(&ep.created_at)
+            .map(|dt| (now - dt.with_timezone(&Utc)).num_days().max(0) as f64)
+            .unwrap_or(30.0);
+        let weight = if days_old <= 7.0 {
+            1.0
+        } else if days_old <= 30.0 {
+            0.7
+        } else {
+            0.3
+        };
+
+        for insight in &ep.insights {
+            let key = insight.trim().to_string();
+            if key.is_empty() {
+                continue;
+            }
+            *scores.entry(key).or_default() += weight;
+        }
+    }
+
+    let mut ranked: Vec<(String, f64)> = scores.into_iter().collect();
+    ranked.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    ranked.into_iter().take(top_n).map(|(k, _)| k).collect()
 }
 
 // ── Phase 18: Directive Complexity Estimator ─────────────────────────────────
