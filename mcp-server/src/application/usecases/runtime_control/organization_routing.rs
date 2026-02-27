@@ -506,10 +506,19 @@ pub(super) fn resolve_stage_executors(
         selected.push(lead);
     }
 
-    let member_limit = if normalize_task_risk(active_task) == RISK_LEVEL_HIGH {
+    // Phase 39: 지시 복잡도 점수 기반으로 member_limit 동적 상향 조정
+    let base_member_limit = if normalize_task_risk(active_task) == RISK_LEVEL_HIGH {
         routing_policy.multi_high_risk_member_limit
     } else {
         routing_policy.multi_low_risk_member_limit
+    };
+    let complexity_score = compute_task_complexity_score(active_task);
+    let member_limit = if complexity_score >= 20 {
+        base_member_limit.max(3)
+    } else if complexity_score >= 10 {
+        base_member_limit.max(2)
+    } else {
+        base_member_limit
     };
     selected.extend(select_member_candidates(
         member_candidates,
@@ -865,4 +874,27 @@ pub(super) fn summarize_work_execution_plan(plan: &WorkExecutionPlan) -> String 
             .join(", ")
     };
     format!("lead-plan={} -> members={}", lead_summary, member_summary)
+}
+
+
+// ── Phase 39: 지시 복잡도 점수 계산 ─────────────────────────────────────────
+
+/// 작업 복잡도 점수를 계산한다 (Phase 39).
+/// 파일 수·DoD 수·제목 길이·위험도를 종합해 0–40 범위의 점수를 반환한다.
+/// score >= 20 → member_limit 3 강제, score >= 10 → member_limit 2 강제.
+pub(super) fn compute_task_complexity_score(task: &WorkTask) -> u32 {
+    let file_score = (task.target_files.len() * 3).min(15) as u32;
+    let dod_score = (task.dod.len() * 4).min(16) as u32;
+    let word_score = {
+        let title_words = task.title.split_whitespace().count();
+        let goal_words = task
+            .goal
+            .as_deref()
+            .unwrap_or("")
+            .split_whitespace()
+            .count();
+        ((title_words + goal_words) / 10).min(4) as u32
+    };
+    let risk_bonus: u32 = if normalize_task_risk(task) == RISK_LEVEL_HIGH { 5 } else { 0 };
+    (file_score + dod_score + word_score + risk_bonus).min(40)
 }

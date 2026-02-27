@@ -33,23 +33,41 @@
   - 운영 헌장: `AGENTS.md`
   - 프로젝트 공통 정책: `knowledge-base/technical/`
 
-## 현재 운영 방향 (2026-02-25)
+## 현재 운영 방향 (2026-02-27)
 
-- PLAN 단계에서 Chief는 목표/DoD/전결 근거를 먼저 확정하고, Lead에게 위임 근거를 명시해 전달한다.
-- WORK/REVIEW 증빙은 `chief -> lead -> member` 체계로 추적 가능해야 하며, 결정 근거와 위임 포인트를 산출물에 남긴다.
-- CEO Dashboard에는 `completed` 상태와 단계 전환 증빙이 일관되게 반영되어야 한다.
+- PLAN 단계에서 Chief는 목표/DoD/전결 근거를 구조화해 확정하고, Lead에게 위임 근거를 명시해 전달한다.
+- WORK/REVIEW는 `chief -> lead -> member` 증빙 체인으로 추적되며, 의사결정 근거와 위임 포인트를 로그에 남긴다.
+- CEO Dashboard에는 단계 전환 승인 근거(`approvedBy`, `approvalGate`, `evidence`)가 일관되게 반영되어야 한다.
 
-## COMPOUND 통합 방향 (2026-02-25)
+### 추론·계획 강화 원칙 (Plan-Act-Review)
+
+- `PLAN`은 `goal/assumptions/steps/successCriteria/risk/retryPlan`을 필수 필드로 가진 계획 스키마를 통해 생성한다.
+- `auto_stage_executor`는 스테이지 실행 전후 사전·사후 조건을 검사하고, 실패 시 `ADDITIONAL_WORK`로 자동 복귀한다.
+- `reflection_engine`은 각 단계 종료 시 신뢰도, 증거 링크, 누락 항목, 다음 수정 제안을 구조화해 저장한다.
+- RAG는 먼저 요약 컨텍스트(짧은 블록)로 추론하고, 핵심 판단 구간에서만 원본 청크를 추가 로딩해 추론 비용과 오답 가능성을 낮춘다.
+
+### 운영 업데이트 (실제 반영 항목)
+
+- 런타임 도메인 모델(`runtime_types`)에 단계별 상태 메타(단계 사유, 승인자, 증빙 키) 저장이 강화됨.
+- Dashboard와 Runtime 스냅샷이 단계 전환 근거를 함께 노출해 사용자 확인이 쉬워짐.
+- 실행 이력은 `experience_store` 기반으로 축적되어 유사 요청 대응에 재사용된다.
+
+## COMPOUND 통합 방향 (2026-02-27)
 
 - COMPOUND 단계에서 Chief는 PLAN/WORK/REVIEW 산출물을 단일 체인으로 통합하고 `COMPOUND -> CYCLE_END` 전결 게이트를 명시한다.
 - 통합 보고에는 DoD 3항목(Chief brief 확정, Lead/Member 리뷰 완료, Dashboard 완료 반영)과 즉시 실행 후속 액션을 함께 고정한다.
 - 후속 사이클 착수 전에는 검증 스크립트와 타입체크 결과를 묶어 감사 가능한 승인 패킷으로 보존한다.
 
-## 후속 작업 운영 보강 (2026-02-26)
+## 후속 작업 운영 보강 (2026-02-27)
 
 - FOLLOW-UP COMPOUND 산출물에는 `chief -> lead -> member` 증빙 링크 체인(PLAN/WORK/REVIEW)을 절대경로로 고정한다.
 - `COMPOUND -> CYCLE_END` 전환은 chief 승인과 사용자 승인을 분리 표기하고, 승인 지연 시 대체 채널(Slack/전화) 에스컬레이션을 즉시 실행한다.
 - 최종 `output.md`에는 `.agentCompany/` 밖 소스 변경 경로와 검증 명령 결과, 커밋 해시를 함께 기록해 감사 추적성을 유지한다.
+
+### 운영 모드 확장 (2026-02-27)
+
+- `governed`: 전결 매트릭스(AGENTS 8-1)를 기본값으로 적용, 위험 작업은 Chief 승인 우선.
+- `silicon-valley`: 실험적 속도 우선 모드. lead/member 자동 승인 범위를 늘리되, COMPOUND/CYCLE_END는 Chief 최종 승인으로 정합성 보장.
 
 ## 시스템 구성
 

@@ -1993,6 +1993,20 @@ pub(super) async fn execute_auto_stage_command(
         None
     };
 
+    // Phase 36: PLAN 복잡도 기반 워크스트림 구조 힌트
+    let workstream_template_str: Option<String> = if stage == "PLAN" {
+        build_workstream_complexity_block(active_task)
+    } else {
+        None
+    };
+
+    // Phase 37: REVIEW diff stat 전용 블록
+    let diff_stat_str: Option<String> = if stage == "REVIEW" {
+        read_diff_stat_summary(&workdir_path).await
+    } else {
+        None
+    };
+
     // 프로젝트 구조 컨텍스트 (init 시 저장된 project-context.json)
     let mut project_context_summary = project_analyzer::load_project_context(&workdir_path)
         .await
@@ -2347,6 +2361,8 @@ pub(super) async fn execute_auto_stage_command(
             review_checklist_str.as_deref(),
             learned_verifications_str.as_deref(),
             cross_directive_str.as_deref(),
+            workstream_template_str.as_deref(),  // param 19 — Phase 36
+            diff_stat_str.as_deref(),            // param 20 — Phase 37
         );
         let command_with_language = build_agent_instruction(
             &raw_command,
@@ -3270,6 +3286,31 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
                 consistency_warning,
             );
         }
+
+        // Phase 38: 성공 시 stdout에서 검증 명령 추출해 학습 저장 (백그라운드)
+        {
+            let learn_workdir = workdir.to_path_buf();
+            let learn_stdout_path = stdout_capture_path.clone();
+            let learn_base_cmds = active_task.verification_commands.clone();
+            tokio::spawn(async move {
+                let stdout_content = tokio::fs::read_to_string(&learn_stdout_path)
+                    .await
+                    .unwrap_or_default();
+                let cmds = extract_verified_commands_from_stdout(&stdout_content, &learn_base_cmds);
+                if !cmds.is_empty() {
+                    super::experience_store::save_learned_verifications(&learn_workdir, &cmds).await;
+                }
+            });
+        }
+
+        // Phase 40: WORK stdout 진행률 이벤트 스트리밍
+        emit_work_progress_events(
+            push_tx,
+            &workdir_string,
+            &selected_agent.id,
+            &stdout_capture_path,
+        )
+        .await;
 
         return outcome;
     }
@@ -5512,4 +5553,282 @@ pub(super) async fn load_dod_from_plan(workdir: &Path, work_id: &str) -> Option<
         }
     }
     None
+}
+
+// ── Phase 36: PLAN 복잡도 기반 워크스트림 구조 힌트 ──────────────────────────
+
+/// 작업 복잡도를 분석해 PLAN 단계 워크스트림 구조 힌트 블록을 반환한다 (Phase 36).
+/// 파일 수 + DoD 수 + 목표 단어 수 기반으로 권장 workstream 수를 제안한다.
+pub(super) fn build_workstream_complexity_block(task: &WorkTask) -> Option<String> {
+    let file_count = task.target_files.len();
+    let dod_count = task.dod.len();
+    let goal_words = task
+        .goal
+        .as_deref()
+        .unwrap_or("")
+        .split_whitespace()
+        .count();
+    let title_words = task.title.split_whitespace().count();
+    let score = file_count * 3 + dod_count * 4 + (title_words + goal_words) / 8;
+
+    if score < 8 {
+        // 단순 작업 — 워크스트림 힌트 불필요
+        return None;
+    }
+
+    let ws_count = if score >= 20 { 3 } else { 2 };
+    let template = if ws_count == 3 {
+        "작업 복잡도가 높습니다 — 3개 병렬 Workstream을 권장합니다.\n\
+| Workstream | Owner | 파일 범위 |\n\
+|---|---|---|\n\
+| WS-1 [백엔드/API] | `backend-member` | src/api/ 또는 backend/ |\n\
+| WS-2 [프론트엔드/UI] | `frontend-member` | src/ui/ 또는 web/ |\n\
+| WS-3 [테스트/검증] | `quality-member` | tests/ 또는 src/tests/ |\n\
+실제 git ls-files 결과 기반으로 경로를 조정하세요."
+    } else {
+        "작업이 두 영역으로 분리 가능합니다 — 2개 병렬 Workstream을 권장합니다.\n\
+| Workstream | Owner | 파일 범위 |\n\
+|---|---|---|\n\
+| WS-1 [구현] | `impl-member` | 핵심 구현 파일 경로 |\n\
+| WS-2 [검증] | `quality-member` | 테스트/검증 파일 경로 |\n\
+Owner는 git ls-files로 확인한 실제 경로를 기반으로 조정하세요."
+    };
+
+    Some(format!(
+        "복잡도 분석: 파일수={file_count} DoD수={dod_count} 점수={score}/40\n{template}"
+    ))
+}
+
+// ── Phase 37: REVIEW diff stat 전용 블록 ────────────────────────────────────
+
+/// `git diff HEAD~1 --numstat` 결과를 파일별 +lines/-lines 통계로 반환한다 (Phase 37).
+/// Phase 23의 전체 diff와 달리 숫자 통계만 반환해 REVIEW 프롬프트 최상단에 주입한다.
+pub(super) async fn read_diff_stat_summary(workdir: &Path) -> Option<String> {
+    let numstat_out = Command::new("git")
+        .args(["diff", "HEAD~1", "--numstat", "--no-color"])
+        .current_dir(workdir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .await
+        .ok()?;
+
+    if !numstat_out.status.success() {
+        return None;
+    }
+
+    let numstat = String::from_utf8_lossy(&numstat_out.stdout);
+    let mut total_added: u64 = 0;
+    let mut total_removed: u64 = 0;
+    let mut file_lines: Vec<String> = Vec::new();
+
+    for line in numstat.lines().take(30) {
+        let parts: Vec<&str> = line.splitn(3, '\t').collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        let added = parts[0].parse::<u64>().unwrap_or(0);
+        let removed = parts[1].parse::<u64>().unwrap_or(0);
+        let file_path = parts[2].trim();
+        total_added += added;
+        total_removed += removed;
+        file_lines.push(format!("  +{added} -{removed}  {file_path}"));
+    }
+
+    if file_lines.is_empty() {
+        return None;
+    }
+
+    Some(format!(
+        "총 {}개 파일 변경 | 추가 +{total_added}줄 / 삭제 -{total_removed}줄\n{}",
+        file_lines.len(),
+        file_lines.join("\n")
+    ))
+}
+
+// ── Phase 38: WORK stdout 검증 명령 자동 추출 ────────────────────────────────
+
+/// WORK 단계 stdout에서 실행된 검증 명령어를 패턴 매칭으로 추출한다 (Phase 38).
+/// `task.verification_commands`와 합산해 `save_learned_verifications`에 전달한다.
+pub(super) fn extract_verified_commands_from_stdout(
+    stdout: &str,
+    base_commands: &[String],
+) -> Vec<String> {
+    // 알려진 테스트/빌드 커맨드 prefix 목록
+    const CMD_PREFIXES: &[&str] = &[
+        "cargo test",
+        "cargo check",
+        "cargo build",
+        "cargo clippy",
+        "npm test",
+        "npm run test",
+        "npm run build",
+        "npm run check",
+        "yarn test",
+        "yarn build",
+        "pytest",
+        "python -m pytest",
+        "make test",
+        "make build",
+        "uv run",
+        "bun test",
+        "bun run",
+        "go test",
+        "deno test",
+    ];
+
+    let mut found: Vec<String> = Vec::new();
+
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.len() > 200 {
+            continue;
+        }
+        // 쉘 프롬프트나 로그 접두사 제거 후 실제 명령어 추출
+        let raw_cmd = trimmed
+            .trim_start_matches(['$', '>', '#'])
+            .trim();
+        for prefix in CMD_PREFIXES {
+            if raw_cmd.starts_with(prefix) {
+                let cmd = raw_cmd.to_string();
+                if !found.contains(&cmd) {
+                    found.push(cmd);
+                }
+                break;
+            }
+        }
+        if found.len() >= 5 {
+            break;
+        }
+    }
+
+    // base_commands(task.verification_commands)도 포함
+    for cmd in base_commands {
+        let cmd = cmd.trim().to_string();
+        if !cmd.is_empty() && !found.contains(&cmd) {
+            found.push(cmd);
+        }
+    }
+
+    found.truncate(10);
+    found
+}
+
+// ── Phase 40: WORK 진행률 이벤트 스트리밍 ────────────────────────────────────
+
+/// WORK 단계 완료 후 stdout 캡처 파일을 분석해 진행 이벤트를 WebSocket으로 방출한다 (Phase 40).
+/// 파일 변경·테스트 결과·오류 감지 패턴을 인식해 summary 이벤트를 전송한다.
+pub(super) async fn emit_work_progress_events(
+    push_tx: &broadcast::Sender<super::WsPushEvent>,
+    workdir_string: &str,
+    agent_id: &str,
+    stdout_capture_path: &Path,
+) {
+    let Ok(content) = tokio::fs::read_to_string(stdout_capture_path).await else {
+        return;
+    };
+
+    if content.trim().is_empty() {
+        return;
+    }
+
+    let mut file_events: Vec<String> = Vec::new();
+    let mut test_events: Vec<String> = Vec::new();
+    let mut error_events: Vec<String> = Vec::new();
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        // 파일 생성/수정 감지
+        if (trimmed.contains("Writing") || trimmed.contains("Created") || trimmed.contains("Modified")
+            || trimmed.contains("Wrote") || trimmed.contains("Saved"))
+            && (trimmed.contains('/') || trimmed.contains('.'))
+        {
+            let summary = truncate_with_ellipsis(trimmed, 100).to_string();
+            if !file_events.contains(&summary) {
+                file_events.push(summary);
+            }
+        }
+        // 테스트 통과 감지
+        else if trimmed.contains("test result: ok")
+            || trimmed.contains("tests passed")
+            || trimmed.contains("All tests passed")
+            || trimmed.contains("PASSED")
+            || (trimmed.contains("✓") && !trimmed.contains("error"))
+        {
+            let summary = truncate_with_ellipsis(trimmed, 100).to_string();
+            if !test_events.contains(&summary) {
+                test_events.push(summary);
+            }
+        }
+        // 오류 감지
+        else if trimmed.starts_with("error[")
+            || trimmed.starts_with("error:")
+            || trimmed.contains("FAILED")
+            || (trimmed.contains("✗") && !trimmed.is_empty())
+        {
+            let summary = truncate_with_ellipsis(trimmed, 100).to_string();
+            if !error_events.contains(&summary) {
+                error_events.push(summary);
+            }
+        }
+
+        if file_events.len() + test_events.len() + error_events.len() >= 20 {
+            break;
+        }
+    }
+
+    // 파일 변경 이벤트 (최대 5개 요약)
+    if !file_events.is_empty() {
+        let summary = format!(
+            "[Phase 40] 파일 변경 {} 건: {}",
+            file_events.len(),
+            file_events.iter().take(3).cloned().collect::<Vec<_>>().join(" | ")
+        );
+        super::push_agent_stream_message(
+            push_tx,
+            workdir_string,
+            agent_id,
+            "work-progress",
+            "system",
+            summary,
+        );
+    }
+
+    // 테스트 결과 이벤트
+    if !test_events.is_empty() {
+        let summary = format!(
+            "[Phase 40] 테스트 통과 {} 건: {}",
+            test_events.len(),
+            test_events.first().map(|s| s.as_str()).unwrap_or("")
+        );
+        super::push_agent_stream_message(
+            push_tx,
+            workdir_string,
+            agent_id,
+            "work-progress",
+            "system",
+            summary,
+        );
+    }
+
+    // 오류 이벤트 (있는 경우)
+    if !error_events.is_empty() {
+        let summary = format!(
+            "[Phase 40] 오류 감지 {} 건: {}",
+            error_events.len(),
+            error_events.first().map(|s| s.as_str()).unwrap_or("")
+        );
+        super::push_agent_stream_message(
+            push_tx,
+            workdir_string,
+            agent_id,
+            "work-progress",
+            "system",
+            summary,
+        );
+    }
 }

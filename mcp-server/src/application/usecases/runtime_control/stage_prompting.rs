@@ -30,6 +30,8 @@ pub(super) fn build_auto_stage_command(
     review_checklist: Option<&str>,      // param 16 — REVIEW 전용 체크리스트
     learned_verifications: Option<&str>, // param 17 — PLAN 전용 학습된 검증 명령어
     cross_directive: Option<&str>,       // param 18 — PLAN 전용 유사 directive 과거 교훈
+    workstream_template: Option<&str>,  // param 19 — PLAN 복잡도 기반 워크스트림 구조 힌트 (Phase 36)
+    diff_stat: Option<&str>,            // param 20 — REVIEW diff stat 전용 블록 (Phase 37)
 ) -> String {
     let profile = agent_instruction_profile(agent.org_level.as_str(), stage);
     let compacted_title = compact_title(task.title.as_str(), profile.max_title_chars);
@@ -247,6 +249,33 @@ pub(super) fn build_auto_stage_command(
         String::new()
     };
 
+    // Phase 36: PLAN 복잡도 기반 워크스트림 구조 힌트 블록
+    let workstream_template_block = if stage == "PLAN" {
+        workstream_template
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(|v| {
+                format!(
+                    "\n[워크스트림 복잡도 힌트 (Phase 36) — 아래 구조를 참고해 Workstream 표를 작성하세요]\n{}\n",
+                    v
+                )
+            })
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    // Phase 37: REVIEW diff stat 전용 블록
+    let diff_stat_block = if stage == "REVIEW" {
+        diff_stat
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(|v| format!("\n[변경 파일 통계 (Phase 37) — 이번 사이클에서 수정된 파일 규모]\n{}\n", v))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
     // P0-A + P0-B: stage별 맞춤 지시 (PLAN은 git ls-files 기반 파일 탐색 강제)
     let stage_instructions =
         build_stage_instructions(stage, output_dir, cycle_end_commit_instruction);
@@ -282,11 +311,13 @@ Non-Goals:\n\
 {directive_history_block}\
 {past_insights_block}\
 {cross_directive_block}\
+{workstream_template_block}\
 {failure_hints_block}\
 {review_checklist_block}\
 {learned_verifications_block}\
 \n\
 [참고 컨텍스트]{project_context_block}\
+{diff_stat_block}\
 {context_diagnostics_block}\
 RAG Context Excerpt (role/stage):\n\
 {rag_context_block}\n\
@@ -330,6 +361,8 @@ Repository Code Context (target-files):\n\
         review_checklist_block = review_checklist_block,
         learned_verifications_block = learned_verifications_block,
         cross_directive_block = cross_directive_block,
+        workstream_template_block = workstream_template_block,
+        diff_stat_block = diff_stat_block,
         stage_instructions = stage_instructions,
         project_context_block = project_context_block,
         context_diagnostics_block = context_diagnostics_block,
