@@ -44,6 +44,11 @@ pub struct RuntimeExecutionSettings {
     /// None 또는 빈 문자열이면 기본 모델을 사용한다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_model_override: Option<String>,
+    /// Phase 56: 복잡도 기반 자동 모델 선택 (claude 전용).
+    /// true이면 task complexity >= 30 인 PLAN 단계에서 자동으로 claude-opus-4-6을 사용한다.
+    /// plan_model_override가 설정된 경우 그것이 우선된다.
+    #[serde(default)]
+    pub auto_plan_model_scaling: bool,
 }
 
 impl Default for RuntimeExecutionSettings {
@@ -66,6 +71,7 @@ impl Default for RuntimeExecutionSettings {
             //      바로 다음 인자를 프롬프트 값으로 받는다 (gemini -y -p <prompt>)
             gemini_extra_args: "-y -p".to_string(),
             plan_model_override: None,
+            auto_plan_model_scaling: false,
         }
     }
 }

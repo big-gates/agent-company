@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { getCycleReport } from "@/features/runtime-control/api/runtime-api";
+import { getCycleReport, getCycleReportExportUrl } from "@/features/runtime-control/api/runtime-api";
 import type { CycleReport } from "@/features/runtime-control/model/runtime-types";
 
 type WorkReportModalProps = {
@@ -396,6 +396,23 @@ export function WorkReportModal({
         {report?.hasReport && (
           <div className="report-footer">
             <span className="report-footer-file">{report.fileName}</span>
+            {/* Phase 57: 마크다운 파일 다운로드 */}
+            <a
+              href={getCycleReportExportUrl(workdir, workId)}
+              download={report.fileName || `report-${workId.slice(0, 8)}.md`}
+              style={{
+                fontSize: "11px",
+                color: "#60a5fa",
+                textDecoration: "none",
+                padding: "2px 8px",
+                borderRadius: "6px",
+                border: "1px solid rgba(96,165,250,0.4)",
+                marginLeft: "8px",
+                lineHeight: 1.4,
+              }}
+            >
+              ↓ MD
+            </a>
           </div>
         )}
       </div>

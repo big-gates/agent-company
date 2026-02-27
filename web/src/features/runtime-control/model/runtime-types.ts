@@ -92,6 +92,8 @@ export type ExperienceStats = {
   successRate7d: number | null;
   totalFailures: number;
   healthScore: number;
+  /** Phase 54: 최근 에피소드 REVIEW 달성률 평균 0-100 */
+  avgReviewCompletionPct?: number;
 };
 
 export type EpisodeDayItem = {

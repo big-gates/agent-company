@@ -5021,6 +5021,35 @@ export function DashboardPage() {
                         : "—"}
                     </div>
                   </article>
+                  {/* Phase 54: REVIEW 달성률 카드 */}
+                  {experienceStats.avgReviewCompletionPct != null && (
+                    <article
+                      style={{
+                        minWidth: "120px",
+                        flex: "1 1 120px",
+                        borderRadius: "10px",
+                        border: "1px solid rgba(148, 163, 184, 0.18)",
+                        background: "rgba(15, 23, 42, 0.5)",
+                        padding: "8px 10px",
+                      }}
+                    >
+                      <div style={{ fontSize: "11px", color: "#94a3b8" }}>평균 REVIEW 달성률</div>
+                      <div
+                        style={{
+                          fontSize: "14px",
+                          fontWeight: 700,
+                          color:
+                            experienceStats.avgReviewCompletionPct >= 80
+                              ? "#34d399"
+                              : experienceStats.avgReviewCompletionPct >= 50
+                                ? "#fbbf24"
+                                : "#f87171",
+                        }}
+                      >
+                        {experienceStats.avgReviewCompletionPct.toFixed(1)}%
+                      </div>
+                    </article>
+                  )}
                   {/* Phase 13: 성공률 트렌드 카드 */}
                   <article
                     style={{

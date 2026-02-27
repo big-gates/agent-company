@@ -886,6 +886,9 @@ pub struct RuntimeExperienceStatsResponse {
     pub total_failures: usize,
     /// 경험 건강 점수 0-100 (Phase 16)
     pub health_score: u32,
+    /// Phase 54: 최근 에피소드의 REVIEW 달성률 평균 0-100 (None = 데이터 없음)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avg_review_completion_pct: Option<f64>,
 }
 
 // ── Phase 24: Episode Timeline ────────────────────────────────────────────────

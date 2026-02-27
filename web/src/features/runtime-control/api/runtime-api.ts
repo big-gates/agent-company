@@ -503,6 +503,13 @@ export async function getCycleReport(workdir: string, workId: string): Promise<C
   );
 }
 
+/** Phase 57: 사이클 보고서 마크다운 파일 다운로드 URL을 반환한다. */
+export function getCycleReportExportUrl(workdir: string, workId: string): string {
+  const encoded = encodeURIComponent(workdir);
+  const encodedWorkId = encodeURIComponent(workId);
+  return `/api/runtime/cycle-report/export?workdir=${encoded}&workId=${encodedWorkId}`;
+}
+
 export async function getExperienceStats(workdir: string): Promise<ExperienceStats> {
   const encoded = encodeURIComponent(workdir);
   return await requestRuntime<ExperienceStats>(`/api/runtime/experience-stats?workdir=${encoded}`);

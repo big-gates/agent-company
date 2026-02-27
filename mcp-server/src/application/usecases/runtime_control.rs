@@ -3972,6 +3972,21 @@ impl RuntimeControlService {
             consecutive_failures,
         );
 
+        // Phase 54: 최근 20개 에피소드의 REVIEW 달성률 평균
+        let avg_review_completion_pct: Option<f64> = {
+            let mut pct_values: Vec<f64> = Vec::new();
+            for ep in episodes.iter().take(20) {
+                if let Some(pct) = load_review_completion_pct(workdir_path, &ep.work_id).await {
+                    pct_values.push(pct as f64);
+                }
+            }
+            if pct_values.is_empty() {
+                None
+            } else {
+                Some(pct_values.iter().sum::<f64>() / pct_values.len() as f64)
+            }
+        };
+
         Ok(RuntimeExperienceStatsResponse {
             total_episodes,
             avg_file_accuracy,
@@ -3985,6 +4000,7 @@ impl RuntimeControlService {
             success_rate_7d,
             total_failures,
             health_score,
+            avg_review_completion_pct,
         })
     }
 

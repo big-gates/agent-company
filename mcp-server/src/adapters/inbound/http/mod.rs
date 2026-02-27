@@ -117,6 +117,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/runtime/tasks/delete", post(delete_task))
         .route("/api/runtime/logs", get(latest_logs))
         .route("/api/runtime/cycle-report", get(cycle_report))
+        .route("/api/runtime/cycle-report/export", get(cycle_report_export))
         .route("/api/runtime/experience-stats", get(experience_stats))
         .route("/api/runtime/experience-timeline", get(experience_timeline))
         .route(
@@ -856,6 +857,44 @@ async fn cycle_report(
         .get_cycle_report(workdir, work_id)
         .await?;
     Ok(Json(report))
+}
+
+/// Phase 57: 사이클 보고서 마크다운 파일 다운로드 (`Content-Disposition: attachment`).
+async fn cycle_report_export(
+    State(state): State<AppState>,
+    Query(query): Query<CycleReportQuery>,
+) -> Result<Response, ApiError> {
+    let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
+    let work_id = extract_required_string(query.work_id, "workId를 지정해 주세요.")?;
+    let report = state
+        .runtime_service
+        .get_cycle_report(workdir, work_id.clone())
+        .await?;
+
+    if !report.has_report {
+        return Err(ApplicationError::NotFound("보고서가 아직 없습니다.".to_string()).into());
+    }
+
+    let filename = if report.file_name.is_empty() {
+        format!("report-{}.md", &work_id[..8.min(work_id.len())])
+    } else {
+        report.file_name.clone()
+    };
+    let content = report.content.clone();
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        "text/markdown; charset=utf-8".parse().unwrap(),
+    );
+    headers.insert(
+        axum::http::header::CONTENT_DISPOSITION,
+        format!("attachment; filename=\"{}\"", filename)
+            .parse()
+            .unwrap(),
+    );
+
+    Ok((headers, content).into_response())
 }
 
 async fn experience_stats(
