@@ -913,3 +913,24 @@ pub struct RuntimeNextDirectiveSuggestionResponse {
     pub based_on_work_id: Option<String>,
     pub generated_at: Option<String>,
 }
+
+// ── Phase 33: Agent Heatmap ───────────────────────────────────────────────────
+
+/// 에이전트 × 단계별 성공/실패 집계 행
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeAgentHeatmapRow {
+    pub agent_id: String,
+    /// 단계별 성공률: key = "PLAN"|"WORK"|"REVIEW"|"COMPOUND", value = 0.0~1.0 (None = 데이터 없음)
+    pub stage_success_rates: std::collections::HashMap<String, f64>,
+    /// 단계별 총 실행 횟수
+    pub stage_total_counts: std::collections::HashMap<String, usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeAgentHeatmapResponse {
+    pub workdir: String,
+    pub rows: Vec<RuntimeAgentHeatmapRow>,
+    pub stages: Vec<String>,
+}

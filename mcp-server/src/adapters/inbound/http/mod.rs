@@ -123,6 +123,7 @@ pub fn router() -> Router<AppState> {
             "/api/runtime/next-directive-suggestion",
             get(next_directive_suggestion),
         )
+        .route("/api/runtime/agent-heatmap", get(agent_heatmap))
 }
 
 #[derive(Debug, Deserialize)]
@@ -890,6 +891,24 @@ async fn next_directive_suggestion(
         .get_next_directive_suggestion(workdir)
         .await?;
     Ok(Json(suggestion))
+}
+
+// Phase 33: 에이전트 성능 히트맵
+#[derive(Debug, serde::Deserialize)]
+struct AgentHeatmapQuery {
+    workdir: Option<String>,
+}
+
+async fn agent_heatmap(
+    State(state): State<AppState>,
+    Query(query): Query<AgentHeatmapQuery>,
+) -> Result<
+    Json<crate::application::dto::runtime::RuntimeAgentHeatmapResponse>,
+    ApiError,
+> {
+    let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
+    let heatmap = state.runtime_service.get_agent_heatmap(workdir).await?;
+    Ok(Json(heatmap))
 }
 
 fn extract_required_workdir(request: WorkdirRequest) -> Result<String, ApiError> {

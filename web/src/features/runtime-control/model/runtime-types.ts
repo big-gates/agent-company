@@ -114,6 +114,19 @@ export type NextDirectiveSuggestion = {
   generatedAt: string | null;
 };
 
+// Phase 33: Agent Heatmap
+export type AgentHeatmapRow = {
+  agentId: string;
+  stageSuccessRates: Record<string, number>;
+  stageTotalCounts: Record<string, number>;
+};
+
+export type AgentHeatmap = {
+  workdir: string;
+  rows: AgentHeatmapRow[];
+  stages: string[];
+};
+
 export type RuntimeSnapshot = {
   workdir: string | null;
   initialized: boolean;

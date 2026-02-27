@@ -4031,6 +4031,132 @@ impl RuntimeControlService {
         })
     }
 
+    /// Phase 33: 에이전트 × 단계별 성공률 히트맵 데이터 반환.
+    pub async fn get_agent_heatmap(
+        &self,
+        workdir: String,
+    ) -> Result<crate::application::dto::runtime::RuntimeAgentHeatmapResponse, ApplicationError>
+    {
+        use crate::application::dto::runtime::{
+            RuntimeAgentHeatmapResponse, RuntimeAgentHeatmapRow,
+        };
+
+        let normalized = normalize_workdir(&workdir)?;
+        let workdir_path = std::path::Path::new(&normalized);
+        let workdir_str = normalized.to_string_lossy().to_string();
+
+        // 최근 300개 metrics 이벤트에서 stage.execution.blocked 수집
+        let (_, events) = reporting::read_recent_metrics_events(
+            &self.repository.resolve_paths(normalized.clone()),
+            300,
+        )
+        .await
+        .unwrap_or_default();
+
+        let stages = vec![
+            "PLAN".to_string(),
+            "WORK".to_string(),
+            "REVIEW".to_string(),
+            "COMPOUND".to_string(),
+        ];
+
+        // agent × stage별 blocked 횟수 집계 (blocked = failure)
+        let mut blocked_counts: std::collections::HashMap<(String, String), usize> =
+            std::collections::HashMap::new();
+        for event in &events {
+            if event.get("eventType").and_then(|v| v.as_str()) == Some("stage.execution.blocked") {
+                let agent_id = event
+                    .get("agent")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let stage = event
+                    .get("stage")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_uppercase();
+                if !agent_id.is_empty() && stages.contains(&stage) {
+                    *blocked_counts.entry((agent_id, stage)).or_insert(0) += 1;
+                }
+            }
+        }
+
+        // 에피소드에서 에이전트별 성공/실패 통계 (stage 정보 없음 → WORK 대리 사용)
+        let episodes = experience_store::load_recent_episodes(workdir_path, 100).await;
+
+        // 에이전트 목록 수집 (metrics 이벤트 + 에피소드 assignee 합집합)
+        let mut agent_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for (key, _) in &blocked_counts {
+            agent_ids.insert(key.0.clone());
+        }
+        for ep in &episodes {
+            if !ep.assignee.is_empty() {
+                agent_ids.insert(ep.assignee.clone());
+            }
+        }
+
+        // 에이전트별 WORK 성공/실패 집계 (episode 기반)
+        let mut work_success: std::collections::HashMap<String, (usize, usize)> =
+            std::collections::HashMap::new(); // (success, total)
+        for ep in &episodes {
+            let entry = work_success.entry(ep.assignee.clone()).or_insert((0, 0));
+            entry.1 += 1;
+            if ep.outcome.is_success() {
+                entry.0 += 1;
+            }
+        }
+
+        let mut rows: Vec<RuntimeAgentHeatmapRow> = agent_ids
+            .into_iter()
+            .map(|agent_id| {
+                let mut stage_success_rates = std::collections::HashMap::new();
+                let mut stage_total_counts = std::collections::HashMap::new();
+
+                for stage in &stages {
+                    let blocked = blocked_counts
+                        .get(&(agent_id.clone(), stage.clone()))
+                        .copied()
+                        .unwrap_or(0);
+
+                    if stage == "WORK" {
+                        // WORK: episode 기반 성공률 우선
+                        if let Some((succ, total)) = work_success.get(&agent_id) {
+                            if *total > 0 {
+                                let rate = *succ as f64 / *total as f64;
+                                // blocked 패널티 반영
+                                let effective_total = (total + blocked).max(1);
+                                let effective_rate = *succ as f64 / effective_total as f64;
+                                stage_success_rates.insert(stage.clone(), effective_rate);
+                                stage_total_counts.insert(stage.clone(), effective_total);
+                                let _ = rate; // used above
+                                continue;
+                            }
+                        }
+                    }
+
+                    if blocked > 0 {
+                        // blocked만 있으면 0.0 성공률
+                        stage_success_rates.insert(stage.clone(), 0.0);
+                        stage_total_counts.insert(stage.clone(), blocked);
+                    }
+                }
+                RuntimeAgentHeatmapRow {
+                    agent_id,
+                    stage_success_rates,
+                    stage_total_counts,
+                }
+            })
+            .collect();
+
+        rows.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
+
+        Ok(RuntimeAgentHeatmapResponse {
+            workdir: workdir_str,
+            rows,
+            stages,
+        })
+    }
+
     pub async fn start(&self, workdir: String) -> Result<RuntimeSnapshot, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
         let paths = self.repository.resolve_paths(normalized.clone());

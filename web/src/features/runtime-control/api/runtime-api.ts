@@ -1,4 +1,5 @@
 import type {
+  AgentHeatmap,
   CycleReport,
   ExperienceStats,
   ExperienceTimeline,
@@ -522,6 +523,12 @@ export async function getNextDirectiveSuggestion(
   return await requestRuntime<NextDirectiveSuggestion>(
     `/api/runtime/next-directive-suggestion?workdir=${encoded}`,
   );
+}
+
+// Phase 33: Agent Heatmap
+export async function getAgentHeatmap(workdir: string): Promise<AgentHeatmap> {
+  const encoded = encodeURIComponent(workdir);
+  return await requestRuntime<AgentHeatmap>(`/api/runtime/agent-heatmap?workdir=${encoded}`);
 }
 
 export function getRuntimeWebSocketUrl() {

@@ -1863,8 +1863,39 @@ pub(super) async fn execute_auto_stage_command(
     } else {
         None
     };
+    // Phase 34: WORK 단계는 더 많은 파일·글자를 허용해 코드 컨텍스트를 강화
+    let (code_ctx_max_files, code_ctx_max_chars) = if stage == "WORK" { (5, 8_000) } else { (3, 5_000) };
     let mut code_context_excerpt =
-        build_repo_code_context_excerpt(&workdir_path, active_task, 3, 5_000).await;
+        build_repo_code_context_excerpt(&workdir_path, active_task, code_ctx_max_files, code_ctx_max_chars).await;
+
+    // Phase 34: WORK 단계에서 code_context가 빈약하면 target_files 내용을 직접 보충
+    if stage == "WORK" && active_task.target_files.len() > 0 {
+        let ctx_len = code_context_excerpt.as_deref().map(|s| s.len()).unwrap_or(0);
+        if ctx_len < 1_000 {
+            let mut direct_blocks: Vec<String> = Vec::new();
+            for target_file in active_task.target_files.iter().take(2) {
+                let target_path = if std::path::Path::new(target_file.as_str()).is_absolute() {
+                    std::path::PathBuf::from(target_file.as_str())
+                } else {
+                    workdir_path.join(target_file.as_str())
+                };
+                if let Ok(content) = tokio::fs::read_to_string(&target_path).await {
+                    let trimmed = content.trim();
+                    if !trimmed.is_empty() {
+                        let excerpt = truncate_with_ellipsis(trimmed, 2_000);
+                        direct_blocks.push(format!("[{}]\n```\n{}\n```", target_file, excerpt));
+                    }
+                }
+            }
+            if !direct_blocks.is_empty() {
+                let direct_ctx = direct_blocks.join("\n\n");
+                code_context_excerpt = Some(match code_context_excerpt {
+                    Some(existing) => format!("{}\n\n[직접 참조]\n{}", existing, direct_ctx),
+                    None => format!("[직접 참조]\n{}", direct_ctx),
+                });
+            }
+        }
+    }
 
     // Phase 23: REVIEW Smart Augmentation — 변경 파일 diff를 code_context에 자동 주입
     if stage == "REVIEW" {
@@ -1902,14 +1933,25 @@ pub(super) async fn execute_auto_stage_command(
     };
 
     // REVIEW 단계에서 같은 directive의 과거 실패 패턴 기반 체크리스트 주입 (Phase 11).
+    // Phase 35: PLAN에서 추출한 DoD 항목도 함께 주입
     let review_checklist_str: Option<String> = if stage == "REVIEW" {
-        if let Some(directive_id) = active_task.directive_id.as_deref() {
+        let failure_checklist = if let Some(directive_id) = active_task.directive_id.as_deref() {
             let failed =
                 super::experience_store::load_failed_episodes_by_directive(workdir, directive_id, 5)
                     .await;
             format_review_checklist_block(&failed)
         } else {
             None
+        };
+
+        // Phase 35: PLAN 단계에서 저장된 DoD 항목 로드
+        let dod_checklist = load_dod_from_plan(workdir, &active_task.work_id).await;
+
+        match (failure_checklist, dod_checklist) {
+            (Some(fc), Some(dc)) => Some(format!("{}\n\n{}", fc, dc)),
+            (Some(fc), None) => Some(fc),
+            (None, Some(dc)) => Some(dc),
+            (None, None) => None,
         }
     } else {
         None
@@ -2196,7 +2238,8 @@ pub(super) async fn execute_auto_stage_command(
         None
     };
     let pre_git_branch = read_git_current_branch(&workdir_path).await;
-    let pre_head_commit = if stage == "WORK" && enforce_work_change {
+    // Phase 32: COMPOUND 단계에서도 커밋 전후 비교를 위해 pre_head_commit 캡처
+    let pre_head_commit = if (stage == "WORK" && enforce_work_change) || stage == "COMPOUND" {
         read_git_head_commit(&workdir_path).await
     } else {
         None
@@ -2224,6 +2267,7 @@ pub(super) async fn execute_auto_stage_command(
     let base_attempts: u32 = match stage {
         "WORK" if enforce_work_change => 3,
         "PLAN" => adaptive_plan_base,
+        "COMPOUND" => 2, // Phase 32: COMPOUND는 커밋 미생성 시 1회 재시도 허용
         _ => 1,
     };
     let max_attempts = base_attempts + u32::from(rag_context_missing_after_recovery);
@@ -2758,6 +2802,140 @@ pub(super) async fn execute_auto_stage_command(
                 );
             }
 
+            // Phase 31: Workstream 품질 검증 — execution-plan.md에 Owner + 파일 범위 명시 여부
+            if let Some(ws_issue) = validate_workstream_quality(&plan_content) {
+                if attempt + 1 < max_attempts {
+                    super::push_agent_stream_message(
+                        push_tx,
+                        &workdir_string,
+                        &selected_agent.id,
+                        "plan-workstream-gate",
+                        "stderr",
+                        format!(
+                            "[Phase 31] PLAN 결과 반려: failureKind=WorkstreamInvalid attempt={}/{} {}",
+                            attempt + 1,
+                            max_attempts,
+                            ws_issue
+                        ),
+                    );
+                    retry_context = Some(format!(
+                        "Workstream 테이블 수정 필요: {}. \
+                        | Workstream | Owner | 파일 범위 | 형식 표를 execution-plan.md에 포함하세요.",
+                        ws_issue
+                    ));
+                    last_outcome = super::CommandExecutionOutcome::failed(tagged_failure(
+                        RuntimeFailureKind::PlanArtifactMissing,
+                        &format!("Workstream 구조 미비: {}", ws_issue),
+                    ));
+                    continue 'attempt_loop;
+                }
+                // 마지막 시도에서는 경고만 출력하고 통과
+                super::push_agent_stream_message(
+                    push_tx,
+                    &workdir_string,
+                    &selected_agent.id,
+                    "plan-workstream-gate",
+                    "system",
+                    format!(
+                        "[Phase 31] Workstream 경고 (마지막 시도 — 통과): {}",
+                        ws_issue
+                    ),
+                );
+            } else {
+                super::push_agent_stream_message(
+                    push_tx,
+                    &workdir_string,
+                    &selected_agent.id,
+                    "plan-workstream-gate",
+                    "system",
+                    "[Phase 31] Workstream 구조 검증 통과".to_string(),
+                );
+            }
+
+            // Phase 35: PLAN 산출물에서 DoD(완료 조건) 항목 추출 → dod-from-plan.json 저장
+            let extracted_dod = extract_dod_from_plan(&plan_content);
+            if !extracted_dod.is_empty() {
+                let dod_path = work_output_dir.join("dod-from-plan.json");
+                let dod_json = serde_json::to_string_pretty(&extracted_dod).unwrap_or_default();
+                if let Err(e) = tokio::fs::write(&dod_path, dod_json).await {
+                    super::push_agent_stream_message(
+                        push_tx,
+                        &workdir_string,
+                        &selected_agent.id,
+                        "plan-dod-extractor",
+                        "stderr",
+                        format!("[Phase 35] dod-from-plan.json 저장 실패: {}", e),
+                    );
+                } else {
+                    super::push_agent_stream_message(
+                        push_tx,
+                        &workdir_string,
+                        &selected_agent.id,
+                        "plan-dod-extractor",
+                        "system",
+                        format!(
+                            "[Phase 35] DoD {} 항목 추출 완료 → dod-from-plan.json",
+                            extracted_dod.len()
+                        ),
+                    );
+                }
+            }
+
+            return outcome;
+        }
+
+        // Phase 32: COMPOUND 단계 커밋 검증 — 실제 git 커밋이 생성됐는지 확인
+        if stage == "COMPOUND" {
+            let post_commit = read_git_head_commit(&workdir_path).await;
+            let commit_changed = match (pre_head_commit.as_deref(), post_commit.as_deref()) {
+                (Some(before), Some(after)) => before != after,
+                (None, Some(_)) => true,   // 새 커밋 생성됨
+                (Some(_), None) => false,  // 비정상
+                (None, None) => false,
+            };
+            if !commit_changed {
+                let reason = format!(
+                    "COMPOUND 단계 종료 후 git 커밋이 생성되지 않았습니다. \
+                    작업 내용을 git add && git commit으로 반드시 커밋하세요. \
+                    (pre={}, post={:?})",
+                    pre_head_commit.as_deref().unwrap_or("none"),
+                    post_commit.as_deref()
+                );
+                super::push_agent_stream_message(
+                    push_tx,
+                    &workdir_string,
+                    &selected_agent.id,
+                    "compound-commit-verifier",
+                    "stderr",
+                    format!(
+                        "[Phase 32] COMPOUND 결과 반려: failureKind=CommitMissing attempt={}/{} — {}",
+                        attempt + 1,
+                        max_attempts,
+                        reason
+                    ),
+                );
+                retry_context = Some(
+                    "커밋 누락: COMPOUND 단계에서 git add && git commit을 실행해 모든 변경사항을 커밋하세요."
+                        .to_string(),
+                );
+                last_outcome = super::CommandExecutionOutcome::failed(tagged_failure(
+                    RuntimeFailureKind::Unknown,
+                    "COMPOUND 단계에서 git 커밋이 생성되지 않았습니다.",
+                ));
+                continue 'attempt_loop;
+            }
+            super::push_agent_stream_message(
+                push_tx,
+                &workdir_string,
+                &selected_agent.id,
+                "compound-commit-verifier",
+                "system",
+                format!(
+                    "[Phase 32] COMPOUND 커밋 확인: pre={} → post={}",
+                    pre_head_commit.as_deref().unwrap_or("none"),
+                    post_commit.as_deref().unwrap_or("none")
+                ),
+            );
             return outcome;
         }
 
@@ -5193,4 +5371,145 @@ mod tests {
         let ratio = compute_target_file_hit_ratio(&targets, &changed);
         assert!((ratio - (2.0 / 3.0)).abs() < f64::EPSILON);
     }
+}
+
+// ── Phase 31: Workstream 품질 검증 ──────────────────────────────────────────
+/// execution-plan.md에서 Workstream 테이블의 구조적 완성도를 검사한다.
+/// 반환값: None = 통과, Some(문제설명) = 재시도 필요
+pub(super) fn validate_workstream_quality(plan_content: &str) -> Option<String> {
+    let lower = plan_content.to_lowercase();
+
+    // 1) Workstream 절 자체가 없는지
+    let has_workstream_section =
+        lower.contains("workstream") || lower.contains("워크스트림");
+    if !has_workstream_section {
+        return Some(
+            "execution-plan.md에 Workstream 섹션이 없습니다. \
+            | Workstream | Owner | 파일 범위 | 형식의 마크다운 테이블을 추가하세요."
+                .to_string(),
+        );
+    }
+
+    // 2) Owner 열이 있는지 (테이블 헤더에 owner 포함)
+    let has_owner = lower.contains("| owner |")
+        || lower.contains("|owner|")
+        || lower.contains("owner :");
+    if !has_owner {
+        return Some(
+            "Workstream 테이블에 Owner 열이 없습니다. \
+            각 Workstream에 담당 역할(chief/lead/member)을 Owner 열에 명시하세요."
+                .to_string(),
+        );
+    }
+
+    // 3) 파일 경로 힌트가 있는지 (소스 파일 경로 패턴)
+    let has_file_scope = lower.contains(".rs")
+        || lower.contains(".ts")
+        || lower.contains(".tsx")
+        || lower.contains(".py")
+        || lower.contains("src/")
+        || lower.contains("파일 범위")
+        || lower.contains("file scope");
+    if !has_file_scope {
+        return Some(
+            "Workstream 테이블에 파일 범위(src/ 경로 또는 파일 패턴)가 명시되지 않았습니다. \
+            각 Workstream 행에 담당 파일 경로를 포함하세요."
+                .to_string(),
+        );
+    }
+
+    None
+}
+
+// ── Phase 35: 동적 DoD 추출 / 로드 ──────────────────────────────────────────
+/// execution-plan.md에서 검증 명령어·DoD 항목을 추출한다.
+/// 반환값: DoD 항목 문자열 목록 (비어 있으면 추출 없음)
+pub(super) fn extract_dod_from_plan(plan_content: &str) -> Vec<String> {
+    let mut items: Vec<String> = Vec::new();
+    let lower = plan_content.to_lowercase();
+
+    // DoD / 검증 명령 섹션 탐색
+    let in_dod_section = lower.contains("dod")
+        || lower.contains("완료 조건")
+        || lower.contains("definition of done")
+        || lower.contains("검증 명령");
+
+    if !in_dod_section {
+        return items;
+    }
+
+    let mut in_section = false;
+    for line in plan_content.lines() {
+        let trimmed = line.trim();
+        let lower_line = trimmed.to_lowercase();
+
+        // 섹션 시작 감지
+        if lower_line.contains("dod")
+            || lower_line.contains("완료 조건")
+            || lower_line.contains("definition of done")
+            || lower_line.contains("검증 명령")
+        {
+            in_section = true;
+            continue;
+        }
+
+        // 다음 헤딩이면 섹션 종료
+        if in_section && trimmed.starts_with('#') {
+            in_section = false;
+            continue;
+        }
+
+        if in_section {
+            // 글머리 기호 또는 코드 블록 명령 캡처
+            if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
+                let item = trimmed.trim_start_matches(['*', '-']).trim().to_string();
+                if !item.is_empty() && item.len() < 200 {
+                    items.push(item);
+                }
+            } else if trimmed.starts_with('`') {
+                let cmd = trimmed.trim_matches('`').trim().to_string();
+                if !cmd.is_empty() && cmd.len() < 200 {
+                    items.push(cmd);
+                }
+            }
+            if items.len() >= 10 {
+                break;
+            }
+        }
+    }
+
+    items
+}
+
+/// PLAN 단계에서 저장된 dod-from-plan.json을 로드해 REVIEW 체크리스트 블록으로 반환 (Phase 35).
+pub(super) async fn load_dod_from_plan(workdir: &Path, work_id: &str) -> Option<String> {
+    // {workdir}/.agentCompany/work/{work_id}/plan/*/dod-from-plan.json 탐색
+    let plan_base_dir = workdir
+        .join(".agentCompany")
+        .join("work")
+        .join(work_id)
+        .join("plan");
+
+    let mut read_dir = tokio::fs::read_dir(&plan_base_dir).await.ok()?;
+    while let Ok(Some(entry)) = read_dir.next_entry().await {
+        let dod_path = entry.path().join("dod-from-plan.json");
+        if dod_path.exists() {
+            let raw = tokio::fs::read_to_string(&dod_path).await.ok()?;
+            let items: Vec<String> = serde_json::from_str(&raw).ok()?;
+            if items.is_empty() {
+                return None;
+            }
+            let list = items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| format!("{}. {}", i + 1, item))
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Some(format!(
+                "[PLAN 기반 DoD 체크리스트 (Phase 35)]\n\
+                아래 항목들이 모두 충족됐는지 검증하세요:\n{}", list
+            ));
+        }
+    }
+    None
 }
