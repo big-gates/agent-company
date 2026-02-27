@@ -107,7 +107,9 @@ pub(super) async fn run_reflection_pass(args: ReflectionArgs) -> Option<(String,
     );
 
     // 반성문에서 bullet 형태로 인사이트 추출 (간단 파싱)
-    let insights = extract_insights_from_reflection(&reflection_content);
+    let raw_insights = extract_insights_from_reflection(&reflection_content);
+    // Phase 26: 품질 필터 적용 (너무 짧거나 모호하거나 중복인 항목 제거)
+    let insights = filter_actionable_insights(raw_insights);
 
     Some((kb_patch_rel, insights))
 }
@@ -375,6 +377,69 @@ fn extract_insights_from_reflection(content: &str) -> Vec<String> {
         }
     }
     insights
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Phase 26: Insight Quality Filter
+// ──────────────────────────────────────────────────────────────────────────────
+
+/// 추출된 인사이트 목록에서 품질이 낮은 항목을 제거한다.
+///
+/// 제거 기준:
+/// 1. 5 단어 미만 — 너무 짧아 구체성이 없음
+/// 2. 250자 초과 — 단락 수준의 텍스트는 insight가 아님
+/// 3. 모호 오프너 패턴 + 액션 레이블(`:`) 없음 — "더 잘하세요" 류 제거
+/// 4. 정규화(소문자+공백 합치기) 후 앞 60자 중복
+fn filter_actionable_insights(insights: Vec<String>) -> Vec<String> {
+    /// 이 패턴으로 시작하면서 `:` 가 없으면 모호 표현으로 판단
+    const VAGUE_STARTERS: &[&str] = &[
+        "더 잘",
+        "더 신중",
+        "더 주의",
+        "항상 주의",
+        "주의하세요",
+        "잘 확인",
+        "잘 작성",
+        "잘 이해",
+        "더 꼼꼼",
+    ];
+
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut result = Vec::new();
+
+    for raw in insights {
+        let trimmed = raw.trim().to_string();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        // 1. 최소 5 단어
+        if trimmed.split_whitespace().count() < 5 {
+            continue;
+        }
+
+        // 2. 최대 250자
+        if trimmed.chars().count() > 250 {
+            continue;
+        }
+
+        // 3. 모호 오프너 패턴 — 액션 레이블(:) 없을 때만 적용
+        let lower = trimmed.to_lowercase();
+        let has_label = trimmed.contains(':');
+        if !has_label && VAGUE_STARTERS.iter().any(|p| lower.starts_with(p)) {
+            continue;
+        }
+
+        // 4. 정규화 후 앞 60자 기준 중복 제거
+        let norm: String = lower.split_whitespace().collect::<Vec<_>>().join(" ");
+        let key: String = norm.chars().take(60).collect();
+        if !seen.insert(key) {
+            continue;
+        }
+
+        result.push(trimmed);
+    }
+    result
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
