@@ -338,6 +338,15 @@ pub struct RuntimeDirectiveDraftResponse {
     pub checklist_items: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notices: Vec<String>,
+    /// Phase 18: 유사 에피소드 기반 예상 사이클 수
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_cycles: Option<u32>,
+    /// Phase 18: 유사 에피소드 수
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub similar_episodes_count: Option<usize>,
+    /// Phase 18: 유사 에피소드 실패율
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub similar_failure_rate: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

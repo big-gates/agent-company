@@ -2294,6 +2294,22 @@ impl RuntimeControlService {
             merge_instruction_with_structured_fields(&raw_instruction, &draft_fields);
         validate_code_change_only_directive(&draft_instruction)?;
 
+        // Phase 18: 과거 유사 에피소드 기반 복잡도 추정
+        let workdir_path_for_est = std::path::Path::new(&normalized);
+        let complexity =
+            experience_store::estimate_directive_complexity(workdir_path_for_est, &raw_instruction)
+                .await;
+        let (estimated_cycles, similar_episodes_count, similar_failure_rate) =
+            if complexity.similar_episodes_count > 0 {
+                (
+                    Some(complexity.estimated_cycles),
+                    Some(complexity.similar_episodes_count),
+                    Some(complexity.similar_failure_rate),
+                )
+            } else {
+                (None, None, None)
+            };
+
         Ok(RuntimeDirectiveDraftResponse {
             ok: true,
             source_instruction: raw_instruction,
@@ -2309,6 +2325,9 @@ impl RuntimeControlService {
                 "Verification commands를 실행 가능한 명령으로 확인했습니다.".to_string(),
             ],
             notices,
+            estimated_cycles,
+            similar_episodes_count,
+            similar_failure_rate,
         })
     }
 
@@ -9318,8 +9337,21 @@ async fn run_experience_and_reflection(args: ExperienceReflectionSpawnArgs) {
     // 5. 에피소드에 insights / kb_patches 기록
     if let Some((kb_patch, insights)) = reflection_result {
         let _ =
-            experience_store::update_episode_insights(&workdir, &work_id, insights, vec![kb_patch])
+            experience_store::update_episode_insights(&workdir, &work_id, insights.clone(), vec![kb_patch.clone()])
                 .await;
+
+        // Phase 19: Auto KB Patch — insights를 knowledge-base/history/auto-insights-YYYYMM.md에 자동 패치
+        if !insights.is_empty() {
+            append_auto_insights_to_kb(
+                &company_dir,
+                &work_id,
+                &insights,
+                &push_tx,
+                &workdir_string,
+                &logs,
+            )
+            .await;
+        }
     }
 
     // 6. learned-patterns RAG 재인덱싱
@@ -9339,6 +9371,59 @@ async fn run_experience_and_reflection(args: ExperienceReflectionSpawnArgs) {
         trigger: format!("reflection:{work_id}"),
     })
     .await;
+}
+
+/// Phase 19: 반성문 insights를 knowledge-base/history/auto-insights-YYYYMM.md에 누적 기록한다.
+async fn append_auto_insights_to_kb(
+    company_dir: &std::path::Path,
+    work_id: &str,
+    insights: &[String],
+    push_tx: &broadcast::Sender<WsPushEvent>,
+    workdir_string: &str,
+    logs: &Arc<RwLock<LogBuffers>>,
+) {
+    let month = Utc::now().format("%Y-%m").to_string();
+    let kb_history_dir = company_dir.join("knowledge-base").join("history");
+    let _ = tokio::fs::create_dir_all(&kb_history_dir).await;
+    let file_path = kb_history_dir.join(format!("auto-insights-{}.md", month));
+
+    // 기존 파일 읽기 (없으면 헤더 생성)
+    let existing = tokio::fs::read_to_string(&file_path)
+        .await
+        .unwrap_or_else(|_| {
+            format!("# Auto-Insights {}\n\nRuntime에서 자동으로 누적된 교훈 목록.\n\n", month)
+        });
+
+    // 새 항목 구성
+    let timestamp = Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
+    let mut new_entries = format!("## {} (`{}`)\n\n", timestamp, work_id);
+    for insight in insights {
+        let trimmed = insight.trim();
+        if !trimmed.is_empty() {
+            new_entries.push_str(&format!("- {}\n", trimmed));
+        }
+    }
+    new_entries.push('\n');
+
+    let updated = format!("{}{}", existing.trim_end(), &format!("\n\n{}", new_entries));
+
+    if let Err(err) = tokio::fs::write(&file_path, updated).await {
+        let msg = format!(
+            "[auto-kb-patch] 파일 쓰기 실패 ({}): {}",
+            file_path.display(),
+            err
+        );
+        push_stdout(logs, msg.clone()).await;
+        push_log_message(push_tx, workdir_string, "stderr", &msg);
+    } else {
+        let msg = format!(
+            "[auto-kb-patch] insights {}건 → knowledge-base/history/auto-insights-{}.md",
+            insights.len(),
+            month
+        );
+        push_stdout(logs, msg.clone()).await;
+        push_log_message(push_tx, workdir_string, "stdout", &msg);
+    }
 }
 
 fn normalize_workdir(raw: &str) -> Result<PathBuf, ApplicationError> {

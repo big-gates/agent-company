@@ -411,6 +411,12 @@ export type RuntimeDirectiveDraftResponse = {
   estimatedMinutes?: number;
   checklistItems?: string[];
   notices?: string[];
+  /** Phase 18: 유사 에피소드 기반 예상 사이클 수 */
+  estimatedCycles?: number;
+  /** Phase 18: 유사 에피소드 수 */
+  similarEpisodesCount?: number;
+  /** Phase 18: 유사 에피소드 실패율 0~1 */
+  similarFailureRate?: number;
 };
 
 export type RuntimeDirectiveResponse = {

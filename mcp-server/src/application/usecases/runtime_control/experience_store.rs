@@ -458,6 +458,64 @@ fn jaccard_similarity(
     intersection as f64 / union as f64
 }
 
+// ── Phase 18: Directive Complexity Estimator ─────────────────────────────────
+
+pub(super) struct DirectiveComplexityEstimate {
+    /// 예상 재시도 사이클 수 (1 = 한 번에 성공, 2+ = 실패 후 재시도 가능)
+    pub estimated_cycles: u32,
+    /// 유사 에피소드 수
+    pub similar_episodes_count: usize,
+    /// 유사 에피소드의 실패율 (0.0~1.0)
+    pub similar_failure_rate: f64,
+}
+
+/// 과거 유사 에피소드 기반으로 directive 복잡도를 추정한다.
+pub(super) async fn estimate_directive_complexity(
+    workdir: &Path,
+    instruction: &str,
+) -> DirectiveComplexityEstimate {
+    let all = load_recent_episodes(workdir, 100).await;
+    let query_tokens = tokenize(instruction);
+    if query_tokens.is_empty() || all.is_empty() {
+        return DirectiveComplexityEstimate {
+            estimated_cycles: 1,
+            similar_episodes_count: 0,
+            similar_failure_rate: 0.0,
+        };
+    }
+
+    let similar: Vec<&EpisodeRecord> = all
+        .iter()
+        .filter(|ep| {
+            let ep_tokens = tokenize(&ep.task_title);
+            jaccard_similarity(&query_tokens, &ep_tokens) >= 0.15
+        })
+        .collect();
+
+    let count = similar.len();
+    if count == 0 {
+        return DirectiveComplexityEstimate {
+            estimated_cycles: 1,
+            similar_episodes_count: 0,
+            similar_failure_rate: 0.0,
+        };
+    }
+
+    let failures = similar
+        .iter()
+        .filter(|ep| matches!(&ep.outcome, EpisodeOutcome::Failed { .. }))
+        .count();
+    let failure_rate = failures as f64 / count as f64;
+    // 예상 사이클: failure_rate가 높을수록 재시도 많아짐 (최대 4)
+    let estimated_cycles = (1.0 + failure_rate * 3.0).round() as u32;
+
+    DirectiveComplexityEstimate {
+        estimated_cycles,
+        similar_episodes_count: count,
+        similar_failure_rate: failure_rate,
+    }
+}
+
 // ── Phase 14: Learned Verifications ──────────────────────────────────────────
 
 const LEARNED_VERIFICATIONS_FILE: &str = "learned-verifications.json";

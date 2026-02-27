@@ -2556,6 +2556,53 @@ pub(super) async fn execute_auto_stage_command(
                 ));
                 continue 'attempt_loop;
             }
+
+            // --- Phase 17: PLAN Quality Gate — 품질 점수 50 미만이면 재시도 ---
+            let plan_content = tokio::fs::read_to_string(&plan_file).await.unwrap_or_default();
+            let plan_score = score_plan_quality(&plan_content);
+            super::push_agent_stream_message(
+                push_tx,
+                &workdir_string,
+                &selected_agent.id,
+                "plan-quality-gate",
+                "system",
+                format!(
+                    "PLAN 품질 점수: score={}/100 attempt={}/{}",
+                    plan_score,
+                    attempt + 1,
+                    max_attempts,
+                ),
+            );
+            if plan_score < 50 {
+                let reason = format!(
+                    "execution-plan.md 품질 점수({}/100)가 기준(50) 미만입니다. \
+                    Workstream 테이블, 검증 명령어, 목표 파일, DoD 섹션을 모두 포함하세요.",
+                    plan_score
+                );
+                super::push_agent_stream_message(
+                    push_tx,
+                    &workdir_string,
+                    &selected_agent.id,
+                    "plan-quality-gate",
+                    "stderr",
+                    format!(
+                        "PLAN 결과 반려: failureKind=PlanQualityLow score={} attempt={}/{}",
+                        plan_score,
+                        attempt + 1,
+                        max_attempts,
+                    ),
+                );
+                retry_context = Some(build_retry_context(
+                    &reason,
+                    RuntimeFailureKind::PlanArtifactMissing,
+                ));
+                last_outcome = super::CommandExecutionOutcome::failed(tagged_failure(
+                    RuntimeFailureKind::PlanArtifactMissing,
+                    &format!("PLAN 품질 부족 (score={}/100)", plan_score),
+                ));
+                continue 'attempt_loop;
+            }
+
             return outcome;
         }
 
@@ -4344,6 +4391,40 @@ fn format_failure_hints_block(
     }
     let joined = lines.join("\n");
     Some(truncate_with_ellipsis(&joined, 300).to_string())
+}
+
+/// Phase 17: execution-plan.md 품질을 0-100 점으로 채점한다.
+///
+/// 각 항목 25점:
+/// 1. Workstream 테이블 또는 섹션 포함
+/// 2. 검증 명령어 섹션 포함 (Verification/검증)
+/// 3. 목표 파일 섹션 포함 (Target Files/목표 파일)
+/// 4. 최소 200자 이상 & DoD/goal 언급
+fn score_plan_quality(content: &str) -> u32 {
+    let lower = content.to_lowercase();
+    let mut score: u32 = 0;
+
+    // 1. Workstream 테이블 또는 섹션
+    if lower.contains("workstream") || lower.contains("워크스트림") || lower.contains("| owner |") {
+        score += 25;
+    }
+
+    // 2. 검증 명령어 섹션
+    if lower.contains("verification") || lower.contains("검증 명령") || lower.contains("verify") {
+        score += 25;
+    }
+
+    // 3. 목표 파일 섹션
+    if lower.contains("target file") || lower.contains("목표 파일") || lower.contains("대상 파일") {
+        score += 25;
+    }
+
+    // 4. 충분한 길이 + DoD/goal 언급
+    if content.len() >= 200 && (lower.contains("dod") || lower.contains("goal") || lower.contains("완료 기준")) {
+        score += 25;
+    }
+
+    score
 }
 
 /// PLAN 단계에서 유사 directive 에피소드의 교훈을 포맷 (Phase 15).

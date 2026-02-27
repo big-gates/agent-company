@@ -4397,6 +4397,61 @@ export function DashboardPage() {
                 {simpleDirectiveDraft.previewSummary ??
                   `예상 소요 ${simpleDirectiveDraft.estimatedMinutes ?? "-"}분 · 수정 범위 ${simpleDirectiveDraft.targetFiles.length}개 · 검증 명령 ${simpleDirectiveDraft.verificationCommands.length}개`}
               </p>
+              {/* Phase 18: Directive Complexity Estimate */}
+              {simpleDirectiveDraft.estimatedCycles != null && (
+                <div
+                  style={{
+                    display: "flex",
+                    gap: "8px",
+                    alignItems: "center",
+                    padding: "5px 8px",
+                    borderRadius: "6px",
+                    background: "#0f172a",
+                    fontSize: "11px",
+                    color: "#94a3b8",
+                  }}
+                >
+                  <span>🔍 유사 사례 {simpleDirectiveDraft.similarEpisodesCount}건</span>
+                  <span style={{ color: "#64748b" }}>·</span>
+                  <span>
+                    예상 사이클{" "}
+                    <span
+                      style={{
+                        fontWeight: 700,
+                        color:
+                          (simpleDirectiveDraft.estimatedCycles ?? 1) <= 1
+                            ? "#34d399"
+                            : (simpleDirectiveDraft.estimatedCycles ?? 1) <= 2
+                            ? "#fbbf24"
+                            : "#f87171",
+                      }}
+                    >
+                      {simpleDirectiveDraft.estimatedCycles}회
+                    </span>
+                  </span>
+                  {simpleDirectiveDraft.similarFailureRate != null && (
+                    <>
+                      <span style={{ color: "#64748b" }}>·</span>
+                      <span>
+                        유사 사례 실패율{" "}
+                        <span
+                          style={{
+                            fontWeight: 600,
+                            color:
+                              simpleDirectiveDraft.similarFailureRate > 0.5
+                                ? "#f87171"
+                                : simpleDirectiveDraft.similarFailureRate > 0.2
+                                ? "#fbbf24"
+                                : "#34d399",
+                          }}
+                        >
+                          {(simpleDirectiveDraft.similarFailureRate * 100).toFixed(0)}%
+                        </span>
+                      </span>
+                    </>
+                  )}
+                </div>
+              )}
               <label
                 className="ceo-simple-draft-label"
                 style={{ display: "flex", gap: "8px", alignItems: "center" }}
