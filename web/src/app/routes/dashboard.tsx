@@ -37,6 +37,7 @@ import { listGoalCards } from "@/features/goal-board/api/goals-api";
 import {
   getCycleReport,
   getAgentHeatmap,
+  getCycleCompletion,
   getExperienceStats,
   getExperienceTimeline,
   getNextDirectiveSuggestion,
@@ -69,6 +70,7 @@ import {
 import type {
   AgentExperienceSummary,
   AgentHeatmap,
+  CycleCompletion,
   EpisodeDayItem,
   ExperienceStats,
   ExperienceTimeline,
@@ -2371,6 +2373,16 @@ export function DashboardPage() {
     refetchInterval: 120_000,
   });
   const agentHeatmap: AgentHeatmap | undefined = agentHeatmapQuery.data;
+
+  // Phase 42: 사이클 완료율
+  const cycleCompletionQuery = useQuery({
+    queryKey: ["runtime", "cycle-completion", normalizedWorkdir || "none"],
+    queryFn: () => getCycleCompletion(normalizedWorkdir!),
+    enabled: !!normalizedWorkdir,
+    staleTime: 30_000,
+    refetchInterval: 30_000,
+  });
+  const cycleCompletion: CycleCompletion | undefined = cycleCompletionQuery.data;
 
   const stageInputTokenSummaries = runtimeMetricsQuery.data?.stageInputTokens ?? [];
   const stageTokenCalibrationSummaries =
@@ -5313,6 +5325,37 @@ export function DashboardPage() {
                   })}
                 </div>
               ))}
+            </div>
+          )}
+
+          {/* Phase 42: 사이클 완료율 위젯 */}
+          {cycleCompletion && (
+            <div style={{ background: "#1a1a2e", border: "1px solid #333", borderRadius: 8, padding: 16, marginBottom: 16, marginTop: 8 }}>
+              <div style={{ fontWeight: 700, color: "#e0e0e0", marginBottom: 8, fontSize: 12 }}>
+                사이클 완료율
+              </div>
+              <div style={{ display: "flex", gap: 16, alignItems: "center" }}>
+                <div style={{ textAlign: "center" }}>
+                  <div style={{ fontSize: 28, fontWeight: 700, color: cycleCompletion.successRate >= 0.7 ? "#4ade80" : cycleCompletion.successRate >= 0.4 ? "#facc15" : "#f87171" }}>
+                    {Math.round(cycleCompletion.successRate * 100)}%
+                  </div>
+                  <div style={{ fontSize: 11, color: "#888" }}>성공률</div>
+                </div>
+                <div style={{ flex: 1, display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
+                  <div style={{ textAlign: "center", background: "#0f0f1a", borderRadius: 6, padding: "8px 4px" }}>
+                    <div style={{ fontSize: 18, fontWeight: 700, color: "#e0e0e0" }}>{cycleCompletion.totalCycles}</div>
+                    <div style={{ fontSize: 10, color: "#666" }}>전체</div>
+                  </div>
+                  <div style={{ textAlign: "center", background: "#0f0f1a", borderRadius: 6, padding: "8px 4px" }}>
+                    <div style={{ fontSize: 18, fontWeight: 700, color: "#4ade80" }}>{cycleCompletion.successCount}</div>
+                    <div style={{ fontSize: 10, color: "#666" }}>성공</div>
+                  </div>
+                  <div style={{ textAlign: "center", background: "#0f0f1a", borderRadius: 6, padding: "8px 4px" }}>
+                    <div style={{ fontSize: 18, fontWeight: 700, color: "#f87171" }}>{cycleCompletion.failureCount}</div>
+                    <div style={{ fontSize: 10, color: "#666" }}>실패</div>
+                  </div>
+                </div>
+              </div>
             </div>
           )}
 

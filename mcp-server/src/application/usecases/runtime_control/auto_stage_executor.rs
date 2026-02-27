@@ -2322,6 +2322,63 @@ pub(super) async fn execute_auto_stage_command(
         }
     }
 
+    // Phase 41: WORK 착수 전 target_files 경로 실존 검증
+    if stage == "WORK" && !active_task.target_files.is_empty() {
+        let git_ls_out = Command::new("git")
+            .args(["ls-files"])
+            .current_dir(&workdir_path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+            .await;
+        let tracked_files: std::collections::HashSet<String> = git_ls_out
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .map(|l| l.trim().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut missing_paths: Vec<String> = Vec::new();
+        for target in &active_task.target_files {
+            let target_path = if std::path::Path::new(target.as_str()).is_absolute() {
+                std::path::PathBuf::from(target.as_str())
+            } else {
+                workdir_path.join(target.as_str())
+            };
+            let in_git = tracked_files.contains(target.as_str());
+            let on_disk = target_path.exists();
+            if !in_git && !on_disk {
+                missing_paths.push(target.clone());
+            }
+        }
+
+        if !missing_paths.is_empty() {
+            let missing_summary = missing_paths.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+            let warning = format!(
+                "[Phase 41] targetFiles 경로 검증 경고: 다음 경로가 git ls-files에도 디스크에도 없습니다 → {}. \
+                git ls-files로 실제 경로를 재확인하거나 새 파일이면 경로가 정확한지 검증 후 작성하세요.",
+                missing_summary
+            );
+            super::push_agent_stream_message(
+                push_tx,
+                &workdir_string,
+                &selected_agent.id,
+                "work-path-validator",
+                "system",
+                warning.clone(),
+            );
+            // retry_context에 경고 추가 (기존 컨텍스트가 없으면 새로 설정)
+            retry_context = Some(match retry_context.take() {
+                Some(existing) => format!("{}\n\n{}", warning, existing),
+                None => warning,
+            });
+        }
+    }
+
     'attempt_loop: for attempt in 0..max_attempts {
         if attempt > 0 {
             let reason = retry_context.as_deref().unwrap_or("알 수 없는 오류");
@@ -2897,6 +2954,52 @@ pub(super) async fn execute_auto_stage_command(
                 }
             }
 
+            // Phase 45: 고복잡도 지시 자동 후속 분할 — phase-plan.md 생성 제안
+            {
+                let complexity = super::organization_routing::compute_task_complexity_score(active_task);
+                if complexity >= 30 {
+                    // 고복잡도: phase-plan.md 파일이 있으면 후속 지시 초안으로 등록
+                    let phase_plan_path = work_output_dir.join("phase-plan.md");
+                    if let Ok(phase_content) = tokio::fs::read_to_string(&phase_plan_path).await {
+                        if !phase_content.trim().is_empty() {
+                            // phase-plan.md를 cycle report의 followUpDirectiveDraft로 저장
+                            let followup_path = workdir
+                                .join(".agentCompany")
+                                .join("work")
+                                .join(&active_task.work_id)
+                                .join("phase-plan-followup.md");
+                            let _ = tokio::fs::write(&followup_path, &phase_content).await;
+                            super::push_agent_stream_message(
+                                push_tx,
+                                &workdir_string,
+                                &selected_agent.id,
+                                "phase-plan-detector",
+                                "system",
+                                format!(
+                                    "[Phase 45] 고복잡도 지시(score={}) 감지: phase-plan.md를 발견했습니다. \
+                                    이 사이클 완료 후 자동으로 후속 지시를 제안합니다.",
+                                    complexity
+                                ),
+                            );
+                        }
+                    } else {
+                        // phase-plan.md 없으면 PLAN 프롬프트에 작성 요청 (retry_context에 힌트)
+                        super::push_agent_stream_message(
+                            push_tx,
+                            &workdir_string,
+                            &selected_agent.id,
+                            "phase-plan-detector",
+                            "system",
+                            format!(
+                                "[Phase 45] 고복잡도 지시(score={}) 감지: 이번 작업을 두 단계로 나눌 것을 권장합니다. \
+                                execution-plan.md와 함께 phase-plan.md(2단계 지시 초안)를 outputDir에 작성해 주세요.",
+                                complexity
+                            ),
+                        );
+                    }
+                }
+            }
+
             return outcome;
         }
 
@@ -3311,6 +3414,44 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
             &stdout_capture_path,
         )
         .await;
+
+        // Phase 43: REVIEW 단계 완료 시 품질 점수 계산 및 metrics 기록
+        if stage == "REVIEW" {
+            if let Some(quality_score) = compute_review_quality_score(
+                workdir,
+                &active_task.work_id,
+                &selected_agent.id,
+            )
+            .await
+            {
+                super::push_agent_stream_message(
+                    push_tx,
+                    &workdir_string,
+                    &selected_agent.id,
+                    "review-quality-scorer",
+                    "system",
+                    format!(
+                        "[Phase 43] REVIEW 품질 점수: {}/100 (workId={})",
+                        quality_score, active_task.work_id
+                    ),
+                );
+                let _ = super::reporting::append_metrics_event(
+                    paths,
+                    serde_json::json!({
+                        "eventType": "work.review_score",
+                        "timestamp": chrono::Utc::now().to_rfc3339(),
+                        "workdir": workdir_string.as_str(),
+                        "workId": active_task.work_id.as_str(),
+                        "stage": "REVIEW",
+                        "agent": selected_agent.id.as_str(),
+                        "orgLevel": selected_agent.org_level.as_str(),
+                        "reviewQualityScore": quality_score,
+                    }),
+                    metrics_max_entries,
+                )
+                .await;
+            }
+        }
 
         return outcome;
     }
@@ -5831,4 +5972,63 @@ pub(super) async fn emit_work_progress_events(
             summary,
         );
     }
+}
+
+// ── Phase 43: REVIEW 자동 품질 점수 ──────────────────────────────────────────
+
+/// REVIEW 단계 완료 후 review-report.md를 파싱해 0-100 품질 점수를 계산한다 (Phase 43).
+/// 승인/반려/High-risk/Low-risk 키워드 빈도 기반으로 점수를 산출한다.
+pub(super) async fn compute_review_quality_score(
+    workdir: &Path,
+    work_id: &str,
+    agent_id: &str,
+) -> Option<u32> {
+    // review-report.md 탐색: {workdir}/.agentCompany/work/{work_id}/review/{agent_id}/
+    let report_path = workdir
+        .join(".agentCompany")
+        .join("work")
+        .join(work_id)
+        .join("review")
+        .join(agent_id)
+        .join("review-report.md");
+
+    let content = tokio::fs::read_to_string(&report_path).await.ok()?;
+    if content.trim().is_empty() {
+        return None;
+    }
+
+    let lower = content.to_lowercase();
+    let mut score: i32 = 50; // 기본 점수
+
+    // 긍정 신호
+    let approval_cnt = lower.matches("승인").count()
+        + lower.matches("approved").count()
+        + lower.matches("통과").count()
+        + lower.matches("passed").count();
+    let low_risk_cnt = lower.matches("low-risk").count() + lower.matches("저위험").count();
+    let coverage_cnt = lower.matches("100%").count()
+        + lower.matches("완료").count()
+        + lower.matches("충족").count();
+
+    // 부정 신호
+    let rejection_cnt = lower.matches("반려").count()
+        + lower.matches("rejected").count()
+        + lower.matches("미충족").count();
+    let high_risk_cnt = lower.matches("high-risk").count() + lower.matches("고위험").count();
+    let incomplete_cnt = lower.matches("미완").count()
+        + lower.matches("incomplete").count()
+        + lower.matches("누락").count();
+
+    // 내용 길이 보너스 (충실한 리뷰)
+    let length_bonus = (content.len() / 500).min(10) as i32;
+
+    score += (approval_cnt as i32 * 5).min(20);
+    score += (low_risk_cnt as i32 * 3).min(10);
+    score += (coverage_cnt as i32 * 3).min(10);
+    score += length_bonus;
+    score -= (rejection_cnt as i32 * 8).min(20);
+    score -= (high_risk_cnt as i32 * 5).min(15);
+    score -= (incomplete_cnt as i32 * 5).min(15);
+
+    Some(score.clamp(0, 100) as u32)
 }
