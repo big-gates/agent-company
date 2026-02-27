@@ -2046,6 +2046,7 @@ export function DashboardPage() {
   const [directiveOperatingMode, setDirectiveOperatingMode] =
     useState<RuntimeOperatingMode>("governed");
   const [directiveMessage, setDirectiveMessage] = useState("");
+  const [directiveComplexityWarning, setDirectiveComplexityWarning] = useState<string | null>(null);
   const [autoFollowUpEnabled, setAutoFollowUpEnabled] = useState(false);
   const [activeExecutionMessage, setActiveExecutionMessage] = useState("");
   const [isTaskListExpanded, setIsTaskListExpanded] = useState(false);
@@ -2630,6 +2631,8 @@ export function DashboardPage() {
       setSimpleDirectiveDraftEdit(null);
       setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
       setDirectiveMessage(`Directive 등록 완료: ${response.directiveId}`);
+      // Phase 54: Show complexity warning as amber alert if present
+      setDirectiveComplexityWarning(response.complexityWarning ?? null);
       void queryClient.invalidateQueries({
         queryKey: queryKeys.runtime.status(normalizedWorkdir),
       });
@@ -2638,6 +2641,7 @@ export function DashboardPage() {
       });
     },
     onError: (error) => {
+      setDirectiveComplexityWarning(null);
       setDirectiveMessage(
         `Directive 실행 실패: ${toUiErrorMessage(error, "directive 실행 중 오류가 발생했습니다.")}`,
       );
@@ -4635,6 +4639,10 @@ export function DashboardPage() {
             </section>
           )}
           {directiveMessage && <p className="ceo-feedback-msg">{directiveMessage}</p>}
+          {/* Phase 54: Complexity warning shown as amber alert */}
+          {directiveComplexityWarning && (
+            <p className="ceo-feedback-warn">[복잡도 경고] {directiveComplexityWarning}</p>
+          )}
           {activeExecutionMessage && <p className="ceo-feedback-meta">{activeExecutionMessage}</p>}
           {!hasChiefTarget && (
             <p className="ceo-feedback-warn">

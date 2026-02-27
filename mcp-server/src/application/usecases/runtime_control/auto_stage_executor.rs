@@ -1976,6 +1976,20 @@ pub(super) async fn execute_auto_stage_command(
     } else {
         plan_context
     };
+
+    // Phase 53: lead/member 에이전트는 chief-brief.md를 plan_context 앞에 prepend한다.
+    // chief 본인은 이미 plan_context가 자기 산출물이므로 제외한다.
+    let plan_context = if stage == "WORK" && selected_agent.org_level != "chief" {
+        let chief_brief = load_chief_brief_for_subordinate(workdir, &active_task.work_id).await;
+        match (chief_brief, plan_context) {
+            (Some(brief), Some(pc)) => Some(format!("{}\n\n---\n\n{}", brief, pc)),
+            (Some(brief), None) => Some(brief),
+            (None, pc) => pc,
+        }
+    } else {
+        plan_context
+    };
+
     // Phase 34: WORK 단계는 더 많은 파일·글자를 허용해 코드 컨텍스트를 강화
     let (code_ctx_max_files, code_ctx_max_chars) = if stage == "WORK" { (5, 8_000) } else { (3, 5_000) };
     let mut code_context_excerpt =
@@ -2379,7 +2393,13 @@ pub(super) async fn execute_auto_stage_command(
         None
     };
 
-    let timeout_ms = super::resolve_cli_timeout_ms(execution_settings);
+    let base_timeout_ms = super::resolve_cli_timeout_ms(execution_settings);
+    // Phase 51: WORK 단계에서 PLAN 신뢰도 기반 타임아웃 조정
+    let timeout_ms = if stage == "WORK" {
+        adjust_timeout_for_confidence(base_timeout_ms, workdir, &active_task.work_id).await
+    } else {
+        base_timeout_ms
+    };
     let risk_level = super::normalize_task_risk(active_task);
     let stdout_capture_path = work_output_dir.join(RUNTIME_STDOUT_CAPTURE_FILE);
 
@@ -2605,33 +2625,58 @@ pub(super) async fn execute_auto_stage_command(
             None
         };
 
-        // Phase 52: PLAN 단계 model override — claude 전용 --model 플래그 주입
+        // Phase 52 + 56: PLAN 단계 model override — claude 전용 --model 플래그 주입
+        // Phase 52: plan_model_override 수동 설정 시 항상 사용
+        // Phase 56: auto_plan_model_scaling=true + complexity>=30 이면 opus-4-6 자동 선택
         let plan_model_settings_storage: RuntimeExecutionSettings;
         let effective_execution_settings: &RuntimeExecutionSettings =
             if stage == "PLAN" && provider_binary == "claude" {
-                if let Some(ref model) = execution_settings.plan_model_override {
-                    if !model.is_empty() {
-                        plan_model_settings_storage = RuntimeExecutionSettings {
-                            claude_extra_args: format!(
-                                "{} --model {}",
-                                execution_settings.claude_extra_args.trim(),
-                                model
-                            ),
-                            plan_model_override: None,
-                            ..execution_settings.clone()
-                        };
-                        super::push_agent_stream_message(
-                            push_tx,
-                            &workdir_string,
-                            &selected_agent.id,
-                            &request_id,
-                            "system",
-                            format!("[Phase 52] PLAN 단계 모델 override: --model {}", model),
-                        );
-                        &plan_model_settings_storage
+                let explicit_model: Option<String> = execution_settings
+                    .plan_model_override
+                    .as_deref()
+                    .filter(|m| !m.is_empty())
+                    .map(str::to_string);
+
+                let auto_model: Option<String> =
+                    if explicit_model.is_none() && execution_settings.auto_plan_model_scaling {
+                        let complexity =
+                            super::organization_routing::compute_task_complexity_score(active_task);
+                        if complexity >= 30 {
+                            Some("claude-opus-4-6".to_string())
+                        } else {
+                            None
+                        }
                     } else {
-                        execution_settings
-                    }
+                        None
+                    };
+
+                let is_auto = explicit_model.is_none() && auto_model.is_some();
+                let model_to_use: Option<String> = explicit_model.or(auto_model);
+
+                if let Some(ref model) = model_to_use {
+                    plan_model_settings_storage = RuntimeExecutionSettings {
+                        claude_extra_args: format!(
+                            "{} --model {}",
+                            execution_settings.claude_extra_args.trim(),
+                            model
+                        ),
+                        plan_model_override: None,
+                        auto_plan_model_scaling: false,
+                        ..execution_settings.clone()
+                    };
+                    super::push_agent_stream_message(
+                        push_tx,
+                        &workdir_string,
+                        &selected_agent.id,
+                        &request_id,
+                        "system",
+                        format!(
+                            "[Phase {phase}] PLAN 단계 모델 {source}: --model {model}",
+                            phase = if is_auto { "56" } else { "52" },
+                            source = if is_auto { "자동 선택(복잡도)" } else { "수동 override" },
+                        ),
+                    );
+                    &plan_model_settings_storage
                 } else {
                     execution_settings
                 }
@@ -3043,6 +3088,17 @@ pub(super) async fn execute_auto_stage_command(
                         max_attempts,
                     ),
                 );
+
+                // Phase 51: 신뢰도 점수를 WORK 타임아웃 조정용으로 저장
+                {
+                    let conf_path = workdir
+                        .join(".agentCompany")
+                        .join("work")
+                        .join(&active_task.work_id)
+                        .join("plan-confidence.json");
+                    let conf_json = serde_json::json!({ "confidenceScore": confidence_score }).to_string();
+                    let _ = tokio::fs::write(&conf_path, conf_json).await;
+                }
             }
 
             // Phase 31: Workstream 품질 검증 — execution-plan.md에 Owner + 파일 범위 명시 여부
@@ -3124,10 +3180,12 @@ pub(super) async fn execute_auto_stage_command(
                 }
             }
 
-            // Phase 43: execution-plan.md의 Structured Plan YAML 블록을 파싱 → parsed-plan.json 저장
-            if let Some(parsed) = parse_structured_plan(&plan_content) {
+            // Phase 43 + 55: execution-plan.md의 Structured Plan YAML 블록을 파싱 → parsed-plan.json 저장
+            // Phase 55: 파싱 실패 시 재시도 (마지막 시도가 아닌 경우)
+            let structured_plan = parse_structured_plan(&plan_content);
+            if let Some(ref parsed) = structured_plan {
                 let parsed_path = work_output_dir.join("parsed-plan.json");
-                let parsed_json = serde_json::to_string_pretty(&parsed).unwrap_or_default();
+                let parsed_json = serde_json::to_string_pretty(parsed).unwrap_or_default();
                 match tokio::fs::write(&parsed_path, parsed_json).await {
                     Ok(()) => {
                         super::push_agent_stream_message(
@@ -3144,7 +3202,7 @@ pub(super) async fn execute_auto_stage_command(
                             ),
                         );
                         // Phase 49: parsed-plan.json → chief-brief.md 자동 생성
-                        let chief_brief = generate_chief_brief_from_parsed(&parsed, &active_task.title);
+                        let chief_brief = generate_chief_brief_from_parsed(parsed, &active_task.title);
                         let brief_path = work_output_dir.join("chief-brief.md");
                         match tokio::fs::write(&brief_path, chief_brief).await {
                             Ok(()) => {
@@ -3180,6 +3238,44 @@ pub(super) async fn execute_auto_stage_command(
                         );
                     }
                 }
+            }
+
+            // Phase 55: Structured Plan YAML 블록이 없으면 재시도 (마지막 시도가 아닌 경우)
+            if structured_plan.is_none() {
+                let gate_msg = "execution-plan.md에 '## Structured Plan' 섹션과 ```yaml ... ``` 블록이 없습니다. \
+                    target_files / verification / workstreams 를 포함한 YAML 블록을 반드시 추가하세요.";
+                if attempt + 1 < max_attempts {
+                    super::push_agent_stream_message(
+                        push_tx,
+                        &workdir_string,
+                        &selected_agent.id,
+                        "plan-structured-gate",
+                        "stderr",
+                        format!(
+                            "[Phase 55] Structured Plan 누락 — 재시도 attempt={}/{}: {}",
+                            attempt + 1,
+                            max_attempts,
+                            gate_msg,
+                        ),
+                    );
+                    retry_context = Some(gate_msg.to_string());
+                    last_outcome = super::CommandExecutionOutcome::failed(tagged_failure(
+                        RuntimeFailureKind::PlanArtifactMissing,
+                        "Structured Plan YAML 블록 누락",
+                    ));
+                    continue 'attempt_loop;
+                }
+                super::push_agent_stream_message(
+                    push_tx,
+                    &workdir_string,
+                    &selected_agent.id,
+                    "plan-structured-gate",
+                    "system",
+                    format!(
+                        "[Phase 55] Structured Plan 누락 경고 (마지막 시도 — 통과): {}",
+                        gate_msg,
+                    ),
+                );
             }
 
             // Phase 47 (formerly 45): 고복잡도 지시 자동 후속 분할 — phase-plan.md 생성 제안
@@ -6606,4 +6702,159 @@ fn generate_chief_brief_from_parsed(plan: &ParsedPlan, task_title: &str) -> Stri
     lines.push(String::new());
     lines.push("_자동 생성: Chief PLAN 산출물에서 추출 (Phase 49)_".to_string());
     lines.join("\n")
+}
+
+// ── Phase 53: lead/member용 chief-brief.md 로더 ──────────────────────────────
+/// PLAN 단계에서 chief가 생성한 chief-brief.md를 읽어 반환한다 (Phase 53).
+/// {workdir}/.agentCompany/work/{work_id}/plan/*/chief-brief.md 를 검색한다.
+async fn load_chief_brief_for_subordinate(workdir: &Path, work_id: &str) -> Option<String> {
+    let plan_dir = workdir
+        .join(".agentCompany")
+        .join("work")
+        .join(work_id)
+        .join("plan");
+
+    let mut entries = tokio::fs::read_dir(&plan_dir).await.ok()?;
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let brief_path = entry.path().join("chief-brief.md");
+        if let Ok(content) = tokio::fs::read_to_string(&brief_path).await {
+            if !content.trim().is_empty() {
+                return Some(format!(
+                    "[Chief Brief — lead/member 참조용 (Phase 53)]\n{}",
+                    content.trim()
+                ));
+            }
+        }
+    }
+    None
+}
+
+// ── Phase 51: PLAN 신뢰도 기반 WORK 타임아웃 조정 ────────────────────────────
+
+/// PLAN 신뢰도 점수를 읽어 WORK 단계 타임아웃을 조정한다 (Phase 51).
+/// - 신뢰도 < 40 (불확실한 계획): 기본값 × 1.5 (더 많은 시간 허용)
+/// - 신뢰도 >= 70 (확실한 계획): 기본값 × 0.8 (빠른 실행)
+/// - 그 외: 기본값 유지
+pub(super) async fn adjust_timeout_for_confidence(
+    base_ms: u64,
+    workdir: &std::path::Path,
+    work_id: &str,
+) -> u64 {
+    let conf_path = workdir
+        .join(".agentCompany")
+        .join("work")
+        .join(work_id)
+        .join("plan-confidence.json");
+
+    let Ok(raw) = tokio::fs::read_to_string(&conf_path).await else {
+        return base_ms;
+    };
+
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return base_ms;
+    };
+
+    let confidence = val
+        .get("confidenceScore")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(50);
+
+    if confidence < 40 {
+        // 불확실한 계획 → 여유 시간 부여 (최대 30분)
+        (base_ms * 3 / 2).min(30 * 60 * 1000)
+    } else if confidence >= 70 {
+        // 확실한 계획 → 타임아웃 단축 (최소 30초)
+        (base_ms * 4 / 5).max(30_000)
+    } else {
+        base_ms
+    }
+}
+
+/// Phase 55: COMPOUND Auto PR Creation via `gh` CLI.
+///
+/// After a successful COMPOUND stage, if the workdir is a git repo and `gh` is available,
+/// this function attempts to create a pull request and returns the PR URL on success.
+/// All errors are silently swallowed — returns None without panicking.
+pub(super) async fn maybe_create_pr(
+    workdir: &Path,
+    work_id: &str,
+    directive_text: &str,
+) -> Option<String> {
+    // 1. Check that `gh` binary is available.
+    let gh_check = Command::new("which")
+        .arg("gh")
+        .output()
+        .await
+        .ok()?;
+    if !gh_check.status.success() {
+        return None;
+    }
+
+    // 2. Verify workdir is a git repository (look for .git).
+    let git_dir = workdir.join(".git");
+    if !git_dir.exists() {
+        return None;
+    }
+
+    // 3. Get current branch name.
+    let branch_output = Command::new("git")
+        .args(["-C", &workdir.to_string_lossy(), "rev-parse", "--abbrev-ref", "HEAD"])
+        .output()
+        .await
+        .ok()?;
+    if !branch_output.status.success() {
+        return None;
+    }
+    let branch = String::from_utf8_lossy(&branch_output.stdout).trim().to_string();
+
+    // 4. Skip if already on main/master — no PR needed.
+    if branch == "main" || branch == "master" || branch.is_empty() || branch == "HEAD" {
+        return None;
+    }
+
+    // 5. Build PR title from the directive text (first 60 chars).
+    let title_base = directive_text
+        .lines()
+        .next()
+        .unwrap_or(directive_text)
+        .trim();
+    let title = if title_base.len() > 60 {
+        format!("{}...", &title_base[..57])
+    } else {
+        title_base.to_string()
+    };
+    let pr_title = format!("feat: {}", title);
+    let pr_body = format!(
+        "Auto-generated by agentCompany work cycle {}\n\nBranch: {}",
+        work_id, branch
+    );
+
+    // 6. Run gh pr create.
+    let output = Command::new("gh")
+        .args([
+            "pr",
+            "create",
+            "--title",
+            &pr_title,
+            "--body",
+            &pr_body,
+            "--head",
+            &branch,
+        ])
+        .current_dir(workdir)
+        .output()
+        .await
+        .ok()?;
+
+    if !output.status.success() {
+        return None;
+    }
+
+    // 7. Return the PR URL from stdout.
+    let pr_url = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if pr_url.is_empty() {
+        None
+    } else {
+        Some(pr_url)
+    }
 }
