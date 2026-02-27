@@ -869,4 +869,6 @@ pub struct RuntimeExperienceStatsResponse {
     pub success_rate_7d: Option<f64>,
     /// 전체 실패 에피소드 수 (Phase 13)
     pub total_failures: usize,
+    /// 경험 건강 점수 0-100 (Phase 16)
+    pub health_score: u32,
 }

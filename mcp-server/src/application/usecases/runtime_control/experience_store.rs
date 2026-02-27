@@ -393,6 +393,161 @@ pub(super) async fn summarize_agent_experience(
     map
 }
 
+// ── Phase 15: Cross-Directive Pattern Mining ──────────────────────────────────
+
+/// 현재 task_title과 유사한 다른 directive 에피소드에서 insights를 추출한다.
+/// Jaccard 유사도 0.2 이상인 에피소드를 최대 `max_results`개 반환한다.
+pub(super) async fn find_similar_directive_episodes(
+    workdir: &Path,
+    task_title: &str,
+    current_directive_id: Option<&str>,
+    max_results: usize,
+) -> Vec<EpisodeRecord> {
+    let all = load_recent_episodes(workdir, 100).await;
+    let query_tokens = tokenize(task_title);
+    if query_tokens.is_empty() {
+        return vec![];
+    }
+
+    let mut scored: Vec<(f64, EpisodeRecord)> = all
+        .into_iter()
+        .filter(|ep| {
+            // 같은 directive는 제외 (이미 directive_history로 주입됨)
+            if let (Some(cur), Some(ep_dir)) = (current_directive_id, ep.directive_id.as_deref()) {
+                if cur == ep_dir {
+                    return false;
+                }
+            }
+            // insights가 없으면 제외
+            !ep.insights.is_empty()
+        })
+        .map(|ep| {
+            let ep_tokens = tokenize(&ep.task_title);
+            let score = jaccard_similarity(&query_tokens, &ep_tokens);
+            (score, ep)
+        })
+        .filter(|(score, _)| *score >= 0.2)
+        .collect();
+
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    scored.truncate(max_results);
+    scored.into_iter().map(|(_, ep)| ep).collect()
+}
+
+/// 문자열을 소문자 토큰 집합으로 분리한다 (알파벳·한글 단어 단위).
+fn tokenize(text: &str) -> std::collections::HashSet<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|tok| tok.len() >= 2)
+        .map(|tok| tok.to_lowercase())
+        .collect()
+}
+
+/// Jaccard 유사도: |A ∩ B| / |A ∪ B|
+fn jaccard_similarity(
+    a: &std::collections::HashSet<String>,
+    b: &std::collections::HashSet<String>,
+) -> f64 {
+    if a.is_empty() && b.is_empty() {
+        return 1.0;
+    }
+    let intersection = a.intersection(b).count();
+    let union = a.union(b).count();
+    if union == 0 {
+        return 0.0;
+    }
+    intersection as f64 / union as f64
+}
+
+// ── Phase 14: Learned Verifications ──────────────────────────────────────────
+
+const LEARNED_VERIFICATIONS_FILE: &str = "learned-verifications.json";
+
+/// 성공한 사이클에서 사용된 검증 명령어를 누적 저장한다 (최대 10개, 중복 제거).
+pub(super) async fn save_learned_verifications(workdir: &Path, new_commands: &[String]) {
+    if new_commands.is_empty() {
+        return;
+    }
+    let store_dir = workdir.join(".agentCompany").join(EXPERIENCE_STORE_DIR);
+    let _ = fs::create_dir_all(&store_dir).await;
+    let file_path = store_dir.join(LEARNED_VERIFICATIONS_FILE);
+
+    // 기존 목록 로드
+    let mut existing: Vec<String> = if let Ok(raw) = fs::read_to_string(&file_path).await {
+        serde_json::from_str(&raw).unwrap_or_default()
+    } else {
+        vec![]
+    };
+
+    // 새 명령어 추가 (중복 제거, 최대 10개)
+    for cmd in new_commands {
+        let trimmed = cmd.trim().to_string();
+        if !trimmed.is_empty() && !existing.contains(&trimmed) {
+            existing.push(trimmed);
+        }
+    }
+    existing.truncate(10);
+
+    if let Ok(json) = serde_json::to_string_pretty(&existing) {
+        let _ = fs::write(&file_path, json).await;
+    }
+}
+
+/// 이전에 학습된 검증 명령어 목록을 반환한다.
+pub(super) async fn load_learned_verifications(workdir: &Path) -> Vec<String> {
+    let file_path = workdir
+        .join(".agentCompany")
+        .join(EXPERIENCE_STORE_DIR)
+        .join(LEARNED_VERIFICATIONS_FILE);
+    let Ok(raw) = fs::read_to_string(&file_path).await else {
+        return vec![];
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+// ── Phase 16: Experience Health Score ────────────────────────────────────────
+
+/// 경험 건강 점수를 0-100 범위로 계산한다.
+///
+/// 구성 요소 (각 25점 만점):
+/// - 성공률 (successRateAll × 25)
+/// - 파일 정확도 (avgFileAccuracy × 25, 없으면 12.5)
+/// - 연속 실패 패널티 (연속 실패 0→25, 5+→0)
+/// - 에피소드 다양성 (에피소드 수 10+이면 25, 선형 보간)
+pub(super) fn compute_health_score(
+    total_episodes: usize,
+    avg_file_accuracy: Option<f64>,
+    success_rate_all: f64,
+    consecutive_failures: usize,
+) -> u32 {
+    // 성공률 컴포넌트 (0–25)
+    let success_component = (success_rate_all * 25.0).clamp(0.0, 25.0);
+
+    // 파일 정확도 컴포넌트 (0–25, 없으면 중간값 12.5)
+    let accuracy_component = avg_file_accuracy
+        .map(|acc| (acc * 25.0).clamp(0.0, 25.0))
+        .unwrap_or(12.5);
+
+    // 연속 실패 패널티 (0개→25, 5개+→0)
+    let failure_penalty_component = if consecutive_failures == 0 {
+        25.0
+    } else {
+        let penalty_ratio = (consecutive_failures as f64 / 5.0).clamp(0.0, 1.0);
+        25.0 * (1.0 - penalty_ratio)
+    };
+
+    // 에피소드 다양성 컴포넌트 (0–25, 10개 이상이면 만점)
+    let diversity_component = if total_episodes >= 10 {
+        25.0
+    } else {
+        (total_episodes as f64 / 10.0) * 25.0
+    };
+
+    let raw = success_component + accuracy_component + failure_penalty_component + diversity_component;
+    raw.round().clamp(0.0, 100.0) as u32
+}
+
+// ── metrics.ndjson helper ─────────────────────────────────────────────────────
+
 /// metrics.ndjson에서 해당 work_id의 최신 work.file_accuracy 값을 읽는다.
 pub(super) async fn read_last_file_accuracy(paths: &RuntimePaths, work_id: &str) -> Option<f64> {
     let Ok((_source, events)) = reporting::read_recent_metrics_events(paths, 500).await else {

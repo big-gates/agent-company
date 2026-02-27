@@ -3927,6 +3927,14 @@ impl RuntimeControlService {
         let success_rate_7d = experience_store::compute_rolling_success_rate(&episodes, 7);
         let total_failures = experience_store::compute_total_failures(&episodes);
 
+        // Phase 16: 경험 건강 점수
+        let health_score = experience_store::compute_health_score(
+            total_episodes,
+            avg_file_accuracy,
+            success_rate_all,
+            consecutive_failures,
+        );
+
         Ok(RuntimeExperienceStatsResponse {
             total_episodes,
             avg_file_accuracy,
@@ -3939,6 +3947,7 @@ impl RuntimeControlService {
             success_rate_all,
             success_rate_7d,
             total_failures,
+            health_score,
         })
     }
 
@@ -9211,6 +9220,7 @@ struct ExperienceReflectionSpawnArgs {
     push_tx: broadcast::Sender<WsPushEvent>,
     workdir_string: String,
     logs: Arc<RwLock<LogBuffers>>,
+    verification_commands: Vec<String>,
 }
 
 /// CYCLE_END 이후 백그라운드에서 EpisodeRecord를 저장하고 반성문을 생성한다.
@@ -9227,6 +9237,7 @@ async fn run_experience_and_reflection(args: ExperienceReflectionSpawnArgs) {
         push_tx,
         workdir_string,
         logs,
+        verification_commands,
     } = args;
 
     // 1. file_accuracy 읽기
@@ -9253,6 +9264,11 @@ async fn run_experience_and_reflection(args: ExperienceReflectionSpawnArgs) {
         );
         push_stdout(&logs, msg.clone()).await;
         push_log_message(&push_tx, &workdir_string, "stderr", &msg);
+    } else {
+        // Phase 14: 성공 사이클의 검증 명령어 학습
+        if !verification_commands.is_empty() {
+            experience_store::save_learned_verifications(&workdir, &verification_commands).await;
+        }
     }
 
     // Phase 9: 에피소드 5개마다 consolidated-insights.md 재생성 (백그라운드)
@@ -10670,6 +10686,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         let ep_title = active_task.title.clone();
                         let ep_directive_id = active_task.directive_id.clone();
                         let ep_assignee = active_task.assignee.clone();
+                        let ep_verification_commands = active_task.verification_commands.clone();
                         let ep_workdir = args.workdir.clone();
                         let ep_company_dir = args.paths.company_dir.clone();
                         let ep_paths = args.paths.clone();
@@ -10690,6 +10707,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 push_tx: ep_push_tx,
                                 workdir_string: ep_workdir_string,
                                 logs: ep_logs,
+                                verification_commands: ep_verification_commands,
                             })
                             .await
                         });

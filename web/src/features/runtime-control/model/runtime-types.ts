@@ -89,6 +89,7 @@ export type ExperienceStats = {
   successRateAll: number;
   successRate7d: number | null;
   totalFailures: number;
+  healthScore: number;
 };
 
 export type RuntimeSnapshot = {

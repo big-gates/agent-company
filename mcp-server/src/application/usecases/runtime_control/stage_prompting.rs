@@ -26,8 +26,10 @@ pub(super) fn build_auto_stage_command(
     context_diagnostics: Option<&str>,
     past_insights: Option<&str>,
     directive_history: Option<&str>,
-    failure_hints: Option<&str>,    // param 15 — WORK 전용 과거 실패 경보
-    review_checklist: Option<&str>, // param 16 (신규) — REVIEW 전용 체크리스트
+    failure_hints: Option<&str>,         // param 15 — WORK 전용 과거 실패 경보
+    review_checklist: Option<&str>,      // param 16 — REVIEW 전용 체크리스트
+    learned_verifications: Option<&str>, // param 17 — PLAN 전용 학습된 검증 명령어
+    cross_directive: Option<&str>,       // param 18 — PLAN 전용 유사 directive 과거 교훈
 ) -> String {
     let profile = agent_instruction_profile(agent.org_level.as_str(), stage);
     let compacted_title = compact_title(task.title.as_str(), profile.max_title_chars);
@@ -213,6 +215,38 @@ pub(super) fn build_auto_stage_command(
         String::new()
     };
 
+    // Cross-directive block — PLAN 단계에서만 주입 (Phase 15)
+    let cross_directive_block = if stage == "PLAN" {
+        cross_directive
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| {
+                format!(
+                    "\n[유사 지시 교훈 — 비슷한 과거 지시의 성공/실패 패턴, PLAN 시 참고하세요]\n{}\n",
+                    value
+                )
+            })
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    // Learned verifications block — PLAN 단계에서만 주입 (Phase 14)
+    let learned_verifications_block = if stage == "PLAN" {
+        learned_verifications
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| {
+                format!(
+                    "\n[학습된 검증 명령어 — 이전 성공 사이클에서 효과적이었던 명령어, PLAN 시 반드시 포함하세요]\n{}\n",
+                    value
+                )
+            })
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
     // P0-A + P0-B: stage별 맞춤 지시 (PLAN은 git ls-files 기반 파일 탐색 강제)
     let stage_instructions =
         build_stage_instructions(stage, output_dir, cycle_end_commit_instruction);
@@ -247,8 +281,10 @@ Non-Goals:\n\
 {retry_context_block}\
 {directive_history_block}\
 {past_insights_block}\
+{cross_directive_block}\
 {failure_hints_block}\
 {review_checklist_block}\
+{learned_verifications_block}\
 \n\
 [참고 컨텍스트]{project_context_block}\
 {context_diagnostics_block}\
@@ -292,6 +328,8 @@ Repository Code Context (target-files):\n\
         past_insights_block = past_insights_block,
         failure_hints_block = failure_hints_block,
         review_checklist_block = review_checklist_block,
+        learned_verifications_block = learned_verifications_block,
+        cross_directive_block = cross_directive_block,
         stage_instructions = stage_instructions,
         project_context_block = project_context_block,
         context_diagnostics_block = context_diagnostics_block,
@@ -534,6 +572,8 @@ mod tests {
             None,
             None,
             None,
+            None,
+            None,
         );
 
         assert!(command.contains("lead의 1차 임무는 분해/위임/검증 계획 수립입니다."));
@@ -559,6 +599,8 @@ mod tests {
             "governed",
             "policy-hash",
             ".agentCompany/work/work-abc/work/chief-1",
+            None,
+            None,
             None,
             None,
             None,
@@ -595,6 +637,8 @@ mod tests {
             None,
             None,
             None,
+            None,
+            None,
         );
 
         assert!(command.contains("[PLAN Stage Output"));
@@ -620,6 +664,8 @@ mod tests {
             None,
             None,
             None,
+            None,
+            None,
         );
 
         assert!(command.contains("[재시도 컨텍스트"));
@@ -637,6 +683,8 @@ mod tests {
             ".agentCompany/work/work-abc/work/chief-1",
             None,
             Some("### mcp-server/src/main.rs\n1: fn main() {}"),
+            None,
+            None,
             None,
             None,
             None,

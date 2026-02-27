@@ -1915,6 +1915,28 @@ pub(super) async fn execute_auto_stage_command(
         None
     };
 
+    // Phase 14: PLAN 단계에서 학습된 검증 명령어 주입
+    let learned_verifications_str: Option<String> = if stage == "PLAN" {
+        let cmds = super::experience_store::load_learned_verifications(workdir).await;
+        format_learned_verifications_block(&cmds)
+    } else {
+        None
+    };
+
+    // Phase 15: PLAN 단계에서 유사 directive 과거 교훈 주입
+    let cross_directive_str: Option<String> = if stage == "PLAN" {
+        let similar = super::experience_store::find_similar_directive_episodes(
+            workdir,
+            &active_task.title,
+            active_task.directive_id.as_deref(),
+            3,
+        )
+        .await;
+        format_cross_directive_block(&similar)
+    } else {
+        None
+    };
+
     // 프로젝트 구조 컨텍스트 (init 시 저장된 project-context.json)
     let mut project_context_summary = project_analyzer::load_project_context(&workdir_path)
         .await
@@ -2232,6 +2254,8 @@ pub(super) async fn execute_auto_stage_command(
             directive_history_str.as_deref(),
             failure_hints_str.as_deref(),
             review_checklist_str.as_deref(),
+            learned_verifications_str.as_deref(),
+            cross_directive_str.as_deref(),
         );
         let command_with_language = build_agent_instruction(
             &raw_command,
@@ -4320,6 +4344,43 @@ fn format_failure_hints_block(
     }
     let joined = lines.join("\n");
     Some(truncate_with_ellipsis(&joined, 300).to_string())
+}
+
+/// PLAN 단계에서 유사 directive 에피소드의 교훈을 포맷 (Phase 15).
+fn format_cross_directive_block(
+    episodes: &[super::experience_store::EpisodeRecord],
+) -> Option<String> {
+    if episodes.is_empty() {
+        return None;
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for ep in episodes {
+        if ep.insights.is_empty() {
+            continue;
+        }
+        // 에피소드 제목 + 첫 번째 insight 요약
+        let title_summary = truncate_with_ellipsis(ep.task_title.trim(), 60);
+        let insight = truncate_with_ellipsis(ep.insights[0].trim(), 120);
+        lines.push(format!("• [{}]: {}", title_summary, insight));
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let joined = lines.join("\n");
+    Some(truncate_with_ellipsis(&joined, 600).to_string())
+}
+
+/// PLAN 단계에서 학습된 검증 명령어 목록을 포맷 (Phase 14).
+fn format_learned_verifications_block(commands: &[String]) -> Option<String> {
+    if commands.is_empty() {
+        return None;
+    }
+    let lines = commands
+        .iter()
+        .map(|cmd| format!("• `{}`", cmd))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some(lines)
 }
 
 #[cfg(test)]
