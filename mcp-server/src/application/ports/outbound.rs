@@ -39,6 +39,11 @@ pub struct RuntimeExecutionSettings {
     pub claude_extra_args: String,
     #[serde(default)]
     pub gemini_extra_args: String,
+    /// Phase 52: PLAN 단계 전용 모델 override (claude 전용).
+    /// 예: "claude-opus-4-6" → PLAN 단계에서만 --model claude-opus-4-6 플래그를 주입한다.
+    /// None 또는 빈 문자열이면 기본 모델을 사용한다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_model_override: Option<String>,
 }
 
 impl Default for RuntimeExecutionSettings {
@@ -60,6 +65,7 @@ impl Default for RuntimeExecutionSettings {
             // -p : 비대화형 헤드리스 모드. 반드시 마지막에 위치해야 하며
             //      바로 다음 인자를 프롬프트 값으로 받는다 (gemini -y -p <prompt>)
             gemini_extra_args: "-y -p".to_string(),
+            plan_model_override: None,
         }
     }
 }

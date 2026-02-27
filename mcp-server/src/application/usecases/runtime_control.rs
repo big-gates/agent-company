@@ -3742,35 +3742,62 @@ impl RuntimeControlService {
                 &title,
             )
             .await;
-            let (follow_up_suggested, follow_up_summary, follow_up_directive_draft) =
-                match follow_up {
-                    Some(item) => {
-                        let directives = read_directive_records_for_paths(
-                            &self.repository.resolve_paths(normalized.clone()),
+            let follow_up_result = match follow_up {
+                Some(item) => {
+                    let directives = read_directive_records_for_paths(
+                        &self.repository.resolve_paths(normalized.clone()),
+                    )
+                    .await
+                    .unwrap_or_default();
+                    let candidate_title =
+                        build_task_title_from_instruction(&item.directive_draft);
+                    if let Some(repeated_directive_id) = find_repeated_follow_up_directive_id(
+                        &directives,
+                        &item.directive_draft,
+                        &candidate_title,
+                    ) {
+                        (
+                            false,
+                            Some(format!(
+                                "유사 follow-up 반복 감지: {}. 자동 생성은 중단했습니다. 계속하려면 confirmRepeat: true를 추가해 제출하세요.",
+                                repeated_directive_id
+                            )),
+                            Some(format!("{}\nconfirmRepeat: true", item.directive_draft)),
                         )
-                        .await
-                        .unwrap_or_default();
-                        let candidate_title =
-                            build_task_title_from_instruction(&item.directive_draft);
-                        if let Some(repeated_directive_id) = find_repeated_follow_up_directive_id(
-                            &directives,
-                            &item.directive_draft,
-                            &candidate_title,
-                        ) {
-                            (
-                                false,
-                                Some(format!(
-                                    "유사 follow-up 반복 감지: {}. 자동 생성은 중단했습니다. 계속하려면 confirmRepeat: true를 추가해 제출하세요.",
-                                    repeated_directive_id
-                                )),
-                                Some(format!("{}\nconfirmRepeat: true", item.directive_draft)),
-                            )
-                        } else {
-                            (true, Some(item.summary), Some(item.directive_draft))
+                    } else {
+                        (true, Some(item.summary), Some(item.directive_draft))
+                    }
+                }
+                None => (false, None, None),
+            };
+
+            // Phase 51: phase-plan-followup.md → follow-up directive banner
+            // follow_up 이 없는 경우에만 phase-plan-followup.md를 대체로 사용한다.
+            let (follow_up_suggested, follow_up_summary, follow_up_directive_draft) = {
+                let (mut suggested, mut summary, mut draft) = follow_up_result;
+                if !suggested {
+                    let phase_plan_path = std::path::Path::new(&normalized)
+                        .join(".agentCompany")
+                        .join("work")
+                        .join(&work_id)
+                        .join("phase-plan-followup.md");
+                    if let Ok(content) = fs::read_to_string(&phase_plan_path).await {
+                        let trimmed = content.trim();
+                        if !trimmed.is_empty() {
+                            suggested = true;
+                            summary = Some(
+                                "[Phase-Plan] 고복잡도 지시 자동 분할 제안이 있습니다. 다음 단계 지시로 등록하세요.".to_string(),
+                            );
+                            draft = Some(trimmed.to_string());
                         }
                     }
-                    None => (false, None, None),
-                };
+                }
+                (suggested, summary, draft)
+            };
+
+            // Phase 50: REVIEW 달성도(completion_pct) 계산
+            let completion_pct = load_review_completion_pct(&normalized, &work_id).await;
+
             let (report_phase_message, report_phase_updated_at) = match progress {
                 Some(item) => (Some(item.message), Some(item.updated_at)),
                 None => (
@@ -3794,6 +3821,7 @@ impl RuntimeControlService {
                     report_phase: Some("ready".to_string()),
                     report_phase_message,
                     report_phase_updated_at,
+                    completion_pct,
                 },
             )
         } else {
@@ -3820,6 +3848,7 @@ impl RuntimeControlService {
                     report_phase: Some(phase),
                     report_phase_message: Some(message),
                     report_phase_updated_at: updated_at,
+                    completion_pct: None,
                 },
             )
         }
@@ -9332,6 +9361,33 @@ async fn clear_cycle_report_progress(workdir: &Path, work_id: &str) {
     let key = cycle_report_progress_key(workdir, work_id);
     let mut progress = cycle_report_progress_store().lock().await;
     progress.remove(&key);
+}
+
+/// Phase 50: REVIEW 달성도 점수 로드 헬퍼.
+/// {workdir}/.agentCompany/work/{work_id}/review/{agent_id}/review-report.md 를 검색해
+/// `parse_review_completion_pct()` 결과를 0-100% 정수로 반환한다.
+async fn load_review_completion_pct(workdir: &std::path::Path, work_id: &str) -> Option<u32> {
+    let review_base = workdir
+        .join(".agentCompany")
+        .join("work")
+        .join(work_id)
+        .join("review");
+
+    let mut entries = fs::read_dir(&review_base).await.ok()?;
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if !entry.file_type().await.map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let review_output_dir = entry.path();
+        if let Some((achieved, total)) =
+            auto_stage_executor::parse_review_completion_pct(&review_output_dir).await
+        {
+            if total > 0 {
+                return Some((achieved * 100 / total) as u32);
+            }
+        }
+    }
+    None
 }
 
 #[derive(Clone)]

@@ -792,6 +792,9 @@ pub struct RuntimeCycleReportResponse {
     pub report_phase_message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub report_phase_updated_at: Option<String>,
+    /// Phase 50: REVIEW 달성도 (0-100%). REVIEW 단계 review-report.md에서 파싱된 완료율.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completion_pct: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize)]

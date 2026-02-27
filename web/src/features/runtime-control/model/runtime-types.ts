@@ -58,6 +58,8 @@ export type CycleReport = {
   reportPhase?: string;
   reportPhaseMessage?: string;
   reportPhaseUpdatedAt?: string;
+  /** Phase 50: REVIEW 달성도 0-100%. review-report.md의 계획 대비 달성도 테이블에서 파싱됨. */
+  completionPct?: number;
 };
 
 export type EpisodeSummary = {

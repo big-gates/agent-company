@@ -310,6 +310,21 @@ export function WorkReportModal({
           <div className="report-header-meta">
             <span className="report-badge-label">CEO 작업 보고서</span>
             <span className="report-badge-done">완료</span>
+            {report?.completionPct != null && (
+              <span
+                style={{
+                  fontSize: "11px",
+                  fontWeight: 700,
+                  padding: "2px 8px",
+                  borderRadius: "999px",
+                  border: `1px solid ${report.completionPct >= 80 ? "rgba(74,222,128,0.5)" : report.completionPct >= 50 ? "rgba(250,204,21,0.5)" : "rgba(248,113,113,0.5)"}`,
+                  background: report.completionPct >= 80 ? "rgba(34,197,94,0.15)" : report.completionPct >= 50 ? "rgba(234,179,8,0.15)" : "rgba(239,68,68,0.15)",
+                  color: report.completionPct >= 80 ? "#86efac" : report.completionPct >= 50 ? "#fde68a" : "#fca5a5",
+                }}
+              >
+                REVIEW {report.completionPct}% 달성
+              </span>
+            )}
           </div>
           <div className="report-header-title">{report?.title || taskTitle}</div>
           <div className="report-header-id">#{workId.slice(0, 8)}…</div>

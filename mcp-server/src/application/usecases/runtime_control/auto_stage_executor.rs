@@ -1963,6 +1963,19 @@ pub(super) async fn execute_auto_stage_command(
     } else {
         None
     };
+
+    // Phase 48: WORK 단계에서 parsed-plan.json의 target_files/verification을 plan_context에 보강
+    let plan_context = if stage == "WORK" {
+        let supplement = load_parsed_plan_supplement(workdir, &active_task.work_id).await;
+        match (plan_context, supplement) {
+            (Some(pc), Some(ps)) => Some(format!("{}\n\n{}", pc, ps)),
+            (Some(pc), None) => Some(pc),
+            (None, Some(ps)) => Some(ps),
+            (None, None) => None,
+        }
+    } else {
+        plan_context
+    };
     // Phase 34: WORK 단계는 더 많은 파일·글자를 허용해 코드 컨텍스트를 강화
     let (code_ctx_max_files, code_ctx_max_chars) = if stage == "WORK" { (5, 8_000) } else { (3, 5_000) };
     let mut code_context_excerpt =
@@ -2592,10 +2605,44 @@ pub(super) async fn execute_auto_stage_command(
             None
         };
 
+        // Phase 52: PLAN 단계 model override — claude 전용 --model 플래그 주입
+        let plan_model_settings_storage: RuntimeExecutionSettings;
+        let effective_execution_settings: &RuntimeExecutionSettings =
+            if stage == "PLAN" && provider_binary == "claude" {
+                if let Some(ref model) = execution_settings.plan_model_override {
+                    if !model.is_empty() {
+                        plan_model_settings_storage = RuntimeExecutionSettings {
+                            claude_extra_args: format!(
+                                "{} --model {}",
+                                execution_settings.claude_extra_args.trim(),
+                                model
+                            ),
+                            plan_model_override: None,
+                            ..execution_settings.clone()
+                        };
+                        super::push_agent_stream_message(
+                            push_tx,
+                            &workdir_string,
+                            &selected_agent.id,
+                            &request_id,
+                            "system",
+                            format!("[Phase 52] PLAN 단계 모델 override: --model {}", model),
+                        );
+                        &plan_model_settings_storage
+                    } else {
+                        execution_settings
+                    }
+                } else {
+                    execution_settings
+                }
+            } else {
+                execution_settings
+            };
+
         let cli_args = match super::resolve_cli_args(
             &provider_binary,
             &command_with_language,
-            execution_settings,
+            effective_execution_settings,
             dynamic_system_prompt,
         ) {
             Ok(value) => value,
@@ -3096,6 +3143,31 @@ pub(super) async fn execute_auto_stage_command(
                                 parsed.workstreams.len(),
                             ),
                         );
+                        // Phase 49: parsed-plan.json → chief-brief.md 자동 생성
+                        let chief_brief = generate_chief_brief_from_parsed(&parsed, &active_task.title);
+                        let brief_path = work_output_dir.join("chief-brief.md");
+                        match tokio::fs::write(&brief_path, chief_brief).await {
+                            Ok(()) => {
+                                super::push_agent_stream_message(
+                                    push_tx,
+                                    &workdir_string,
+                                    &selected_agent.id,
+                                    "chief-brief-generator",
+                                    "system",
+                                    "[Phase 49] chief-brief.md 자동 생성 완료".to_string(),
+                                );
+                            }
+                            Err(e) => {
+                                super::push_agent_stream_message(
+                                    push_tx,
+                                    &workdir_string,
+                                    &selected_agent.id,
+                                    "chief-brief-generator",
+                                    "stderr",
+                                    format!("[Phase 49] chief-brief.md 저장 실패: {}", e),
+                                );
+                            }
+                        }
                     }
                     Err(e) => {
                         super::push_agent_stream_message(
@@ -6460,4 +6532,78 @@ pub(super) async fn compute_review_quality_score(
     score -= (incomplete_cnt as i32 * 5).min(15);
 
     Some(score.clamp(0, 100) as u32)
+}
+
+// ── Phase 48: WORK 단계 parsed-plan.json 보강 헬퍼 ──────────────────────────
+/// PLAN 단계에서 저장한 parsed-plan.json을 읽어 WORK 프롬프트 보강용 문자열을 반환한다.
+/// {workdir}/.agentCompany/work/{work_id}/plan/*/parsed-plan.json 에서 검색한다.
+async fn load_parsed_plan_supplement(workdir: &Path, work_id: &str) -> Option<String> {
+    let plan_dir = workdir
+        .join(".agentCompany")
+        .join("work")
+        .join(work_id)
+        .join("plan");
+
+    let mut entries = tokio::fs::read_dir(&plan_dir).await.ok()?;
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let parsed_path = entry.path().join("parsed-plan.json");
+        if let Ok(content) = tokio::fs::read_to_string(&parsed_path).await {
+            if let Ok(parsed) = serde_json::from_str::<ParsedPlan>(&content) {
+                let mut parts: Vec<String> = vec![
+                    "[PLAN 단계 구조화 계획 — 정밀 파일 범위 및 검증 명령 (Phase 48)]".to_string(),
+                ];
+                if !parsed.target_files.is_empty() {
+                    parts.push(format!("target_files: {}", parsed.target_files.join(", ")));
+                }
+                if !parsed.verification.is_empty() {
+                    parts.push(format!("verification: {}", parsed.verification.join("; ")));
+                }
+                if !parsed.workstreams.is_empty() {
+                    let ws_str: Vec<String> = parsed
+                        .workstreams
+                        .iter()
+                        .map(|ws| {
+                            format!("{} → owner={} files={}", ws.id, ws.owner, ws.files.join(","))
+                        })
+                        .collect();
+                    parts.push(format!("workstreams: {}", ws_str.join("; ")));
+                }
+                return Some(parts.join("\n"));
+            }
+        }
+    }
+    None
+}
+
+// ── Phase 49: chief-brief.md 자동 생성 헬퍼 ─────────────────────────────────
+/// ParsedPlan에서 human-readable chief-brief.md 내용을 생성한다.
+fn generate_chief_brief_from_parsed(plan: &ParsedPlan, task_title: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(format!("# Chief Brief: {}", task_title));
+    lines.push(String::new());
+    if !plan.target_files.is_empty() {
+        lines.push("## 목표 파일 범위".to_string());
+        for f in &plan.target_files {
+            lines.push(format!("- `{}`", f));
+        }
+    }
+    if !plan.verification.is_empty() {
+        lines.push(String::new());
+        lines.push("## 검증 명령".to_string());
+        for v in &plan.verification {
+            lines.push(format!("- `{}`", v));
+        }
+    }
+    if !plan.workstreams.is_empty() {
+        lines.push(String::new());
+        lines.push("## Workstream 분배".to_string());
+        lines.push("| ID | Owner | 파일 범위 |".to_string());
+        lines.push("|---|---|---|".to_string());
+        for ws in &plan.workstreams {
+            lines.push(format!("| {} | {} | {} |", ws.id, ws.owner, ws.files.join(", ")));
+        }
+    }
+    lines.push(String::new());
+    lines.push("_자동 생성: Chief PLAN 산출물에서 추출 (Phase 49)_".to_string());
+    lines.join("\n")
 }
