@@ -7930,6 +7930,19 @@ fn build_claude_system_prompt_dynamic(
         if !stage_focus.is_empty() {
             parts.push(stage_focus.to_string());
         }
+
+        // Phase 44: Chief PLAN 전용 — What+Why 집중, How는 Lead에게 위임
+        let is_chief = agent.map(|ag| ag.org_level == "chief").unwrap_or(false);
+        if is_chief && st == "PLAN" {
+            parts.push(
+                "Chief PLAN 원칙:\n\
+- '무엇을(What)'과 '왜(Why)'를 명확히 정의하세요. 구현 방법('어떻게')은 Lead에게 위임합니다.\n\
+- 줄 번호·함수명 수준의 구현 세부사항 대신 목표·완료 기준·핵심 파일 범위에 집중하세요.\n\
+- 탐색 명령(git log, git ls-files, head)을 실제로 실행하고 결과를 reasoning-trace.md에 기록하세요.\n\
+- 탐색 없이 작성된 계획은 WORK 단계에서 실패로 이어집니다."
+                    .to_string(),
+            );
+        }
     }
 
     // 핵심 불변 규칙
@@ -12885,10 +12898,45 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 "stdout",
                                 &phase28_line,
                             );
-                            failed_agent_id = Some(chief_agent_id);
+                            failed_agent_id = Some(chief_agent_id.clone());
                             failed_reason = Some(format!(
                                 "failureKind=HighRiskReview {}", risk_summary
                             ));
+                        }
+
+                        // Phase 45: REVIEW 완료도 점수 파싱 → 로그 + 이벤트 발행
+                        if failed_reason.is_none() {
+                            if let Some((achieved, total)) =
+                                auto_stage_executor::parse_review_completion_pct(&review_output_dir)
+                                    .await
+                            {
+                                let pct = if total > 0 { achieved * 100 / total } else { 0 };
+                                let phase45_line = format!(
+                                    "[Phase45] REVIEW 달성도: {}/{} 항목 완료 ({}%%)",
+                                    achieved, total, pct
+                                );
+                                push_stdout(&args.logs, phase45_line.clone()).await;
+                                push_log_message(
+                                    &args.push_tx,
+                                    &workdir_string,
+                                    "stdout",
+                                    &phase45_line,
+                                );
+                                let _ = append_metrics_event(
+                                    &args.paths,
+                                    serde_json::json!({
+                                        "eventType": "review.completion_score",
+                                        "timestamp": chrono::Utc::now().to_rfc3339(),
+                                        "workdir": workdir_string.as_str(),
+                                        "workId": task_snapshot.work_id.as_str(),
+                                        "achieved": achieved,
+                                        "total": total,
+                                        "pct": pct,
+                                    }),
+                                    args.config.metrics_max_entries,
+                                )
+                                .await;
+                            }
                         }
                     }
 

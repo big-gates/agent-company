@@ -2007,6 +2007,13 @@ pub(super) async fn execute_auto_stage_command(
         None
     };
 
+    // Phase 41: PLAN 전용 git 변경 히스토리 (최근 커밋 + diff stat)
+    let git_history_str: Option<String> = if stage == "PLAN" {
+        get_git_history_context(&workdir_path).await
+    } else {
+        None
+    };
+
     // 프로젝트 구조 컨텍스트 (init 시 저장된 project-context.json)
     let mut project_context_summary = project_analyzer::load_project_context(&workdir_path)
         .await
@@ -2363,6 +2370,7 @@ pub(super) async fn execute_auto_stage_command(
             cross_directive_str.as_deref(),
             workstream_template_str.as_deref(),  // param 19 — Phase 36
             diff_stat_str.as_deref(),            // param 20 — Phase 37
+            git_history_str.as_deref(),          // param 21 — Phase 41
         );
         let command_with_language = build_agent_instruction(
             &raw_command,
@@ -2894,6 +2902,39 @@ pub(super) async fn execute_auto_stage_command(
                             extracted_dod.len()
                         ),
                     );
+                }
+            }
+
+            // Phase 43: execution-plan.md의 Structured Plan YAML 블록을 파싱 → parsed-plan.json 저장
+            if let Some(parsed) = parse_structured_plan(&plan_content) {
+                let parsed_path = work_output_dir.join("parsed-plan.json");
+                let parsed_json = serde_json::to_string_pretty(&parsed).unwrap_or_default();
+                match tokio::fs::write(&parsed_path, parsed_json).await {
+                    Ok(()) => {
+                        super::push_agent_stream_message(
+                            push_tx,
+                            &workdir_string,
+                            &selected_agent.id,
+                            "plan-yaml-parser",
+                            "system",
+                            format!(
+                                "[Phase 43] Structured Plan 파싱 완료: target_files={}, verification={}, workstreams={} → parsed-plan.json",
+                                parsed.target_files.len(),
+                                parsed.verification.len(),
+                                parsed.workstreams.len(),
+                            ),
+                        );
+                    }
+                    Err(e) => {
+                        super::push_agent_stream_message(
+                            push_tx,
+                            &workdir_string,
+                            &selected_agent.id,
+                            "plan-yaml-parser",
+                            "stderr",
+                            format!("[Phase 43] parsed-plan.json 저장 실패: {}", e),
+                        );
+                    }
                 }
             }
 
@@ -5830,5 +5871,219 @@ pub(super) async fn emit_work_progress_events(
             "system",
             summary,
         );
+    }
+}
+
+// ── Phase 41: Git 변경 히스토리 컨텍스트 ──────────────────────────────────────
+/// PLAN 단계용 git 변경 히스토리를 가져온다.
+/// - git log --oneline -20 : 최근 커밋 목록
+/// - git diff HEAD~3 --stat --no-color : 최근 변경 추세
+async fn get_git_history_context(workdir: &Path) -> Option<String> {
+    let workdir_str = workdir.to_str()?;
+
+    let log_output = Command::new("git")
+        .args(["-C", workdir_str, "log", "--oneline", "-20"])
+        .output()
+        .await
+        .ok()?;
+    let diff_output = Command::new("git")
+        .args(["-C", workdir_str, "diff", "HEAD~3", "--stat", "--no-color"])
+        .output()
+        .await
+        .ok()?;
+
+    let log_str = String::from_utf8_lossy(&log_output.stdout);
+    let diff_str = String::from_utf8_lossy(&diff_output.stdout);
+
+    if log_str.trim().is_empty() && diff_str.trim().is_empty() {
+        return None;
+    }
+
+    let mut result = String::new();
+    if !log_str.trim().is_empty() {
+        result.push_str("최근 커밋 (git log --oneline -20):\n");
+        result.push_str(log_str.trim());
+    }
+    if !diff_str.trim().is_empty() {
+        if !result.is_empty() {
+            result.push_str("\n\n");
+        }
+        result.push_str("최근 변경 추세 (git diff HEAD~3 --stat):\n");
+        result.push_str(diff_str.trim());
+    }
+
+    let truncated = truncate_with_ellipsis(&result, 2_000);
+    if truncated.is_empty() {
+        None
+    } else {
+        Some(truncated.to_string())
+    }
+}
+
+// ── Phase 43: Structured Plan YAML 파서 ──────────────────────────────────────
+/// execution-plan.md의 `## Structured Plan` 섹션 아래 ```yaml 블록을 파싱한다.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(super) struct ParsedPlan {
+    pub target_files: Vec<String>,
+    pub verification: Vec<String>,
+    pub workstreams: Vec<ParsedWorkstream>,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(super) struct ParsedWorkstream {
+    pub id: String,
+    pub owner: String,
+    pub files: Vec<String>,
+}
+
+/// execution-plan.md에서 ```yaml ... ``` 블록을 찾아 ParsedPlan으로 파싱한다.
+/// 간단한 줄-파서로 구현한다 (serde_yaml 의존성 없이).
+pub(super) fn parse_structured_plan(content: &str) -> Option<ParsedPlan> {
+    // "## Structured Plan" 또는 "## 구조화 계획" 섹션을 찾는다
+    let lower = content.to_lowercase();
+    let section_start = lower
+        .find("## structured plan")
+        .or_else(|| lower.find("## 구조화 계획"))?;
+    let section_content = &content[section_start..];
+
+    // ```yaml 블록을 찾는다
+    let yaml_start = section_content.find("```yaml")?;
+    let after_fence = &section_content[yaml_start + 7..]; // skip "```yaml"
+    let yaml_end = after_fence.find("```")?;
+    let yaml_block = after_fence[..yaml_end].trim();
+
+    if yaml_block.is_empty() {
+        return None;
+    }
+
+    // 간단한 줄-파서
+    let mut target_files: Vec<String> = Vec::new();
+    let mut verification: Vec<String> = Vec::new();
+    let mut workstreams: Vec<ParsedWorkstream> = Vec::new();
+
+    #[derive(PartialEq)]
+    enum Section { None, TargetFiles, Verification, Workstreams }
+    let mut current_section = Section::None;
+    let mut current_ws: Option<ParsedWorkstream> = None;
+
+    for line in yaml_block.lines() {
+        let stripped = line.trim_start();
+        let indent = line.len() - stripped.len();
+
+        if stripped.starts_with("target_files:") {
+            current_section = Section::TargetFiles;
+        } else if stripped.starts_with("verification:") {
+            if let Some(ws) = current_ws.take() {
+                workstreams.push(ws);
+            }
+            current_section = Section::Verification;
+        } else if stripped.starts_with("workstreams:") {
+            current_section = Section::Workstreams;
+        } else if current_section == Section::TargetFiles && stripped.starts_with("- ") {
+            let val = stripped[2..].trim().trim_matches('"').to_string();
+            if !val.is_empty() {
+                target_files.push(val);
+            }
+        } else if current_section == Section::Verification && stripped.starts_with("- ") {
+            let val = stripped[2..].trim().trim_matches('"').to_string();
+            if !val.is_empty() {
+                verification.push(val);
+            }
+        } else if current_section == Section::Workstreams {
+            if stripped.starts_with("- id:") {
+                if let Some(ws) = current_ws.take() {
+                    workstreams.push(ws);
+                }
+                let id = stripped[5..].trim().trim_matches('"').to_string();
+                current_ws = Some(ParsedWorkstream { id, owner: String::new(), files: Vec::new() });
+            } else if stripped.starts_with("owner:") && indent > 0 {
+                if let Some(ref mut ws) = current_ws {
+                    ws.owner = stripped[6..].trim().trim_matches('"').to_string();
+                }
+            } else if stripped.starts_with("files:") && indent > 0 {
+                // inline list: files: ["a", "b"]
+                let files_part = &stripped[6..].trim().to_string();
+                if files_part.starts_with('[') {
+                    let inner = files_part.trim_matches(|c| c == '[' || c == ']');
+                    for f in inner.split(',') {
+                        let f = f.trim().trim_matches('"').to_string();
+                        if !f.is_empty() {
+                            if let Some(ref mut ws) = current_ws {
+                                ws.files.push(f);
+                            }
+                        }
+                    }
+                }
+            } else if stripped.starts_with("- ") && indent > 2 {
+                // list item under files:
+                let val = stripped[2..].trim().trim_matches('"').to_string();
+                if !val.is_empty() {
+                    if let Some(ref mut ws) = current_ws {
+                        ws.files.push(val);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(ws) = current_ws.take() {
+        workstreams.push(ws);
+    }
+
+    if target_files.is_empty() && verification.is_empty() && workstreams.is_empty() {
+        return None;
+    }
+
+    Some(ParsedPlan { target_files, verification, workstreams })
+}
+
+// ── Phase 45: REVIEW 달성도 점수 파서 ────────────────────────────────────────
+/// review-report.md의 "## 계획 대비 달성도" 표에서 완료 항목 비율을 계산한다.
+/// 반환: (달성_항목수, 전체_항목수) — 없으면 None
+pub(super) async fn parse_review_completion_pct(output_dir: &Path) -> Option<(usize, usize)> {
+    let report_path = output_dir.join("review-report.md");
+    let content = tokio::fs::read_to_string(&report_path).await.ok()?;
+    let lower = content.to_lowercase();
+
+    // "## 계획 대비 달성도" 또는 "## plan achievement" 섹션 찾기
+    let section_start = lower
+        .find("## 계획 대비 달성도")
+        .or_else(|| lower.find("## plan achievement"))
+        .or_else(|| lower.find("## 달성도"))?;
+    let section = &content[section_start..];
+
+    // 다음 ## 섹션 전까지만 파싱
+    let section_end = section[3..].find("\n## ").map(|i| i + 3).unwrap_or(section.len());
+    let table_section = &section[..section_end];
+
+    let mut total = 0usize;
+    let mut achieved = 0usize;
+
+    for line in table_section.lines() {
+        let trimmed = line.trim();
+        // 표의 데이터 행: "| ... | ✅/O/달성/완료/yes | ..."
+        if !trimmed.starts_with('|') || trimmed.starts_with("|---") || trimmed.contains("계획 항목") {
+            continue;
+        }
+        let cols: Vec<&str> = trimmed.split('|').collect();
+        if cols.len() < 3 {
+            continue;
+        }
+        total += 1;
+        let status_col = cols.get(2).map(|s| s.trim().to_lowercase()).unwrap_or_default();
+        if status_col.contains('✅')
+            || status_col.contains("완료")
+            || status_col.contains("달성")
+            || status_col.contains("yes")
+            || status_col == "o"
+            || status_col == "✓"
+        {
+            achieved += 1;
+        }
+    }
+
+    if total == 0 {
+        None
+    } else {
+        Some((achieved, total))
     }
 }
