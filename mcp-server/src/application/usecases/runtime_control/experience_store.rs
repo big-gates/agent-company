@@ -669,3 +669,99 @@ pub(super) async fn read_last_file_accuracy(paths: &RuntimePaths, work_id: &str)
     }
     None
 }
+
+// ── Phase 24: Episode Timeline ────────────────────────────────────────────────
+
+/// 날짜별 에피소드 집계 데이터
+pub(super) struct EpisodeDayData {
+    pub date: String,          // "YYYY-MM-DD"
+    pub success_count: usize,
+    pub failure_count: usize,
+}
+
+/// 최근 `days`일 동안의 날짜별 에피소드 성공/실패 수를 반환한다.
+/// 결과는 오래된 날짜→최신 날짜 순으로 정렬된다.
+pub(super) async fn build_episode_timeline(workdir: &Path, days: usize) -> Vec<EpisodeDayData> {
+    let safe_days = days.clamp(1, 90);
+    // 하루 최대 20개 가정으로 로드 한도 설정
+    let episodes = load_recent_episodes(workdir, safe_days * 20).await;
+
+    let now = Utc::now();
+    // 날짜별 (success, failure) 카운트 맵
+    let mut day_map: std::collections::HashMap<String, (usize, usize)> =
+        std::collections::HashMap::new();
+
+    // 조회 대상 날짜들을 미리 초기화 (값 없는 날도 0으로 포함)
+    for offset in 0..safe_days {
+        let d = now - Duration::days(offset as i64);
+        let date_str = d.format("%Y-%m-%d").to_string();
+        day_map.entry(date_str).or_insert((0, 0));
+    }
+
+    // 에피소드를 날짜별로 집계
+    for ep in &episodes {
+        // created_at은 RFC3339 형식 → T 앞 10자가 "YYYY-MM-DD"
+        let date_str: String = ep.created_at.split('T').next().unwrap_or("").to_string();
+        if date_str.is_empty() {
+            continue;
+        }
+        if let Some(entry) = day_map.get_mut(&date_str) {
+            if ep.outcome.is_success() {
+                entry.0 += 1;
+            } else {
+                entry.1 += 1;
+            }
+        }
+    }
+
+    // 오래된 날짜 → 최신 날짜 순으로 정렬하여 반환
+    let mut result: Vec<EpisodeDayData> = day_map
+        .into_iter()
+        .map(|(date, (success, failure))| EpisodeDayData {
+            date,
+            success_count: success,
+            failure_count: failure,
+        })
+        .collect();
+    result.sort_unstable_by(|a, b| a.date.cmp(&b.date));
+    result
+}
+
+// ── Phase 25: Next Directive Suggestion ──────────────────────────────────────
+
+/// 최근 실패 에피소드의 insights를 바탕으로 다음 지시 제안을 생성한다.
+/// 최근 5개 에피소드를 보고 실패가 있으면 그 insights 기반으로 제안, 없으면 None.
+pub(super) async fn generate_next_directive_suggestion(
+    workdir: &Path,
+) -> Option<(String, String, String)> {
+    // (suggested_text, reason, based_on_work_id)
+    let episodes = load_recent_episodes(workdir, 5).await;
+
+    // 가장 최근 실패 에피소드를 찾는다
+    let failed_ep = episodes.iter().find(|ep| !ep.outcome.is_success())?;
+
+    let reason = failed_ep.outcome.to_string();
+    let work_id = failed_ep.work_id.clone();
+
+    // insights가 있으면 상위 2개를 사용, 없으면 실패 이유만 사용
+    let suggestion = if !failed_ep.insights.is_empty() {
+        let hint = failed_ep
+            .insights
+            .iter()
+            .take(2)
+            .map(|s| s.as_str())
+            .collect::<Vec<_>>()
+            .join("; ");
+        format!(
+            "이전 사이클('{}')이 실패했습니다. 교훈 반영 재시도를 권장합니다: {}",
+            failed_ep.task_title, hint
+        )
+    } else {
+        format!(
+            "이전 사이클('{}')이 실패했습니다({reason}). 동일 작업을 재지시하거나 범위를 좁혀 시도하세요.",
+            failed_ep.task_title
+        )
+    };
+
+    Some((suggestion, reason, work_id))
+}

@@ -37,6 +37,8 @@ import { listGoalCards } from "@/features/goal-board/api/goals-api";
 import {
   getCycleReport,
   getExperienceStats,
+  getExperienceTimeline,
+  getNextDirectiveSuggestion,
   getRuntimeAgentGuidelines,
   getRuntimeOrgChart,
   getRuntimeSettings,
@@ -65,7 +67,10 @@ import {
 } from "@/features/runtime-control/api/runtime-api";
 import type {
   AgentExperienceSummary,
+  EpisodeDayItem,
   ExperienceStats,
+  ExperienceTimeline,
+  NextDirectiveSuggestion,
   RuntimeEvent,
   RuntimeExecutionSettings,
   RuntimeDirectiveDraftResponse,
@@ -2332,6 +2337,28 @@ export function DashboardPage() {
     refetchInterval: 60_000,
   });
   const experienceStats: ExperienceStats | undefined = experienceStatsQuery.data;
+  const experienceTimelineQuery = useQuery({
+    queryKey: ["runtime", "experience-timeline", normalizedWorkdir || "none"],
+    queryFn: () => getExperienceTimeline(normalizedWorkdir!, 30),
+    enabled: !!normalizedWorkdir,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+  });
+  const experienceTimeline: ExperienceTimeline | undefined =
+    experienceTimelineQuery.data;
+  const nextDirectiveSuggestionQuery = useQuery({
+    queryKey: [
+      "runtime",
+      "next-directive-suggestion",
+      normalizedWorkdir || "none",
+    ],
+    queryFn: () => getNextDirectiveSuggestion(normalizedWorkdir!),
+    enabled: !!normalizedWorkdir,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+  });
+  const nextDirectiveSuggestion: NextDirectiveSuggestion | undefined =
+    nextDirectiveSuggestionQuery.data;
   const stageInputTokenSummaries = runtimeMetricsQuery.data?.stageInputTokens ?? [];
   const stageTokenCalibrationSummaries =
     runtimeMetricsQuery.data?.stageTokenCalibration ?? [];
@@ -4244,6 +4271,67 @@ export function DashboardPage() {
               고급 모드
             </button>
           </div>
+          {/* Phase 25: Next Directive Suggestion — 최근 실패 에피소드 기반 제안 */}
+          {nextDirectiveSuggestion?.hasSuggestion && (
+            <div
+              style={{
+                borderRadius: "8px",
+                border: "1px solid rgba(251, 191, 36, 0.35)",
+                background: "rgba(251, 191, 36, 0.07)",
+                padding: "7px 10px",
+                marginBottom: "8px",
+                display: "flex",
+                alignItems: "flex-start",
+                gap: "7px",
+              }}
+            >
+              <span style={{ fontSize: "13px", flexShrink: 0 }}>💡</span>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div
+                  style={{
+                    fontSize: "10px",
+                    color: "#fbbf24",
+                    marginBottom: "2px",
+                    fontWeight: 600,
+                  }}
+                >
+                  AI 제안 (이전 실패 기반)
+                </div>
+                <div
+                  style={{
+                    fontSize: "11px",
+                    color: "#e2e8f0",
+                    wordBreak: "break-word",
+                    lineHeight: 1.4,
+                  }}
+                >
+                  {nextDirectiveSuggestion.suggestedNextDirective}
+                </div>
+                {nextDirectiveSuggestion.suggestedNextDirective && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDirectiveInstruction(
+                        nextDirectiveSuggestion.suggestedNextDirective ?? "",
+                      );
+                    }}
+                    style={{
+                      marginTop: "5px",
+                      fontSize: "10px",
+                      padding: "2px 8px",
+                      borderRadius: "4px",
+                      border: "1px solid rgba(251, 191, 36, 0.4)",
+                      background: "transparent",
+                      color: "#fbbf24",
+                      cursor: "pointer",
+                    }}
+                  >
+                    지시창에 적용
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
           <label htmlFor="ceo-directive-input" className="ceo-directive-label">
             {isSimpleDirectiveMode ? "지시 내리기 (자연어)" : "지시 내리기 (고급)"}
           </label>
@@ -5153,6 +5241,93 @@ export function DashboardPage() {
               </div>
             )}
           </div>
+
+          {/* Phase 24: Episode Timeline — 30일 날짜별 성공/실패 bar */}
+          {experienceTimeline && experienceTimeline.items.length > 0 && (
+            <div
+              style={{
+                borderRadius: "10px",
+                border: "1px solid rgba(148, 163, 184, 0.18)",
+                background: "rgba(15, 23, 42, 0.5)",
+                padding: "8px 10px",
+                marginTop: "8px",
+              }}
+            >
+              <div
+                style={{
+                  fontSize: "11px",
+                  color: "#94a3b8",
+                  marginBottom: "6px",
+                }}
+              >
+                최근 {experienceTimeline.days}일 활동
+              </div>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "flex-end",
+                  gap: "2px",
+                  height: "32px",
+                }}
+              >
+                {experienceTimeline.items.map((item: EpisodeDayItem) => {
+                  const maxTotal = Math.max(
+                    1,
+                    ...experienceTimeline.items.map(
+                      (i: EpisodeDayItem) => i.totalCount,
+                    ),
+                  );
+                  const barH = Math.max(
+                    2,
+                    Math.round((item.totalCount / maxTotal) * 28),
+                  );
+                  const hasFailure = item.failureCount > 0;
+                  const allFailed =
+                    item.failureCount > 0 && item.successCount === 0;
+                  return (
+                    <div
+                      key={item.date}
+                      title={`${item.date}: 성공${item.successCount} 실패${item.failureCount}`}
+                      style={{
+                        flex: 1,
+                        height: `${barH}px`,
+                        borderRadius: "2px",
+                        background:
+                          item.totalCount === 0
+                            ? "rgba(100,116,139,0.15)"
+                            : allFailed
+                              ? "#f87171"
+                              : hasFailure
+                                ? "#fbbf24"
+                                : "#34d399",
+                        cursor: "default",
+                        alignSelf: "flex-end",
+                        minHeight: "2px",
+                      }}
+                    />
+                  );
+                })}
+              </div>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  fontSize: "9px",
+                  color: "#475569",
+                  marginTop: "2px",
+                }}
+              >
+                <span>
+                  {experienceTimeline.items[0]?.date.slice(5) ?? ""}
+                </span>
+                <span>
+                  {experienceTimeline.items[
+                    experienceTimeline.items.length - 1
+                  ]?.date.slice(5) ?? ""}
+                </span>
+              </div>
+            </div>
+          )}
         </section>
 
         {/* ── 3. 사이클 단계 ── */}

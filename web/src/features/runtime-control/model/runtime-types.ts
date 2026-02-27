@@ -92,6 +92,28 @@ export type ExperienceStats = {
   healthScore: number;
 };
 
+export type EpisodeDayItem = {
+  date: string;
+  successCount: number;
+  failureCount: number;
+  totalCount: number;
+};
+
+export type ExperienceTimeline = {
+  workdir: string;
+  days: number;
+  items: EpisodeDayItem[];
+};
+
+export type NextDirectiveSuggestion = {
+  workdir: string;
+  hasSuggestion: boolean;
+  suggestedNextDirective: string | null;
+  reason: string | null;
+  basedOnWorkId: string | null;
+  generatedAt: string | null;
+};
+
 export type RuntimeSnapshot = {
   workdir: string | null;
   initialized: boolean;

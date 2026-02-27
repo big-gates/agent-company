@@ -16,7 +16,8 @@ use crate::{
             RuntimeAgentMessageResponse, RuntimeApprovalValidateRequest,
             RuntimeApprovalValidateResponse, RuntimeCommandCancelRequest, RuntimeCommandRequest,
             RuntimeCommandResponse, RuntimeCreateAgentRequest, RuntimeCycleReportResponse,
-            RuntimeExperienceStatsResponse,
+            RuntimeExperienceStatsResponse, RuntimeExperienceTimelineResponse,
+            RuntimeNextDirectiveSuggestionResponse,
             RuntimeDirectiveDraftRequest, RuntimeDirectiveDraftResponse, RuntimeDirectiveRequest,
             RuntimeDirectiveResponse, RuntimeDirectiveStatusResponse,
             RuntimeMemberScorePolicyApplyRequest, RuntimeMemberScorePolicyApplyResponse,
@@ -117,6 +118,11 @@ pub fn router() -> Router<AppState> {
         .route("/api/runtime/logs", get(latest_logs))
         .route("/api/runtime/cycle-report", get(cycle_report))
         .route("/api/runtime/experience-stats", get(experience_stats))
+        .route("/api/runtime/experience-timeline", get(experience_timeline))
+        .route(
+            "/api/runtime/next-directive-suggestion",
+            get(next_directive_suggestion),
+        )
 }
 
 #[derive(Debug, Deserialize)]
@@ -155,6 +161,19 @@ struct CycleReportQuery {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ExperienceStatsQuery {
+    workdir: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExperienceTimelineQuery {
+    workdir: Option<String>,
+    days: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NextDirectiveSuggestionQuery {
     workdir: Option<String>,
 }
 
@@ -846,6 +865,31 @@ async fn experience_stats(
         .get_experience_stats(workdir)
         .await?;
     Ok(Json(stats))
+}
+
+async fn experience_timeline(
+    State(state): State<AppState>,
+    Query(query): Query<ExperienceTimelineQuery>,
+) -> Result<Json<RuntimeExperienceTimelineResponse>, ApiError> {
+    let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
+    let days = query.days.unwrap_or(30);
+    let timeline = state
+        .runtime_service
+        .get_experience_timeline(workdir, days)
+        .await?;
+    Ok(Json(timeline))
+}
+
+async fn next_directive_suggestion(
+    State(state): State<AppState>,
+    Query(query): Query<NextDirectiveSuggestionQuery>,
+) -> Result<Json<RuntimeNextDirectiveSuggestionResponse>, ApiError> {
+    let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
+    let suggestion = state
+        .runtime_service
+        .get_next_directive_suggestion(workdir)
+        .await?;
+    Ok(Json(suggestion))
 }
 
 fn extract_required_workdir(request: WorkdirRequest) -> Result<String, ApiError> {

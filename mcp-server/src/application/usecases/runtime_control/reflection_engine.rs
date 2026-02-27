@@ -167,9 +167,22 @@ fn build_reflection_prompt(episode: &EpisodeRecord, recent: &[EpisodeRecord], ar
     let is_failure = !episode.outcome.is_success();
     let improvement_count = if is_failure { "3~5" } else { "3" };
 
+    let root_cause_section = if is_failure {
+        "\n## 근본 원인 분석 (5 Whys)\n\
+         실패의 표면적 원인에서 시작해 \"왜?\"를 최대 5번 반복하여 근본 원인을 추적하세요.\n\
+         예) Why 1: execution-plan.md 누락 → Why 2: 파일 탐색을 생략 → Why 3: 프롬프트 지시를 무시 → ...\n\n\
+         ## 반사실적 추론\n\
+         만약 다른 접근법(예: 먼저 핵심 파일을 읽었다면 / 더 단순한 구현을 선택했다면)을 취했다면 결과가 달라졌을까요?\n\
+         구체적으로 서술하세요.\n"
+    } else {
+        "\n## 성공 요인 분석\n\
+         이번 사이클에서 특히 효과적이었던 접근 방식을 구체적으로 기술하세요.\n"
+    };
+
     format!(
-        "당신은 AI 에이전트 시스템의 학습 기록 담당자입니다.\n\
-         방금 완료된 사이클을 분석하고, 다음 사이클을 위한 구체적 교훈을 작성하세요.\n\n\
+        "당신은 AI 에이전트 시스템의 학습 분석 전문가입니다.\n\
+         방금 완료된 사이클을 심층 분석하고, 다음 사이클을 위한 구체적이고 실행 가능한 교훈을 작성하세요.\n\
+         표면적 증상이 아닌 근본 원인까지 파고드는 것이 핵심입니다.\n\n\
          ## 이번 사이클\n\
          - 작업: {} ({})\n\
          - 결과: {} | 파일 정확도: {}\
@@ -179,11 +192,12 @@ fn build_reflection_prompt(episode: &EpisodeRecord, recent: &[EpisodeRecord], ar
          ---\n\
          다음 마크다운 형식으로 한국어로 작성하세요:\n\n\
          ## 이번 사이클 분석\n\
-         (성공/실패 원인, 2~4문장. 실패인 경우 failure_kind 원인을 반드시 언급)\n\n\
+         (성공/실패 원인, 2~4문장. 실패인 경우 failure_kind와 직접적 연관 원인을 반드시 언급)\n\n\
          ## 패턴 발견\n\
-         (최근 사이클과 공통 패턴이 있다면. 없으면 \"반복 패턴 없음\")\n\n\
+         (최근 사이클과 공통 패턴이 있다면. 없으면 \"반복 패턴 없음\")\n\
+         {}\
          ## 다음 사이클 개선 제안\n\
-         {}개 항목, 각 [구체적 액션]: 형식으로 작성\n\
+         {}개 항목, 각 [구체적 액션]: 형식으로 작성 (\"더 잘하라\" 같은 모호한 표현 금지)\n\
          1. [구체적 액션]: ...\n\
          2. [구체적 액션]: ...\n\
          3. [구체적 액션]: ...",
@@ -194,6 +208,7 @@ fn build_reflection_prompt(episode: &EpisodeRecord, recent: &[EpisodeRecord], ar
         failure_section,
         recent.len(),
         recent_summary,
+        root_cause_section,
         improvement_count,
     )
 }
@@ -205,11 +220,17 @@ async fn reflect_with_claude_api(
     is_failure: bool,
 ) -> Result<String, String> {
     let client = reqwest::Client::new();
-    // 실패 에피소드는 더 많은 분석이 필요하므로 max_tokens 증가
-    let max_tokens = if is_failure { 1500u64 } else { 1024u64 };
+    // 실패 에피소드는 extended thinking + 더 많은 분석 토큰 할당
+    let max_tokens = if is_failure { 6000u64 } else { 4000u64 };
+    let thinking_budget = if is_failure { 3000u64 } else { 1500u64 };
+    // claude-sonnet-4-6: extended thinking 지원 + 높은 추론 품질
     let body = serde_json::json!({
-        "model": "claude-haiku-4-5-20251001",
+        "model": "claude-sonnet-4-6",
         "max_tokens": max_tokens,
+        "thinking": {
+            "type": "enabled",
+            "budget_tokens": thinking_budget
+        },
         "messages": [{"role": "user", "content": prompt}]
     });
 
@@ -236,9 +257,17 @@ async fn reflect_with_claude_api(
         .await
         .map_err(|e| format!("응답 파싱 오류: {e}"))?;
 
-    let text = json["content"][0]["text"]
-        .as_str()
-        .ok_or_else(|| "응답에 text 필드 없음".to_string())?
+    // extended thinking 사용 시 content 배열에 thinking 블록과 text 블록이 함께 반환된다.
+    // type="text" 인 첫 번째 블록의 text 필드를 추출한다.
+    let text = json["content"]
+        .as_array()
+        .and_then(|blocks| {
+            blocks
+                .iter()
+                .find(|block| block["type"].as_str() == Some("text"))
+                .and_then(|block| block["text"].as_str())
+        })
+        .ok_or_else(|| "응답에 text 블록 없음".to_string())?
         .to_string();
 
     Ok(wrap_with_frontmatter(work_id, text))

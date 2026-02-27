@@ -1,6 +1,8 @@
 import type {
   CycleReport,
   ExperienceStats,
+  ExperienceTimeline,
+  NextDirectiveSuggestion,
   RuntimeApprovalValidateRequest,
   RuntimeApprovalValidateResult,
   RuntimeAgentMessageRequest,
@@ -501,6 +503,25 @@ export async function getCycleReport(workdir: string, workId: string): Promise<C
 export async function getExperienceStats(workdir: string): Promise<ExperienceStats> {
   const encoded = encodeURIComponent(workdir);
   return await requestRuntime<ExperienceStats>(`/api/runtime/experience-stats?workdir=${encoded}`);
+}
+
+export async function getExperienceTimeline(
+  workdir: string,
+  days = 30,
+): Promise<ExperienceTimeline> {
+  const encoded = encodeURIComponent(workdir);
+  return await requestRuntime<ExperienceTimeline>(
+    `/api/runtime/experience-timeline?workdir=${encoded}&days=${days}`,
+  );
+}
+
+export async function getNextDirectiveSuggestion(
+  workdir: string,
+): Promise<NextDirectiveSuggestion> {
+  const encoded = encodeURIComponent(workdir);
+  return await requestRuntime<NextDirectiveSuggestion>(
+    `/api/runtime/next-directive-suggestion?workdir=${encoded}`,
+  );
 }
 
 export function getRuntimeWebSocketUrl() {

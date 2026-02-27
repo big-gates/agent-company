@@ -308,10 +308,11 @@ async fn read_plan_stage_context(
     work_id: &str,
     agent: &RuntimeUserAgent,
 ) -> Option<String> {
-    // lead/member는 chief PLAN 산출물(execution-plan.md, chief-brief.md)만 필요하므로
+    // lead/member는 chief PLAN 산출물(execution-plan.md, reasoning-trace.md, chief-brief.md)을 필요로 한다.
+    // reasoning-trace.md: chief의 추론 과정 (접근법 비교·선택 근거) → 에이전트 간 추론 공유
     // 먼저 후보 디렉토리를 우선 탐색하고, 찾지 못하면 fallback으로만 plan 하위를 순회한다.
     const CHAR_LIMIT: usize = 8_000;
-    const PRIORITY_FILES: &[&str] = &["execution-plan.md", "chief-brief.md"];
+    const PRIORITY_FILES: &[&str] = &["execution-plan.md", "reasoning-trace.md", "chief-brief.md"];
 
     let plan_parent = workdir
         .join(".agentCompany")
@@ -1862,8 +1863,21 @@ pub(super) async fn execute_auto_stage_command(
     } else {
         None
     };
-    let code_context_excerpt =
+    let mut code_context_excerpt =
         build_repo_code_context_excerpt(&workdir_path, active_task, 3, 5_000).await;
+
+    // Phase 23: REVIEW Smart Augmentation — 변경 파일 diff를 code_context에 자동 주입
+    if stage == "REVIEW" {
+        if let Some(diff_ctx) = read_review_diff_context(&workdir_path, 2_500).await {
+            let augmented = match code_context_excerpt {
+                Some(ref existing) => {
+                    format!("[변경 파일 Diff (HEAD~1)]\n{}\n\n{}", diff_ctx, existing)
+                }
+                None => format!("[변경 파일 Diff (HEAD~1)]\n{}", diff_ctx),
+            };
+            code_context_excerpt = Some(truncate_with_ellipsis(&augmented, 6_500).to_string());
+        }
+    }
 
     // PLAN 단계에서만 최근 에피소드 insights를 로드해 학습 루프를 닫는다.
     let past_insights_str: Option<String> = if stage == "PLAN" {
@@ -2634,6 +2648,39 @@ pub(super) async fn execute_auto_stage_command(
                     &format!("PLAN 품질 부족 (score={}/100)", plan_score),
                 ));
                 continue 'attempt_loop;
+            }
+
+            // --- P0: reasoning-trace.md 소프트 체크 (경고만, 실패로 처리하지 않음) ---
+            let reasoning_trace_file = work_output_dir.join("reasoning-trace.md");
+            let reasoning_exists = tokio::fs::try_exists(&reasoning_trace_file).await.unwrap_or(false);
+            if !reasoning_exists {
+                super::push_agent_stream_message(
+                    push_tx,
+                    &workdir_string,
+                    &selected_agent.id,
+                    "plan-reasoning-check",
+                    "system",
+                    format!(
+                        "[reasoning-trace 경고] reasoning-trace.md가 없습니다. \
+                        다음 사이클에서는 접근법 비교와 추론 과정을 reasoning-trace.md에 기록하세요. \
+                        (attempt={}/{})",
+                        attempt + 1,
+                        max_attempts,
+                    ),
+                );
+            } else {
+                super::push_agent_stream_message(
+                    push_tx,
+                    &workdir_string,
+                    &selected_agent.id,
+                    "plan-reasoning-check",
+                    "system",
+                    format!(
+                        "[reasoning-trace 확인] reasoning-trace.md 생성 확인 (attempt={}/{})",
+                        attempt + 1,
+                        max_attempts,
+                    ),
+                );
             }
 
             return outcome;
@@ -3959,6 +4006,46 @@ pub(super) async fn read_git_current_branch(workdir: &Path) -> Option<String> {
     }
 }
 
+/// Phase 23: REVIEW 단계용 git diff 컨텍스트를 읽는다.
+/// `git diff HEAD~1 --stat` + 주요 변경 내용을 `max_chars`로 제한해 반환한다.
+async fn read_review_diff_context(workdir: &Path, max_chars: usize) -> Option<String> {
+    // --stat 요약
+    let stat_out = Command::new("git")
+        .args(["diff", "HEAD~1", "--stat", "--no-color"])
+        .current_dir(workdir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .await
+        .ok()?;
+    if !stat_out.status.success() {
+        return None;
+    }
+    let stat_str = String::from_utf8_lossy(&stat_out.stdout);
+    if stat_str.trim().is_empty() {
+        return None;
+    }
+
+    // unified diff (처음 부분)
+    let diff_out = Command::new("git")
+        .args(["diff", "HEAD~1", "--unified=2", "--no-color"])
+        .current_dir(workdir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .await
+        .ok()?;
+    let diff_str = String::from_utf8_lossy(&diff_out.stdout);
+
+    // stat + diff 결합, 최대 max_chars 제한
+    let combined = format!(
+        "## Diff stat\n{}\n## Diff content\n{}",
+        stat_str.trim(),
+        diff_str.trim()
+    );
+    Some(truncate_with_ellipsis(&combined, max_chars).to_string())
+}
+
 pub(super) async fn classify_committed_work_changes(
     workdir: &Path,
     before_head: Option<&str>,
@@ -4448,33 +4535,45 @@ fn score_work_context(
 
 /// Phase 17: execution-plan.md 품질을 0-100 점으로 채점한다.
 ///
-/// 각 항목 25점:
+/// 각 항목 20점 (총 100점 기준):
 /// 1. Workstream 테이블 또는 섹션 포함
 /// 2. 검증 명령어 섹션 포함 (Verification/검증)
 /// 3. 목표 파일 섹션 포함 (Target Files/목표 파일)
 /// 4. 최소 200자 이상 & DoD/goal 언급
+/// 5. 추론 근거 포함 (reasoning-trace 참조 또는 접근법 비교 언급) — P0 추론 단계 반영
 fn score_plan_quality(content: &str) -> u32 {
     let lower = content.to_lowercase();
     let mut score: u32 = 0;
 
     // 1. Workstream 테이블 또는 섹션
     if lower.contains("workstream") || lower.contains("워크스트림") || lower.contains("| owner |") {
-        score += 25;
+        score += 20;
     }
 
     // 2. 검증 명령어 섹션
     if lower.contains("verification") || lower.contains("검증 명령") || lower.contains("verify") {
-        score += 25;
+        score += 20;
     }
 
     // 3. 목표 파일 섹션
-    if lower.contains("target file") || lower.contains("목표 파일") || lower.contains("대상 파일") {
-        score += 25;
+    if lower.contains("target file") || lower.contains("목표 파일") || lower.contains("대상 파일") || lower.contains("수정 파일") {
+        score += 20;
     }
 
     // 4. 충분한 길이 + DoD/goal 언급
     if content.len() >= 200 && (lower.contains("dod") || lower.contains("goal") || lower.contains("완료 기준")) {
-        score += 25;
+        score += 20;
+    }
+
+    // 5. 추론 근거 포함 (P0: reasoning-trace 또는 접근법 비교 언급)
+    if lower.contains("reasoning-trace")
+        || lower.contains("접근법")
+        || lower.contains("선택한 이유")
+        || lower.contains("approach")
+        || lower.contains("trade-off")
+        || lower.contains("근거")
+    {
+        score += 20;
     }
 
     score

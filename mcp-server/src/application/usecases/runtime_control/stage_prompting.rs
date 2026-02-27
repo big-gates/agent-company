@@ -423,8 +423,34 @@ fn build_stage_instructions(
             output_dir = output_dir,
             cycle_end_commit = cycle_end_commit_instruction,
         ),
+        "REVIEW" => format!(
+            "1) `git diff HEAD -- '*.rs' '*.ts' '*.tsx' '*.py' '*.go'` 로 실제 변경된 파일과 내용을 확인하세요.\n\
+2) outputDir 하위 execution-plan.md(계획)와 실제 변경사항을 비교하세요:\n\
+   - 계획에 있었지만 미구현된 항목을 열거하세요.\n\
+   - 계획에 없었는데 추가된 변경을 열거하세요.\n\
+3) verification_commands를 **실제로 실행**하고 각 명령의 결과(성공/실패/출력 요약)를 기록하세요.\n\
+4) [적대적 리뷰] 이 변경으로 깨질 수 있는 시나리오 2~3가지를 구체적으로 기술하세요.\n\
+5) 미해결 항목을 High/Medium/Low 리스크로 분류해 outputDir({output_dir})에 `review-report.md`로 저장하세요.\n\
+   review-report.md 필수 포함 항목:\n\
+   ## 계획 대비 달성도\n\
+   | 계획 항목 | 달성 여부 | 비고 |\n\
+   |---|---|---|\n\
+   ## 검증 명령 결과\n\
+   | 명령 | 결과 | 출력 요약 |\n\
+   |---|---|---|\n\
+   ## 리스크 목록\n\
+   | 리스크 | 등급(H/M/L) | 완화 방법 |\n\
+   |---|---|---|\n\
+6) 금지: git branch/worktree 조작 / .agentCompany 상태파일 직접수정 / 루트 템플릿 경로 변경\n\
+7) 마지막 응답은 반드시 아래 형식으로 작성하세요.\n\
+- 리뷰 요약 (계획 대비 실제 달성도 %%)\n\
+- 검증 명령 결과 (각 명령별 성공/실패)\n\
+- 미해결 리스크 목록 (H/M/L 분류)\n\
+- 추가 작업(ADDITIONAL_WORK) 필요 여부 판단",
+            output_dir = output_dir,
+        ),
         _ => format!(
-            // REVIEW, ADDITIONAL_WORK 등
+            // ADDITIONAL_WORK 등
             "1) 현재 workdir에서 제목과 DoD에 따라 작업을 수행하세요.\n\
 2) 필요한 검증 명령을 실행하세요.\n\
 3) 산출물 문서는 outputDir({output_dir})에 저장하세요.\n\
@@ -496,6 +522,10 @@ fn build_work_role_instruction(stage: &str, agent: &RuntimeUserAgent, task: &Wor
             )
         }
         "member" => {
+            let plan_base = format!(
+                ".agentCompany/work/{work_id}/plan",
+                work_id = task.work_id
+            );
             let lead_breakdown_hint = if let Some(lead_id) = agent.reports_to.as_deref() {
                 format!(
                     "- Lead의 작업 분할 계획을 반드시 먼저 읽으세요:\n\
@@ -511,10 +541,14 @@ fn build_work_role_instruction(stage: &str, agent: &RuntimeUserAgent, task: &Wor
             };
             format!(
                 "{}\
+- [추론 컨텍스트] chief의 추론 과정을 참고해 작업 의도를 파악하세요:\n\
+  경로: `{plan_base}/*/reasoning-trace.md` (있을 경우)\n\
+  이 파일에 선택한 접근법과 근거가 기록되어 있습니다. 같은 방향으로 구현하세요.\n\
 - lead의 계획된 담당 범위만 수행하고, 다른 멤버 범위를 임의 수정하지 마세요.\n\
 - 충돌 가능 파일을 발견하면 즉시 lead에게 재배정을 요청하고 근거를 남기세요.\n\
 - 본인 담당 범위의 검증 로그를 outputDir에 분리 기록하세요.",
-                lead_breakdown_hint
+                lead_breakdown_hint,
+                plan_base = plan_base,
             )
         }
         _ => String::new(),

@@ -881,3 +881,35 @@ pub struct RuntimeExperienceStatsResponse {
     /// 경험 건강 점수 0-100 (Phase 16)
     pub health_score: u32,
 }
+
+// ── Phase 24: Episode Timeline ────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeExperienceTimelineResponse {
+    pub workdir: String,
+    pub days: usize,
+    pub items: Vec<RuntimeEpisodeDayItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeEpisodeDayItem {
+    pub date: String,
+    pub success_count: usize,
+    pub failure_count: usize,
+    pub total_count: usize,
+}
+
+// ── Phase 25: Next Directive Suggestion ──────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeNextDirectiveSuggestionResponse {
+    pub workdir: String,
+    pub has_suggestion: bool,
+    pub suggested_next_directive: Option<String>,
+    pub reason: Option<String>,
+    pub based_on_work_id: Option<String>,
+    pub generated_at: Option<String>,
+}

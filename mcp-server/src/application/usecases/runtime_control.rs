@@ -3955,6 +3955,82 @@ impl RuntimeControlService {
         })
     }
 
+    /// Phase 24: 최근 `days`일 동안의 날짜별 에피소드 타임라인을 반환한다.
+    pub async fn get_experience_timeline(
+        &self,
+        workdir: String,
+        days: usize,
+    ) -> Result<
+        crate::application::dto::runtime::RuntimeExperienceTimelineResponse,
+        ApplicationError,
+    > {
+        use crate::application::dto::runtime::{
+            RuntimeEpisodeDayItem, RuntimeExperienceTimelineResponse,
+        };
+
+        let normalized = normalize_workdir(&workdir)?;
+        let workdir_path = std::path::Path::new(&normalized);
+        let safe_days = days.clamp(7, 90);
+
+        let day_data =
+            experience_store::build_episode_timeline(workdir_path, safe_days).await;
+
+        let items: Vec<RuntimeEpisodeDayItem> = day_data
+            .into_iter()
+            .map(|d| RuntimeEpisodeDayItem {
+                total_count: d.success_count + d.failure_count,
+                date: d.date,
+                success_count: d.success_count,
+                failure_count: d.failure_count,
+            })
+            .collect();
+
+        Ok(RuntimeExperienceTimelineResponse {
+            workdir: normalized.to_string_lossy().to_string(),
+            days: safe_days,
+            items,
+        })
+    }
+
+    /// Phase 25: 최근 실패 에피소드를 바탕으로 다음 지시 제안을 반환한다.
+    pub async fn get_next_directive_suggestion(
+        &self,
+        workdir: String,
+    ) -> Result<
+        crate::application::dto::runtime::RuntimeNextDirectiveSuggestionResponse,
+        ApplicationError,
+    > {
+        use crate::application::dto::runtime::RuntimeNextDirectiveSuggestionResponse;
+
+        let normalized = normalize_workdir(&workdir)?;
+        let workdir_path = std::path::Path::new(&normalized);
+
+        let result =
+            experience_store::generate_next_directive_suggestion(workdir_path).await;
+
+        let generated_at = Utc::now().to_rfc3339();
+        Ok(match result {
+            Some((suggestion, reason, based_on_work_id)) => {
+                RuntimeNextDirectiveSuggestionResponse {
+                    workdir: normalized.to_string_lossy().to_string(),
+                    has_suggestion: true,
+                    suggested_next_directive: Some(suggestion),
+                    reason: Some(reason),
+                    based_on_work_id: Some(based_on_work_id),
+                    generated_at: Some(generated_at),
+                }
+            }
+            None => RuntimeNextDirectiveSuggestionResponse {
+                workdir: normalized.to_string_lossy().to_string(),
+                has_suggestion: false,
+                suggested_next_directive: None,
+                reason: None,
+                based_on_work_id: None,
+                generated_at: None,
+            },
+        })
+    }
+
     pub async fn start(&self, workdir: String) -> Result<RuntimeSnapshot, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
         let paths = self.repository.resolve_paths(normalized.clone());
