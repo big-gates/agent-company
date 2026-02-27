@@ -3922,6 +3922,11 @@ impl RuntimeControlService {
             experience_store::count_consecutive_failures(workdir_path).await;
         let most_frequent_failure_kind = experience_store::most_frequent_failure_kind(&episodes);
 
+        // Phase 13: 전체 / 최근 7일 성공률 + 전체 실패 수
+        let success_rate_all = experience_store::compute_overall_success_rate(&episodes);
+        let success_rate_7d = experience_store::compute_rolling_success_rate(&episodes, 7);
+        let total_failures = experience_store::compute_total_failures(&episodes);
+
         Ok(RuntimeExperienceStatsResponse {
             total_episodes,
             avg_file_accuracy,
@@ -3931,6 +3936,9 @@ impl RuntimeControlService {
             top_agents,
             consecutive_failures,
             most_frequent_failure_kind,
+            success_rate_all,
+            success_rate_7d,
+            total_failures,
         })
     }
 

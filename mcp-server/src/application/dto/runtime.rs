@@ -863,4 +863,10 @@ pub struct RuntimeExperienceStatsResponse {
     pub consecutive_failures: usize,
     /// 전체 에피소드에서 가장 자주 등장하는 failure_kind (Phase 10)
     pub most_frequent_failure_kind: Option<String>,
+    /// 전체 기간 성공률 0.0~1.0 (Phase 13)
+    pub success_rate_all: f64,
+    /// 최근 7일 성공률 0.0~1.0 — 에피소드 없으면 None (Phase 13)
+    pub success_rate_7d: Option<f64>,
+    /// 전체 실패 에피소드 수 (Phase 13)
+    pub total_failures: usize,
 }

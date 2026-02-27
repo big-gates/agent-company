@@ -4833,6 +4833,43 @@ export function DashboardPage() {
                         : "—"}
                     </div>
                   </article>
+                  {/* Phase 13: 성공률 트렌드 카드 */}
+                  <article
+                    style={{
+                      minWidth: "140px",
+                      flex: "1 1 140px",
+                      borderRadius: "10px",
+                      border: "1px solid rgba(148, 163, 184, 0.18)",
+                      background: "rgba(15, 23, 42, 0.5)",
+                      padding: "8px 10px",
+                    }}
+                  >
+                    <div style={{ fontSize: "11px", color: "#94a3b8", marginBottom: "4px" }}>
+                      성공률 트렌드
+                    </div>
+                    <div style={{ display: "flex", alignItems: "baseline", gap: "6px" }}>
+                      <span style={{ fontSize: "14px", fontWeight: 700, color: "#e2e8f0" }}>
+                        {(experienceStats.successRateAll * 100).toFixed(0)}%
+                      </span>
+                      <span style={{ fontSize: "10px", color: "#64748b" }}>전체</span>
+                      {experienceStats.successRate7d != null && (() => {
+                        const diff = experienceStats.successRate7d - experienceStats.successRateAll;
+                        const improving = diff > 0.05;
+                        const degrading = diff < -0.05;
+                        const arrow = improving ? "↑" : degrading ? "↓" : "→";
+                        const color = improving ? "#34d399" : degrading ? "#f87171" : "#94a3b8";
+                        return (
+                          <span style={{ fontSize: "12px", fontWeight: 600, color }}>
+                            {arrow} {(experienceStats.successRate7d * 100).toFixed(0)}%
+                            <span style={{ fontSize: "10px", fontWeight: 400, color: "#64748b" }}> 7d</span>
+                          </span>
+                        );
+                      })()}
+                    </div>
+                    <div style={{ fontSize: "10px", color: "#64748b", marginTop: "2px" }}>
+                      실패 {experienceStats.totalFailures}건 / 총 {experienceStats.totalEpisodes}건
+                    </div>
+                  </article>
                   <article
                     style={{
                       minWidth: "160px",

@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
+use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::fs;
@@ -212,6 +212,42 @@ pub(super) async fn count_consecutive_failures(workdir: &Path) -> usize {
     episodes.iter().take_while(|ep| !ep.outcome.is_success()).count()
 }
 
+/// 전체 에피소드의 성공률을 계산한다 (Phase 13).
+pub(super) fn compute_overall_success_rate(episodes: &[EpisodeRecord]) -> f64 {
+    if episodes.is_empty() {
+        return 0.0;
+    }
+    let success_count = episodes.iter().filter(|ep| ep.outcome.is_success()).count();
+    success_count as f64 / episodes.len() as f64
+}
+
+/// 최근 N일 이내 에피소드의 성공률을 계산한다 (Phase 13).
+/// created_at이 RFC3339 포맷이어야 한다. 파싱 실패한 에피소드는 제외한다.
+pub(super) fn compute_rolling_success_rate(
+    episodes: &[EpisodeRecord],
+    days: i64,
+) -> Option<f64> {
+    let cutoff = Utc::now() - Duration::days(days);
+    let recent: Vec<&EpisodeRecord> = episodes
+        .iter()
+        .filter(|ep| {
+            chrono::DateTime::parse_from_rfc3339(&ep.created_at)
+                .map(|dt| dt.with_timezone(&Utc) >= cutoff)
+                .unwrap_or(false)
+        })
+        .collect();
+    if recent.is_empty() {
+        return None;
+    }
+    let success_count = recent.iter().filter(|ep| ep.outcome.is_success()).count();
+    Some(success_count as f64 / recent.len() as f64)
+}
+
+/// 전체 실패 에피소드 수를 반환한다 (Phase 13).
+pub(super) fn compute_total_failures(episodes: &[EpisodeRecord]) -> usize {
+    episodes.iter().filter(|ep| !ep.outcome.is_success()).count()
+}
+
 /// failure_kind 출현 빈도 기준 최다 실패 종류를 반환한다 (Phase 10).
 pub(super) fn most_frequent_failure_kind(episodes: &[EpisodeRecord]) -> Option<String> {
     let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
@@ -230,6 +266,66 @@ pub(super) fn most_frequent_failure_kind(episodes: &[EpisodeRecord]) -> Option<S
         .into_iter()
         .max_by_key(|(_, c)| *c)
         .map(|(kind, _)| kind)
+}
+
+/// failure_kind 목록을 REVIEW 체크리스트 항목 문자열로 변환한다 (Phase 11).
+/// 중복 제거 후 최대 5개, 알 수 없는 kind는 범용 항목으로 치환한다.
+pub(super) fn failure_kinds_to_review_checklist(kinds: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut items = Vec::new();
+    for kind in kinds {
+        if seen.contains(kind.as_str()) {
+            continue;
+        }
+        seen.insert(kind.as_str());
+        let item = match kind.as_str() {
+            "ArtifactOnly" => "소스 파일이 실제로 변경되었는지 확인 (플랜 파일만 생성 금지)",
+            "CliNonZeroExit" => "빌드/테스트/린트 명령이 모두 정상 종료(exit 0)되는지 확인",
+            "PlanArtifactMissing" => "execution-plan.md의 계획이 소스 코드에 실제 반영되었는지 확인",
+            "BranchChanged" => "의도치 않은 브랜치 전환이 없는지 git status 확인",
+            "ForbiddenTemplate" => "금지 템플릿 코드(TODO/FIXME 블록 등)가 남아있지 않은지 확인",
+            "RagContextMissing" => "RAG 컨텍스트 없이 진행된 경우 KB 문서와 일관성 있는지 확인",
+            _ => "작업 완성도 및 DoD 충족 여부를 재검토",
+        };
+        items.push(item.to_string());
+        if items.len() >= 5 {
+            break;
+        }
+    }
+    items
+}
+
+/// directive_id 기반 실패 에피소드에서 failure_kind 목록(중복 포함)을 추출한다 (Phase 11).
+pub(super) fn extract_failure_kinds(episodes: &[EpisodeRecord]) -> Vec<String> {
+    episodes
+        .iter()
+        .filter_map(|ep| {
+            if let EpisodeOutcome::Failed { reason } = &ep.outcome {
+                Some(
+                    reason
+                        .split_whitespace()
+                        .find(|tok| tok.starts_with("failureKind="))
+                        .and_then(|tok| tok.strip_prefix("failureKind="))
+                        .unwrap_or("Unknown")
+                        .to_string(),
+                )
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// directive 과거 실패 횟수에 따라 PLAN max_attempts를 계산한다 (Phase 12).
+/// - 0회 실패 → base (2)
+/// - 1~2회 실패 → base + 1 (3)
+/// - 3회 이상 실패 → base + 2 (4)
+pub(super) fn compute_adaptive_plan_attempts(past_failure_count: usize, base: u32) -> u32 {
+    match past_failure_count {
+        0 => base,
+        1..=2 => base + 1,
+        _ => base + 2,
+    }
 }
 
 /// 에이전트별 경험 통계 (Phase 7).

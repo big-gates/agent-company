@@ -1887,6 +1887,20 @@ pub(super) async fn execute_auto_stage_command(
         None
     };
 
+    // REVIEW 단계에서 같은 directive의 과거 실패 패턴 기반 체크리스트 주입 (Phase 11).
+    let review_checklist_str: Option<String> = if stage == "REVIEW" {
+        if let Some(directive_id) = active_task.directive_id.as_deref() {
+            let failed =
+                super::experience_store::load_failed_episodes_by_directive(workdir, directive_id, 5)
+                    .await;
+            format_review_checklist_block(&failed)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     // WORK 단계에서 같은 directive의 과거 실패 에피소드에서 failure_kind를 추출해 경보 주입 (Phase 8).
     let failure_hints_str: Option<String> = if stage == "WORK" {
         if let Some(directive_id) = active_task.directive_id.as_deref() {
@@ -2158,9 +2172,22 @@ pub(super) async fn execute_auto_stage_command(
 
     // --- Retry loop: PLAN도 1회 재시도 허용, WORK+enforce는 3회 ---
     // RagContextMissing이 복구되지 않으면 재인덱싱 이후 1회 추가 재시도한다.
+    // Phase 12: PLAN 단계는 directive 과거 실패 횟수에 따라 동적으로 시도 횟수를 늘린다.
+    let adaptive_plan_base: u32 = if stage == "PLAN" {
+        let past_failure_count = if let Some(directive_id) = active_task.directive_id.as_deref() {
+            super::experience_store::load_failed_episodes_by_directive(workdir, directive_id, 20)
+                .await
+                .len()
+        } else {
+            0
+        };
+        super::experience_store::compute_adaptive_plan_attempts(past_failure_count, 2)
+    } else {
+        2 // PLAN이 아닌 경우 이 값은 사용되지 않음
+    };
     let base_attempts: u32 = match stage {
         "WORK" if enforce_work_change => 3,
-        "PLAN" => 2,
+        "PLAN" => adaptive_plan_base,
         _ => 1,
     };
     let max_attempts = base_attempts + u32::from(rag_context_missing_after_recovery);
@@ -2204,6 +2231,7 @@ pub(super) async fn execute_auto_stage_command(
             past_insights_str.as_deref(),
             directive_history_str.as_deref(),
             failure_hints_str.as_deref(),
+            review_checklist_str.as_deref(),
         );
         let command_with_language = build_agent_instruction(
             &raw_command,
@@ -4228,6 +4256,30 @@ fn format_directive_history_block(
     }
     let joined = lines.join("\n");
     Some(truncate_with_ellipsis(&joined, 500).to_string())
+}
+
+/// REVIEW 단계에서 과거 failure_kind 기반 체크리스트 블록을 생성한다 (Phase 11).
+fn format_review_checklist_block(
+    episodes: &[super::experience_store::EpisodeRecord],
+) -> Option<String> {
+    if episodes.is_empty() {
+        return None;
+    }
+    let kinds = super::experience_store::extract_failure_kinds(episodes);
+    if kinds.is_empty() {
+        return None;
+    }
+    let items = super::experience_store::failure_kinds_to_review_checklist(&kinds);
+    if items.is_empty() {
+        return None;
+    }
+    let lines = items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| format!("{}. {}", i + 1, item))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some(lines)
 }
 
 /// WORK 단계에서 같은 directive의 과거 실패 에피소드를 경보 형식으로 포맷 (Phase 8).
