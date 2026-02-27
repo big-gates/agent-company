@@ -32,7 +32,7 @@ pub(super) fn build_auto_stage_command(
     cross_directive: Option<&str>,       // param 18 — PLAN 전용 유사 directive 과거 교훈
     workstream_template: Option<&str>,  // param 19 — PLAN 복잡도 기반 워크스트림 구조 힌트 (Phase 36)
     diff_stat: Option<&str>,            // param 20 — REVIEW diff stat 전용 블록 (Phase 37)
-    git_history: Option<&str>,          // param 21 — PLAN 전용 git 변경 히스토리 (Phase 41)
+    agentic_plan_ctx: Option<&str>,     // param 21 — Chief PLAN agentic context (Phase 46)
 ) -> String {
     let profile = agent_instruction_profile(agent.org_level.as_str(), stage);
     let compacted_title = compact_title(task.title.as_str(), profile.max_title_chars);
@@ -266,28 +266,23 @@ pub(super) fn build_auto_stage_command(
         String::new()
     };
 
-    // Phase 41: PLAN 전용 git 변경 히스토리 블록 (최근 커밋 + diff stat)
-    let git_history_block = if stage == "PLAN" {
-        git_history
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(|v| {
-                format!(
-                    "\n[Git 변경 히스토리 — 최근 커밋 흐름과 변경 추세, Chief 맥락 파악용]\n{}\n",
-                    v
-                )
-            })
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
-
     // Phase 37: REVIEW diff stat 전용 블록
     let diff_stat_block = if stage == "REVIEW" {
         diff_stat
             .map(str::trim)
             .filter(|v| !v.is_empty())
             .map(|v| format!("\n[변경 파일 통계 (Phase 37) — 이번 사이클에서 수정된 파일 규모]\n{}\n", v))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    // Phase 46: Chief PLAN agentic context boost (git log + 과거 플랜 패턴)
+    let agentic_plan_ctx_block = if stage == "PLAN" {
+        agentic_plan_ctx
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(|v| format!("\n{}\n", v))
             .unwrap_or_default()
     } else {
         String::new()
@@ -327,6 +322,7 @@ Non-Goals:\n\
 {retry_context_block}\
 {directive_history_block}\
 {past_insights_block}\
+{agentic_plan_ctx_block}\
 {cross_directive_block}\
 {workstream_template_block}\
 {failure_hints_block}\
@@ -334,7 +330,6 @@ Non-Goals:\n\
 {learned_verifications_block}\
 \n\
 [참고 컨텍스트]{project_context_block}\
-{git_history_block}\
 {diff_stat_block}\
 {context_diagnostics_block}\
 RAG Context Excerpt (role/stage):\n\
@@ -381,7 +376,7 @@ Repository Code Context (target-files):\n\
         cross_directive_block = cross_directive_block,
         workstream_template_block = workstream_template_block,
         diff_stat_block = diff_stat_block,
-        git_history_block = git_history_block,
+        agentic_plan_ctx_block = agentic_plan_ctx_block,
         stage_instructions = stage_instructions,
         project_context_block = project_context_block,
         context_diagnostics_block = context_diagnostics_block,
@@ -702,7 +697,7 @@ mod tests {
             None,
             None, // param 19 — workstream_template
             None, // param 20 — diff_stat
-            None, // param 21 — git_history
+            None, // param 21 — agentic_plan_ctx
         );
 
         assert!(command.contains("lead의 1차 임무는 분해/위임/검증 계획 수립입니다."));
@@ -742,7 +737,7 @@ mod tests {
             None,
             None, // param 19 — workstream_template
             None, // param 20 — diff_stat
-            None, // param 21 — git_history
+            None, // param 21 — agentic_plan_ctx
         );
 
         let goal_pos = command.find("테스트 목표").unwrap_or(usize::MAX);
@@ -773,7 +768,7 @@ mod tests {
             None,
             None, // param 19 — workstream_template
             None, // param 20 — diff_stat
-            None, // param 21 — git_history
+            None, // param 21 — agentic_plan_ctx
         );
 
         assert!(command.contains("[PLAN Stage Output"));
@@ -803,7 +798,7 @@ mod tests {
             None,
             None, // param 19 — workstream_template
             None, // param 20 — diff_stat
-            None, // param 21 — git_history
+            None, // param 21 — agentic_plan_ctx
         );
 
         assert!(command.contains("[재시도 컨텍스트"));
@@ -833,7 +828,7 @@ mod tests {
             None,
             None, // param 19 — workstream_template
             None, // param 20 — diff_stat
-            None, // param 21 — git_history
+            None, // param 21 — agentic_plan_ctx
         );
 
         assert!(command.contains("Repository Code Context"));

@@ -38,6 +38,7 @@ import {
   getCycleReport,
   getAgentHeatmap,
   getCycleCompletion,
+  getDirectiveHistory,
   getExperienceStats,
   getExperienceTimeline,
   getNextDirectiveSuggestion,
@@ -71,6 +72,7 @@ import type {
   AgentExperienceSummary,
   AgentHeatmap,
   CycleCompletion,
+  DirectiveHistory,
   EpisodeDayItem,
   ExperienceStats,
   ExperienceTimeline,
@@ -2383,6 +2385,16 @@ export function DashboardPage() {
     refetchInterval: 30_000,
   });
   const cycleCompletion: CycleCompletion | undefined = cycleCompletionQuery.data;
+
+  // Phase 49: CEO 지시 이력
+  const directiveHistoryQuery = useQuery({
+    queryKey: ["runtime", "directive-history", normalizedWorkdir || "none"],
+    queryFn: () => getDirectiveHistory(normalizedWorkdir!),
+    enabled: !!normalizedWorkdir,
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+  });
+  const directiveHistory: DirectiveHistory | undefined = directiveHistoryQuery.data;
 
   const stageInputTokenSummaries = runtimeMetricsQuery.data?.stageInputTokens ?? [];
   const stageTokenCalibrationSummaries =
@@ -5355,6 +5367,30 @@ export function DashboardPage() {
                     <div style={{ fontSize: 10, color: "#666" }}>실패</div>
                   </div>
                 </div>
+              </div>
+            </div>
+          )}
+
+          {/* Phase 49: CEO 지시 이력 위젯 */}
+          {directiveHistory && directiveHistory.items.length > 0 && (
+            <div style={{ background: "#1a1a2e", border: "1px solid #333", borderRadius: 8, padding: 16, marginBottom: 16, marginTop: 8 }}>
+              <div style={{ fontWeight: 700, color: "#e0e0e0", marginBottom: 8, fontSize: 12 }}>
+                CEO 지시 이력
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {directiveHistory.items.slice(0, 5).map((item) => {
+                  const successRate = item.episodeCount > 0 ? item.successCount / item.episodeCount : null;
+                  const dotColor = successRate === null ? "#888" : successRate >= 0.7 ? "#4ade80" : successRate >= 0.4 ? "#facc15" : "#f87171";
+                  return (
+                    <div key={item.directiveId} style={{ display: "flex", alignItems: "center", gap: 8, background: "#0f0f1a", borderRadius: 6, padding: "6px 10px" }}>
+                      <div style={{ width: 8, height: 8, borderRadius: "50%", background: dotColor, flexShrink: 0 }} />
+                      <div style={{ flex: 1, fontSize: 11, color: "#ccc", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {item.instructionPreview}
+                      </div>
+                      <div style={{ fontSize: 10, color: "#888", flexShrink: 0 }}>ep:{item.episodeCount}</div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}

@@ -303,6 +303,106 @@ pub(super) struct RuntimeWorktreeInfo {
     pub head: Option<String>,
 }
 
+// ── Phase 46: Chief PLAN 단계 agentic context boost ──────────────────────────
+
+/// Chief PLAN 단계에서 코드베이스를 탐색하듯 참고할 수 있는 추가 컨텍스트를 생성한다 (Phase 46).
+/// git 커밋 이력, 최근 변경 통계, 과거 execution-plan.md 패턴을 수집한다.
+pub(super) async fn build_agentic_plan_context(
+    workdir: &Path,
+    _task: &WorkTask,
+) -> Option<String> {
+    let mut sections: Vec<String> = Vec::new();
+
+    // 1. 최근 git 커밋 이력 (PLAN 시 코드베이스 흐름 파악용)
+    if let Ok(log_out) = tokio::process::Command::new("git")
+        .args(["log", "--oneline", "-10"])
+        .current_dir(workdir)
+        .output()
+        .await
+    {
+        if log_out.status.success() {
+            let log_text = String::from_utf8_lossy(&log_out.stdout).trim().to_string();
+            if !log_text.is_empty() {
+                sections.push(format!("## 최근 커밋 이력 (git log)\n{}", log_text));
+            }
+        }
+    }
+
+    // 2. 최근 3커밋 변경 파일 통계
+    if let Ok(stat_out) = tokio::process::Command::new("git")
+        .args(["diff", "HEAD~3", "--stat", "--no-color"])
+        .current_dir(workdir)
+        .output()
+        .await
+    {
+        if stat_out.status.success() {
+            let stat_text = String::from_utf8_lossy(&stat_out.stdout).trim().to_string();
+            if !stat_text.is_empty() {
+                let truncated = if stat_text.len() > 800 {
+                    format!("{}…(truncated)", &stat_text[..800])
+                } else {
+                    stat_text
+                };
+                sections.push(format!("## 최근 3커밋 변경 통계\n{}", truncated));
+            }
+        }
+    }
+
+    // 3. 관련 과거 execution-plan.md 탐색
+    let work_base = workdir.join(".agentCompany").join("work");
+    if let Ok(mut entries) = tokio::fs::read_dir(&work_base).await {
+        let mut plan_files: Vec<(String, String)> = Vec::new(); // (work_id, content)
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            if plan_files.len() >= 3 {
+                break;
+            }
+            let plan_glob_path = entry.path().join("plan");
+            if let Ok(mut plan_entries) = tokio::fs::read_dir(&plan_glob_path).await {
+                while let Ok(Some(plan_entry)) = plan_entries.next_entry().await {
+                    let ep_path = plan_entry.path().join("execution-plan.md");
+                    if let Ok(content) = tokio::fs::read_to_string(&ep_path).await {
+                        if !content.trim().is_empty() && content.len() > 50 {
+                            let trimmed = if content.len() > 400 {
+                                format!("{}…", &content[..400])
+                            } else {
+                                content.trim().to_string()
+                            };
+                            plan_files.push((
+                                entry.file_name().to_string_lossy().to_string(),
+                                trimmed,
+                            ));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if !plan_files.is_empty() {
+            let plans_text = plan_files
+                .iter()
+                .map(|(id, content)| {
+                    format!(
+                        "### 과거 플랜 (workId: {})\n{}",
+                        &id[..id.len().min(20)],
+                        content
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            sections.push(format!("## 유사 과거 플랜 패턴\n{}", plans_text));
+        }
+    }
+
+    if sections.is_empty() {
+        return None;
+    }
+
+    Some(format!(
+        "[Phase 46: Agentic PLAN Context — Chief가 코드베이스를 탐색하듯 참고하세요]\n{}",
+        sections.join("\n\n")
+    ))
+}
+
 async fn read_plan_stage_context(
     workdir: &Path,
     work_id: &str,
@@ -1910,6 +2010,13 @@ pub(super) async fn execute_auto_stage_command(
         }
     }
 
+    // Phase 46: Chief PLAN 단계 agentic context boost (git log + 과거 플랜 패턴)
+    let agentic_plan_ctx: Option<String> = if stage == "PLAN" && selected_agent.org_level == "chief" {
+        build_agentic_plan_context(workdir, active_task).await
+    } else {
+        None
+    };
+
     // PLAN 단계에서만 최근 에피소드 insights를 로드해 학습 루프를 닫는다.
     let past_insights_str: Option<String> = if stage == "PLAN" {
         let recent = super::experience_store::load_recent_episodes(workdir, 3).await;
@@ -2003,13 +2110,6 @@ pub(super) async fn execute_auto_stage_command(
     // Phase 37: REVIEW diff stat 전용 블록
     let diff_stat_str: Option<String> = if stage == "REVIEW" {
         read_diff_stat_summary(&workdir_path).await
-    } else {
-        None
-    };
-
-    // Phase 41: PLAN 전용 git 변경 히스토리 (최근 커밋 + diff stat)
-    let git_history_str: Option<String> = if stage == "PLAN" {
-        get_git_history_context(&workdir_path).await
     } else {
         None
     };
@@ -2427,7 +2527,7 @@ pub(super) async fn execute_auto_stage_command(
             cross_directive_str.as_deref(),
             workstream_template_str.as_deref(),  // param 19 — Phase 36
             diff_stat_str.as_deref(),            // param 20 — Phase 37
-            git_history_str.as_deref(),          // param 21 — Phase 41
+            agentic_plan_ctx.as_deref(),         // param 21 — Phase 46
         );
         let command_with_language = build_agent_instruction(
             &raw_command,
@@ -2634,6 +2734,21 @@ pub(super) async fn execute_auto_stage_command(
                 ),
             );
             retry_context = Some(build_retry_context(&normalized_reason, failure_kind));
+            // Phase 48: COMPOUND 단계 병합 충돌 자동 감지 — 충돌이 있으면 retry_context에 힌트 추가
+            if stage == "COMPOUND" {
+                let stdout_content = tokio::fs::read_to_string(&stdout_capture_path)
+                    .await
+                    .unwrap_or_default();
+                if let Some(conflict_hint) =
+                    detect_and_hint_merge_conflicts(&workdir_path, &stdout_content).await
+                {
+                    let updated = match retry_context.take() {
+                        Some(existing) => format!("{}\n\n{}", existing, conflict_hint),
+                        None => conflict_hint,
+                    };
+                    retry_context = Some(updated);
+                }
+            }
             last_outcome = super::CommandExecutionOutcome::failed(normalized_reason);
             continue 'attempt_loop;
         }
@@ -3448,6 +3563,15 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
 
         // Phase 40: WORK stdout 진행률 이벤트 스트리밍
         emit_work_progress_events(
+            push_tx,
+            &workdir_string,
+            &selected_agent.id,
+            &stdout_capture_path,
+        )
+        .await;
+
+        // Phase 47: WORK stdout 의미 있는 라인 스트리밍 (work:stdout-stream 이벤트)
+        stream_work_stdout_lines(
             push_tx,
             &workdir_string,
             &selected_agent.id,
@@ -6014,50 +6138,140 @@ pub(super) async fn emit_work_progress_events(
     }
 }
 
-// ── Phase 41: Git 변경 히스토리 컨텍스트 ──────────────────────────────────────
-/// PLAN 단계용 git 변경 히스토리를 가져온다.
-/// - git log --oneline -20 : 최근 커밋 목록
-/// - git diff HEAD~3 --stat --no-color : 최근 변경 추세
-async fn get_git_history_context(workdir: &Path) -> Option<String> {
-    let workdir_str = workdir.to_str()?;
+// ── Phase 47: WORK stdout 라인 스트리밍 ───────────────────────────────────────
 
-    let log_output = Command::new("git")
-        .args(["-C", workdir_str, "log", "--oneline", "-20"])
+/// WORK 단계 완료 후 stdout 캡처에서 의미 있는 라인을 필터링해 WebSocket으로 전송한다 (Phase 47).
+/// 함수/타입 선언, 오류, 경고, 테스트 결과, 빌드 명령 관련 라인을 최대 30개 추출한다.
+pub(super) async fn stream_work_stdout_lines(
+    push_tx: &broadcast::Sender<super::WsPushEvent>,
+    workdir: &str,
+    agent_id: &str,
+    stdout_capture_path: &Path,
+) {
+    let Ok(stdout) = tokio::fs::read_to_string(stdout_capture_path).await else {
+        return;
+    };
+
+    if stdout.trim().is_empty() {
+        return;
+    }
+
+    let mut meaningful_lines: Vec<String> = Vec::new();
+
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        // skip blank / very short
+        if trimmed.len() < 5 {
+            continue;
+        }
+        // meaningful content keywords / extensions
+        let is_meaningful = trimmed.contains("fn ")
+            || trimmed.contains("pub ")
+            || trimmed.contains("impl ")
+            || trimmed.contains("struct ")
+            || trimmed.contains("mod ")
+            || trimmed.contains("use ")
+            || trimmed.to_lowercase().contains("error")
+            || trimmed.to_lowercase().contains("warning")
+            || trimmed.to_lowercase().contains("test")
+            || trimmed.contains("PASS")
+            || trimmed.contains("FAIL")
+            || trimmed.eq_ignore_ascii_case("ok")
+            || trimmed.to_lowercase().contains("cargo")
+            || trimmed.to_lowercase().contains("npm")
+            || trimmed.to_lowercase().contains("pytest")
+            || trimmed.ends_with(".rs")
+            || trimmed.ends_with(".ts")
+            || trimmed.ends_with(".tsx")
+            || trimmed.ends_with(".py")
+            || trimmed.contains(".rs:")
+            || trimmed.contains(".ts:")
+            || trimmed.contains(".tsx:")
+            || trimmed.contains(".py:");
+
+        if is_meaningful {
+            meaningful_lines.push(truncate_with_ellipsis(trimmed, 120).to_string());
+        }
+        if meaningful_lines.len() >= 30 {
+            break;
+        }
+    }
+
+    if meaningful_lines.is_empty() {
+        return;
+    }
+
+    let payload = serde_json::json!({
+        "type": "work:stdout-stream",
+        "workdir": workdir,
+        "agentId": agent_id,
+        "lines": meaningful_lines,
+        "timestamp": chrono::Utc::now().to_rfc3339(),
+    });
+    let _ = push_tx.send(super::WsPushEvent {
+        workdir: Some(workdir.to_string()),
+        payload,
+    });
+}
+
+// ── Phase 48: COMPOUND 병합 충돌 자동 감지 ────────────────────────────────────
+
+/// COMPOUND 단계에서 git status를 확인해 병합 충돌이 있으면 해결 힌트를 반환한다 (Phase 48).
+/// stdout에서도 충돌 마커(<<<<<<<, =======, >>>>>>>)를 검사한다.
+pub(super) async fn detect_and_hint_merge_conflicts(
+    workdir: &Path,
+    stdout: &str,
+) -> Option<String> {
+    // git status --short 실행
+    let git_status = tokio::process::Command::new("git")
+        .args(["status", "--short"])
+        .current_dir(workdir)
         .output()
         .await
         .ok()?;
-    let diff_output = Command::new("git")
-        .args(["-C", workdir_str, "diff", "HEAD~3", "--stat", "--no-color"])
-        .output()
-        .await
-        .ok()?;
 
-    let log_str = String::from_utf8_lossy(&log_output.stdout);
-    let diff_str = String::from_utf8_lossy(&diff_output.stdout);
+    let status_output = String::from_utf8_lossy(&git_status.stdout).to_string();
 
-    if log_str.trim().is_empty() && diff_str.trim().is_empty() {
+    // 충돌 파일 감지 (UU, AA, DD, AU, UA 접두사)
+    let mut conflicted_files: Vec<String> = Vec::new();
+    for line in status_output.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("UU ")
+            || trimmed.starts_with("AA ")
+            || trimmed.starts_with("DD ")
+            || trimmed.starts_with("AU ")
+            || trimmed.starts_with("UA ")
+        {
+            let file_name = trimmed[3..].trim().to_string();
+            if !file_name.is_empty() {
+                conflicted_files.push(file_name);
+            }
+        }
+    }
+
+    // stdout에서 충돌 마커 확인
+    let stdout_has_conflict_markers = stdout.contains("<<<<<<<")
+        || stdout.contains("=======")
+        || stdout.contains(">>>>>>>");
+
+    if conflicted_files.is_empty() && !stdout_has_conflict_markers {
         return None;
     }
 
-    let mut result = String::new();
-    if !log_str.trim().is_empty() {
-        result.push_str("최근 커밋 (git log --oneline -20):\n");
-        result.push_str(log_str.trim());
-    }
-    if !diff_str.trim().is_empty() {
-        if !result.is_empty() {
-            result.push_str("\n\n");
-        }
-        result.push_str("최근 변경 추세 (git diff HEAD~3 --stat):\n");
-        result.push_str(diff_str.trim());
-    }
-
-    let truncated = truncate_with_ellipsis(&result, 2_000);
-    if truncated.is_empty() {
-        None
+    let files_list = if conflicted_files.is_empty() {
+        "(stdout에서 충돌 마커 감지됨, 파일 불명)".to_string()
     } else {
-        Some(truncated.to_string())
-    }
+        conflicted_files.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
+    };
+
+    Some(format!(
+        "[병합 충돌 감지됨]\n\
+        충돌 파일: {files_list}\n\
+        해결 방법:\n\
+        1. git checkout --theirs <file> 또는 git checkout --ours <file>\n\
+        2. 충돌 마커(<<<<<<<, =======, >>>>>>>) 수동 제거\n\
+        3. git add <file> && git commit -m \"fix: resolve merge conflicts\""
+    ))
 }
 
 // ── Phase 43: Structured Plan YAML 파서 ──────────────────────────────────────

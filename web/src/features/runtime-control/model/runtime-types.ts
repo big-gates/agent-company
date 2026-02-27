@@ -143,6 +143,23 @@ export type CycleCompletion = {
   recentTrend: CycleCompletionDayItem[];
 };
 
+// Phase 49: CEO 지시 이력
+export type DirectiveHistoryItem = {
+  directiveId: string;
+  instructionPreview: string;
+  createdAt: string;
+  episodeCount: number;
+  successCount: number;
+  failureCount: number;
+  lastOutcome: string;
+};
+
+export type DirectiveHistory = {
+  workdir: string;
+  items: DirectiveHistoryItem[];
+  total: number;
+};
+
 export type RuntimeSnapshot = {
   workdir: string | null;
   initialized: boolean;
