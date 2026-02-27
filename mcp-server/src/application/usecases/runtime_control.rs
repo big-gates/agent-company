@@ -2613,12 +2613,16 @@ impl RuntimeControlService {
                 .await;
         }
 
+        // Phase 54: Pre-directive complexity gate — compute warning before returning
+        let complexity_warning = estimate_directive_complexity(&raw_instruction);
+
         Ok(RuntimeDirectiveResponse {
             ok: true,
             directive_id,
             status: DIRECTIVE_STATUS_ROUTED.to_string(),
             request_id,
             message: "CEO 지시를 등록하고 chief 라우팅을 시작했습니다.".to_string(),
+            complexity_warning,
         })
     }
 
@@ -5786,6 +5790,24 @@ fn resolve_max_readjust_depth() -> usize {
 
 fn is_readjust_depth_within_limit(source_work_id: &str, max_depth: usize) -> bool {
     work_readjust_depth(source_work_id) < max_depth
+}
+
+/// Phase 54: Estimate directive complexity and return a warning message if it exceeds threshold.
+fn estimate_directive_complexity(instruction: &str) -> Option<String> {
+    const COMPLEXITY_KEYWORDS: &[&str] = &[
+        "전체", "모든", "리팩터", "마이그레이션", "리팩토링", "모두", "전면", "아키텍처",
+        "redesign", "refactor", "migrate", "all", "entire", "complete overhaul",
+    ];
+    let word_count = instruction.split_whitespace().count();
+    let keyword_hits = COMPLEXITY_KEYWORDS
+        .iter()
+        .filter(|kw| instruction.contains(**kw))
+        .count();
+    if word_count > 100 || keyword_hits >= 2 {
+        Some("지시가 복잡합니다. Chief가 작업을 세분화하도록 합니다.".to_string())
+    } else {
+        None
+    }
 }
 
 fn work_id_timestamp_suffix() -> String {
@@ -11682,6 +11704,14 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             .collect()
                     }
                 };
+                // Phase 52: 전문성 기반 에이전트 우선 배정
+                let expertise_bonus_by_agent_id = {
+                    let expertise = experience_store::load_agent_expertise(&args.workdir).await;
+                    organization_routing::compute_expertise_bonus_by_agent_id(
+                        &active_task.target_files,
+                        &expertise,
+                    )
+                };
                 let routing_policy = WorkRoutingPolicy {
                     multi_target_files_threshold: args.config.work_multi_target_files_threshold,
                     multi_domain_threshold: args.config.work_multi_domain_threshold,
@@ -11706,6 +11736,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         high_risk_bonus: effective_member_score_policy.high_risk_bonus,
                     },
                     experience_bonus_by_agent_id,
+                    expertise_bonus_by_agent_id,
                 };
                 let selected_agents = match resolve_stage_executors(
                     stage,
@@ -13034,6 +13065,39 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         }
                     }
 
+                    // Phase 55: COMPOUND 성공 후 gh PR 자동 생성 (non-blocking spawn)
+                    if failed_reason.is_none() && stage_execution_key == "COMPOUND" {
+                        let pr_workdir = args.workdir.clone();
+                        let pr_work_id = task_snapshot.work_id.clone();
+                        let pr_directive = task_snapshot.title.clone();
+                        let pr_push_tx = args.push_tx.clone();
+                        let pr_workdir_string = workdir_string.clone();
+                        tokio::spawn(async move {
+                            if let Some(pr_url) = auto_stage_executor::maybe_create_pr(
+                                &pr_workdir,
+                                &pr_work_id,
+                                &pr_directive,
+                            )
+                            .await
+                            {
+                                tracing::info!(
+                                    "Phase 55: Auto-created PR for work_id={}: {}",
+                                    pr_work_id,
+                                    pr_url
+                                );
+                                push_log_message(
+                                    &pr_push_tx,
+                                    &pr_workdir_string,
+                                    "stdout",
+                                    &format!(
+                                        "[Phase55] COMPOUND 완료 후 PR 자동 생성: {}",
+                                        pr_url
+                                    ),
+                                );
+                            }
+                        });
+                    }
+
                     // Phase 28: REVIEW 성공 후 review-report.md에서 High 리스크 감지 → ADDITIONAL_WORK 자동 복귀
                     if failed_reason.is_none() && stage_execution_key == "REVIEW" {
                         let chief_agent_id = selected_agents_snapshot
@@ -13637,6 +13701,18 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                         &workdir_string,
                                         "stderr",
                                         &skipped_line,
+                                    );
+                                    // Phase 53: Maximum readjustment depth reached → emit escalation log event
+                                    let escalation_message = format!(
+                                        "[ESCALATION] work_id={} has reached maximum readjustment depth ({}). Chief manual intervention required.",
+                                        active_work_id, max_readjust_depth
+                                    );
+                                    tracing::warn!("{}", escalation_message);
+                                    push_log_message(
+                                        &args.push_tx,
+                                        &workdir_string,
+                                        "warn",
+                                        &escalation_message,
                                     );
                                 }
                             }

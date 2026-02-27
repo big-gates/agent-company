@@ -815,7 +815,7 @@ impl AgentDomainScore {
 }
 
 /// changed_files 경로를 분석해 도메인 분류를 반환한다 (Phase 44).
-fn classify_file_domain(path: &str) -> Option<&'static str> {
+pub(super) fn classify_file_domain(path: &str) -> Option<&'static str> {
     let lower = path.to_lowercase();
     // test 패턴
     if lower.contains("test")

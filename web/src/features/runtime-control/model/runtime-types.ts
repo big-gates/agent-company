@@ -493,6 +493,8 @@ export type RuntimeDirectiveResponse = {
   status: string;
   requestId: string;
   message: string;
+  /** Phase 54: Present when the directive instruction is flagged as complex */
+  complexityWarning?: string;
 };
 
 export type RuntimeScalingPolicy = {

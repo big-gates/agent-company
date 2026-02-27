@@ -293,6 +293,9 @@ pub struct RuntimeDirectiveResponse {
     pub status: String,
     pub request_id: String,
     pub message: String,
+    /// Phase 54: Pre-directive complexity gate warning (present if instruction is complex)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub complexity_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

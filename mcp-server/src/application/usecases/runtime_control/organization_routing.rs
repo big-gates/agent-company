@@ -79,6 +79,9 @@ pub(super) struct WorkRoutingPolicy {
     /// experience_store에서 계산된 에이전트별 보너스 (Phase 7)
     /// key: agent_id, value: clamp(-15, +15) 점수
     pub(super) experience_bonus_by_agent_id: HashMap<String, i32>,
+    /// Phase 52: expertise-scores.json 기반 도메인 전문성 보너스
+    /// key: agent_id, value: 보너스 점수 (최대 +10)
+    pub(super) expertise_bonus_by_agent_id: HashMap<String, i32>,
 }
 
 impl WorkRoutingPolicy {
@@ -91,6 +94,7 @@ impl WorkRoutingPolicy {
             multi_high_risk_member_limit: self.multi_high_risk_member_limit.max(1),
             scoring: self.scoring.sanitized(),
             experience_bonus_by_agent_id: self.experience_bonus_by_agent_id,
+            expertise_bonus_by_agent_id: self.expertise_bonus_by_agent_id,
         }
     }
 }
@@ -468,12 +472,14 @@ pub(super) fn resolve_stage_executors(
             active_task,
             &routing_policy.scoring,
             &routing_policy.experience_bonus_by_agent_id,
+            &routing_policy.expertise_bonus_by_agent_id,
         );
         let right_score = score_member_for_work_task(
             right,
             active_task,
             &routing_policy.scoring,
             &routing_policy.experience_bonus_by_agent_id,
+            &routing_policy.expertise_bonus_by_agent_id,
         );
         right_score
             .cmp(&left_score)
@@ -681,6 +687,7 @@ fn score_member_for_work_task(
     task: &WorkTask,
     scoring: &WorkMemberScoringPolicy,
     experience_bonus_by_agent_id: &HashMap<String, i32>,
+    expertise_bonus_by_agent_id: &HashMap<String, i32>,
 ) -> i32 {
     let task_context = format!(
         "{} {} {}",
@@ -800,6 +807,12 @@ fn score_member_for_work_task(
         .copied()
         .unwrap_or(0);
 
+    // Phase 52: expertise-based bonus (도메인 전문성 보너스, 최대 +10)
+    score += expertise_bonus_by_agent_id
+        .get(&member.id)
+        .copied()
+        .unwrap_or(0);
+
     score
 }
 
@@ -846,9 +859,10 @@ pub(super) fn build_work_execution_plan(
     let sanitized = routing_policy.sanitized();
     let scoring = sanitized.scoring;
     let exp_bonus = &sanitized.experience_bonus_by_agent_id;
+    let exp2_bonus = &sanitized.expertise_bonus_by_agent_id;
     members.sort_by(|left, right| {
-        let left_score = score_member_for_work_task(left, task, &scoring, exp_bonus);
-        let right_score = score_member_for_work_task(right, task, &scoring, exp_bonus);
+        let left_score = score_member_for_work_task(left, task, &scoring, exp_bonus, exp2_bonus);
+        let right_score = score_member_for_work_task(right, task, &scoring, exp_bonus, exp2_bonus);
         right_score
             .cmp(&left_score)
             .then(left.display_name.cmp(&right.display_name))
@@ -897,4 +911,52 @@ pub(super) fn compute_task_complexity_score(task: &WorkTask) -> u32 {
     };
     let risk_bonus: u32 = if normalize_task_risk(task) == RISK_LEVEL_HIGH { 5 } else { 0 };
     (file_score + dod_score + word_score + risk_bonus).min(40)
+}
+
+// ── Phase 52: 전문성 기반 에이전트 우선 배정 ─────────────────────────────────
+
+/// target_files의 지배적 도메인(backend/frontend/test/infra)을 파악하고,
+/// expertise-scores.json 기반으로 에이전트별 보너스 점수를 계산한다 (Phase 52).
+/// 반환: agent_id → 보너스 (0~10점).
+pub(super) fn compute_expertise_bonus_by_agent_id(
+    target_files: &[String],
+    expertise: &super::experience_store::AgentExpertiseScores,
+) -> HashMap<String, i32> {
+    // 지배적 도메인 계산 (target_files 분류)
+    let mut domain_counts: HashMap<&str, usize> = HashMap::new();
+    for file in target_files {
+        if let Some(domain) = super::experience_store::classify_file_domain(file) {
+            *domain_counts.entry(domain).or_insert(0) += 1;
+        }
+    }
+    let dominant_domain = domain_counts
+        .iter()
+        .max_by_key(|(_, count)| *count)
+        .map(|(domain, _)| *domain);
+
+    let Some(domain) = dominant_domain else {
+        return HashMap::new();
+    };
+
+    // 각 에이전트의 해당 도메인 전문성 점수 계산
+    let mut result: HashMap<String, i32> = HashMap::new();
+    for (agent_id, score_entry) in &expertise.scores {
+        let domain_count = match domain {
+            "backend" => score_entry.backend,
+            "frontend" => score_entry.frontend,
+            "test" => score_entry.test,
+            "infra" => score_entry.infra,
+            _ => 0,
+        };
+        if score_entry.total_episodes == 0 || domain_count == 0 {
+            continue;
+        }
+        // 도메인 전문성 비율 (0~100%) → 0~10점
+        let ratio = (domain_count * 100) / score_entry.total_episodes.max(1);
+        let bonus = (ratio / 10).min(10) as i32;
+        if bonus > 0 {
+            result.insert(agent_id.clone(), bonus);
+        }
+    }
+    result
 }
