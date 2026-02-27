@@ -32,6 +32,7 @@ pub(super) fn build_auto_stage_command(
     cross_directive: Option<&str>,       // param 18 — PLAN 전용 유사 directive 과거 교훈
     workstream_template: Option<&str>,  // param 19 — PLAN 복잡도 기반 워크스트림 구조 힌트 (Phase 36)
     diff_stat: Option<&str>,            // param 20 — REVIEW diff stat 전용 블록 (Phase 37)
+    git_history: Option<&str>,          // param 21 — PLAN 전용 git 변경 히스토리 (Phase 41)
 ) -> String {
     let profile = agent_instruction_profile(agent.org_level.as_str(), stage);
     let compacted_title = compact_title(task.title.as_str(), profile.max_title_chars);
@@ -265,6 +266,22 @@ pub(super) fn build_auto_stage_command(
         String::new()
     };
 
+    // Phase 41: PLAN 전용 git 변경 히스토리 블록 (최근 커밋 + diff stat)
+    let git_history_block = if stage == "PLAN" {
+        git_history
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(|v| {
+                format!(
+                    "\n[Git 변경 히스토리 — 최근 커밋 흐름과 변경 추세, Chief 맥락 파악용]\n{}\n",
+                    v
+                )
+            })
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
     // Phase 37: REVIEW diff stat 전용 블록
     let diff_stat_block = if stage == "REVIEW" {
         diff_stat
@@ -317,6 +334,7 @@ Non-Goals:\n\
 {learned_verifications_block}\
 \n\
 [참고 컨텍스트]{project_context_block}\
+{git_history_block}\
 {diff_stat_block}\
 {context_diagnostics_block}\
 RAG Context Excerpt (role/stage):\n\
@@ -363,6 +381,7 @@ Repository Code Context (target-files):\n\
         cross_directive_block = cross_directive_block,
         workstream_template_block = workstream_template_block,
         diff_stat_block = diff_stat_block,
+        git_history_block = git_history_block,
         stage_instructions = stage_instructions,
         project_context_block = project_context_block,
         context_diagnostics_block = context_diagnostics_block,
@@ -381,16 +400,24 @@ fn build_stage_instructions(
 ) -> String {
     match stage {
         "PLAN" => format!(
-            "0) [추론 단계 — 계획 작성 전 필수 수행]\n\
-   먼저 아래 질문에 답하며 추론 과정을 진행하세요 (소스 파일 수정 금지):\n\
-   a) 목표 핵심 요약: 이 작업이 해결하는 핵심 문제를 1~2문장으로 정리하세요.\n\
-   b) 핵심 파일 탐색: 작업 관련 파일 2~4개를 `head -n 80`으로 직접 읽고 현재 구조를 파악하세요.\n\
-   c) 접근법 비교: 가능한 구현 접근법 2~3가지를 나열하고 각각의 장단점을 비교하세요.\n\
-   d) 접근법 선택: 최선의 접근법을 선택하고 근거를 명시하세요.\n\
-   e) 위험 예상: 이 변경으로 깨질 수 있는 기존 동작 2~3가지를 예상하고 완화 방법을 기술하세요.\n\
-   위 추론 과정을 `reasoning-trace.md`로 outputDir({output_dir})에 저장하세요. 형식:\n\
+            "0) [탐색 단계 — 계획 작성 전 필수, 아래 명령을 실제로 실행하세요]\n\
+   소스 파일 수정 금지. 탐색 명령 실행 → 결과 기록 → 계획 수립 순서를 반드시 따르세요.\n\
+   0a) 최근 변경 흐름 파악:\n\
+       `git log --oneline -15`\n\
+       → 최근 어떤 작업이 이루어졌는지 파악하세요.\n\
+   0b) 작업 관련 파일 탐색:\n\
+       `git ls-files | grep -E '\\.(rs|tsx?|ts|py|json|toml|yaml|yml|md|css)$'`\n\
+       → 실제 존재하는 파일 목록을 확인하세요. 존재하지 않는 경로를 계획에 쓰면 WORK가 실패합니다.\n\
+   0c) 핵심 파일 직접 읽기 (2~4개):\n\
+       작업 관련 파일을 `head -n 80 <파일경로>` 로 읽고 현재 구조를 파악하세요.\n\
+       읽은 파일과 발견한 패턴을 reasoning-trace.md에 기록하세요.\n\
+   0d) 접근법 비교 (2~3가지): 각 접근법의 장단점을 비교하고 최선을 선택하세요.\n\
+   0e) 위험 예상: 이 변경으로 깨질 수 있는 동작 2~3가지와 완화 방법을 기술하세요.\n\
+   위 탐색 결과를 `reasoning-trace.md`로 outputDir({output_dir})에 저장하세요. 필수 섹션:\n\
    ## 목표 요약\n\
    (1~2문장)\n\
+   ## 탐색한 파일 (실행 증거)\n\
+   - `실제/경로/파일.확장자` — 발견한 패턴/현재 구조\n\
    ## 접근법 비교\n\
    | 접근법 | 장점 | 단점 |\n\
    |---|---|---|\n\
@@ -399,11 +426,8 @@ fn build_stage_instructions(
    (선택 이유와 근거)\n\
    ## 예상 리스크\n\
    - 리스크 1: (완화 방법)\n\
-1) `git ls-files | grep -E '\\.(rs|tsx?|ts|py|json|toml|yaml|yml|md|css)$'` 를 실행해 \
-프로젝트에 실제 존재하는 파일 목록을 확인하세요.\n\
-2) 위 목록에서 이번 작업과 관련된 파일을 **정확한 경로**로 특정하세요. glob 패턴(예: src/**) 사용 금지.\n\
-3) `execution-plan.md`와 `reasoning-trace.md`를 outputDir({output_dir})에 반드시 작성하세요.\n\
-   execution-plan.md 형식:\n\
+1) `execution-plan.md`와 `reasoning-trace.md`를 outputDir({output_dir})에 반드시 작성하세요.\n\
+   execution-plan.md 필수 형식 (마크다운 + YAML 블록 모두 포함):\n\
    ## 수정 파일 목록\n\
    - `실제/경로/파일.확장자` — 변경 이유 (1줄)\n\
    ## 검증 명령\n\
@@ -414,15 +438,28 @@ fn build_stage_instructions(
    |---|---|---|\n\
    | WS-1 [영역명] | `[역할]-member` | [실제 디렉토리 경로]/ |\n\
    | WS-2 [영역명] | `[역할]-member` | [실제 디렉토리 경로]/ |\n\
-   Owner는 소문자 kebab-case role 이름이어야 하며 git ls-files로 확인한 실제 경로를 기반으로 작성하세요.\n\
+   ## Structured Plan (기계 파싱용 — 반드시 포함)\n\
+   ```yaml\n\
+   target_files:\n\
+     - \"실제/경로/파일.확장자\"\n\
+   verification:\n\
+     - \"cargo check -p mcp-server\"\n\
+   workstreams:\n\
+     - id: \"WS-1\"\n\
+       owner: \"backend-member\"\n\
+       files: [\"mcp-server/src/\"]\n\
+   ```\n\
+   Owner는 소문자 kebab-case role 이름이어야 하며 0b에서 확인한 실제 경로를 기반으로 작성하세요.\n\
+2) PLAN 단계에서 소스 파일을 수정하면 안 됩니다. 산출물은 outputDir에만 저장하세요.\n\
+3) 탐색 없이 계획만 작성하면 실패로 처리됩니다. reasoning-trace.md에 탐색 증거를 반드시 남기세요.\n\
+4) Chief는 '무엇을(What)'과 '왜(Why)'에 집중하세요. 구현 세부사항('어떻게')은 Lead에게 위임합니다.\n\
 4-a) 작업 범위가 크거나(targetFiles >= 5 또는 DoD >= 4) 두 단계로 나눌 수 있으면 `phase-plan.md`를 추가 작성하세요:\n\
    1단계: 현재 실행할 핵심 구현\n\
    2단계: 이번 완료 후 자동 제안될 후속 지시\n\
-4) PLAN 단계에서 소스 파일을 수정하면 안 됩니다. 계획 수립만 하고 산출물은 outputDir에만 저장하세요.\n\
-5) git ls-files 결과에 없는 경로를 기록하면 WORK 단계가 실패합니다. 실제 존재하는 경로만 사용하세요.\n\
-6) 마지막 응답은 반드시 아래 형식으로 작성하세요.\n\
-- 추론 요약 (선택한 접근법과 근거)\n\
-- 수정 예정 파일 목록(git ls-files로 확인된 실제 경로)\n\
+5) 마지막 응답은 반드시 아래 형식으로 작성하세요.\n\
+- 탐색 요약 (읽은 파일, 발견한 패턴)\n\
+- 선택한 접근법과 근거\n\
+- 수정 예정 파일 목록(탐색으로 확인된 실제 경로)\n
 - 검증 계획\n\
 - Workstream 표 (분리 가능한 경우)\n\
 - 예상 리스크",
@@ -663,6 +700,9 @@ mod tests {
             None,
             None,
             None,
+            None, // param 19 — workstream_template
+            None, // param 20 — diff_stat
+            None, // param 21 — git_history
         );
 
         assert!(command.contains("lead의 1차 임무는 분해/위임/검증 계획 수립입니다."));
@@ -700,6 +740,9 @@ mod tests {
             None,
             None,
             None,
+            None, // param 19 — workstream_template
+            None, // param 20 — diff_stat
+            None, // param 21 — git_history
         );
 
         let goal_pos = command.find("테스트 목표").unwrap_or(usize::MAX);
@@ -728,6 +771,9 @@ mod tests {
             None,
             None,
             None,
+            None, // param 19 — workstream_template
+            None, // param 20 — diff_stat
+            None, // param 21 — git_history
         );
 
         assert!(command.contains("[PLAN Stage Output"));
@@ -755,6 +801,9 @@ mod tests {
             None,
             None,
             None,
+            None, // param 19 — workstream_template
+            None, // param 20 — diff_stat
+            None, // param 21 — git_history
         );
 
         assert!(command.contains("[재시도 컨텍스트"));
@@ -782,6 +831,9 @@ mod tests {
             None,
             None,
             None,
+            None, // param 19 — workstream_template
+            None, // param 20 — diff_stat
+            None, // param 21 — git_history
         );
 
         assert!(command.contains("Repository Code Context"));
