@@ -347,7 +347,9 @@ pub(super) async fn build_llm_guideline_excerpt_with_rag(
     // RAG takes priority; KB is appended as secondary context block
     let combined = match (rag_result, kb_result) {
         (Some(rag_excerpt), Some(kb_overview)) => {
-            format!("{base_guideline}\n\n## Runtime RAG Context\n{rag_excerpt}\n\n## KB Direct Context\n{kb_overview}")
+            format!(
+                "{base_guideline}\n\n## Runtime RAG Context\n{rag_excerpt}\n\n## KB Direct Context\n{kb_overview}"
+            )
         }
         (Some(rag_excerpt), None) => {
             format!("{base_guideline}\n\n## Runtime RAG Context\n{rag_excerpt}")

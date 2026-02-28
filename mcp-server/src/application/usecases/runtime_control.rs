@@ -42,19 +42,24 @@ mod stage_prompting;
 mod workstream_agent;
 
 use self::agent_docs::sync_agent_knowledge_docs;
-use self::bounded_contexts::{
-    aggregate_directive_status, build_directive_based_dod,
-    enforce_feature_development_structured_fields, find_next_runnable_task_index,
-    infer_failed_stage_from_blocked_event, infer_resume_status_from_paused_event,
-    is_done_task_status, is_paused_task_status, is_runtime_stop_cancellation_reason,
-    is_task_pause_cancellation_reason, merge_instruction_with_forced_feature_conversion,
-    merge_instruction_with_structured_fields, normalize_resume_target_status, policy_distance,
-    retry_status_from_stage, sanitize_policy_item, task_state_bucket,
-    validate_required_structured_fields, validate_task_required_structured_fields,
-};
 #[cfg(test)]
-use self::bounded_contexts::{
+use self::bounded_contexts::task::{
     infer_failed_stage_from_blocked_reason, infer_resume_status_from_pause_message,
+};
+use self::bounded_contexts::{
+    directive::{
+        aggregate_directive_status, build_directive_based_dod,
+        enforce_feature_development_structured_fields,
+        merge_instruction_with_forced_feature_conversion, merge_instruction_with_structured_fields,
+        validate_required_structured_fields, validate_task_required_structured_fields,
+    },
+    member_scoring_policy::{policy_distance, sanitize_policy_item},
+    task::{
+        find_next_runnable_task_index, infer_failed_stage_from_blocked_event,
+        infer_resume_status_from_paused_event, is_done_task_status, is_paused_task_status,
+        is_runtime_stop_cancellation_reason, is_task_pause_cancellation_reason,
+        normalize_resume_target_status, retry_status_from_stage, task_state_bucket,
+    },
 };
 use self::directive_routing::resolve_directive_target_chiefs;
 use self::follow_up::{
@@ -129,16 +134,10 @@ use crate::{
         },
     },
     domain::runtime::{
-        entities::{LiveStateFile, RuntimeEvent, RuntimeStateFile, WorkTask},
-        instruction_policy::{
-            InstructionPolicyContext, build_agent_instruction, truncate_stream_payload,
-            validate_optional_language,
-        },
-        rag_context_policy::truncate_with_ellipsis,
-        services::{
-            ROLE_PROMPT_VERSION, STAGES, default_stage_message, role_prompt, stage_level,
-            stage_prompt, transition_task_status,
-        },
+        InstructionPolicyContext, LiveStateFile, ROLE_PROMPT_VERSION, RuntimeEvent,
+        RuntimeStateFile, STAGES, WorkTask, build_agent_instruction, default_stage_message,
+        role_prompt, stage_level, stage_prompt, transition_task_status, truncate_stream_payload,
+        truncate_with_ellipsis, validate_optional_language,
     },
 };
 
@@ -3812,8 +3811,7 @@ impl RuntimeControlService {
                     )
                     .await
                     .unwrap_or_default();
-                    let candidate_title =
-                        build_task_title_from_instruction(&item.directive_draft);
+                    let candidate_title = build_task_title_from_instruction(&item.directive_draft);
                     if let Some(repeated_directive_id) = find_repeated_follow_up_directive_id(
                         &directives,
                         &item.directive_draft,
@@ -3934,10 +3932,7 @@ impl RuntimeControlService {
         let total_episodes = episodes.len();
 
         // 파일 정확도 통계
-        let accuracy_values: Vec<f64> = episodes
-            .iter()
-            .filter_map(|ep| ep.file_accuracy)
-            .collect();
+        let accuracy_values: Vec<f64> = episodes.iter().filter_map(|ep| ep.file_accuracy).collect();
         let avg_file_accuracy = if accuracy_values.is_empty() {
             None
         } else {
@@ -3957,8 +3952,7 @@ impl RuntimeControlService {
         };
 
         // 상위 5개 인사이트 — Phase 22: 최신성 가중치 기반 랭킹 (≤7d×1.0, ≤30d×0.7, >30d×0.3)
-        let top_insights =
-            experience_store::ranked_insights_with_decay(&episodes, 5);
+        let top_insights = experience_store::ranked_insights_with_decay(&episodes, 5);
 
         // 최근 에피소드 요약 (최대 20개)
         let recent_episodes: Vec<RuntimeEpisodeSummary> = episodes
@@ -4014,8 +4008,7 @@ impl RuntimeControlService {
         };
 
         // Phase 10: 연속 실패 횟수 + 가장 빈번한 failure_kind
-        let consecutive_failures =
-            experience_store::count_consecutive_failures(workdir_path).await;
+        let consecutive_failures = experience_store::count_consecutive_failures(workdir_path).await;
         let most_frequent_failure_kind = experience_store::most_frequent_failure_kind(&episodes);
 
         // Phase 13: 전체 / 최근 7일 성공률 + 전체 실패 수
@@ -4068,10 +4061,8 @@ impl RuntimeControlService {
         &self,
         workdir: String,
         days: usize,
-    ) -> Result<
-        crate::application::dto::runtime::RuntimeExperienceTimelineResponse,
-        ApplicationError,
-    > {
+    ) -> Result<crate::application::dto::runtime::RuntimeExperienceTimelineResponse, ApplicationError>
+    {
         use crate::application::dto::runtime::{
             RuntimeEpisodeDayItem, RuntimeExperienceTimelineResponse,
         };
@@ -4080,8 +4071,7 @@ impl RuntimeControlService {
         let workdir_path = std::path::Path::new(&normalized);
         let safe_days = days.clamp(7, 90);
 
-        let day_data =
-            experience_store::build_episode_timeline(workdir_path, safe_days).await;
+        let day_data = experience_store::build_episode_timeline(workdir_path, safe_days).await;
 
         let items: Vec<RuntimeEpisodeDayItem> = day_data
             .into_iter()
@@ -4113,8 +4103,7 @@ impl RuntimeControlService {
         let normalized = normalize_workdir(&workdir)?;
         let workdir_path = std::path::Path::new(&normalized);
 
-        let result =
-            experience_store::generate_next_directive_suggestion(workdir_path).await;
+        let result = experience_store::generate_next_directive_suggestion(workdir_path).await;
 
         let generated_at = Utc::now().to_rfc3339();
         Ok(match result {
@@ -4269,10 +4258,8 @@ impl RuntimeControlService {
     pub async fn get_cycle_completion(
         &self,
         workdir: String,
-    ) -> Result<
-        crate::application::dto::runtime::RuntimeCycleCompletionResponse,
-        ApplicationError,
-    > {
+    ) -> Result<crate::application::dto::runtime::RuntimeCycleCompletionResponse, ApplicationError>
+    {
         use crate::application::dto::runtime::{
             CycleCompletionDayItem, RuntimeCycleCompletionResponse,
         };
@@ -4336,10 +4323,8 @@ impl RuntimeControlService {
     pub async fn get_directive_history(
         &self,
         workdir: String,
-    ) -> Result<
-        crate::application::dto::runtime::RuntimeDirectiveHistoryResponse,
-        ApplicationError,
-    > {
+    ) -> Result<crate::application::dto::runtime::RuntimeDirectiveHistoryResponse, ApplicationError>
+    {
         use crate::application::dto::runtime::{
             RuntimeDirectiveHistoryItem, RuntimeDirectiveHistoryResponse,
         };
@@ -5899,8 +5884,20 @@ fn is_readjust_depth_within_limit(source_work_id: &str, max_depth: usize) -> boo
 /// Phase 54: Estimate directive complexity and return a warning message if it exceeds threshold.
 fn estimate_directive_complexity(instruction: &str) -> Option<String> {
     const COMPLEXITY_KEYWORDS: &[&str] = &[
-        "전체", "모든", "리팩터", "마이그레이션", "리팩토링", "모두", "전면", "아키텍처",
-        "redesign", "refactor", "migrate", "all", "entire", "complete overhaul",
+        "전체",
+        "모든",
+        "리팩터",
+        "마이그레이션",
+        "리팩토링",
+        "모두",
+        "전면",
+        "아키텍처",
+        "redesign",
+        "refactor",
+        "migrate",
+        "all",
+        "entire",
+        "complete overhaul",
     ];
     let word_count = instruction.split_whitespace().count();
     let keyword_hits = COMPLEXITY_KEYWORDS
@@ -8194,9 +8191,15 @@ fn build_claude_system_prompt_dynamic(
     // 단계별 역할 집중 지시
     if let Some(st) = stage {
         let stage_focus = match st {
-            "PLAN" => "현재 단계: PLAN — 구현하기 전에 반드시 핵심 파일을 읽고, 접근법을 비교 분석한 뒤 계획을 수립하세요.",
-            "WORK" => "현재 단계: WORK — 반드시 실제 소스 파일을 변경하세요. outputDir에만 작성하면 실패로 처리됩니다.",
-            "REVIEW" => "현재 단계: REVIEW — 계획 대비 실제 변경사항을 비교하고 검증 명령을 실제로 실행하세요.",
+            "PLAN" => {
+                "현재 단계: PLAN — 구현하기 전에 반드시 핵심 파일을 읽고, 접근법을 비교 분석한 뒤 계획을 수립하세요."
+            }
+            "WORK" => {
+                "현재 단계: WORK — 반드시 실제 소스 파일을 변경하세요. outputDir에만 작성하면 실패로 처리됩니다."
+            }
+            "REVIEW" => {
+                "현재 단계: REVIEW — 계획 대비 실제 변경사항을 비교하고 검증 명령을 실제로 실행하세요."
+            }
             "COMPOUND" => "현재 단계: COMPOUND — 모든 변경을 통합·검증하고 커밋하세요.",
             _ => "",
         };
@@ -9939,9 +9942,13 @@ async fn run_experience_and_reflection(args: ExperienceReflectionSpawnArgs) {
 
     // 5. 에피소드에 insights / kb_patches 기록
     if let Some((kb_patch, insights)) = reflection_result {
-        let _ =
-            experience_store::update_episode_insights(&workdir, &work_id, insights.clone(), vec![kb_patch.clone()])
-                .await;
+        let _ = experience_store::update_episode_insights(
+            &workdir,
+            &work_id,
+            insights.clone(),
+            vec![kb_patch.clone()],
+        )
+        .await;
 
         // Phase 19: Auto KB Patch — insights를 knowledge-base/history/auto-insights-YYYYMM.md에 자동 패치
         if !insights.is_empty() {
@@ -10016,7 +10023,10 @@ async fn append_auto_insights_to_kb(
     let existing = tokio::fs::read_to_string(&file_path)
         .await
         .unwrap_or_else(|_| {
-            format!("# Auto-Insights {}\n\nRuntime에서 자동으로 누적된 교훈 목록.\n\n", month)
+            format!(
+                "# Auto-Insights {}\n\nRuntime에서 자동으로 누적된 교훈 목록.\n\n",
+                month
+            )
         });
 
     // 새 항목 구성
@@ -14199,6 +14209,7 @@ mod tests {
             strengths: vec![],
             limitations: vec![],
             primary_kpis: vec![],
+            model_override: None,
         }
     }
 

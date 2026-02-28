@@ -491,9 +491,11 @@ pub(super) fn resolve_stage_executors(
     let use_multi_member = match requested_mode {
         WorkExecutionMode::Single => false,
         WorkExecutionMode::Multi => true,
-        WorkExecutionMode::Auto => {
-            should_use_multi_member_work_execution(active_task, required_work_roles, routing_policy.clone())
-        }
+        WorkExecutionMode::Auto => should_use_multi_member_work_execution(
+            active_task,
+            required_work_roles,
+            routing_policy.clone(),
+        ),
     };
     if !use_multi_member {
         let selected_members = select_member_candidates(member_candidates, 1, required_work_roles);
@@ -890,7 +892,6 @@ pub(super) fn summarize_work_execution_plan(plan: &WorkExecutionPlan) -> String 
     format!("lead-plan={} -> members={}", lead_summary, member_summary)
 }
 
-
 // ── Phase 39: 지시 복잡도 점수 계산 ─────────────────────────────────────────
 
 /// 작업 복잡도 점수를 계산한다 (Phase 39).
@@ -909,7 +910,11 @@ pub(super) fn compute_task_complexity_score(task: &WorkTask) -> u32 {
             .count();
         ((title_words + goal_words) / 10).min(4) as u32
     };
-    let risk_bonus: u32 = if normalize_task_risk(task) == RISK_LEVEL_HIGH { 5 } else { 0 };
+    let risk_bonus: u32 = if normalize_task_risk(task) == RISK_LEVEL_HIGH {
+        5
+    } else {
+        0
+    };
     (file_score + dod_score + word_score + risk_bonus).min(40)
 }
 

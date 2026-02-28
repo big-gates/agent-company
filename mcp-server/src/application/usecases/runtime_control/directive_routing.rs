@@ -457,6 +457,7 @@ mod tests {
             strengths: Vec::new(),
             limitations: Vec::new(),
             primary_kpis: Vec::new(),
+            model_override: None,
         }
     }
 

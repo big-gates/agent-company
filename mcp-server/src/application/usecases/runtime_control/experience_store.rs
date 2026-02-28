@@ -185,9 +185,7 @@ pub(super) async fn load_failed_episodes_by_directive(
 ) -> Vec<EpisodeRecord> {
     let all = load_recent_episodes(workdir, 200).await;
     all.into_iter()
-        .filter(|ep| {
-            ep.directive_id.as_deref() == Some(directive_id) && !ep.outcome.is_success()
-        })
+        .filter(|ep| ep.directive_id.as_deref() == Some(directive_id) && !ep.outcome.is_success())
         .take(limit)
         .collect()
 }
@@ -212,7 +210,10 @@ pub(super) async fn count_episodes(workdir: &Path) -> usize {
 /// 최신 에피소드부터 순서대로 보면서 Failed가 아닌 것이 나오면 중단.
 pub(super) async fn count_consecutive_failures(workdir: &Path) -> usize {
     let episodes = load_recent_episodes(workdir, 20).await;
-    episodes.iter().take_while(|ep| !ep.outcome.is_success()).count()
+    episodes
+        .iter()
+        .take_while(|ep| !ep.outcome.is_success())
+        .count()
 }
 
 /// 전체 에피소드의 성공률을 계산한다 (Phase 13).
@@ -226,10 +227,7 @@ pub(super) fn compute_overall_success_rate(episodes: &[EpisodeRecord]) -> f64 {
 
 /// 최근 N일 이내 에피소드의 성공률을 계산한다 (Phase 13).
 /// created_at이 RFC3339 포맷이어야 한다. 파싱 실패한 에피소드는 제외한다.
-pub(super) fn compute_rolling_success_rate(
-    episodes: &[EpisodeRecord],
-    days: i64,
-) -> Option<f64> {
+pub(super) fn compute_rolling_success_rate(episodes: &[EpisodeRecord], days: i64) -> Option<f64> {
     let cutoff = Utc::now() - Duration::days(days);
     let recent: Vec<&EpisodeRecord> = episodes
         .iter()
@@ -248,7 +246,10 @@ pub(super) fn compute_rolling_success_rate(
 
 /// 전체 실패 에피소드 수를 반환한다 (Phase 13).
 pub(super) fn compute_total_failures(episodes: &[EpisodeRecord]) -> usize {
-    episodes.iter().filter(|ep| !ep.outcome.is_success()).count()
+    episodes
+        .iter()
+        .filter(|ep| !ep.outcome.is_success())
+        .count()
 }
 
 /// failure_kind 출현 빈도 기준 최다 실패 종류를 반환한다 (Phase 10).
@@ -284,7 +285,9 @@ pub(super) fn failure_kinds_to_review_checklist(kinds: &[String]) -> Vec<String>
         let item = match kind.as_str() {
             "ArtifactOnly" => "소스 파일이 실제로 변경되었는지 확인 (플랜 파일만 생성 금지)",
             "CliNonZeroExit" => "빌드/테스트/린트 명령이 모두 정상 종료(exit 0)되는지 확인",
-            "PlanArtifactMissing" => "execution-plan.md의 계획이 소스 코드에 실제 반영되었는지 확인",
+            "PlanArtifactMissing" => {
+                "execution-plan.md의 계획이 소스 코드에 실제 반영되었는지 확인"
+            }
             "BranchChanged" => "의도치 않은 브랜치 전환이 없는지 git status 확인",
             "ForbiddenTemplate" => "금지 템플릿 코드(TODO/FIXME 블록 등)가 남아있지 않은지 확인",
             "RagContextMissing" => "RAG 컨텍스트 없이 진행된 경우 KB 문서와 일관성 있는지 확인",
@@ -356,13 +359,15 @@ pub(super) async fn summarize_agent_experience(
         if !agent_ids.contains(&ep.assignee) {
             continue;
         }
-        let entry = map.entry(ep.assignee.clone()).or_insert(AgentExperienceSummary {
-            agent_id: ep.assignee.clone(),
-            episode_count: 0,
-            avg_file_accuracy: 0.0,
-            success_rate: 0.0,
-            experience_score: 0,
-        });
+        let entry = map
+            .entry(ep.assignee.clone())
+            .or_insert(AgentExperienceSummary {
+                agent_id: ep.assignee.clone(),
+                episode_count: 0,
+                avg_file_accuracy: 0.0,
+                success_rate: 0.0,
+                experience_score: 0,
+            });
         entry.episode_count += 1;
         if let Some(acc) = ep.file_accuracy {
             // 누적 평균 갱신 (Welford 방식)
@@ -387,9 +392,7 @@ pub(super) async fn summarize_agent_experience(
         }
         // score = avg_accuracy*10 + success_rate*5 - failed_rate*5  → clamp(-15, +15)
         let failed_rate = 1.0 - summary.success_rate;
-        let raw = summary.avg_file_accuracy * 10.0
-            + summary.success_rate * 5.0
-            - failed_rate * 5.0;
+        let raw = summary.avg_file_accuracy * 10.0 + summary.success_rate * 5.0 - failed_rate * 5.0;
         summary.experience_score = (raw.round() as i32).clamp(-15, 15);
     }
 
@@ -645,7 +648,8 @@ pub(super) fn compute_health_score(
         (total_episodes as f64 / 10.0) * 25.0
     };
 
-    let raw = success_component + accuracy_component + failure_penalty_component + diversity_component;
+    let raw =
+        success_component + accuracy_component + failure_penalty_component + diversity_component;
     raw.round().clamp(0.0, 100.0) as u32
 }
 
@@ -674,7 +678,7 @@ pub(super) async fn read_last_file_accuracy(paths: &RuntimePaths, work_id: &str)
 
 /// 날짜별 에피소드 집계 데이터
 pub(super) struct EpisodeDayData {
-    pub date: String,          // "YYYY-MM-DD"
+    pub date: String, // "YYYY-MM-DD"
     pub success_count: usize,
     pub failure_count: usize,
 }
@@ -790,7 +794,11 @@ pub(super) struct AgentDomainScore {
 impl AgentDomainScore {
     /// 가장 높은 전문 도메인 이름을 반환한다.
     pub(super) fn dominant_domain(&self) -> Option<&'static str> {
-        let max = self.backend.max(self.frontend).max(self.test).max(self.infra);
+        let max = self
+            .backend
+            .max(self.frontend)
+            .max(self.test)
+            .max(self.infra);
         if max == 0 {
             return None;
         }
@@ -933,12 +941,18 @@ pub(super) async fn maybe_generate_performance_report(workdir: &Path) {
     let iso_week = now.format("%G-W%V").to_string();
 
     // 에이전트별 통계 집계
-    let mut agent_stats: std::collections::HashMap<String, (usize, usize, std::collections::HashMap<String, usize>)> =
-        std::collections::HashMap::new();
+    let mut agent_stats: std::collections::HashMap<
+        String,
+        (usize, usize, std::collections::HashMap<String, usize>),
+    > = std::collections::HashMap::new();
     // agent_id -> (total, success_count, failure_kind_counts)
 
     for ep in &episodes {
-        let entry = agent_stats.entry(ep.assignee.clone()).or_insert((0, 0, std::collections::HashMap::new()));
+        let entry = agent_stats.entry(ep.assignee.clone()).or_insert((
+            0,
+            0,
+            std::collections::HashMap::new(),
+        ));
         entry.0 += 1;
         if ep.outcome.is_success() {
             entry.1 += 1;
@@ -957,7 +971,11 @@ pub(super) async fn maybe_generate_performance_report(workdir: &Path) {
     let mut agent_rows: Vec<String> = agent_stats
         .iter()
         .map(|(agent, (total, success, fail_kinds))| {
-            let rate = if *total > 0 { *success * 100 / total } else { 0 };
+            let rate = if *total > 0 {
+                *success * 100 / total
+            } else {
+                0
+            };
             let top_fail = fail_kinds
                 .iter()
                 .max_by_key(|(_, v)| *v)
@@ -970,7 +988,8 @@ pub(super) async fn maybe_generate_performance_report(workdir: &Path) {
     agent_rows.sort();
 
     // 전체 실패 유형 집계
-    let mut global_fail_kinds: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut global_fail_kinds: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
     for ep in &episodes {
         if let EpisodeOutcome::Failed { reason } = &ep.outcome {
             let kind = reason
@@ -986,7 +1005,11 @@ pub(super) async fn maybe_generate_performance_report(workdir: &Path) {
     let mut fail_rows: Vec<String> = global_fail_kinds
         .iter()
         .map(|(kind, n)| {
-            let pct = if total_failures > 0 { n * 100 / total_failures } else { 0 };
+            let pct = if total_failures > 0 {
+                n * 100 / total_failures
+            } else {
+                0
+            };
             format!("| {kind} | {n} | {pct}% |")
         })
         .collect();
@@ -1002,7 +1025,11 @@ pub(super) async fn maybe_generate_performance_report(workdir: &Path) {
     let insights_md = if recent_insights.is_empty() {
         "- (인사이트 없음)".to_string()
     } else {
-        recent_insights.iter().map(|s| format!("- {s}")).collect::<Vec<_>>().join("\n")
+        recent_insights
+            .iter()
+            .map(|s| format!("- {s}"))
+            .collect::<Vec<_>>()
+            .join("\n")
     };
 
     let agent_table = if agent_rows.is_empty() {

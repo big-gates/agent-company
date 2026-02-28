@@ -44,12 +44,26 @@ pub(super) async fn run_reflection_pass(args: ReflectionArgs) -> Option<(String,
             match reflect_with_claude_api(&api_key, &prompt, &args.work_id, is_failure).await {
                 Ok(content) => {
                     let msg = format!("[reflection] Claude API 완료: {}", args.work_id);
-                    push_log(&args.push_tx, &args.workdir_string, &args.logs, "stdout", &msg).await;
+                    push_log(
+                        &args.push_tx,
+                        &args.workdir_string,
+                        &args.logs,
+                        "stdout",
+                        &msg,
+                    )
+                    .await;
                     break 'reflect content;
                 }
                 Err(err) => {
                     let msg = format!("[reflection] Claude API 실패, CLI 시도: {}", err);
-                    push_log(&args.push_tx, &args.workdir_string, &args.logs, "stderr", &msg).await;
+                    push_log(
+                        &args.push_tx,
+                        &args.workdir_string,
+                        &args.logs,
+                        "stderr",
+                        &msg,
+                    )
+                    .await;
                 }
             }
         }
@@ -58,12 +72,26 @@ pub(super) async fn run_reflection_pass(args: ReflectionArgs) -> Option<(String,
         match reflect_with_claude_cli(&prompt, &args.work_id).await {
             Ok(content) => {
                 let msg = format!("[reflection] Claude CLI 완료: {}", args.work_id);
-                push_log(&args.push_tx, &args.workdir_string, &args.logs, "stdout", &msg).await;
+                push_log(
+                    &args.push_tx,
+                    &args.workdir_string,
+                    &args.logs,
+                    "stdout",
+                    &msg,
+                )
+                .await;
                 break 'reflect content;
             }
             Err(err) => {
                 let msg = format!("[reflection] Claude CLI 실패, 템플릿 사용: {}", err);
-                push_log(&args.push_tx, &args.workdir_string, &args.logs, "stderr", &msg).await;
+                push_log(
+                    &args.push_tx,
+                    &args.workdir_string,
+                    &args.logs,
+                    "stderr",
+                    &msg,
+                )
+                .await;
             }
         }
 
@@ -81,7 +109,14 @@ pub(super) async fn run_reflection_pass(args: ReflectionArgs) -> Option<(String,
 
     if let Err(err) = fs::create_dir_all(&patterns_dir).await {
         let msg = format!("[reflection] learned-patterns 디렉토리 생성 실패: {}", err);
-        push_log(&args.push_tx, &args.workdir_string, &args.logs, "stderr", &msg).await;
+        push_log(
+            &args.push_tx,
+            &args.workdir_string,
+            &args.logs,
+            "stderr",
+            &msg,
+        )
+        .await;
         return None;
     }
 
@@ -91,7 +126,14 @@ pub(super) async fn run_reflection_pass(args: ReflectionArgs) -> Option<(String,
 
     if let Err(err) = fs::write(&reflection_path, &reflection_content).await {
         let msg = format!("[reflection] 저장 실패: {}", err);
-        push_log(&args.push_tx, &args.workdir_string, &args.logs, "stderr", &msg).await;
+        push_log(
+            &args.push_tx,
+            &args.workdir_string,
+            &args.logs,
+            "stderr",
+            &msg,
+        )
+        .await;
         return None;
     }
 
@@ -99,7 +141,14 @@ pub(super) async fn run_reflection_pass(args: ReflectionArgs) -> Option<(String,
         "[reflection] 완료: .agentCompany/knowledge-base/history/learned-patterns/{}",
         file_name
     );
-    push_log(&args.push_tx, &args.workdir_string, &args.logs, "stdout", &saved_msg).await;
+    push_log(
+        &args.push_tx,
+        &args.workdir_string,
+        &args.logs,
+        "stdout",
+        &saved_msg,
+    )
+    .await;
 
     let kb_patch_rel = format!(
         ".agentCompany/knowledge-base/history/learned-patterns/{}",
@@ -118,7 +167,11 @@ pub(super) async fn run_reflection_pass(args: ReflectionArgs) -> Option<(String,
 // 내부 헬퍼 함수들
 // ──────────────────────────────────────────────────────────────────────────────
 
-fn build_reflection_prompt(episode: &EpisodeRecord, recent: &[EpisodeRecord], args: &ReflectionArgs) -> String {
+fn build_reflection_prompt(
+    episode: &EpisodeRecord,
+    recent: &[EpisodeRecord],
+    args: &ReflectionArgs,
+) -> String {
     let file_accuracy_str = episode
         .file_accuracy
         .map(|f| format!("{:.1}%", f * 100.0))

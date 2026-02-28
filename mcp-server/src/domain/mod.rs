@@ -1,1 +1,2 @@
-pub mod runtime;
+// Domain layer models business rules and must stay free of outer-layer coupling.
+pub(crate) mod runtime;

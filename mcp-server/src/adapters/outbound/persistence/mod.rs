@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     env,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use async_trait::async_trait;
@@ -656,6 +657,12 @@ impl LocalRuntimeRepository {
         fs::write(path, trimmed).await?;
         Ok(())
     }
+}
+
+pub fn build_runtime_repository(
+    config: LocalRuntimeRepositoryConfig,
+) -> Arc<dyn RuntimeRepository> {
+    Arc::new(LocalRuntimeRepository::new(config))
 }
 
 #[async_trait]

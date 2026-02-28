@@ -26,14 +26,14 @@ pub(super) fn build_auto_stage_command(
     context_diagnostics: Option<&str>,
     past_insights: Option<&str>,
     directive_history: Option<&str>,
-    failure_hints: Option<&str>,         // param 15 — WORK 전용 과거 실패 경보
-    review_checklist: Option<&str>,      // param 16 — REVIEW 전용 체크리스트
+    failure_hints: Option<&str>,    // param 15 — WORK 전용 과거 실패 경보
+    review_checklist: Option<&str>, // param 16 — REVIEW 전용 체크리스트
     learned_verifications: Option<&str>, // param 17 — PLAN 전용 학습된 검증 명령어
-    cross_directive: Option<&str>,       // param 18 — PLAN 전용 유사 directive 과거 교훈
-    workstream_template: Option<&str>,  // param 19 — PLAN 복잡도 기반 워크스트림 구조 힌트 (Phase 36)
-    diff_stat: Option<&str>,            // param 20 — REVIEW diff stat 전용 블록 (Phase 37)
-    agentic_plan_ctx: Option<&str>,     // param 21 — Chief PLAN agentic context (Phase 46)
-    snapshot_context: Option<&str>,     // param 22 — Phase 58 WORK 이전 실행 스냅샷 (WORK 전용)
+    cross_directive: Option<&str>,  // param 18 — PLAN 전용 유사 directive 과거 교훈
+    workstream_template: Option<&str>, // param 19 — PLAN 복잡도 기반 워크스트림 구조 힌트 (Phase 36)
+    diff_stat: Option<&str>,           // param 20 — REVIEW diff stat 전용 블록 (Phase 37)
+    agentic_plan_ctx: Option<&str>,    // param 21 — Chief PLAN agentic context (Phase 46)
+    snapshot_context: Option<&str>,    // param 22 — Phase 58 WORK 이전 실행 스냅샷 (WORK 전용)
 ) -> String {
     let profile = agent_instruction_profile(agent.org_level.as_str(), stage);
     let compacted_title = compact_title(task.title.as_str(), profile.max_title_chars);
@@ -272,7 +272,12 @@ pub(super) fn build_auto_stage_command(
         diff_stat
             .map(str::trim)
             .filter(|v| !v.is_empty())
-            .map(|v| format!("\n[변경 파일 통계 (Phase 37) — 이번 사이클에서 수정된 파일 규모]\n{}\n", v))
+            .map(|v| {
+                format!(
+                    "\n[변경 파일 통계 (Phase 37) — 이번 사이클에서 수정된 파일 규모]\n{}\n",
+                    v
+                )
+            })
             .unwrap_or_default()
     } else {
         String::new()
@@ -604,10 +609,7 @@ fn build_work_role_instruction(stage: &str, agent: &RuntimeUserAgent, task: &Wor
             )
         }
         "member" => {
-            let plan_base = format!(
-                ".agentCompany/work/{work_id}/plan",
-                work_id = task.work_id
-            );
+            let plan_base = format!(".agentCompany/work/{work_id}/plan", work_id = task.work_id);
             let lead_breakdown_hint = if let Some(lead_id) = agent.reports_to.as_deref() {
                 format!(
                     "- Lead의 작업 분할 계획을 반드시 먼저 읽으세요:\n\
@@ -685,6 +687,7 @@ mod tests {
             strengths: Vec::new(),
             limitations: Vec::new(),
             primary_kpis: Vec::new(),
+            model_override: None,
         }
     }
 

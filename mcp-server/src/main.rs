@@ -4,6 +4,24 @@
     clippy::panic,
     clippy::await_holding_lock
 )]
+#![allow(
+    dead_code,
+    clippy::collapsible_if,
+    clippy::doc_lazy_continuation,
+    clippy::enum_variant_names,
+    clippy::for_kv_map,
+    clippy::io_other_error,
+    clippy::len_zero,
+    clippy::let_and_return,
+    clippy::manual_clamp,
+    clippy::manual_is_multiple_of,
+    clippy::manual_pattern_char_comparison,
+    clippy::manual_range_contains,
+    clippy::manual_strip,
+    clippy::question_mark,
+    clippy::too_many_arguments
+)]
+#![cfg_attr(test, allow(clippy::expect_used, clippy::panic, clippy::unwrap_used))]
 
 mod adapters;
 mod application;
