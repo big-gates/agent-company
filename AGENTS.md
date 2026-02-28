@@ -115,17 +115,16 @@ RAG_ENGINE_KB_ROOT  = {workdir}/.agentCompany/knowledge-base
 
 ### 7-1. Knowledge Base 구조
 
-```
-knowledge-base/
-├── _rag-config/          ← 인덱싱 설정 (도메인 분류, 청킹 규칙, 인덱스 매니페스트)
-├── agents/               ← 페르소나, 역할, 소통 프로토콜 (docs/agents/ 미러)
-├── governance/           ← 조직, 헌장, 승인 규칙, Chiefs (통합)
-├── operations/           ← 세션 관리, CEO 지휘 절차
-├── technical/            ← 아키텍처, API, 보안, 배포, 실험
-│   └── experiments/      ← 운영 모드 실험 문서
-├── rag-pipeline/         ← RAG 설계 (아키텍처, 청킹, 검색)
-└── history/              ← 계획/솔루션/리뷰 아카이브
-```
+| 경로 | 역할 |
+|---|---|
+| `knowledge-base/_rag-config/` | 인덱싱 설정 (도메인 분류, 청킹 규칙, 인덱스 매니페스트) |
+| `knowledge-base/agents/` | 페르소나, 역할, 소통 프로토콜 (`docs/agents/` 미러) |
+| `knowledge-base/governance/` | 조직, 헌장, 승인 규칙, Chiefs (통합) |
+| `knowledge-base/operations/` | 세션 관리, CEO 지휘 절차 |
+| `knowledge-base/technical/` | 아키텍처, API, 보안, 배포, 실험 |
+| `knowledge-base/technical/experiments/` | 운영 모드 실험 문서 |
+| `knowledge-base/rag-pipeline/` | RAG 설계 (아키텍처, 청킹, 검색) |
+| `knowledge-base/history/` | 계획/솔루션/리뷰 아카이브 |
 
 ### 7-2. 에이전트 컨텍스트 조립 원칙
 

@@ -7,17 +7,17 @@
 
 ## 1. 기존 방식: 정적 파일 로드
 
-```
-에이전트 초기화 시:
-  docs/ 전체 로드 (34개 파일)
-  project-guidelines/ 전체 로드 (25개 파일)
-  → 합계: 약 158KB, 57개 파일
+에이전트 초기화 시 정적 로드 방식은 아래 순서로 동작한다.
 
-문제:
-  - Chief 에이전트가 Member 전용 문서까지 로드
-  - WORK 단계에서 REVIEW 기준까지 컨텍스트에 포함
-  - 지식 베이스 확장 시 컨텍스트 윈도우 초과 불가피
-```
+1. `docs/` 전체 로드 (34개 파일)
+2. `project-guidelines/` 전체 로드 (25개 파일)
+3. 총합 약 158KB, 57개 파일을 고정 로드
+
+정적 로드의 주요 문제는 다음과 같다.
+
+- Chief가 Member 전용 문서까지 함께 로드한다.
+- WORK 단계에서도 REVIEW 기준이 컨텍스트에 섞인다.
+- 지식 베이스가 커지면 컨텍스트 윈도우 초과 위험이 증가한다.
 
 ---
 
@@ -48,27 +48,20 @@
 
 ## 3. 에이전트 초기화 시퀀스 (신규)
 
-```
-1. 에이전트 생성
-   ↓
-2. [RAG 검색 1] 자신의 페르소나 로드
-   쿼리: "내 Agent Type과 Display Name에 맞는 페르소나 정의"
-   도메인: agents/personas
-   Top-K: 1 (정확한 파일 검색)
-   ↓
-3. [RAG 검색 2] 자신의 역할 로드
-   쿼리: "내 역할의 책임, 의사결정 범위, 인풋/아웃풋 계약"
-   도메인: agents/roles
-   Top-K: 2
-   ↓
-4. [RAG 검색 3] 현재 작업 단계 지침 로드
-   쿼리: [단계별 표준 쿼리 패턴 참조]
-   도메인: governance/charters, operations
-   Top-K: 3~5
-   ↓
-5. 로드된 청크들로 LLM 컨텍스트 조립
-   → context-assembly.md 참조
-```
+1. 에이전트를 생성한다.
+2. RAG 검색 1: 자신의 페르소나를 로드한다.
+   - 쿼리: `"내 Agent Type과 Display Name에 맞는 페르소나 정의"`
+   - 도메인: `agents/personas`
+   - Top-K: 1 (정확한 파일 검색)
+3. RAG 검색 2: 자신의 역할을 로드한다.
+   - 쿼리: `"내 역할의 책임, 의사결정 범위, 인풋/아웃풋 계약"`
+   - 도메인: `agents/roles`
+   - Top-K: 2
+4. RAG 검색 3: 현재 작업 단계 지침을 로드한다.
+   - 쿼리: 단계별 표준 쿼리 패턴 사용
+   - 도메인: `governance/charters`, `operations`
+   - Top-K: 3~5
+5. 로드된 청크로 LLM 컨텍스트를 조립한다 (`context-assembly.md` 참조).
 
 ---
 
@@ -99,24 +92,11 @@ agent_context_cache = {
 
 각 역할이 필요로 하는 지식의 분포:
 
-```
-Chief 에이전트 컨텍스트 (총 10~15KB):
-  ├── governance/ : 40% (조직 구조, 승인 위임)
-  ├── agents/     : 30% (팀원 역할 파악)
-  ├── operations/ : 20% (CEO 지휘 절차)
-  └── technical/  : 10% (기술 방향 이해)
-
-Lead 에이전트 컨텍스트 (총 8~12KB):
-  ├── agents/     : 40% (팀원 역할 파악, 소통 프로토콜)
-  ├── governance/ : 30% (위임받은 권한 범위)
-  ├── technical/  : 20% (구현 지침)
-  └── operations/ : 10% (절차 확인)
-
-Member 에이전트 컨텍스트 (총 5~10KB):
-  ├── agents/roles/ : 50% (자신의 역할 상세)
-  ├── technical/    : 35% (구체적 구현 지침)
-  └── governance/   : 15% (완료 조건 확인)
-```
+| 역할 | 총 컨텍스트 크기 | 도메인 비율 |
+|---|---|---|
+| Chief | 10~15KB | `governance` 40%(조직/승인), `agents` 30%(역할 파악), `operations` 20%(CEO 절차), `technical` 10%(기술 방향) |
+| Lead | 8~12KB | `agents` 40%(팀원/소통), `governance` 30%(권한 범위), `technical` 20%(구현 지침), `operations` 10%(절차 확인) |
+| Member | 5~10KB | `agents/roles` 50%(역할 상세), `technical` 35%(구현 지침), `governance` 15%(완료 조건) |
 
 ---
 

@@ -17,38 +17,23 @@
 
 ### Advanced RAG 전환 후
 
-```
-기존: 에이전트 → 전체 docs/ + project-guidelines/ 로드 (158KB)
-신규: 에이전트 → 역할+단계별 쿼리 → RAG 검색 → 관련 청크만 로드 (5~15KB)
-```
+| 방식 | 동작 |
+|---|---|
+| 기존 | 에이전트가 `docs/` + `project-guidelines/` 전체(158KB)를 로드 |
+| 신규 | 역할+단계별 쿼리로 RAG 검색 후 관련 청크(5~15KB)만 로드 |
 
 ---
 
 ## 디렉토리 구조
 
-```
-rag-agent-core/
-├── README.md                          ← 이 문서 (컨텍스트 모델 개요)
-├── context-model/
-│   ├── overview.md                    ← 정적 로드 → RAG 동적 검색 전환 상세
-│   ├── query-patterns.md              ← 역할×단계별 36가지 표준 쿼리 패턴
-│   └── context-assembly.md            ← RAG 결과로 LLM 컨텍스트 조립 방법
-├── retrieval-specs/
-│   ├── by-role/
-│   │   ├── chief-retrieval.md         ← Chief 에이전트 검색 사양
-│   │   ├── lead-retrieval.md          ← Lead 에이전트 검색 사양
-│   │   └── member-retrieval.md        ← Member 에이전트 검색 사양
-│   ├── by-stage/
-│   │   ├── plan-stage.md              ← PLAN 단계 검색 사양
-│   │   ├── work-stage.md              ← WORK 단계 검색 사양
-│   │   ├── review-stage.md            ← REVIEW 단계 검색 사양
-│   │   └── compound-stage.md          ← COMPOUND 단계 검색 사양
-│   └── hybrid-search-config.md        ← 하이브리드 검색 가중치 설정
-└── knowledge-base-ops/
-    ├── ingestion-pipeline.md           ← KB 문서 수집/인덱싱 절차
-    ├── update-procedures.md            ← KB 업데이트 및 유지보수 절차
-    └── quality-metrics.md              ← RAG 품질 측정 지표 및 목표값
-```
+| 영역 | 핵심 파일 | 설명 |
+|---|---|---|
+| 루트 | `README.md` | 컨텍스트 모델 개요 |
+| `context-model/` | `overview.md`, `query-patterns.md`, `context-assembly.md` | 정적 로드→RAG 전환, 36개 쿼리 패턴, 컨텍스트 조립 방식 |
+| `retrieval-specs/by-role/` | `chief-retrieval.md`, `lead-retrieval.md`, `member-retrieval.md` | 역할별 검색 사양 |
+| `retrieval-specs/by-stage/` | `plan-stage.md`, `work-stage.md`, `review-stage.md`, `compound-stage.md` | 단계별 검색 사양 |
+| `retrieval-specs/` | `hybrid-search-config.md` | 하이브리드 검색 가중치 설정 |
+| `knowledge-base-ops/` | `ingestion-pipeline.md`, `update-procedures.md`, `quality-metrics.md` | KB 인제스천/업데이트/품질 지표 |
 
 ---
 
