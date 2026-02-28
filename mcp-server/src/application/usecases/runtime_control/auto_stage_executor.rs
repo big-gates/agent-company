@@ -307,10 +307,7 @@ pub(super) struct RuntimeWorktreeInfo {
 
 /// Chief PLAN 단계에서 코드베이스를 탐색하듯 참고할 수 있는 추가 컨텍스트를 생성한다 (Phase 46).
 /// git 커밋 이력, 최근 변경 통계, 과거 execution-plan.md 패턴을 수집한다.
-pub(super) async fn build_agentic_plan_context(
-    workdir: &Path,
-    _task: &WorkTask,
-) -> Option<String> {
+pub(super) async fn build_agentic_plan_context(workdir: &Path, _task: &WorkTask) -> Option<String> {
     let mut sections: Vec<String> = Vec::new();
 
     // 1. 최근 git 커밋 이력 (PLAN 시 코드베이스 흐름 파악용)
@@ -367,10 +364,8 @@ pub(super) async fn build_agentic_plan_context(
                             } else {
                                 content.trim().to_string()
                             };
-                            plan_files.push((
-                                entry.file_name().to_string_lossy().to_string(),
-                                trimmed,
-                            ));
+                            plan_files
+                                .push((entry.file_name().to_string_lossy().to_string(), trimmed));
                             break;
                         }
                     }
@@ -1991,13 +1986,25 @@ pub(super) async fn execute_auto_stage_command(
     };
 
     // Phase 34: WORK 단계는 더 많은 파일·글자를 허용해 코드 컨텍스트를 강화
-    let (code_ctx_max_files, code_ctx_max_chars) = if stage == "WORK" { (5, 8_000) } else { (3, 5_000) };
-    let mut code_context_excerpt =
-        build_repo_code_context_excerpt(&workdir_path, active_task, code_ctx_max_files, code_ctx_max_chars).await;
+    let (code_ctx_max_files, code_ctx_max_chars) = if stage == "WORK" {
+        (5, 8_000)
+    } else {
+        (3, 5_000)
+    };
+    let mut code_context_excerpt = build_repo_code_context_excerpt(
+        &workdir_path,
+        active_task,
+        code_ctx_max_files,
+        code_ctx_max_chars,
+    )
+    .await;
 
     // Phase 34: WORK 단계에서 code_context가 빈약하면 target_files 내용을 직접 보충
     if stage == "WORK" && active_task.target_files.len() > 0 {
-        let ctx_len = code_context_excerpt.as_deref().map(|s| s.len()).unwrap_or(0);
+        let ctx_len = code_context_excerpt
+            .as_deref()
+            .map(|s| s.len())
+            .unwrap_or(0);
         if ctx_len < 1_000 {
             let mut direct_blocks: Vec<String> = Vec::new();
             for target_file in active_task.target_files.iter().take(2) {
@@ -2038,7 +2045,8 @@ pub(super) async fn execute_auto_stage_command(
     }
 
     // Phase 46: Chief PLAN 단계 agentic context boost (git log + 과거 플랜 패턴)
-    let agentic_plan_ctx: Option<String> = if stage == "PLAN" && selected_agent.org_level == "chief" {
+    let agentic_plan_ctx: Option<String> = if stage == "PLAN" && selected_agent.org_level == "chief"
+    {
         build_agentic_plan_context(workdir, active_task).await
     } else {
         None
@@ -2056,8 +2064,7 @@ pub(super) async fn execute_auto_stage_command(
     let directive_history_str: Option<String> = if stage == "PLAN" {
         if let Some(directive_id) = active_task.directive_id.as_deref() {
             let hist =
-                super::experience_store::load_episodes_by_directive(workdir, directive_id, 3)
-                    .await;
+                super::experience_store::load_episodes_by_directive(workdir, directive_id, 3).await;
             format_directive_history_block(&hist)
         } else {
             None
@@ -2070,9 +2077,12 @@ pub(super) async fn execute_auto_stage_command(
     // Phase 35: PLAN에서 추출한 DoD 항목도 함께 주입
     let review_checklist_str: Option<String> = if stage == "REVIEW" {
         let failure_checklist = if let Some(directive_id) = active_task.directive_id.as_deref() {
-            let failed =
-                super::experience_store::load_failed_episodes_by_directive(workdir, directive_id, 5)
-                    .await;
+            let failed = super::experience_store::load_failed_episodes_by_directive(
+                workdir,
+                directive_id,
+                5,
+            )
+            .await;
             format_review_checklist_block(&failed)
         } else {
             None
@@ -2094,9 +2104,12 @@ pub(super) async fn execute_auto_stage_command(
     // WORK 단계에서 같은 directive의 과거 실패 에피소드에서 failure_kind를 추출해 경보 주입 (Phase 8).
     let failure_hints_str: Option<String> = if stage == "WORK" {
         if let Some(directive_id) = active_task.directive_id.as_deref() {
-            let failed =
-                super::experience_store::load_failed_episodes_by_directive(workdir, directive_id, 3)
-                    .await;
+            let failed = super::experience_store::load_failed_episodes_by_directive(
+                workdir,
+                directive_id,
+                3,
+            )
+            .await;
             format_failure_hints_block(&failed)
         } else {
             None
@@ -2438,7 +2451,11 @@ pub(super) async fn execute_auto_stage_command(
         );
         let rag_pts: u32 = if rag_excerpt.is_some() { 30 } else { 0 };
         let plan_pts: u32 = if plan_context.is_some() { 40 } else { 0 };
-        let code_pts: u32 = if code_context_excerpt.is_some() { 30 } else { 0 };
+        let code_pts: u32 = if code_context_excerpt.is_some() {
+            30
+        } else {
+            0
+        };
         let score_msg = format!(
             "WORK 컨텍스트 품질: score={}/100 (RAG+{} plan+{} code+{})",
             ctx_score, rag_pts, plan_pts, code_pts
@@ -2497,7 +2514,12 @@ pub(super) async fn execute_auto_stage_command(
         }
 
         if !missing_paths.is_empty() {
-            let missing_summary = missing_paths.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+            let missing_summary = missing_paths
+                .iter()
+                .take(5)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
             let warning = format!(
                 "[Phase 41] targetFiles 경로 검증 경고: 다음 경로가 git ls-files에도 디스크에도 없습니다 → {}. \
                 git ls-files로 실제 경로를 재확인하거나 새 파일이면 경로가 정확한지 검증 후 작성하세요.",
@@ -2567,10 +2589,10 @@ pub(super) async fn execute_auto_stage_command(
             review_checklist_str.as_deref(),
             learned_verifications_str.as_deref(),
             cross_directive_str.as_deref(),
-            workstream_template_str.as_deref(),  // param 19 — Phase 36
-            diff_stat_str.as_deref(),            // param 20 — Phase 37
-            agentic_plan_ctx.as_deref(),         // param 21 — Phase 46
-            snapshot_context_str.as_deref(),     // param 22 — Phase 58 WORK 스냅샷
+            workstream_template_str.as_deref(), // param 19 — Phase 36
+            diff_stat_str.as_deref(),           // param 20 — Phase 37
+            agentic_plan_ctx.as_deref(),        // param 21 — Phase 46
+            snapshot_context_str.as_deref(),    // param 22 — Phase 58 WORK 스냅샷
         );
         let command_with_language = build_agent_instruction(
             &raw_command,
@@ -2614,8 +2636,7 @@ pub(super) async fn execute_auto_stage_command(
 
         // Phase 27: claude 전용 동적 system prompt 빌드 (에이전트 persona + 과거 실패 패턴 반영)
         let dynamic_system_prompt: Option<String> = if provider_binary == "claude" {
-            let recent_eps =
-                super::experience_store::load_recent_episodes(workdir, 20).await;
+            let recent_eps = super::experience_store::load_recent_episodes(workdir, 20).await;
             let agent_eps: Vec<_> = recent_eps
                 .iter()
                 .filter(|ep| ep.assignee == selected_agent.id)
@@ -2658,18 +2679,19 @@ pub(super) async fn execute_auto_stage_command(
                         .as_deref()
                         .filter(|m| !m.is_empty())
                         .map(str::to_string);
-                    let auto_model: Option<String> =
-                        if explicit_model.is_none() && execution_settings.auto_plan_model_scaling {
-                            let complexity =
-                                super::organization_routing::compute_task_complexity_score(active_task);
-                            if complexity >= 30 {
-                                Some("claude-opus-4-6".to_string())
-                            } else {
-                                None
-                            }
+                    let auto_model: Option<String> = if explicit_model.is_none()
+                        && execution_settings.auto_plan_model_scaling
+                    {
+                        let complexity =
+                            super::organization_routing::compute_task_complexity_score(active_task);
+                        if complexity >= 30 {
+                            Some("claude-opus-4-6".to_string())
                         } else {
                             None
-                        };
+                        }
+                    } else {
+                        None
+                    };
                     if let Some(m) = explicit_model {
                         Some((m, "PLAN 수동 override (Phase 52)"))
                     } else if let Some(m) = auto_model {
@@ -2677,8 +2699,14 @@ pub(super) async fn execute_auto_stage_command(
                     } else {
                         // Phase 59: role-based auto-selection for claude PLAN
                         let role_model = match selected_agent.org_level.as_str() {
-                            "chief" => Some(("claude-opus-4-6".to_string(), "역할 자동 선택 chief (Phase 59)")),
-                            "lead" => Some(("claude-sonnet-4-6".to_string(), "역할 자동 선택 lead (Phase 59)")),
+                            "chief" => Some((
+                                "claude-opus-4-6".to_string(),
+                                "역할 자동 선택 chief (Phase 59)",
+                            )),
+                            "lead" => Some((
+                                "claude-sonnet-4-6".to_string(),
+                                "역할 자동 선택 lead (Phase 59)",
+                            )),
                             _ => None,
                         };
                         role_model
@@ -2686,8 +2714,14 @@ pub(super) async fn execute_auto_stage_command(
                 } else {
                     // Phase 59: role-based auto-selection for non-PLAN stages
                     match selected_agent.org_level.as_str() {
-                        "chief" => Some(("claude-opus-4-6".to_string(), "역할 자동 선택 chief (Phase 59)")),
-                        "lead" => Some(("claude-sonnet-4-6".to_string(), "역할 자동 선택 lead (Phase 59)")),
+                        "chief" => Some((
+                            "claude-opus-4-6".to_string(),
+                            "역할 자동 선택 chief (Phase 59)",
+                        )),
+                        "lead" => Some((
+                            "claude-sonnet-4-6".to_string(),
+                            "역할 자동 선택 lead (Phase 59)",
+                        )),
                         _ => None, // member uses CLI default (haiku or whatever claude default is)
                     }
                 }
@@ -2744,9 +2778,7 @@ pub(super) async fn execute_auto_stage_command(
                     &selected_agent.id,
                     &request_id,
                     "system",
-                    format!(
-                        "[Phase 59] 모델 선택: --model {model} (근거: {source})",
-                    ),
+                    format!("[Phase 59] 모델 선택: --model {model} (근거: {source})",),
                 );
                 &plan_model_settings_storage
             } else {
@@ -2915,8 +2947,7 @@ pub(super) async fn execute_auto_stage_command(
             if stage == "WORK" {
                 save_work_snapshot(workdir, &active_task.work_id, &stdout_capture_path).await;
                 // 다음 attempt에서 로드할 수 있도록 즉시 반영
-                snapshot_context_str =
-                    load_last_work_snapshot(workdir, &active_task.work_id).await;
+                snapshot_context_str = load_last_work_snapshot(workdir, &active_task.work_id).await;
             }
             last_outcome = super::CommandExecutionOutcome::failed(normalized_reason);
             continue 'attempt_loop;
@@ -3038,7 +3069,9 @@ pub(super) async fn execute_auto_stage_command(
             }
 
             // --- Phase 17: PLAN Quality Gate — 품질 점수 50 미만이면 재시도 ---
-            let plan_content = tokio::fs::read_to_string(&plan_file).await.unwrap_or_default();
+            let plan_content = tokio::fs::read_to_string(&plan_file)
+                .await
+                .unwrap_or_default();
             let plan_score = score_plan_quality(&plan_content);
             super::push_agent_stream_message(
                 push_tx,
@@ -3085,7 +3118,9 @@ pub(super) async fn execute_auto_stage_command(
 
             // --- Phase 26: reasoning-trace.md 품질 게이트 ---
             let reasoning_trace_file = work_output_dir.join("reasoning-trace.md");
-            let reasoning_content = tokio::fs::read_to_string(&reasoning_trace_file).await.unwrap_or_default();
+            let reasoning_content = tokio::fs::read_to_string(&reasoning_trace_file)
+                .await
+                .unwrap_or_default();
             let reasoning_exists = !reasoning_content.trim().is_empty();
 
             if !reasoning_exists {
@@ -3173,7 +3208,8 @@ pub(super) async fn execute_auto_stage_command(
                         .join("work")
                         .join(&active_task.work_id)
                         .join("plan-confidence.json");
-                    let conf_json = serde_json::json!({ "confidenceScore": confidence_score }).to_string();
+                    let conf_json =
+                        serde_json::json!({ "confidenceScore": confidence_score }).to_string();
                     let _ = tokio::fs::write(&conf_path, conf_json).await;
                 }
             }
@@ -3279,7 +3315,8 @@ pub(super) async fn execute_auto_stage_command(
                             ),
                         );
                         // Phase 49: parsed-plan.json → chief-brief.md 자동 생성
-                        let chief_brief = generate_chief_brief_from_parsed(parsed, &active_task.title);
+                        let chief_brief =
+                            generate_chief_brief_from_parsed(parsed, &active_task.title);
                         let brief_path = work_output_dir.join("chief-brief.md");
                         match tokio::fs::write(&brief_path, chief_brief).await {
                             Ok(()) => {
@@ -3357,7 +3394,8 @@ pub(super) async fn execute_auto_stage_command(
 
             // Phase 47 (formerly 45): 고복잡도 지시 자동 후속 분할 — phase-plan.md 생성 제안
             {
-                let complexity = super::organization_routing::compute_task_complexity_score(active_task);
+                let complexity =
+                    super::organization_routing::compute_task_complexity_score(active_task);
                 if complexity >= 30 {
                     // 고복잡도: phase-plan.md 파일이 있으면 후속 지시 초안으로 등록
                     let phase_plan_path = work_output_dir.join("phase-plan.md");
@@ -3408,8 +3446,8 @@ pub(super) async fn execute_auto_stage_command(
             let post_commit = read_git_head_commit(&workdir_path).await;
             let commit_changed = match (pre_head_commit.as_deref(), post_commit.as_deref()) {
                 (Some(before), Some(after)) => before != after,
-                (None, Some(_)) => true,   // 새 커밋 생성됨
-                (Some(_), None) => false,  // 비정상
+                (None, Some(_)) => true,  // 새 커밋 생성됨
+                (Some(_), None) => false, // 비정상
                 (None, None) => false,
             };
             if !commit_changed {
@@ -3801,7 +3839,8 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
                     .unwrap_or_default();
                 let cmds = extract_verified_commands_from_stdout(&stdout_content, &learn_base_cmds);
                 if !cmds.is_empty() {
-                    super::experience_store::save_learned_verifications(&learn_workdir, &cmds).await;
+                    super::experience_store::save_learned_verifications(&learn_workdir, &cmds)
+                        .await;
                 }
             });
         }
@@ -3837,12 +3876,9 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
 
         // Phase 43: REVIEW 단계 완료 시 품질 점수 계산 및 metrics 기록
         if stage == "REVIEW" {
-            if let Some(quality_score) = compute_review_quality_score(
-                workdir,
-                &active_task.work_id,
-                &selected_agent.id,
-            )
-            .await
+            if let Some(quality_score) =
+                compute_review_quality_score(workdir, &active_task.work_id, &selected_agent.id)
+                    .await
             {
                 super::push_agent_stream_message(
                     push_tx,
@@ -5357,8 +5393,7 @@ fn format_failure_hints_block(
     let mut lines: Vec<String> = Vec::new();
     for ep in episodes {
         // failure_kind 추출 (tagged_failure 형식 "failureKind=XYZ ...")
-        let kind = if let super::experience_store::EpisodeOutcome::Failed { reason } = &ep.outcome
-        {
+        let kind = if let super::experience_store::EpisodeOutcome::Failed { reason } = &ep.outcome {
             reason
                 .split_whitespace()
                 .find(|tok| tok.starts_with("failureKind="))
@@ -5420,22 +5455,30 @@ fn score_plan_quality(content: &str) -> u32 {
     let mut score: u32 = 0;
 
     // 1. Workstream 테이블 또는 섹션
-    if lower.contains("workstream") || lower.contains("워크스트림") || lower.contains("| owner |") {
+    if lower.contains("workstream") || lower.contains("워크스트림") || lower.contains("| owner |")
+    {
         score += 20;
     }
 
     // 2. 검증 명령어 섹션
-    if lower.contains("verification") || lower.contains("검증 명령") || lower.contains("verify") {
+    if lower.contains("verification") || lower.contains("검증 명령") || lower.contains("verify")
+    {
         score += 20;
     }
 
     // 3. 목표 파일 섹션
-    if lower.contains("target file") || lower.contains("목표 파일") || lower.contains("대상 파일") || lower.contains("수정 파일") {
+    if lower.contains("target file")
+        || lower.contains("목표 파일")
+        || lower.contains("대상 파일")
+        || lower.contains("수정 파일")
+    {
         score += 20;
     }
 
     // 4. 충분한 길이 + DoD/goal 언급
-    if content.len() >= 200 && (lower.contains("dod") || lower.contains("goal") || lower.contains("완료 기준")) {
+    if content.len() >= 200
+        && (lower.contains("dod") || lower.contains("goal") || lower.contains("완료 기준"))
+    {
         score += 20;
     }
 
@@ -5465,22 +5508,33 @@ pub(super) fn score_reasoning_trace(content: &str) -> u32 {
     let mut score: u32 = 0;
 
     // 1. 목표 요약 섹션
-    if lower.contains("목표 요약") || lower.contains("목표요약") || lower.contains("## 목표") || lower.contains("objective") {
+    if lower.contains("목표 요약")
+        || lower.contains("목표요약")
+        || lower.contains("## 목표")
+        || lower.contains("objective")
+    {
         score += 25;
     }
 
     // 2. 접근법 비교 섹션 (표 또는 목록)
-    if lower.contains("접근법 비교") || lower.contains("## 접근") || (lower.contains("접근법") && lower.contains("|")) {
+    if lower.contains("접근법 비교")
+        || lower.contains("## 접근")
+        || (lower.contains("접근법") && lower.contains("|"))
+    {
         score += 25;
     }
 
     // 3. 선택한 접근법 + 선택 근거
-    if (lower.contains("선택한 접근법") || lower.contains("## 선택")) && (lower.contains("근거") || lower.contains("이유") || lower.contains("because")) {
+    if (lower.contains("선택한 접근법") || lower.contains("## 선택"))
+        && (lower.contains("근거") || lower.contains("이유") || lower.contains("because"))
+    {
         score += 25;
     }
 
     // 4. 예상 리스크 섹션 + 최소 150자
-    if content.len() >= 150 && (lower.contains("예상 리스크") || lower.contains("## 리스크") || lower.contains("risk")) {
+    if content.len() >= 150
+        && (lower.contains("예상 리스크") || lower.contains("## 리스크") || lower.contains("risk"))
+    {
         score += 25;
     }
 
@@ -5503,8 +5557,12 @@ pub(super) fn score_plan_confidence(reasoning_trace_content: &str) -> u32 {
     let mut score: u32 = 0;
 
     // 1. 파일 탐색 증거 (head/cat/read 명령어 흔적)
-    if lower.contains("head -n") || lower.contains("cat ") || lower.contains("read ")
-        || lower.contains("파일을 읽") || lower.contains("확인했") || lower.contains("살펴봤")
+    if lower.contains("head -n")
+        || lower.contains("cat ")
+        || lower.contains("read ")
+        || lower.contains("파일을 읽")
+        || lower.contains("확인했")
+        || lower.contains("살펴봤")
     {
         score += 25;
     }
@@ -5524,14 +5582,22 @@ pub(super) fn score_plan_confidence(reasoning_trace_content: &str) -> u32 {
 
     // 3. 구체적인 리스크 완화 (코드·명령·파일 경로 언급)
     if (lower.contains("완화") || lower.contains("mitigation") || lower.contains("해결"))
-        && (lower.contains(".rs") || lower.contains(".ts") || lower.contains("cargo") || lower.contains("npm") || lower.contains("test"))
+        && (lower.contains(".rs")
+            || lower.contains(".ts")
+            || lower.contains("cargo")
+            || lower.contains("npm")
+            || lower.contains("test"))
     {
         score += 25;
     }
 
     // 4. 검증 가능한 예측 (테스트/빌드/명령 결과 언급)
-    if lower.contains("테스트 통과") || lower.contains("빌드 성공") || lower.contains("cargo check")
-        || lower.contains("cargo test") || lower.contains("npm test") || lower.contains("exit 0")
+    if lower.contains("테스트 통과")
+        || lower.contains("빌드 성공")
+        || lower.contains("cargo check")
+        || lower.contains("cargo test")
+        || lower.contains("npm test")
+        || lower.contains("exit 0")
         || lower.contains("예상 결과")
     {
         score += 25;
@@ -5568,7 +5634,11 @@ pub(super) async fn parse_review_report_high_risks(output_dir: &Path) -> Option<
         }
 
         // 다음 섹션이 나오면 종료
-        if in_risk_section && trimmed.starts_with("##") && !trimmed.to_lowercase().contains("리스크") && !trimmed.to_lowercase().contains("risk") {
+        if in_risk_section
+            && trimmed.starts_with("##")
+            && !trimmed.to_lowercase().contains("리스크")
+            && !trimmed.to_lowercase().contains("risk")
+        {
             break;
         }
 
@@ -5597,7 +5667,11 @@ pub(super) async fn parse_review_report_high_risks(output_dir: &Path) -> Option<
         // 목록 형식 (- [H] 또는 - **High**)
         if trimmed.starts_with('-') {
             let rest = trimmed.trim_start_matches('-').trim().to_lowercase();
-            if rest.starts_with("[h]") || rest.starts_with("high:") || rest.starts_with("(h)") || rest.starts_with("**h") {
+            if rest.starts_with("[h]")
+                || rest.starts_with("high:")
+                || rest.starts_with("(h)")
+                || rest.starts_with("**h")
+            {
                 let desc = trimmed.trim_start_matches('-').trim();
                 high_risks.push(truncate_with_ellipsis(desc, 80).to_string());
             }
@@ -5606,9 +5680,12 @@ pub(super) async fn parse_review_report_high_risks(output_dir: &Path) -> Option<
 
     // 내용 자체에 "High" 리스크 관련 키워드가 포함돼도 감지 (표 형식이 아닐 때 폴백)
     if high_risks.is_empty() {
-        let has_high_keyword = lower.contains("high risk") || lower.contains("high 리스크")
-            || lower.contains("| h |") || lower.contains("| high |")
-            || lower.contains("등급: h") || lower.contains("등급: high");
+        let has_high_keyword = lower.contains("high risk")
+            || lower.contains("high 리스크")
+            || lower.contains("| h |")
+            || lower.contains("| high |")
+            || lower.contains("등급: h")
+            || lower.contains("등급: high");
         if has_high_keyword {
             high_risks.push("review-report.md에 High 리스크 항목이 감지되었습니다.".to_string());
         }
@@ -5654,7 +5731,9 @@ pub(super) async fn extract_reasoning_approach(
         let mut section_lines: Vec<String> = Vec::new();
         for line in content.lines() {
             let trimmed = line.trim();
-            if trimmed.to_lowercase().contains("선택한 접근법") || trimmed.to_lowercase().contains("## 선택") {
+            if trimmed.to_lowercase().contains("선택한 접근법")
+                || trimmed.to_lowercase().contains("## 선택")
+            {
                 in_section = true;
                 continue;
             }
@@ -5677,15 +5756,41 @@ pub(super) async fn extract_reasoning_approach(
         let keywords: Vec<String> = section_text
             .split_whitespace()
             .filter(|word| {
-                let w = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '-' && c != '.');
-                w.len() >= 4 && !matches!(w.to_lowercase().as_str(), "the" | "and" | "for" | "with" | "that" | "this" | "from" | "into" | "using" | "있다" | "한다" | "것을" | "방법")
+                let w = word.trim_matches(|c: char| {
+                    !c.is_alphanumeric() && c != '_' && c != '-' && c != '.'
+                });
+                w.len() >= 4
+                    && !matches!(
+                        w.to_lowercase().as_str(),
+                        "the"
+                            | "and"
+                            | "for"
+                            | "with"
+                            | "that"
+                            | "this"
+                            | "from"
+                            | "into"
+                            | "using"
+                            | "있다"
+                            | "한다"
+                            | "것을"
+                            | "방법"
+                    )
             })
-            .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '-' && c != '.').to_lowercase())
+            .map(|word| {
+                word.trim_matches(|c: char| {
+                    !c.is_alphanumeric() && c != '_' && c != '-' && c != '.'
+                })
+                .to_lowercase()
+            })
             .collect::<std::collections::HashSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
 
-        return Some((keywords, truncate_with_ellipsis(&section_text, 300).to_string()));
+        return Some((
+            keywords,
+            truncate_with_ellipsis(&section_text, 300).to_string(),
+        ));
     }
 
     None
@@ -5713,12 +5818,21 @@ pub(super) async fn check_reasoning_consistency(
         .map(|p| p.to_lowercase())
         .collect();
 
-    let matched = approach_keywords.iter().filter(|kw| {
-        changed_paths_lower.iter().any(|path| path.contains(kw.as_str()))
-    }).count();
+    let matched = approach_keywords
+        .iter()
+        .filter(|kw| {
+            changed_paths_lower
+                .iter()
+                .any(|path| path.contains(kw.as_str()))
+        })
+        .count();
 
     let total = approach_keywords.len().min(8); // 상위 8개만 비교
-    let match_ratio = if total > 0 { matched as f64 / total as f64 } else { 1.0 };
+    let match_ratio = if total > 0 {
+        matched as f64 / total as f64
+    } else {
+        1.0
+    };
 
     // 매칭률 30% 미만이면 불일치 경고
     if match_ratio < 0.30 && total >= 3 {
@@ -5982,8 +6096,7 @@ pub(super) fn validate_workstream_quality(plan_content: &str) -> Option<String> 
     let lower = plan_content.to_lowercase();
 
     // 1) Workstream 절 자체가 없는지
-    let has_workstream_section =
-        lower.contains("workstream") || lower.contains("워크스트림");
+    let has_workstream_section = lower.contains("workstream") || lower.contains("워크스트림");
     if !has_workstream_section {
         return Some(
             "execution-plan.md에 Workstream 섹션이 없습니다. \
@@ -5993,9 +6106,8 @@ pub(super) fn validate_workstream_quality(plan_content: &str) -> Option<String> 
     }
 
     // 2) Owner 열이 있는지 (테이블 헤더에 owner 포함)
-    let has_owner = lower.contains("| owner |")
-        || lower.contains("|owner|")
-        || lower.contains("owner :");
+    let has_owner =
+        lower.contains("| owner |") || lower.contains("|owner|") || lower.contains("owner :");
     if !has_owner {
         return Some(
             "Workstream 테이블에 Owner 열이 없습니다. \
@@ -6109,7 +6221,8 @@ pub(super) async fn load_dod_from_plan(workdir: &Path, work_id: &str) -> Option<
                 .join("\n");
             return Some(format!(
                 "[PLAN 기반 DoD 체크리스트 (Phase 35)]\n\
-                아래 항목들이 모두 충족됐는지 검증하세요:\n{}", list
+                아래 항목들이 모두 충족됐는지 검증하세요:\n{}",
+                list
             ));
         }
     }
@@ -6246,9 +6359,7 @@ pub(super) fn extract_verified_commands_from_stdout(
             continue;
         }
         // 쉘 프롬프트나 로그 접두사 제거 후 실제 명령어 추출
-        let raw_cmd = trimmed
-            .trim_start_matches(['$', '>', '#'])
-            .trim();
+        let raw_cmd = trimmed.trim_start_matches(['$', '>', '#']).trim();
         for prefix in CMD_PREFIXES {
             if raw_cmd.starts_with(prefix) {
                 let cmd = raw_cmd.to_string();
@@ -6304,8 +6415,11 @@ pub(super) async fn emit_work_progress_events(
         }
 
         // 파일 생성/수정 감지
-        if (trimmed.contains("Writing") || trimmed.contains("Created") || trimmed.contains("Modified")
-            || trimmed.contains("Wrote") || trimmed.contains("Saved"))
+        if (trimmed.contains("Writing")
+            || trimmed.contains("Created")
+            || trimmed.contains("Modified")
+            || trimmed.contains("Wrote")
+            || trimmed.contains("Saved"))
             && (trimmed.contains('/') || trimmed.contains('.'))
         {
             let summary = truncate_with_ellipsis(trimmed, 100).to_string();
@@ -6347,7 +6461,12 @@ pub(super) async fn emit_work_progress_events(
         let summary = format!(
             "[Phase 40] 파일 변경 {} 건: {}",
             file_events.len(),
-            file_events.iter().take(3).cloned().collect::<Vec<_>>().join(" | ")
+            file_events
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" | ")
         );
         super::push_agent_stream_message(
             push_tx,
@@ -6506,9 +6625,8 @@ pub(super) async fn detect_and_hint_merge_conflicts(
     }
 
     // stdout에서 충돌 마커 확인
-    let stdout_has_conflict_markers = stdout.contains("<<<<<<<")
-        || stdout.contains("=======")
-        || stdout.contains(">>>>>>>");
+    let stdout_has_conflict_markers =
+        stdout.contains("<<<<<<<") || stdout.contains("=======") || stdout.contains(">>>>>>>");
 
     if conflicted_files.is_empty() && !stdout_has_conflict_markers {
         return None;
@@ -6517,7 +6635,12 @@ pub(super) async fn detect_and_hint_merge_conflicts(
     let files_list = if conflicted_files.is_empty() {
         "(stdout에서 충돌 마커 감지됨, 파일 불명)".to_string()
     } else {
-        conflicted_files.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
+        conflicted_files
+            .iter()
+            .take(5)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ")
     };
 
     Some(format!(
@@ -6568,7 +6691,12 @@ pub(super) fn parse_structured_plan(content: &str) -> Option<ParsedPlan> {
     let mut workstreams: Vec<ParsedWorkstream> = Vec::new();
 
     #[derive(PartialEq)]
-    enum Section { None, TargetFiles, Verification, Workstreams }
+    enum Section {
+        None,
+        TargetFiles,
+        Verification,
+        Workstreams,
+    }
     let mut current_section = Section::None;
     let mut current_ws: Option<ParsedWorkstream> = None;
 
@@ -6579,21 +6707,33 @@ pub(super) fn parse_structured_plan(content: &str) -> Option<ParsedPlan> {
         if stripped.starts_with("target_files:") {
             current_section = Section::TargetFiles;
         } else if stripped.starts_with("verification:") {
-            if let Some(ws) = current_ws.take() { workstreams.push(ws); }
+            if let Some(ws) = current_ws.take() {
+                workstreams.push(ws);
+            }
             current_section = Section::Verification;
         } else if stripped.starts_with("workstreams:") {
             current_section = Section::Workstreams;
         } else if current_section == Section::TargetFiles && stripped.starts_with("- ") {
             let val = stripped[2..].trim().trim_matches('"').to_string();
-            if !val.is_empty() { target_files.push(val); }
+            if !val.is_empty() {
+                target_files.push(val);
+            }
         } else if current_section == Section::Verification && stripped.starts_with("- ") {
             let val = stripped[2..].trim().trim_matches('"').to_string();
-            if !val.is_empty() { verification.push(val); }
+            if !val.is_empty() {
+                verification.push(val);
+            }
         } else if current_section == Section::Workstreams {
             if stripped.starts_with("- id:") {
-                if let Some(ws) = current_ws.take() { workstreams.push(ws); }
+                if let Some(ws) = current_ws.take() {
+                    workstreams.push(ws);
+                }
                 let id = stripped[5..].trim().trim_matches('"').to_string();
-                current_ws = Some(ParsedWorkstream { id, owner: String::new(), files: Vec::new() });
+                current_ws = Some(ParsedWorkstream {
+                    id,
+                    owner: String::new(),
+                    files: Vec::new(),
+                });
             } else if stripped.starts_with("owner:") && indent > 0 {
                 if let Some(ref mut ws) = current_ws {
                     ws.owner = stripped[6..].trim().trim_matches('"').to_string();
@@ -6605,24 +6745,34 @@ pub(super) fn parse_structured_plan(content: &str) -> Option<ParsedPlan> {
                     for f in inner.split(',') {
                         let f = f.trim().trim_matches('"').to_string();
                         if !f.is_empty() {
-                            if let Some(ref mut ws) = current_ws { ws.files.push(f); }
+                            if let Some(ref mut ws) = current_ws {
+                                ws.files.push(f);
+                            }
                         }
                     }
                 }
             } else if stripped.starts_with("- ") && indent > 2 {
                 let val = stripped[2..].trim().trim_matches('"').to_string();
                 if !val.is_empty() {
-                    if let Some(ref mut ws) = current_ws { ws.files.push(val); }
+                    if let Some(ref mut ws) = current_ws {
+                        ws.files.push(val);
+                    }
                 }
             }
         }
     }
-    if let Some(ws) = current_ws.take() { workstreams.push(ws); }
+    if let Some(ws) = current_ws.take() {
+        workstreams.push(ws);
+    }
 
     if target_files.is_empty() && verification.is_empty() && workstreams.is_empty() {
         return None;
     }
-    Some(ParsedPlan { target_files, verification, workstreams })
+    Some(ParsedPlan {
+        target_files,
+        verification,
+        workstreams,
+    })
 }
 
 // ── Phase 45: REVIEW 달성도 점수 파서 ────────────────────────────────────────
@@ -6637,7 +6787,10 @@ pub(super) async fn parse_review_completion_pct(output_dir: &Path) -> Option<(us
         .or_else(|| lower.find("## plan achievement"))
         .or_else(|| lower.find("## 달성도"))?;
     let section = &content[section_start..];
-    let section_end = section[3..].find("\n## ").map(|i| i + 3).unwrap_or(section.len());
+    let section_end = section[3..]
+        .find("\n## ")
+        .map(|i| i + 3)
+        .unwrap_or(section.len());
     let table_section = &section[..section_end];
 
     let mut total = 0usize;
@@ -6645,13 +6798,19 @@ pub(super) async fn parse_review_completion_pct(output_dir: &Path) -> Option<(us
 
     for line in table_section.lines() {
         let trimmed = line.trim();
-        if !trimmed.starts_with('|') || trimmed.starts_with("|---") || trimmed.contains("계획 항목") {
+        if !trimmed.starts_with('|') || trimmed.starts_with("|---") || trimmed.contains("계획 항목")
+        {
             continue;
         }
         let cols: Vec<&str> = trimmed.split('|').collect();
-        if cols.len() < 3 { continue; }
+        if cols.len() < 3 {
+            continue;
+        }
         total += 1;
-        let status_col = cols.get(2).map(|s| s.trim().to_lowercase()).unwrap_or_default();
+        let status_col = cols
+            .get(2)
+            .map(|s| s.trim().to_lowercase())
+            .unwrap_or_default();
         if status_col.contains('✅')
             || status_col.contains("완료")
             || status_col.contains("달성")
@@ -6663,7 +6822,11 @@ pub(super) async fn parse_review_completion_pct(output_dir: &Path) -> Option<(us
         }
     }
 
-    if total == 0 { None } else { Some((achieved, total)) }
+    if total == 0 {
+        None
+    } else {
+        Some((achieved, total))
+    }
 }
 
 // ── Phase 46 (formerly 43): REVIEW 자동 품질 점수 (키워드 기반) ──────────────
@@ -6747,7 +6910,12 @@ async fn load_parsed_plan_supplement(workdir: &Path, work_id: &str) -> Option<St
                         .workstreams
                         .iter()
                         .map(|ws| {
-                            format!("{} → owner={} files={}", ws.id, ws.owner, ws.files.join(","))
+                            format!(
+                                "{} → owner={} files={}",
+                                ws.id,
+                                ws.owner,
+                                ws.files.join(",")
+                            )
                         })
                         .collect();
                     parts.push(format!("workstreams: {}", ws_str.join("; ")));
@@ -6784,7 +6952,12 @@ fn generate_chief_brief_from_parsed(plan: &ParsedPlan, task_title: &str) -> Stri
         lines.push("| ID | Owner | 파일 범위 |".to_string());
         lines.push("|---|---|---|".to_string());
         for ws in &plan.workstreams {
-            lines.push(format!("| {} | {} | {} |", ws.id, ws.owner, ws.files.join(", ")));
+            lines.push(format!(
+                "| {} | {} | {} |",
+                ws.id,
+                ws.owner,
+                ws.files.join(", ")
+            ));
         }
     }
     lines.push(String::new());
@@ -6869,11 +7042,7 @@ pub(super) async fn maybe_create_pr(
     directive_text: &str,
 ) -> Option<String> {
     // 1. Check that `gh` binary is available.
-    let gh_check = Command::new("which")
-        .arg("gh")
-        .output()
-        .await
-        .ok()?;
+    let gh_check = Command::new("which").arg("gh").output().await.ok()?;
     if !gh_check.status.success() {
         return None;
     }
@@ -6886,14 +7055,22 @@ pub(super) async fn maybe_create_pr(
 
     // 3. Get current branch name.
     let branch_output = Command::new("git")
-        .args(["-C", &workdir.to_string_lossy(), "rev-parse", "--abbrev-ref", "HEAD"])
+        .args([
+            "-C",
+            &workdir.to_string_lossy(),
+            "rev-parse",
+            "--abbrev-ref",
+            "HEAD",
+        ])
         .output()
         .await
         .ok()?;
     if !branch_output.status.success() {
         return None;
     }
-    let branch = String::from_utf8_lossy(&branch_output.stdout).trim().to_string();
+    let branch = String::from_utf8_lossy(&branch_output.stdout)
+        .trim()
+        .to_string();
 
     // 4. Skip if already on main/master — no PR needed.
     if branch == "main" || branch == "master" || branch.is_empty() || branch == "HEAD" {
@@ -6920,14 +7097,7 @@ pub(super) async fn maybe_create_pr(
     // 6. Run gh pr create.
     let output = Command::new("gh")
         .args([
-            "pr",
-            "create",
-            "--title",
-            &pr_title,
-            "--body",
-            &pr_body,
-            "--head",
-            &branch,
+            "pr", "create", "--title", &pr_title, "--body", &pr_body, "--head", &branch,
         ])
         .current_dir(workdir)
         .output()
@@ -7003,7 +7173,10 @@ pub(super) async fn load_last_work_snapshot(workdir: &Path, work_id: &str) -> Op
         return None;
     }
     let excerpt = truncate_with_ellipsis(trimmed, 3_000);
-    Some(format!("[이전 실행 스냅샷 — 마지막 WORK 출력, 재시도 참고]\n{}", excerpt))
+    Some(format!(
+        "[이전 실행 스냅샷 — 마지막 WORK 출력, 재시도 참고]\n{}",
+        excerpt
+    ))
 }
 
 // ── Phase 60: WORK stdout 진행률 감지 ────────────────────────────────────────
@@ -7052,7 +7225,12 @@ pub(super) fn detect_progress_percent(line: &str) -> Option<u8> {
         let parts: Vec<&str> = lower.split_whitespace().collect();
         for i in 0..parts.len().saturating_sub(2) {
             if parts[i] == "step" {
-                if let Ok(n) = parts.get(i + 1).unwrap_or(&"").trim_end_matches(':').parse::<u64>() {
+                if let Ok(n) = parts
+                    .get(i + 1)
+                    .unwrap_or(&"")
+                    .trim_end_matches(':')
+                    .parse::<u64>()
+                {
                     if parts.get(i + 2) == Some(&"of") {
                         if let Ok(d) = parts.get(i + 3).unwrap_or(&"").parse::<u64>() {
                             if d > 0 && n <= d {

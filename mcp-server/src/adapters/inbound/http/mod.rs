@@ -1,7 +1,7 @@
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, patch, post},
 };
@@ -16,23 +16,22 @@ use crate::{
             RuntimeAgentMessageResponse, RuntimeApprovalValidateRequest,
             RuntimeApprovalValidateResponse, RuntimeCommandCancelRequest, RuntimeCommandRequest,
             RuntimeCommandResponse, RuntimeCreateAgentRequest, RuntimeCycleReportResponse,
-            RuntimeExperienceStatsResponse, RuntimeExperienceTimelineResponse,
-            RuntimeNextDirectiveSuggestionResponse,
             RuntimeDirectiveDraftRequest, RuntimeDirectiveDraftResponse, RuntimeDirectiveRequest,
             RuntimeDirectiveResponse, RuntimeDirectiveStatusResponse,
+            RuntimeExperienceStatsResponse, RuntimeExperienceTimelineResponse,
             RuntimeMemberScorePolicyApplyRequest, RuntimeMemberScorePolicyApplyResponse,
             RuntimeMemberScorePolicyApproveRequest, RuntimeMemberScorePolicyApproveResponse,
             RuntimeMemberScorePolicyPreviewRequest, RuntimeMemberScorePolicyPreviewResponse,
             RuntimeMemberScorePolicyRollbackRequest, RuntimeMemberScorePolicyRollbackResponse,
-            RuntimeMetricsResponse, RuntimeOperatingModeRequest, RuntimeOperatingModeResponse,
-            RuntimeOrgChartResponse, RuntimeProvidersResponse, RuntimeSaveAgentLayoutRequest,
-            RuntimeScalingPolicyRequest, RuntimeScalingPolicyResponse,
-            RuntimeScalingPolicySaveResponse, RuntimeScalingReconcileRequest,
-            RuntimeScalingReconcileResponse, RuntimeScalingStatusResponse, RuntimeSettingsRequest,
-            RuntimeSettingsResponse, RuntimeSnapshot, RuntimeTaskActionRequest,
-            RuntimeUpdateAgentRequest, RuntimeUserApprovalRequest, RuntimeUserApprovalResponse,
-            RuntimeWorktreeDeleteRequest, RuntimeWorktreeDeleteResponse, RuntimeWorktreesResponse,
-            WorkdirRequest,
+            RuntimeMetricsResponse, RuntimeNextDirectiveSuggestionResponse,
+            RuntimeOperatingModeRequest, RuntimeOperatingModeResponse, RuntimeOrgChartResponse,
+            RuntimeProvidersResponse, RuntimeSaveAgentLayoutRequest, RuntimeScalingPolicyRequest,
+            RuntimeScalingPolicyResponse, RuntimeScalingPolicySaveResponse,
+            RuntimeScalingReconcileRequest, RuntimeScalingReconcileResponse,
+            RuntimeScalingStatusResponse, RuntimeSettingsRequest, RuntimeSettingsResponse,
+            RuntimeSnapshot, RuntimeTaskActionRequest, RuntimeUpdateAgentRequest,
+            RuntimeUserApprovalRequest, RuntimeUserApprovalResponse, RuntimeWorktreeDeleteRequest,
+            RuntimeWorktreeDeleteResponse, RuntimeWorktreesResponse, WorkdirRequest,
         },
         errors::ApplicationError,
         ports::outbound::{ResetMode, RuntimeUserAgent, RuntimeUserLayout},
@@ -910,16 +909,32 @@ async fn cycle_report_export(
     let mut headers = HeaderMap::new();
     headers.insert(
         axum::http::header::CONTENT_TYPE,
-        "text/markdown; charset=utf-8".parse().unwrap(),
+        HeaderValue::from_static("text/markdown; charset=utf-8"),
     );
-    headers.insert(
-        axum::http::header::CONTENT_DISPOSITION,
-        format!("attachment; filename=\"{}\"", filename)
-            .parse()
-            .unwrap(),
-    );
+    let content_disposition = HeaderValue::from_str(&format!(
+        "attachment; filename=\"{}\"",
+        sanitize_ascii_filename(&filename)
+    ))
+    .map_err(|error| ApplicationError::Runtime(format!("응답 헤더 생성 실패: {error}")))?;
+    headers.insert(axum::http::header::CONTENT_DISPOSITION, content_disposition);
 
     Ok((headers, content).into_response())
+}
+
+fn sanitize_ascii_filename(filename: &str) -> String {
+    let mut sanitized = String::with_capacity(filename.len());
+    for ch in filename.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+            sanitized.push(ch);
+        } else {
+            sanitized.push('_');
+        }
+    }
+    if sanitized.is_empty() {
+        "cycle-report.md".to_string()
+    } else {
+        sanitized
+    }
 }
 
 async fn experience_stats(
@@ -927,10 +942,7 @@ async fn experience_stats(
     Query(query): Query<ExperienceStatsQuery>,
 ) -> Result<Json<RuntimeExperienceStatsResponse>, ApiError> {
     let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
-    let stats = state
-        .runtime_service
-        .get_experience_stats(workdir)
-        .await?;
+    let stats = state.runtime_service.get_experience_stats(workdir).await?;
     Ok(Json(stats))
 }
 
@@ -968,10 +980,7 @@ struct AgentHeatmapQuery {
 async fn agent_heatmap(
     State(state): State<AppState>,
     Query(query): Query<AgentHeatmapQuery>,
-) -> Result<
-    Json<crate::application::dto::runtime::RuntimeAgentHeatmapResponse>,
-    ApiError,
-> {
+) -> Result<Json<crate::application::dto::runtime::RuntimeAgentHeatmapResponse>, ApiError> {
     let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
     let heatmap = state.runtime_service.get_agent_heatmap(workdir).await?;
     Ok(Json(heatmap))
@@ -986,10 +995,7 @@ struct CycleCompletionQuery {
 async fn cycle_completion(
     State(state): State<AppState>,
     Query(query): Query<CycleCompletionQuery>,
-) -> Result<
-    Json<crate::application::dto::runtime::RuntimeCycleCompletionResponse>,
-    ApiError,
-> {
+) -> Result<Json<crate::application::dto::runtime::RuntimeCycleCompletionResponse>, ApiError> {
     let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
     let result = state.runtime_service.get_cycle_completion(workdir).await?;
     Ok(Json(result))
@@ -1004,10 +1010,7 @@ struct DirectiveHistoryQuery {
 async fn directive_history(
     State(state): State<AppState>,
     Query(query): Query<DirectiveHistoryQuery>,
-) -> Result<
-    Json<crate::application::dto::runtime::RuntimeDirectiveHistoryResponse>,
-    ApiError,
-> {
+) -> Result<Json<crate::application::dto::runtime::RuntimeDirectiveHistoryResponse>, ApiError> {
     let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
     let result = state.runtime_service.get_directive_history(workdir).await?;
     Ok(Json(result))
