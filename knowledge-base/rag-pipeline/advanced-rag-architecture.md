@@ -1,3 +1,9 @@
+---
+domain: rag-pipeline
+audience: [chief, lead, member]
+keywords: [advanced,rag,architecture]
+last-updated: 2026-03-01
+---
 # Advanced RAG 아키텍처 설계 지침
 
 > **작성자:** 수석 데이터 엔지니어 (RAG 시스템 설계 담당)
@@ -232,7 +238,7 @@ Graph 없이 주제 기반 문서 그룹을 구성하여 관련 문서 집합 �
 | Plan | 문서 도메인/규모 분석 → 청킹 전략 결정 |
 | Work | 인덱스 구축, 파이프라인 실행 |
 | Review | 검색 품질 평가 (Recall@K, MRR, NDCG) |
-| Compound | 실패 케이스를 `docs/solutions/`에 기록, 프롬프트 템플릿 고도화 |
+| Compound | 실패 케이스를 `knowledge-base/history/solutions/`에 기록, 프롬프트 템플릿 고도화 |
 
 ---
 
@@ -240,5 +246,5 @@ Graph 없이 주제 기반 문서 그룹을 구성하여 관련 문서 집합 �
 
 - [`rag-chunking-strategy.md`](./rag-chunking-strategy.md) - 청킹 전략 상세
 - [`rag-search-pipeline.md`](./rag-search-pipeline.md) - 검색 파이프라인 상세
-- [`docs/agents/personas/rag-data-engineer.md`](../docs/agents/personas/rag-data-engineer.md) - RAG 엔지니어 에이전트 페르소나
-- [`docs/agents/roles/rag-engineer.md`](../docs/agents/roles/rag-engineer.md) - RAG 엔지니어 역할 정의
+- [`knowledge-base/agents/personas/rag-data-engineer.md`](../agents/personas/rag-data-engineer.md) - RAG 엔지니어 에이전트 페르소나
+- [`knowledge-base/agents/roles/rag-engineer.md`](../agents/roles/rag-engineer.md) - RAG 엔지니어 역할 정의

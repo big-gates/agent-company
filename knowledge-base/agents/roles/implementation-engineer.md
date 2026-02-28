@@ -1,3 +1,9 @@
+---
+domain: agents
+audience: [chief, lead, member]
+keywords: [implementation,engineer]
+last-updated: 2026-03-01
+---
 # implementation-engineer
 
 ## Role Name
@@ -22,7 +28,7 @@
 
 ## Input Contract
 
-- 입력 문서: `docs/plans/<work-id>-plan.md`, `project-guidelines/architecture.md`
+- 입력 문서: `knowledge-base/history/plans/<work-id>-plan.md`, `knowledge-base/technical/architecture.md`
 - 선행 조건: 범위 및 DoD 승인 완료
 
 ## Output Contract

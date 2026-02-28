@@ -1,3 +1,9 @@
+---
+domain: agents
+audience: [chief, lead, member]
+keywords: [persona,template]
+last-updated: 2026-03-01
+---
 # <agent-id>
 
 ## Agent Type

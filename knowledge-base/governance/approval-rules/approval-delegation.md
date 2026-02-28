@@ -1,3 +1,9 @@
+---
+domain: governance
+audience: [chief, lead]
+keywords: [approval,delegation]
+last-updated: 2026-03-01
+---
 # Approval Delegation
 
 ## 목적
@@ -50,7 +56,7 @@
   - 보안, 개인정보, 인증/권한
   - 결제/정산
   - 데이터 손실 가능성이 있는 변경
-- 모드별 상세 전결 표준은 `project-guidelines/operating-modes.md`를 기준으로 한다.
+- 모드별 상세 전결 표준은 `knowledge-base/governance/approval-rules/operating-modes.md`를 기준으로 한다.
 
 ## 시스템 적용 규칙
 
@@ -62,7 +68,7 @@
 
 ## 변경 관리
 
-- 전결 매트릭스 변경 시 `project-guidelines/api-contract.md`를 함께 갱신한다.
-- 조직 레벨 정의 변경 시 `project-guidelines/data-model.md`를 함께 갱신한다.
-- CEO 지시 라우팅 변경 시 `project-guidelines/ceo-command-orchestration.md`를 함께 갱신한다.
-- 역할 탄력 전결 변경 시 `project-guidelines/role-capacity-scaling.md`를 함께 갱신한다.
+- 전결 매트릭스 변경 시 `knowledge-base/technical/api-contract.md`를 함께 갱신한다.
+- 조직 레벨 정의 변경 시 `knowledge-base/technical/data-model.md`를 함께 갱신한다.
+- CEO 지시 라우팅 변경 시 `knowledge-base/operations/ceo-command-orchestration.md`를 함께 갱신한다.
+- 역할 탄력 전결 변경 시 `knowledge-base/governance/approval-rules/role-capacity-scaling.md`를 함께 갱신한다.

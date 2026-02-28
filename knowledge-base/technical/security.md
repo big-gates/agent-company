@@ -1,3 +1,9 @@
+---
+domain: technical
+audience: [chief, lead, member]
+keywords: [security]
+last-updated: 2026-03-01
+---
 # Security
 
 ## 기본 원칙

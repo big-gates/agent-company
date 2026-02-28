@@ -1,3 +1,9 @@
+---
+domain: operations
+audience: [chief, lead, member]
+keywords: [f2,f3,rehearsal,restart,plan]
+last-updated: 2026-03-01
+---
 # F2/F3 Rehearsal Restart Plan
 
 ## 목적

@@ -1,3 +1,9 @@
+---
+domain: governance
+audience: [chief, lead]
+keywords: [chief,operating,charter]
+last-updated: 2026-03-01
+---
 # Chief Operating Charter
 
 ## 책임 범위
@@ -16,16 +22,16 @@
   - 도메인 소유 경로 문서와 정책을 관리
 - chief-integration:
   - cross-chief 충돌 조정 책임자
-  - `docs/chiefs/shared/decision-<YYYY-MM-DD>-<slug>.md` 관리
+  - `knowledge-base/governance/chiefs/shared/decision-<YYYY-MM-DD>-<slug>.md` 관리
   - 사이클 종료 전 최종 통합 승인 담당
 
 ## 필수 산출물
 
-- `docs/plans/<work-id>-plan.md` 승인 이력
-- `docs/plans/<directive-id>-directive.md` 라우팅/분해 이력
-- `docs/reviews/<work-id>-review.md` 최종 판정 이력
-- `docs/solutions/<slug>.md` 재발 방지 승인 이력
-- 교차 의사결정 로그: `docs/chiefs/shared/decision-<YYYY-MM-DD>-<slug>.md`
+- `knowledge-base/history/plans/<work-id>-plan.md` 승인 이력
+- `knowledge-base/history/plans/<directive-id>-directive.md` 라우팅/분해 이력
+- `knowledge-base/history/reviews/<work-id>-review.md` 최종 판정 이력
+- `knowledge-base/history/solutions/<slug>.md` 재발 방지 승인 이력
+- 교차 의사결정 로그: `knowledge-base/governance/chiefs/shared/decision-<YYYY-MM-DD>-<slug>.md`
 
 ## 승인 필수 항목
 

@@ -1,3 +1,9 @@
+---
+domain: operations
+audience: [chief, lead, member]
+keywords: [workdir,guideline,resolution]
+last-updated: 2026-03-01
+---
 # 작업 디렉토리 지침 해석 표준
 
 ## 1) 목적

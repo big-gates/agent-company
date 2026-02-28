@@ -1,15 +1,30 @@
+---
+domain: technical
+audience: [chief, lead, member]
+keywords: [architecture]
+last-updated: 2026-03-01
+---
 # Architecture
 
 ## 시스템 구성
 
-- CEO Dashboard: 사용자(CEO)가 지시(`directive`)를 제출/추적/최종 승인하는 UI
-- MCP Server: Rust 기반 실시간 세션/이벤트 처리, Web과 HTTP/WebSocket 통신
-- Orchestrator: `directive -> chief-brief -> work-order` 라우팅과 상태 전이 관리
-- Capacity Controller: `lead/member` 자동 증감 판단 및 적용
-- Agent Runtime: 모델별 어댑터(`claude`, `gemini`, `codex`)
-- Storage: 에이전트 정의, 지시/작업 상태, 메시지/감사 로그 저장
+- component: CEO Dashboard
+  - function: directive 제출/추적/최종 승인
+  - interface: Web UI (React/Vite)
+- component: MCP Server
+  - function: 실시간 세션/이벤트 처리
+  - interface: HTTP REST + WebSocket
+  - tech: Rust/Axum
+- component: Orchestrator
+  - function: directive → chief-brief → work-order 라우팅, 상태 전이
+- component: Capacity Controller
+  - function: lead/member 자동 증감 판단/적용
+- component: Agent Runtime
+  - function: 모델별 CLI 실행 (claude, gemini, codex)
+- component: Storage
+  - function: 에이전트 정의, 지시/작업 상태, 메시지/감사 로그 저장
 
-전체 프로그램 구성 SoT는 `project-guidelines/program-composition.md`를 단일 기준으로 사용한다.
+- SoT: `knowledge-base/technical/program-composition.md`
 
 ## 실행 토폴로지 (Mandatory)
 
@@ -20,8 +35,8 @@
 5. 실행 결과는 `member -> lead -> chief -> CEO`로 상향 보고한다.
 6. Capacity Controller는 backlog/SLA/risk 기준으로 `lead/member`를 탄력 조정한다.
 
-세부 운영 기준은 `project-guidelines/ceo-command-orchestration.md`를 단일 기준(SoT)으로 사용한다.
-스케일링 세부 기준은 `project-guidelines/role-capacity-scaling.md`를 단일 기준(SoT)으로 사용한다.
+세부 운영 기준은 `knowledge-base/operations/ceo-command-orchestration.md`를 단일 기준(SoT)으로 사용한다.
+스케일링 세부 기준은 `knowledge-base/governance/approval-rules/role-capacity-scaling.md`를 단일 기준(SoT)으로 사용한다.
 
 ## 원칙
 
@@ -30,8 +45,8 @@
 - `chief`는 고정 계층으로 유지하고 자동 스케일 대상에서 제외한다.
 - 업무 상태 전이는 명시적 상태 머신으로 관리한다.
 - 감사 추적을 위해 모든 의사소통 이벤트를 저장한다.
-- MCP 서버 구현은 `project-guidelines/mcp-server-rust-architecture.md`를 준수한다.
-- 프로그램 구성 변경 시 `project-guidelines/program-composition.md`를 반드시 함께 갱신한다.
+- MCP 서버 구현은 `knowledge-base/technical/mcp-server-rust-architecture.md`를 준수한다.
+- 프로그램 구성 변경 시 `knowledge-base/technical/program-composition.md`를 반드시 함께 갱신한다.
 
 ## 이중 운영 모드 반영
 
@@ -40,7 +55,7 @@
 - 고위험(`security`, `data`, `billing`)은 모드와 무관하게 `chief` 이상 승인으로 강제한다.
 - 이벤트 로그에는 `operatingMode`, `riskLevel`, `approvalRuleVersion`을 기록한다.
 
-세부 운영 기준은 `project-guidelines/operating-modes.md`와 `project-guidelines/silicon-valley-workstyle.md`를 따른다.
+세부 운영 기준은 `knowledge-base/governance/approval-rules/operating-modes.md`와 `knowledge-base/technical/silicon-valley-workstyle.md`를 따른다.
 
 ## 워킹 디렉터리 간 협업 확장 원칙
 
@@ -59,4 +74,4 @@
    - 단일 workdir 로그와 교차 협업 로그를 request-id로 연결 가능해야 한다.
    - 교차 협업 이벤트는 재현 가능한 증빙 경로를 남긴다.
 
-세부 기준은 `project-guidelines/cross-workdir-collaboration.md`를 단일 기준(SoT)으로 사용한다.
+세부 기준은 `knowledge-base/technical/cross-workdir-collaboration.md`를 단일 기준(SoT)으로 사용한다.

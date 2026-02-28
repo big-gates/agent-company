@@ -1,3 +1,9 @@
+---
+domain: agents
+audience: [chief, lead, member]
+keywords: [delivery,lead]
+last-updated: 2026-03-01
+---
 # delivery-lead
 
 ## Role Name
@@ -22,7 +28,7 @@
 
 ## Input Contract
 
-- 입력 문서: `docs/plans/<work-id>-plan.md`, `docs/agents/goal-lifecycle.md`
+- 입력 문서: `knowledge-base/history/plans/<work-id>-plan.md`, `knowledge-base/agents/goal-lifecycle.md`
 - 선행 조건: chief 승인된 계획과 DoD
 
 ## Output Contract

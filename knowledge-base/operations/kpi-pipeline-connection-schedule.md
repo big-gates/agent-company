@@ -1,3 +1,9 @@
+---
+domain: operations
+audience: [chief, lead, member]
+keywords: [kpi,pipeline,connection,schedule]
+last-updated: 2026-03-01
+---
 # KPI Pipeline Connection Schedule
 
 ## 목적

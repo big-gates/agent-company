@@ -1,8 +1,14 @@
+---
+domain: agents
+audience: [chief, lead, member]
+keywords: [rag,engineer]
+last-updated: 2026-03-01
+---
 # RAG Engineer - 역할 정의
 
-> **파일 경로:** `docs/agents/roles/rag-engineer.md`
+> **파일 경로:** `knowledge-base/agents/roles/rag-engineer.md`
 > **최종 수정:** 2026-02-23
-> **관련 페르소나:** [`docs/agents/personas/rag-data-engineer.md`](../personas/rag-data-engineer.md)
+> **관련 페르소나:** [`knowledge-base/agents/personas/rag-data-engineer.md`](../personas/rag-data-engineer.md)
 
 ---
 
@@ -196,19 +202,19 @@ interface RAGAnswerPackage {
 
 ### 주간 (Weekly)
 - [ ] Recall@10, Faithfulness 측정 및 기록
-- [ ] 실패 케이스 5개 이상 → 패턴 분석 및 `docs/solutions/` 기록
+- [ ] 실패 케이스 5개 이상 → 패턴 분석 및 `knowledge-base/history/solutions/` 기록
 - [ ] 캐시 히트율 확인 및 캐싱 전략 조정
 
 ### 월간 (Monthly)
 - [ ] 전체 평가 데이터셋 재실행
 - [ ] 임베딩 모델 성능 벤치마크 검토
 - [ ] 비용 최적화 기회 검토 (불필요 재인덱싱, API 호출 최적화)
-- [ ] `project-guidelines/advanced-rag-architecture.md` 업데이트 필요 여부 검토
+- [ ] `knowledge-base/rag-pipeline/advanced-rag-architecture.md` 업데이트 필요 여부 검토
 
 ---
 
 ## 관련 지침서
 
-- [`project-guidelines/advanced-rag-architecture.md`](../../project-guidelines/advanced-rag-architecture.md)
-- [`project-guidelines/rag-chunking-strategy.md`](../../project-guidelines/rag-chunking-strategy.md)
-- [`project-guidelines/rag-search-pipeline.md`](../../project-guidelines/rag-search-pipeline.md)
+- [`knowledge-base/rag-pipeline/advanced-rag-architecture.md`](../../knowledge-base/rag-pipeline/advanced-rag-architecture.md)
+- [`knowledge-base/rag-pipeline/rag-chunking-strategy.md`](../../knowledge-base/rag-pipeline/rag-chunking-strategy.md)
+- [`knowledge-base/rag-pipeline/rag-search-pipeline.md`](../../knowledge-base/rag-pipeline/rag-search-pipeline.md)

@@ -1,3 +1,9 @@
+---
+domain: technical
+audience: [chief, lead, member]
+keywords: [data,model]
+last-updated: 2026-03-01
+---
 # Data Model
 
 ## 핵심 엔티티

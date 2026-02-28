@@ -1,3 +1,9 @@
+---
+domain: history
+audience: [chief, lead]
+keywords: [README]
+last-updated: 2026-03-01
+---
 # history/summaries/
 
 CYCLE_END 완료 시 자동 생성되는 **사이클 압축 요약본** 디렉터리.

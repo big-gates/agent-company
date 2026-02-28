@@ -1,3 +1,9 @@
+---
+domain: technical
+audience: [chief, lead, member]
+keywords: [deploy,ops]
+last-updated: 2026-03-01
+---
 # Deploy Ops
 
 ## 환경 구분

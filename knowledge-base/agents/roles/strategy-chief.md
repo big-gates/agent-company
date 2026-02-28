@@ -1,3 +1,9 @@
+---
+domain: agents
+audience: [chief, lead, member]
+keywords: [strategy,chief]
+last-updated: 2026-03-01
+---
 # strategy-chief
 
 ## Role Name
@@ -22,7 +28,7 @@
 
 ## Input Contract
 
-- 입력 문서: `docs/plans/<work-id>-plan.md`, `project-guidelines/*.md`
+- 입력 문서: `knowledge-base/history/plans/<work-id>-plan.md`, `knowledge-base/technical/*.md`
 - 선행 조건: 요구사항과 KPI 정의 완료
 
 ## Output Contract

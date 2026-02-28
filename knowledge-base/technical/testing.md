@@ -1,3 +1,9 @@
+---
+domain: technical
+audience: [chief, lead, member]
+keywords: [testing]
+last-updated: 2026-03-01
+---
 # Testing
 
 ## 테스트 계층

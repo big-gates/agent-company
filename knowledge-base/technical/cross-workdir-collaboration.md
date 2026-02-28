@@ -1,3 +1,9 @@
+---
+domain: technical
+audience: [chief, lead, member]
+keywords: [cross,workdir,collaboration]
+last-updated: 2026-03-01
+---
 # Cross Workdir Collaboration
 
 ## 목적

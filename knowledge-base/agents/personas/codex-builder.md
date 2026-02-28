@@ -1,3 +1,9 @@
+---
+domain: agents
+audience: [chief, lead, member]
+keywords: [codex,builder]
+last-updated: 2026-03-01
+---
 # codex-builder
 
 ## Agent Type

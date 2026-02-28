@@ -1,3 +1,9 @@
+---
+domain: governance
+audience: [chief, lead]
+keywords: [chief,lead,member,raci]
+last-updated: 2026-03-01
+---
 # Chief / Lead / Member 역할-책임 매트릭스
 
 ## 1) 목적
@@ -10,18 +16,18 @@
 
 | chief 역할 | 소유 경로 | 책임 도메인 |
 |---|---|---|
-| `chief-tech` | `docs/chiefs/tech/` | 기술 아키텍처/품질 게이트 |
-| `chief-product` | `docs/chiefs/product/` | 요구사항/로드맵/릴리즈 기준 |
-| `chief-design` | `docs/chiefs/design/` | UX/접근성/디자인 시스템 |
-| `chief-platform` | `docs/chiefs/platform/` | 인프라/보안/운영 |
-| `chief-business` | `docs/chiefs/business/` | 사업 전략/수익모델/KPI |
-| `chief-growth` (선택) | `docs/chiefs/growth/` | 성장 실험/퍼널 |
-| `chief-integration` | `docs/chiefs/shared/` | cross-chief 충돌 조정/통합 승인 |
+| `chief-tech` | `knowledge-base/governance/chiefs/tech/` | 기술 아키텍처/품질 게이트 |
+| `chief-product` | `knowledge-base/governance/chiefs/product/` | 요구사항/로드맵/릴리즈 기준 |
+| `chief-design` | `knowledge-base/governance/chiefs/design/` | UX/접근성/디자인 시스템 |
+| `chief-platform` | `knowledge-base/governance/chiefs/platform/` | 인프라/보안/운영 |
+| `chief-business` | `knowledge-base/governance/chiefs/business/` | 사업 전략/수익모델/KPI |
+| `chief-growth` (선택) | `knowledge-base/governance/chiefs/growth/` | 성장 실험/퍼널 |
+| `chief-integration` | `knowledge-base/governance/chiefs/shared/` | cross-chief 충돌 조정/통합 승인 |
 
 충돌 조정 기본 규칙:
 
 - 타 chief 소유 경로를 직접 수정하지 않는다.
-- 교차 변경은 `docs/chiefs/shared/decision-<YYYY-MM-DD>-<slug>.md`에 먼저 제안한다.
+- 교차 변경은 `knowledge-base/governance/chiefs/shared/decision-<YYYY-MM-DD>-<slug>.md`에 먼저 제안한다.
 - 다수 chief 충돌 건은 `chief-integration`이 선택지/영향/권고안을 작성한다.
 - P1 또는 합의 실패 시 사용자 승인으로 최종 확정한다.
 

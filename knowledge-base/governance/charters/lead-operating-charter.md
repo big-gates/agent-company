@@ -1,3 +1,9 @@
+---
+domain: governance
+audience: [chief, lead]
+keywords: [lead,operating,charter]
+last-updated: 2026-03-01
+---
 # Lead Operating Charter
 
 ## 책임 범위
@@ -9,10 +15,10 @@
 
 ## 필수 산출물
 
-- `docs/plans/<work-id>-plan.md` 작성 및 업데이트
-- `docs/plans/<directive-id>-directive.md` 기준 라우팅 확인
-- `docs/plans/<work-id>-worklog.md` 검토 완료 상태
-- `docs/reviews/<work-id>-review.md` 이슈 판정 기록
+- `knowledge-base/history/plans/<work-id>-plan.md` 작성 및 업데이트
+- `knowledge-base/history/plans/<directive-id>-directive.md` 기준 라우팅 확인
+- `knowledge-base/history/plans/<work-id>-worklog.md` 검토 완료 상태
+- `knowledge-base/history/reviews/<work-id>-review.md` 이슈 판정 기록
 
 ## 승인 없이 하면 안 되는 것
 

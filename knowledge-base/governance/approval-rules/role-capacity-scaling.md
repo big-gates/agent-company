@@ -1,3 +1,9 @@
+---
+domain: governance
+audience: [chief, lead]
+keywords: [role,capacity,scaling]
+last-updated: 2026-03-01
+---
 # Role Capacity Scaling
 
 ## 목적
@@ -105,8 +111,8 @@
 
 ## 연계 문서
 
-- `project-guidelines/architecture.md`
-- `project-guidelines/data-model.md`
-- `project-guidelines/api-contract.md`
-- `project-guidelines/approval-delegation.md`
-- `docs/organization/chief-lead-member-raci.md`
+- `knowledge-base/technical/architecture.md`
+- `knowledge-base/technical/data-model.md`
+- `knowledge-base/technical/api-contract.md`
+- `knowledge-base/governance/approval-rules/approval-delegation.md`
+- `knowledge-base/governance/organization/chief-lead-member-raci.md`

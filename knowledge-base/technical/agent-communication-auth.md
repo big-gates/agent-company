@@ -1,3 +1,9 @@
+---
+domain: technical
+audience: [chief, lead, member]
+keywords: [agent,communication,auth]
+last-updated: 2026-03-01
+---
 # Agent Communication Auth
 
 ## 목적
@@ -92,6 +98,6 @@
 
 ## 변경 관리
 
-- 지원 Provider 추가/변경 시 본 문서와 `project-guidelines/security.md`를 함께 갱신한다.
-- WebSocket payload 변경 시 `project-guidelines/api-contract.md`를 함께 갱신한다.
-- MCP 서버 계층 변경 시 `project-guidelines/mcp-server-rust-architecture.md`를 함께 갱신한다.
+- 지원 Provider 추가/변경 시 본 문서와 `knowledge-base/technical/security.md`를 함께 갱신한다.
+- WebSocket payload 변경 시 `knowledge-base/technical/api-contract.md`를 함께 갱신한다.
+- MCP 서버 계층 변경 시 `knowledge-base/technical/mcp-server-rust-architecture.md`를 함께 갱신한다.

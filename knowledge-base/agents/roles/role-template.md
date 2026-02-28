@@ -1,3 +1,9 @@
+---
+domain: agents
+audience: [chief, lead, member]
+keywords: [role,template]
+last-updated: 2026-03-01
+---
 # <role-name>
 
 ## Role Name

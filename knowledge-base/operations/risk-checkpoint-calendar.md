@@ -1,3 +1,9 @@
+---
+domain: operations
+audience: [chief, lead, member]
+keywords: [risk,checkpoint,calendar]
+last-updated: 2026-03-01
+---
 # Risk Checkpoint Calendar
 
 ## 목적

@@ -1,3 +1,9 @@
+---
+domain: technical
+audience: [chief, lead, member]
+keywords: [silicon,valley,workstyle]
+last-updated: 2026-03-01
+---
 # Silicon Valley Workstyle
 
 ## 목적

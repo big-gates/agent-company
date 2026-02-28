@@ -1,3 +1,9 @@
+---
+domain: technical
+audience: [chief, lead, member]
+keywords: [api,contract]
+last-updated: 2026-03-01
+---
 # API Contract
 
 ## 기본 규약
@@ -621,7 +627,7 @@
 
 ### 교차 Workdir 협업 API (Draft)
 
-아래 API는 `project-guidelines/cross-workdir-collaboration.md` 기준의 설계 초안이다.
+아래 API는 `knowledge-base/technical/cross-workdir-collaboration.md` 기준의 설계 초안이다.
 현재 문서는 계약 초안을 정의하며, 서버 구현 시 세부 필드는 하위 호환 원칙으로 확정한다.
 
 `POST /api/runtime/handoffs`
@@ -641,7 +647,7 @@
   "requiredAction": "WORK->REVIEW 전환 검증",
   "requiredApprover": "chief-platform",
   "dueBy": "2026-02-24T12:00:00Z",
-  "evidenceLogPath": "docs/reviews/auth-platform-r1-review.md",
+  "evidenceLogPath": "knowledge-base/history/reviews/auth-platform-r1-review.md",
   "idempotencyKey": "handoff-auth-platform-r1-001"
 }
 ```
@@ -741,7 +747,7 @@
   "workdir": "/path/to/workdir-b",
   "completedByAgentId": "agent-uuid",
   "outcomeSummary": "요청된 검증 완료, 릴리즈 차단 이슈 없음",
-  "evidenceLogPath": "docs/reviews/auth-platform-r1-review.md"
+  "evidenceLogPath": "knowledge-base/history/reviews/auth-platform-r1-review.md"
 }
 ```
 
@@ -931,6 +937,6 @@ Scaling 추적 이벤트 타입:
 ## 변경 관리
 
 - Runtime HTTP/WS 스키마 변경 시 본 문서를 먼저 갱신한다.
-- 인증/실행 정책이 변경되면 `project-guidelines/agent-communication-auth.md`를 함께 갱신한다.
-- CEO 지시 라우팅 정책이 변경되면 `project-guidelines/ceo-command-orchestration.md`를 함께 갱신한다.
-- 역할 탄력 정책이 변경되면 `project-guidelines/role-capacity-scaling.md`를 함께 갱신한다.
+- 인증/실행 정책이 변경되면 `knowledge-base/technical/agent-communication-auth.md`를 함께 갱신한다.
+- CEO 지시 라우팅 정책이 변경되면 `knowledge-base/operations/ceo-command-orchestration.md`를 함께 갱신한다.
+- 역할 탄력 정책이 변경되면 `knowledge-base/governance/approval-rules/role-capacity-scaling.md`를 함께 갱신한다.

@@ -1,3 +1,9 @@
+---
+domain: technical
+audience: [chief, lead, member]
+keywords: [productization,readiness]
+last-updated: 2026-03-01
+---
 # Productization Readiness
 
 ## 목적

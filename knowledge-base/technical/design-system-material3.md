@@ -1,3 +1,9 @@
+---
+domain: technical
+audience: [chief, lead, member]
+keywords: [design,system,material3]
+last-updated: 2026-03-01
+---
 # Design System Material3
 
 ## 목적

@@ -1,3 +1,9 @@
+---
+domain: rag-pipeline
+audience: [chief, lead, member]
+keywords: [rag,search,pipeline]
+last-updated: 2026-03-01
+---
 # RAG 하이브리드 검색 파이프라인 지침
 
 > **참조:** `advanced-rag-architecture.md`의 2~3단계 세부 구현 지침

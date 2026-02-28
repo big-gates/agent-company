@@ -1,3 +1,9 @@
+---
+domain: history
+audience: [chief, lead]
+keywords: [README]
+last-updated: 2026-03-01
+---
 # History Archive — Compound Engineering 기록
 
 이 디렉토리는 Virtual AI Agent Company의 **과거 계획, 솔루션, 리뷰 기록**을 보관한다.

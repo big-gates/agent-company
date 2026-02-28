@@ -1,3 +1,9 @@
+---
+domain: technical
+audience: [chief, lead, member]
+keywords: [frontend,architecture]
+last-updated: 2026-03-01
+---
 # Frontend Architecture
 
 ## 목적
@@ -131,5 +137,5 @@ src/
 ## 변경 관리
 
 - 메이저 버전 업그레이드는 사전 영향도 검토 후 일괄 적용한다.
-- 스택 변경 또는 예외 도입 시 `project-guidelines/architecture.md`와 본 문서를 함께 갱신한다.
-- 변경 후 검증은 `project-guidelines/testing.md` 기준을 따른다.
+- 스택 변경 또는 예외 도입 시 `knowledge-base/technical/architecture.md`와 본 문서를 함께 갱신한다.
+- 변경 후 검증은 `knowledge-base/technical/testing.md` 기준을 따른다.

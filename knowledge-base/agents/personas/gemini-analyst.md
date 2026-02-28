@@ -1,3 +1,9 @@
+---
+domain: agents
+audience: [chief, lead, member]
+keywords: [gemini,analyst]
+last-updated: 2026-03-01
+---
 # gemini-analyst
 
 ## Agent Type

@@ -1,3 +1,9 @@
+---
+domain: operations
+audience: [chief, lead, member]
+keywords: [ceo,command,orchestration]
+last-updated: 2026-03-01
+---
 # CEO Command Orchestration
 
 ## 목적
@@ -45,7 +51,7 @@
 - `member`는 워커 풀 기반 자동 증감 대상이다.
 - 고위험 작업이 존재하면 `lead` 비활성화를 금지한다.
 
-세부 기준은 `project-guidelines/role-capacity-scaling.md`를 따른다.
+세부 기준은 `knowledge-base/governance/approval-rules/role-capacity-scaling.md`를 따른다.
 
 ## 데이터 계약
 
@@ -84,9 +90,9 @@
 
 ## 연계 문서
 
-- `project-guidelines/architecture.md`
-- `project-guidelines/data-model.md`
-- `project-guidelines/api-contract.md`
-- `project-guidelines/approval-delegation.md`
-- `project-guidelines/frontend-ux.md`
-- `project-guidelines/role-capacity-scaling.md`
+- `knowledge-base/technical/architecture.md`
+- `knowledge-base/technical/data-model.md`
+- `knowledge-base/technical/api-contract.md`
+- `knowledge-base/governance/approval-rules/approval-delegation.md`
+- `knowledge-base/technical/frontend-ux.md`
+- `knowledge-base/governance/approval-rules/role-capacity-scaling.md`

@@ -1,3 +1,9 @@
+---
+domain: root
+audience: [chief, lead, member]
+keywords: [knowledge-base, rag, overview]
+last-updated: 2026-03-01
+---
 # Knowledge Base — Virtual AI Agent Company
 
 이 디렉토리는 모든 에이전트가 공유하는 **중앙 지식 베이스(Central Knowledge Base)** 다.
@@ -54,4 +60,4 @@ COMPOUND 단계 → history/solutions, rag-pipeline 검색 (패턴 재활용)
 
 - [`rag-agent-core/`](../rag-agent-core/README.md) — 에이전트 RAG 컨텍스트 모델 설계
 - [`rag-agent-core/context-model/query-patterns.md`](../rag-agent-core/context-model/query-patterns.md) — 역할×단계별 36가지 표준 쿼리 패턴
-- [`project-guidelines/advanced-rag-architecture.md`](../project-guidelines/advanced-rag-architecture.md) — RAG 파이프라인 원본 설계 문서
+- [`knowledge-base/rag-pipeline/advanced-rag-architecture.md`](../knowledge-base/rag-pipeline/advanced-rag-architecture.md) — RAG 파이프라인 원본 설계 문서

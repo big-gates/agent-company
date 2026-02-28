@@ -1,3 +1,9 @@
+---
+domain: operations
+audience: [chief, lead, member]
+keywords: [terminal,session,management]
+last-updated: 2026-03-01
+---
 # 에이전트 터미널 세션 관리 표준
 
 ## 1) 목적

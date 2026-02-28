@@ -1,3 +1,9 @@
+---
+domain: agents
+audience: [chief, lead, member]
+keywords: [goal,lifecycle]
+last-updated: 2026-03-01
+---
 # Goal Lifecycle
 
 공동 목표를 생성하고 종료하는 상태 전이 규칙이다.

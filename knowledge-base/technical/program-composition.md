@@ -1,3 +1,9 @@
+---
+domain: technical
+audience: [chief, lead, member]
+keywords: [program,composition]
+last-updated: 2026-03-01
+---
 # Program Composition
 
 ## 목적
@@ -18,7 +24,7 @@
    - `runtime:snapshot`, `runtime:directive`, `runtime:scaling`, `runtime:agent_stream` 이벤트를 발행한다.
 3. `docs/`
    - 운영 헌장, 역할 운영 기준, 조직 전결 규칙의 SoT다.
-4. `project-guidelines/`
+4. `knowledge-base/technical/`
    - 아키텍처/API/보안/운영 정책의 SoT다.
 5. `<workdir>/.agentCompany/`
    - 런타임 상태/이벤트/지시/작업 산출물 영속 저장 경계다.
@@ -50,12 +56,12 @@
 
 프로그램 구성 변경(컴포넌트 추가/삭제, 단계 흐름 변경, 실시간 이벤트 변경, UI 운영 패널 변경)이 발생하면 아래 문서를 **같은 작업에서 함께 갱신**해야 한다.
 
-1. `project-guidelines/program-composition.md` (본 문서)
-2. `project-guidelines/architecture.md`
+1. `knowledge-base/technical/program-composition.md` (본 문서)
+2. `knowledge-base/technical/architecture.md`
 3. 인터페이스가 바뀐 경우:
-   - API/WS 변경: `project-guidelines/api-contract.md`
-   - 프론트 구조 변경: `project-guidelines/frontend-architecture.md`, `project-guidelines/frontend-ux.md`
-   - 런타임 오케스트레이션 변경: `project-guidelines/mcp-server-rust-architecture.md`, `project-guidelines/ceo-command-orchestration.md`
+   - API/WS 변경: `knowledge-base/technical/api-contract.md`
+   - 프론트 구조 변경: `knowledge-base/technical/frontend-architecture.md`, `knowledge-base/technical/frontend-ux.md`
+   - 런타임 오케스트레이션 변경: `knowledge-base/technical/mcp-server-rust-architecture.md`, `knowledge-base/operations/ceo-command-orchestration.md`
 
 ## 완료 조건 (DoD)
 

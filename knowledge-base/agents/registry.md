@@ -1,3 +1,9 @@
+---
+domain: agents
+audience: [chief, lead, member]
+keywords: [registry]
+last-updated: 2026-03-01
+---
 # Agent Registry
 
 회사 내 에이전트를 단일 표로 관리한다.
@@ -19,9 +25,9 @@
 
 | agent-id | agent-type | display-name | persona-doc | role-doc | status |
 |---|---|---|---|---|---|
-| claude-strategist | claude | Claude Strategist | docs/agents/personas/claude-strategist.md | docs/agents/roles/strategy-chief.md | active |
-| gemini-analyst | gemini | Gemini Analyst | docs/agents/personas/gemini-analyst.md | docs/agents/roles/data-analyst.md | active |
-| codex-builder | codex | Codex Builder | docs/agents/personas/codex-builder.md | docs/agents/roles/implementation-engineer.md | active |
+| claude-strategist | claude | Claude Strategist | knowledge-base/agents/personas/claude-strategist.md | knowledge-base/agents/roles/strategy-chief.md | active |
+| gemini-analyst | gemini | Gemini Analyst | knowledge-base/agents/personas/gemini-analyst.md | knowledge-base/agents/roles/data-analyst.md | active |
+| codex-builder | codex | Codex Builder | knowledge-base/agents/personas/codex-builder.md | knowledge-base/agents/roles/implementation-engineer.md | active |
 
 ## 변경 규칙
 

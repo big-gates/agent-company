@@ -1,3 +1,9 @@
+---
+domain: technical
+audience: [chief, lead, member]
+keywords: [mcp,server,rust,architecture]
+last-updated: 2026-03-01
+---
 # MCP Server Rust Architecture
 
 ## 목적
@@ -146,6 +152,6 @@ mcp-server/
 ## 변경 관리
 
 - 본 규칙의 예외는 아키텍처 검토 기록(ADR) 없이는 허용되지 않는다.
-- WebSocket 메시지 스키마 변경 시 `project-guidelines/api-contract.md`를 함께 갱신한다.
-- 아키텍처 변경 시 `project-guidelines/architecture.md`와 본 문서를 함께 갱신한다.
-- AI Provider 인증/실행 정책 변경 시 `project-guidelines/agent-communication-auth.md`를 함께 갱신한다.
+- WebSocket 메시지 스키마 변경 시 `knowledge-base/technical/api-contract.md`를 함께 갱신한다.
+- 아키텍처 변경 시 `knowledge-base/technical/architecture.md`와 본 문서를 함께 갱신한다.
+- AI Provider 인증/실행 정책 변경 시 `knowledge-base/technical/agent-communication-auth.md`를 함께 갱신한다.

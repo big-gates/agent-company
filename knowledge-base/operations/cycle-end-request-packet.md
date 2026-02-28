@@ -1,3 +1,9 @@
+---
+domain: operations
+audience: [chief, lead, member]
+keywords: [cycle,end,request,packet]
+last-updated: 2026-03-01
+---
 # CYCLE_END Request Packet
 
 ## 목적

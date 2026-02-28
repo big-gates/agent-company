@@ -1,3 +1,9 @@
+---
+domain: technical
+audience: [chief, lead, member]
+keywords: [advanced,option,entry,ux,copy]
+last-updated: 2026-03-01
+---
 # Advanced Option Entry UX Copy
 
 ## 목적

@@ -1,3 +1,9 @@
+---
+domain: history
+audience: [chief, lead]
+keywords: [README]
+last-updated: 2026-03-01
+---
 # Plans
 
 CEO 지시(`directive`)와 work-id 단위 실행 계획 문서를 저장한다.

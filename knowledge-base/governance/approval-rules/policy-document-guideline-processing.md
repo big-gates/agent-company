@@ -1,3 +1,9 @@
+---
+domain: governance
+audience: [chief, lead]
+keywords: [policy,document,guideline,processing]
+last-updated: 2026-03-01
+---
 # Policy Document Guideline Processing
 
 ## 목적

@@ -1,3 +1,9 @@
+---
+domain: technical
+audience: [chief, lead, member]
+keywords: [roadmap]
+last-updated: 2026-03-01
+---
 # Roadmap
 
 ## 목적
@@ -137,12 +143,12 @@
 
 ## 연계 문서
 
-- 아키텍처 원칙: `project-guidelines/architecture.md`
-- API/이벤트 계약: `project-guidelines/api-contract.md`
-- 인증/실행 정책: `project-guidelines/agent-communication-auth.md`
-- 보안 기준: `project-guidelines/security.md`
-- 이중 모드 운영: `project-guidelines/operating-modes.md`
-- 속도 모드 지침: `project-guidelines/silicon-valley-workstyle.md`
-- workdir 간 협업 지침: `project-guidelines/cross-workdir-collaboration.md`
-- CEO 지시 체계: `project-guidelines/ceo-command-orchestration.md`
-- 역할 탄력 스케일링: `project-guidelines/role-capacity-scaling.md`
+- 아키텍처 원칙: `knowledge-base/technical/architecture.md`
+- API/이벤트 계약: `knowledge-base/technical/api-contract.md`
+- 인증/실행 정책: `knowledge-base/technical/agent-communication-auth.md`
+- 보안 기준: `knowledge-base/technical/security.md`
+- 이중 모드 운영: `knowledge-base/governance/approval-rules/operating-modes.md`
+- 속도 모드 지침: `knowledge-base/technical/silicon-valley-workstyle.md`
+- workdir 간 협업 지침: `knowledge-base/technical/cross-workdir-collaboration.md`
+- CEO 지시 체계: `knowledge-base/operations/ceo-command-orchestration.md`
+- 역할 탄력 스케일링: `knowledge-base/governance/approval-rules/role-capacity-scaling.md`

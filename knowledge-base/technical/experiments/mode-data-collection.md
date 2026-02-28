@@ -1,3 +1,9 @@
+---
+domain: technical
+audience: [chief, lead]
+keywords: [mode,data,collection]
+last-updated: 2026-03-01
+---
 # Mode Data Collection
 
 ## 목적

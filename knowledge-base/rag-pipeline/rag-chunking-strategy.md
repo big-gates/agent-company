@@ -1,3 +1,9 @@
+---
+domain: rag-pipeline
+audience: [chief, lead, member]
+keywords: [rag,chunking,strategy]
+last-updated: 2026-03-01
+---
 # RAG 청킹 전략 및 맥락 보존 지침
 
 > **참조:** `advanced-rag-architecture.md`의 1단계 세부 구현 지침

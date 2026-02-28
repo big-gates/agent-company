@@ -1,3 +1,9 @@
+---
+domain: agents
+audience: [chief, lead, member]
+keywords: [communication,protocol]
+last-updated: 2026-03-01
+---
 # Agent Communication Protocol
 
 CEO 지시를 포함한 조직 메시지를 표준화해 추적 가능성을 확보한다.

@@ -1,3 +1,9 @@
+---
+domain: governance
+audience: [chief, lead]
+keywords: [operating,modes]
+last-updated: 2026-03-01
+---
 # Operating Modes
 
 ## 목적
@@ -86,7 +92,7 @@
 
 ## 연계 문서
 
-- `project-guidelines/approval-delegation.md`
-- `project-guidelines/roadmap.md`
-- `project-guidelines/silicon-valley-workstyle.md`
-- `project-guidelines/role-capacity-scaling.md`
+- `knowledge-base/governance/approval-rules/approval-delegation.md`
+- `knowledge-base/technical/roadmap.md`
+- `knowledge-base/technical/silicon-valley-workstyle.md`
+- `knowledge-base/governance/approval-rules/role-capacity-scaling.md`

@@ -1,3 +1,9 @@
+---
+domain: technical
+audience: [chief, lead, member]
+keywords: [principles]
+last-updated: 2026-03-01
+---
 # Principles
 
 ## 목적

@@ -1,3 +1,9 @@
+---
+domain: agents
+audience: [chief, lead, member]
+keywords: [data,analyst]
+last-updated: 2026-03-01
+---
 # data-analyst
 
 ## Role Name
@@ -21,7 +27,7 @@
 
 ## Input Contract
 
-- 입력 문서: `docs/agents/goal-lifecycle.md`, `project-guidelines/data-model.md`
+- 입력 문서: `knowledge-base/agents/goal-lifecycle.md`, `knowledge-base/technical/data-model.md`
 - 선행 조건: 분석 대상 이벤트/메트릭 정의
 
 ## Output Contract

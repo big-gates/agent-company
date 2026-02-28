@@ -1,3 +1,9 @@
+---
+domain: technical
+audience: [chief, lead, member]
+keywords: [advanced,option,ux,sync]
+last-updated: 2026-03-01
+---
 # Advanced Option UX Sync
 
 ## 목적

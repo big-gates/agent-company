@@ -1,3 +1,9 @@
+---
+domain: governance
+audience: [chief, lead]
+keywords: [member,operating,charter]
+last-updated: 2026-03-01
+---
 # Member Operating Charter
 
 ## 책임 범위
@@ -11,7 +17,7 @@
 
 - 구현 변경 파일
 - 검증 명령 실행 결과(성공/실패 로그)
-- `docs/plans/<work-id>-worklog.md` 증빙 항목
+- `knowledge-base/history/plans/<work-id>-worklog.md` 증빙 항목
 
 ## 반드시 지켜야 하는 규칙
 

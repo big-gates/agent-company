@@ -1,3 +1,9 @@
+---
+domain: technical
+audience: [chief, lead]
+keywords: [mode,impact,report,template]
+last-updated: 2026-03-01
+---
 # Mode Impact Report Template
 
 ## 0. 메타데이터

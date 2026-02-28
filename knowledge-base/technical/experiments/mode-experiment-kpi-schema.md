@@ -1,3 +1,9 @@
+---
+domain: technical
+audience: [chief, lead]
+keywords: [mode,experiment,kpi,schema]
+last-updated: 2026-03-01
+---
 # Mode Experiment KPI Schema
 
 ## 목적

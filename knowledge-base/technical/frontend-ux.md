@@ -1,3 +1,9 @@
+---
+domain: technical
+audience: [chief, lead, member]
+keywords: [frontend,ux]
+last-updated: 2026-03-01
+---
 # Frontend UX
 
 ## 사용자 경험 목표

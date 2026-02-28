@@ -79,7 +79,7 @@
 
 ## 로드맵 요약
 
-상세는 `project-guidelines/roadmap.md`를 기준으로 한다.
+상세는 `knowledge-base/technical/roadmap.md`를 기준으로 한다.
 
 ### Phase
 
@@ -181,13 +181,23 @@ GitHub Actions(`.github/workflows/runtime-nightly-benchmark.yml`)를 사용하�
 `agent-company run-task`는 directive draft → submit → 상태 폴링을 자동으로 수행한다.
 기본 `workdir`는 현재 디렉터리이며 `--workdir`로 명시할 수 있다.
 
+## Documentation
+
+| 대상 | 위치 | 설명 |
+|------|------|------|
+| 사람 (개발자/운영자) | [`docs/`](./docs/README.md) | 아키텍처 가이드, API 레퍼런스, Mermaid 다이어그램 |
+| AI 에이전트 | [`knowledge-base/`](./knowledge-base/README.md) | RAG 인덱싱된 운영 지식 (에이전트 전용) |
+| 운영 헌장 | [`AGENTS.md`](./AGENTS.md) | 프로젝트 규칙 단일 SoT |
+
 ## 핵심 문서
 
-- 운영 헌장: `AGENTS.md`
-- 로드맵: `knowledge-base/technical/roadmap.md`
-- 아키텍처: `knowledge-base/technical/architecture.md`
-- 프로그램 구성 SoT: `knowledge-base/technical/program-composition.md`
-- CEO 지시 체계: `knowledge-base/operations/ceo-command-orchestration.md`
-- 역할 스케일링: `knowledge-base/governance/approval-rules/role-capacity-scaling.md`
-- API 계약: `knowledge-base/technical/api-contract.md`
-- 교차 workdir 협업 지침: `knowledge-base/technical/cross-workdir-collaboration.md`
+- 운영 헌장: [`AGENTS.md`](./AGENTS.md)
+- 로드맵: [`knowledge-base/technical/roadmap.md`](./knowledge-base/technical/roadmap.md)
+- 아키텍처: [`docs/architecture/overview.md`](./docs/architecture/overview.md)
+- API 레퍼런스: [`docs/backend/api-reference.md`](./docs/backend/api-reference.md)
+- 빠른 시작: [`docs/operations/getting-started.md`](./docs/operations/getting-started.md)
+- 프로그램 구성 SoT: [`knowledge-base/technical/program-composition.md`](./knowledge-base/technical/program-composition.md)
+- CEO 지시 체계: [`knowledge-base/operations/ceo-command-orchestration.md`](./knowledge-base/operations/ceo-command-orchestration.md)
+- 역할 스케일링: [`knowledge-base/governance/approval-rules/role-capacity-scaling.md`](./knowledge-base/governance/approval-rules/role-capacity-scaling.md)
+- API 계약: [`knowledge-base/technical/api-contract.md`](./knowledge-base/technical/api-contract.md)
+- 교차 workdir 협업 지침: [`knowledge-base/technical/cross-workdir-collaboration.md`](./knowledge-base/technical/cross-workdir-collaboration.md)

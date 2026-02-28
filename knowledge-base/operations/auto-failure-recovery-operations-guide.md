@@ -1,3 +1,9 @@
+---
+domain: operations
+audience: [chief, lead, member]
+keywords: [auto,failure,recovery,operations,guide]
+last-updated: 2026-03-01
+---
 # Auto Failure Recovery Operations Guide
 
 ## 목적

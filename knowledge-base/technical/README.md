@@ -1,3 +1,9 @@
+---
+domain: technical
+audience: [chief, lead, member]
+keywords: [README]
+last-updated: 2026-03-01
+---
 # Project Guidelines
 
 프로젝트 공통 정책을 관리한다.
