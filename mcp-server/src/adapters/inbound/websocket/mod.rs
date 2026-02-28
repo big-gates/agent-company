@@ -17,7 +17,7 @@ use crate::{
     application::{
         dto::{
             envelope::build_envelope,
-            runtime::{RuntimeSnapshot, RuntimeSubscribeMessage},
+            runtime::{RuntimeErrorPayload, RuntimeSnapshot, RuntimeSubscribeMessage},
         },
         errors::ApplicationError,
     },
@@ -54,7 +54,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, query_workdir: Op
                 initial_snapshot = Some(snapshot);
             }
             Err(error) => {
-                let payload = state.runtime_service.build_error_message(error.to_string());
+                let payload = build_runtime_error_payload(&error);
                 if send_json(&mut socket, payload).await.is_err() {
                     return;
                 }
@@ -177,9 +177,10 @@ async fn handle_client_text(
     let parsed = match serde_json::from_str::<RuntimeSubscribeMessage>(&raw) {
         Ok(value) => value,
         Err(error) => {
-            let payload = state
-                .runtime_service
-                .build_error_message(format!("메시지 파싱 실패: {}", error));
+            let payload = build_runtime_error_payload(&ApplicationError::Validation(format!(
+                "메시지 파싱 실패: {}",
+                error
+            )));
             let _ = send_json(socket, payload).await;
             return;
         }
@@ -224,7 +225,7 @@ async fn handle_client_text(
                 snapshot_value = serde_json::to_value(envelope).ok();
             }
             Err(error) => {
-                let payload = state.runtime_service.build_error_message(error.to_string());
+                let payload = build_runtime_error_payload(&error);
                 let _ = send_json(socket, payload).await;
                 return;
             }
@@ -271,6 +272,29 @@ fn should_forward(subscribed_workdir: &Option<String>, event_workdir: Option<&st
     };
 
     target == event_workdir
+}
+
+fn map_application_error_code(error: &ApplicationError) -> &'static str {
+    match error {
+        ApplicationError::Validation(_) => "VALIDATION_ERROR",
+        ApplicationError::Forbidden(_) => "FORBIDDEN",
+        ApplicationError::NotFound(_) => "NOT_FOUND",
+        ApplicationError::Io(_)
+        | ApplicationError::Serialization(_)
+        | ApplicationError::External(_)
+        | ApplicationError::Runtime(_) => "INTERNAL_ERROR",
+    }
+}
+
+fn build_runtime_error_payload(error: &ApplicationError) -> serde_json::Value {
+    let payload = RuntimeErrorPayload {
+        error_code: map_application_error_code(error).to_string(),
+        message: error.to_string(),
+        request_id: format!("req-{}", uuid::Uuid::new_v4()),
+    };
+
+    serde_json::to_value(build_envelope("runtime:error", payload))
+        .unwrap_or_else(|_| serde_json::json!({}))
 }
 
 async fn send_json(
