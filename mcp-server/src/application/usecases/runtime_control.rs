@@ -42,19 +42,24 @@ mod stage_prompting;
 mod workstream_agent;
 
 use self::agent_docs::sync_agent_knowledge_docs;
-use self::bounded_contexts::{
-    aggregate_directive_status, build_directive_based_dod,
-    enforce_feature_development_structured_fields, find_next_runnable_task_index,
-    infer_failed_stage_from_blocked_event, infer_resume_status_from_paused_event,
-    is_done_task_status, is_paused_task_status, is_runtime_stop_cancellation_reason,
-    is_task_pause_cancellation_reason, merge_instruction_with_forced_feature_conversion,
-    merge_instruction_with_structured_fields, normalize_resume_target_status, policy_distance,
-    retry_status_from_stage, sanitize_policy_item, task_state_bucket,
-    validate_required_structured_fields, validate_task_required_structured_fields,
-};
 #[cfg(test)]
-use self::bounded_contexts::{
+use self::bounded_contexts::task::{
     infer_failed_stage_from_blocked_reason, infer_resume_status_from_pause_message,
+};
+use self::bounded_contexts::{
+    directive::{
+        aggregate_directive_status, build_directive_based_dod,
+        enforce_feature_development_structured_fields,
+        merge_instruction_with_forced_feature_conversion, merge_instruction_with_structured_fields,
+        validate_required_structured_fields, validate_task_required_structured_fields,
+    },
+    member_scoring_policy::{policy_distance, sanitize_policy_item},
+    task::{
+        find_next_runnable_task_index, infer_failed_stage_from_blocked_event,
+        infer_resume_status_from_paused_event, is_done_task_status, is_paused_task_status,
+        is_runtime_stop_cancellation_reason, is_task_pause_cancellation_reason,
+        normalize_resume_target_status, retry_status_from_stage, task_state_bucket,
+    },
 };
 use self::directive_routing::resolve_directive_target_chiefs;
 use self::follow_up::{
@@ -129,16 +134,10 @@ use crate::{
         },
     },
     domain::runtime::{
-        entities::{LiveStateFile, RuntimeEvent, RuntimeStateFile, WorkTask},
-        instruction_policy::{
-            InstructionPolicyContext, build_agent_instruction, truncate_stream_payload,
-            validate_optional_language,
-        },
-        rag_context_policy::truncate_with_ellipsis,
-        services::{
-            ROLE_PROMPT_VERSION, STAGES, default_stage_message, role_prompt, stage_level,
-            stage_prompt, transition_task_status,
-        },
+        InstructionPolicyContext, LiveStateFile, ROLE_PROMPT_VERSION, RuntimeEvent,
+        RuntimeStateFile, STAGES, WorkTask, build_agent_instruction, default_stage_message,
+        role_prompt, stage_level, stage_prompt, transition_task_status, truncate_stream_payload,
+        truncate_with_ellipsis, validate_optional_language,
     },
 };
 

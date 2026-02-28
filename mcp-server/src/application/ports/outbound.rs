@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::{
     application::errors::ApplicationError,
-    domain::runtime::entities::{LiveStateFile, RuntimeEvent, RuntimeStateFile, WorkTask},
+    domain::runtime::{LiveStateFile, RuntimeEvent, RuntimeStateFile, WorkTask},
 };
 
 fn default_org_level() -> String {
