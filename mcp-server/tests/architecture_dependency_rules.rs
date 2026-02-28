@@ -68,6 +68,14 @@ fn assert_forbidden_dependencies(layer_root: &Path, forbidden_tokens: &[&str]) {
     }
 }
 
+fn assert_contains_any(source: &str, required_tokens: &[String], violation_message: &str) {
+    assert!(
+        required_tokens.iter().any(|token| source.contains(token)),
+        "{violation_message}: 허용 토큰 {:?} 중 어느 것도 발견되지 않음",
+        required_tokens
+    );
+}
+
 #[test]
 fn domain_layer_does_not_depend_on_outer_layers() {
     let root = manifest_dir().join("src/domain");
@@ -107,6 +115,10 @@ fn runtime_control_bounded_context_exports_remain_internal() {
         "pub mod directive_lifecycle;",
         "pub mod member_scoring;",
         "pub mod task_lifecycle;",
+        "pub(crate) mod directive_contract;",
+        "pub(crate) mod directive_lifecycle;",
+        "pub(crate) mod member_scoring;",
+        "pub(crate) mod task_lifecycle;",
     ] {
         assert!(
             !source.contains(forbidden),
@@ -114,15 +126,69 @@ fn runtime_control_bounded_context_exports_remain_internal() {
         );
     }
 
-    for required in [
-        "pub(super) mod directive_contract;",
-        "pub(super) mod directive_lifecycle;",
-        "pub(super) mod member_scoring;",
-        "pub(super) mod task_lifecycle;",
+    for module_name in [
+        "directive_contract",
+        "directive_lifecycle",
+        "member_scoring",
+        "task_lifecycle",
+    ] {
+        let required_tokens = vec![
+            format!("pub(super) mod {module_name};"),
+            format!("pub(in crate::application::usecases::runtime_control) mod {module_name};"),
+        ];
+        assert_contains_any(
+            &source,
+            &required_tokens,
+            &format!("bounded_contexts 내부 경계 누락(mod): `{module_name}`"),
+        );
+    }
+
+    for forbidden in [
+        "pub use directive_contract::",
+        "pub use directive_lifecycle::",
+        "pub use member_scoring::",
+        "pub use task_lifecycle::",
     ] {
         assert!(
-            source.contains(required),
-            "bounded_contexts 내부 경계 누락: `{required}`"
+            !source.contains(forbidden),
+            "bounded_contexts 파사드 노출 위반(use): `{forbidden}`"
+        );
+    }
+
+    let required_export_tokens = vec![
+        "pub(super) use".to_string(),
+        "pub(in crate::application::usecases::runtime_control) use".to_string(),
+    ];
+    assert_contains_any(
+        &source,
+        &required_export_tokens,
+        "bounded_contexts 내부 경계 누락(use)",
+    );
+}
+
+#[test]
+fn runtime_control_bounded_context_modules_do_not_depend_on_outer_layers() {
+    let root = manifest_dir().join("src/application/usecases/runtime_control/bounded_contexts");
+    assert_forbidden_dependencies(&root, &["crate::adapters::", "crate::infrastructure::"]);
+}
+
+#[test]
+fn runtime_control_orchestrator_imports_bounded_contexts_via_facade_only() {
+    let path = manifest_dir().join("src/application/usecases/runtime_control.rs");
+    let source = match fs::read_to_string(&path) {
+        Ok(source) => source,
+        Err(error) => panic!("소스 읽기 실패 ({}): {error}", relative_path(&path)),
+    };
+
+    for forbidden in [
+        "self::bounded_contexts::directive_contract::",
+        "self::bounded_contexts::directive_lifecycle::",
+        "self::bounded_contexts::member_scoring::",
+        "self::bounded_contexts::task_lifecycle::",
+    ] {
+        assert!(
+            !source.contains(forbidden),
+            "runtime_control 파사드 우회 의존성 발견: `{forbidden}`"
         );
     }
 }
