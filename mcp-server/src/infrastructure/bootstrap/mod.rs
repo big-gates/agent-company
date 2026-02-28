@@ -17,10 +17,13 @@ use crate::{
         inbound::{http, websocket},
         outbound::{
             llm::OpenAiLlmAdapter,
-            persistence::{LocalRuntimeRepository, LocalRuntimeRepositoryConfig},
+            persistence::{LocalRuntimeRepositoryConfig, build_runtime_repository},
         },
     },
-    application::usecases::runtime_control::{RuntimeConfig, RuntimeControlService},
+    application::{
+        ports::outbound::{LlmPort, RuntimeRepository},
+        usecases::runtime_control::{RuntimeConfig, RuntimeControlService},
+    },
     infrastructure::config::AppConfig,
 };
 
@@ -37,52 +40,62 @@ pub struct BootstrapResult {
     pub state: AppState,
 }
 
-pub fn build_app(config: &AppConfig) -> BootstrapResult {
-    let repository = Arc::new(LocalRuntimeRepository::new(LocalRuntimeRepositoryConfig {
+struct RuntimePorts {
+    repository: Arc<dyn RuntimeRepository>,
+    llm: Arc<dyn LlmPort>,
+}
+
+fn build_runtime_ports(config: &AppConfig) -> RuntimePorts {
+    let repository = build_runtime_repository(LocalRuntimeRepositoryConfig {
         events_max_entries: config.events_max_entries,
-    }));
+    });
+    let llm: Arc<dyn LlmPort> = Arc::new(OpenAiLlmAdapter::from_env());
 
-    let llm = Arc::new(OpenAiLlmAdapter::from_env());
+    RuntimePorts { repository, llm }
+}
 
+fn build_runtime_config(config: &AppConfig) -> RuntimeConfig {
     let runtime_defaults = RuntimeConfig::default();
+
+    RuntimeConfig {
+        loop_interval_ms: config.loop_interval_ms,
+        events_tail_limit: config.events_tail_limit,
+        metrics_max_entries: config.metrics_max_entries,
+        rag_engine_root: config.rag_engine_root.clone(),
+        rag_reindex_on_init: config.rag_reindex_on_init,
+        project_context_refresh_interval_sec: runtime_defaults.project_context_refresh_interval_sec,
+        work_multi_target_files_threshold: runtime_defaults.work_multi_target_files_threshold,
+        work_multi_domain_threshold: runtime_defaults.work_multi_domain_threshold,
+        work_multi_required_roles_threshold: runtime_defaults.work_multi_required_roles_threshold,
+        work_multi_low_risk_member_limit: runtime_defaults.work_multi_low_risk_member_limit,
+        work_multi_high_risk_member_limit: runtime_defaults.work_multi_high_risk_member_limit,
+        work_member_score_base_implementation_bonus: runtime_defaults
+            .work_member_score_base_implementation_bonus,
+        work_member_score_backend_match_bonus: runtime_defaults
+            .work_member_score_backend_match_bonus,
+        work_member_score_backend_fallback_bonus: runtime_defaults
+            .work_member_score_backend_fallback_bonus,
+        work_member_score_rag_match_bonus: runtime_defaults.work_member_score_rag_match_bonus,
+        work_member_score_rag_fallback_bonus: runtime_defaults.work_member_score_rag_fallback_bonus,
+        work_member_score_frontend_match_bonus: runtime_defaults
+            .work_member_score_frontend_match_bonus,
+        work_member_score_frontend_fallback_bonus: runtime_defaults
+            .work_member_score_frontend_fallback_bonus,
+        work_member_score_quality_match_bonus: runtime_defaults
+            .work_member_score_quality_match_bonus,
+        work_member_score_quality_fallback_bonus: runtime_defaults
+            .work_member_score_quality_fallback_bonus,
+        work_member_score_high_risk_bonus: runtime_defaults.work_member_score_high_risk_bonus,
+        work_target_file_hit_ratio_threshold: runtime_defaults.work_target_file_hit_ratio_threshold,
+    }
+}
+
+pub fn build_app(config: &AppConfig) -> BootstrapResult {
+    let runtime_ports = build_runtime_ports(config);
     let runtime_service = Arc::new(RuntimeControlService::new(
-        repository,
-        llm,
-        RuntimeConfig {
-            loop_interval_ms: config.loop_interval_ms,
-            events_tail_limit: config.events_tail_limit,
-            metrics_max_entries: config.metrics_max_entries,
-            rag_engine_root: config.rag_engine_root.clone(),
-            rag_reindex_on_init: config.rag_reindex_on_init,
-            project_context_refresh_interval_sec: runtime_defaults
-                .project_context_refresh_interval_sec,
-            work_multi_target_files_threshold: runtime_defaults.work_multi_target_files_threshold,
-            work_multi_domain_threshold: runtime_defaults.work_multi_domain_threshold,
-            work_multi_required_roles_threshold: runtime_defaults
-                .work_multi_required_roles_threshold,
-            work_multi_low_risk_member_limit: runtime_defaults.work_multi_low_risk_member_limit,
-            work_multi_high_risk_member_limit: runtime_defaults.work_multi_high_risk_member_limit,
-            work_member_score_base_implementation_bonus: runtime_defaults
-                .work_member_score_base_implementation_bonus,
-            work_member_score_backend_match_bonus: runtime_defaults
-                .work_member_score_backend_match_bonus,
-            work_member_score_backend_fallback_bonus: runtime_defaults
-                .work_member_score_backend_fallback_bonus,
-            work_member_score_rag_match_bonus: runtime_defaults.work_member_score_rag_match_bonus,
-            work_member_score_rag_fallback_bonus: runtime_defaults
-                .work_member_score_rag_fallback_bonus,
-            work_member_score_frontend_match_bonus: runtime_defaults
-                .work_member_score_frontend_match_bonus,
-            work_member_score_frontend_fallback_bonus: runtime_defaults
-                .work_member_score_frontend_fallback_bonus,
-            work_member_score_quality_match_bonus: runtime_defaults
-                .work_member_score_quality_match_bonus,
-            work_member_score_quality_fallback_bonus: runtime_defaults
-                .work_member_score_quality_fallback_bonus,
-            work_member_score_high_risk_bonus: runtime_defaults.work_member_score_high_risk_bonus,
-            work_target_file_hit_ratio_threshold: runtime_defaults
-                .work_target_file_hit_ratio_threshold,
-        },
+        runtime_ports.repository,
+        runtime_ports.llm,
+        build_runtime_config(config),
     ));
 
     let state = AppState {

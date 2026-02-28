@@ -188,6 +188,36 @@ struct ApiError {
     source: ApplicationError,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct ApiErrorMeta {
+    status: StatusCode,
+    error_code: &'static str,
+}
+
+fn classify_application_error(error: &ApplicationError) -> ApiErrorMeta {
+    match error {
+        ApplicationError::Validation(_) => ApiErrorMeta {
+            status: StatusCode::BAD_REQUEST,
+            error_code: "VALIDATION_ERROR",
+        },
+        ApplicationError::Forbidden(_) => ApiErrorMeta {
+            status: StatusCode::FORBIDDEN,
+            error_code: "FORBIDDEN",
+        },
+        ApplicationError::NotFound(_) => ApiErrorMeta {
+            status: StatusCode::NOT_FOUND,
+            error_code: "NOT_FOUND",
+        },
+        ApplicationError::Io(_)
+        | ApplicationError::Serialization(_)
+        | ApplicationError::External(_)
+        | ApplicationError::Runtime(_) => ApiErrorMeta {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            error_code: "INTERNAL_ERROR",
+        },
+    }
+}
+
 impl From<ApplicationError> for ApiError {
     fn from(source: ApplicationError) -> Self {
         Self { source }
@@ -196,20 +226,12 @@ impl From<ApplicationError> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let (status, error_code) = match &self.source {
-            ApplicationError::Validation(_) => (StatusCode::BAD_REQUEST, "VALIDATION_ERROR"),
-            ApplicationError::Forbidden(_) => (StatusCode::FORBIDDEN, "FORBIDDEN"),
-            ApplicationError::NotFound(_) => (StatusCode::NOT_FOUND, "NOT_FOUND"),
-            ApplicationError::Io(_)
-            | ApplicationError::Serialization(_)
-            | ApplicationError::External(_)
-            | ApplicationError::Runtime(_) => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR"),
-        };
+        let error_meta = classify_application_error(&self.source);
 
         (
-            status,
+            error_meta.status,
             Json(json!({
-                "errorCode": error_code,
+                "errorCode": error_meta.error_code,
                 "message": self.source.to_string(),
             })),
         )
