@@ -33,7 +33,7 @@ use crate::{
             RuntimeUserApprovalRequest, RuntimeUserApprovalResponse, RuntimeWorktreeDeleteRequest,
             RuntimeWorktreeDeleteResponse, RuntimeWorktreesResponse, WorkdirRequest,
         },
-        errors::ApplicationError,
+        errors::{ApplicationError, ApplicationErrorKind},
         ports::outbound::{ResetMode, RuntimeUserAgent, RuntimeUserLayout},
         usecases::runtime_control::{CreateAgentInput, UpdateAgentInput},
     },
@@ -188,33 +188,12 @@ struct ApiError {
     source: ApplicationError,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct ApiErrorMeta {
-    status: StatusCode,
-    error_code: &'static str,
-}
-
-fn classify_application_error(error: &ApplicationError) -> ApiErrorMeta {
-    match error {
-        ApplicationError::Validation(_) => ApiErrorMeta {
-            status: StatusCode::BAD_REQUEST,
-            error_code: "VALIDATION_ERROR",
-        },
-        ApplicationError::Forbidden(_) => ApiErrorMeta {
-            status: StatusCode::FORBIDDEN,
-            error_code: "FORBIDDEN",
-        },
-        ApplicationError::NotFound(_) => ApiErrorMeta {
-            status: StatusCode::NOT_FOUND,
-            error_code: "NOT_FOUND",
-        },
-        ApplicationError::Io(_)
-        | ApplicationError::Serialization(_)
-        | ApplicationError::External(_)
-        | ApplicationError::Runtime(_) => ApiErrorMeta {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            error_code: "INTERNAL_ERROR",
-        },
+fn status_for_error_kind(kind: ApplicationErrorKind) -> StatusCode {
+    match kind {
+        ApplicationErrorKind::Validation => StatusCode::BAD_REQUEST,
+        ApplicationErrorKind::Forbidden => StatusCode::FORBIDDEN,
+        ApplicationErrorKind::NotFound => StatusCode::NOT_FOUND,
+        ApplicationErrorKind::Internal => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 
@@ -226,12 +205,12 @@ impl From<ApplicationError> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let error_meta = classify_application_error(&self.source);
+        let status = status_for_error_kind(self.source.kind());
 
         (
-            error_meta.status,
+            status,
             Json(json!({
-                "errorCode": error_meta.error_code,
+                "errorCode": self.source.error_code(),
                 "message": self.source.to_string(),
             })),
         )

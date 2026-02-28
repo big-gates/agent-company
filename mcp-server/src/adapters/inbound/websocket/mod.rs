@@ -274,21 +274,9 @@ fn should_forward(subscribed_workdir: &Option<String>, event_workdir: Option<&st
     target == event_workdir
 }
 
-fn map_application_error_code(error: &ApplicationError) -> &'static str {
-    match error {
-        ApplicationError::Validation(_) => "VALIDATION_ERROR",
-        ApplicationError::Forbidden(_) => "FORBIDDEN",
-        ApplicationError::NotFound(_) => "NOT_FOUND",
-        ApplicationError::Io(_)
-        | ApplicationError::Serialization(_)
-        | ApplicationError::External(_)
-        | ApplicationError::Runtime(_) => "INTERNAL_ERROR",
-    }
-}
-
 fn build_runtime_error_payload(error: &ApplicationError) -> serde_json::Value {
     let payload = RuntimeErrorPayload {
-        error_code: map_application_error_code(error).to_string(),
+        error_code: error.error_code().to_string(),
         message: error.to_string(),
         request_id: format!("req-{}", uuid::Uuid::new_v4()),
     };

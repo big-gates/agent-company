@@ -1,2 +1,2 @@
-// Domain layer is only consumed inside this crate.
+// Domain layer models business rules and must stay free of outer-layer coupling.
 pub(crate) mod runtime;

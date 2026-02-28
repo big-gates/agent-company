@@ -102,6 +102,40 @@ fn outbound_adapters_do_not_call_usecase_layer_directly() {
 }
 
 #[test]
+fn inbound_adapters_reuse_application_error_code_catalog() {
+    let root = manifest_dir().join("src/adapters/inbound");
+    assert_forbidden_dependencies(
+        &root,
+        &[
+            "\"VALIDATION_ERROR\"",
+            "\"FORBIDDEN\"",
+            "\"NOT_FOUND\"",
+            "\"INTERNAL_ERROR\"",
+        ],
+    );
+
+    let http_path = manifest_dir().join("src/adapters/inbound/http/mod.rs");
+    let http_source = match fs::read_to_string(&http_path) {
+        Ok(source) => source,
+        Err(error) => panic!("소스 읽기 실패 ({}): {error}", relative_path(&http_path)),
+    };
+    assert!(
+        http_source.contains("self.source.error_code()"),
+        "inbound/http는 ApplicationError::error_code()를 통해 표준 코드만 사용해야 함"
+    );
+
+    let ws_path = manifest_dir().join("src/adapters/inbound/websocket/mod.rs");
+    let ws_source = match fs::read_to_string(&ws_path) {
+        Ok(source) => source,
+        Err(error) => panic!("소스 읽기 실패 ({}): {error}", relative_path(&ws_path)),
+    };
+    assert!(
+        ws_source.contains("error.error_code()"),
+        "inbound/websocket은 ApplicationError::error_code()를 통해 표준 코드만 사용해야 함"
+    );
+}
+
+#[test]
 fn runtime_control_bounded_context_exports_remain_internal() {
     let path =
         manifest_dir().join("src/application/usecases/runtime_control/bounded_contexts/mod.rs");
