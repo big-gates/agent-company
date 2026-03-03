@@ -8,11 +8,14 @@ import {
   deployTeamTemplate,
   exportAgents,
   importAgents,
+  autoComposeTeamPreview,
+  autoComposeTeamDeploy,
 } from "@/features/runtime-control/api/runtime-api";
 import type {
   TeamTemplateSummary,
   TeamRecommendationResponse,
   GenerateTeamResponse,
+  AutoComposePreviewResponse,
 } from "@/features/runtime-control/model/runtime-types";
 import { queryKeys } from "@/shared/api/query-keys";
 
@@ -47,6 +50,8 @@ export function TeamTemplateGallery({ workdir, onClose }: TeamTemplateGalleryPro
   const [importFile, setImportFile] = useState<File | null>(null);
   const [nlInput, setNlInput] = useState("");
   const [generatedTeam, setGeneratedTeam] = useState<GenerateTeamResponse | null>(null);
+  const [autoComposePreview, setAutoComposePreview] = useState<AutoComposePreviewResponse | null>(null);
+  const [autoComposeLoading, setAutoComposeLoading] = useState(false);
 
   const templatesQuery = useQuery({
     queryKey: ["runtime", "team-templates"],
@@ -105,6 +110,30 @@ export function TeamTemplateGallery({ workdir, onClose }: TeamTemplateGalleryPro
     },
   });
 
+  const autoComposeMutation = useMutation({
+    mutationFn: () => autoComposeTeamDeploy(workdir, true),
+    onSuccess: (result) => {
+      setDeployResult(
+        `자동 팀 구성 배포 완료 — ${result.totalCreated}개 에이전트 생성`,
+      );
+      setAutoComposePreview(null);
+      queryClient.invalidateQueries({ queryKey: queryKeys.runtime.agents(workdir) });
+      queryClient.invalidateQueries({ queryKey: queryKeys.runtime.orgChart(workdir) });
+    },
+  });
+
+  const handleAutoCompose = async () => {
+    setAutoComposeLoading(true);
+    try {
+      const preview = await autoComposeTeamPreview(workdir);
+      setAutoComposePreview(preview);
+    } catch (err) {
+      setDeployResult(`자동 분석 실패: ${(err as Error)?.message ?? "알 수 없는 오류"}`);
+    } finally {
+      setAutoComposeLoading(false);
+    }
+  };
+
   const handleImportFile = async () => {
     if (!importFile) return;
     try {
@@ -124,7 +153,7 @@ export function TeamTemplateGallery({ workdir, onClose }: TeamTemplateGalleryPro
       ? templates
       : templates.filter((t) => t.category === activeCategory);
 
-  const isBusy = deployMutation.isPending || exportMutation.isPending || importMutation.isPending || generateMutation.isPending;
+  const isBusy = deployMutation.isPending || exportMutation.isPending || importMutation.isPending || generateMutation.isPending || autoComposeMutation.isPending || autoComposeLoading;
 
   return (
     <div className="team-template-gallery-overlay" onClick={onClose}>
@@ -138,6 +167,98 @@ export function TeamTemplateGallery({ workdir, onClose }: TeamTemplateGalleryPro
             ×
           </button>
         </div>
+
+        {/* Auto-compose: project-analysis-based team */}
+        <div className="ttg-auto-compose">
+          {!autoComposePreview ? (
+            <button
+              className="button ttg-auto-compose-btn"
+              disabled={isBusy}
+              onClick={handleAutoCompose}
+            >
+              {autoComposeLoading ? "프로젝트 분석 중..." : "프로젝트 분석 기반 자동 팀 구성"}
+            </button>
+          ) : (
+            <div className="ttg-auto-compose-preview">
+              <div className="ttg-auto-compose-analysis">
+                <strong>프로젝트 분석 결과</strong>
+                <div className="ttg-auto-compose-tags">
+                  {autoComposePreview.analysis.detectedLanguages.map((lang) => (
+                    <span key={lang} className="ttg-badge">{lang}</span>
+                  ))}
+                  {autoComposePreview.analysis.detectedFrameworks.map((fw) => (
+                    <span key={fw} className="ttg-badge">{fw}</span>
+                  ))}
+                  {autoComposePreview.analysis.hasTesting && (
+                    <span className="ttg-badge">테스트</span>
+                  )}
+                  {autoComposePreview.analysis.isPolyglot && (
+                    <span className="ttg-badge">폴리글랏</span>
+                  )}
+                </div>
+                <p style={{ margin: "4px 0 0", fontSize: 12, opacity: 0.7 }}>
+                  스택: {autoComposePreview.analysis.stackSummary}
+                </p>
+              </div>
+              <div className="ttg-card-agents" style={{ marginTop: 8 }}>
+                {autoComposePreview.agents.map((a, i) => (
+                  <div key={i} className="ttg-confirm-agent">
+                    <span className={`ttg-agent-chip ${a.orgLevel}`}>
+                      {a.orgLevel === "orchestrator" ? "🎯" : "⚡"} {a.displayName}
+                      <span className="ttg-agent-type">{a.type}</span>
+                    </span>
+                    <span style={{ fontSize: 11, color: "#94a3b8" }}>
+                      {a.reason}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <div className="ttg-generated-actions" style={{ marginTop: 8 }}>
+                <button
+                  className="button"
+                  disabled={isBusy}
+                  onClick={() => autoComposeMutation.mutate()}
+                >
+                  {autoComposeMutation.isPending ? "배포 중..." : `이 팀으로 배포 (${autoComposePreview.agents.length}명)`}
+                </button>
+                <button
+                  className="button secondary"
+                  onClick={() => setAutoComposePreview(null)}
+                >
+                  취소
+                </button>
+              </div>
+              {autoComposeMutation.error && (
+                <p className="ttg-error" style={{ marginTop: 4 }}>
+                  {(autoComposeMutation.error as Error)?.message ?? "배포 실패"}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Auto-compose summary in recommendation banner */}
+        {!autoComposePreview && recommendQuery.data?.autoComposedTeam && (
+          <div className="ttg-recommend-banner" style={{ marginBottom: 8 }}>
+            <div className="ttg-recommend-content">
+              <span className="ttg-recommend-icon">🤖</span>
+              <div>
+                <strong>자동 분석: {recommendQuery.data.autoComposedTeam.analysis.stackSummary}</strong>
+                <p style={{ margin: 0, fontSize: 11, opacity: 0.8 }}>
+                  {recommendQuery.data.autoComposedTeam.agents.map((a) => a.displayName).join(", ")}
+                  {" "}({recommendQuery.data.autoComposedTeam.agents.length}명)
+                </p>
+              </div>
+            </div>
+            <button
+              className="button ttg-recommend-deploy"
+              disabled={isBusy}
+              onClick={handleAutoCompose}
+            >
+              자동 구성
+            </button>
+          </div>
+        )}
 
         {/* Natural language team builder */}
         <div className="ttg-nl-builder">

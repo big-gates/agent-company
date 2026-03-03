@@ -3430,6 +3430,90 @@ impl RuntimeControlService {
         })
     }
 
+    /// Auto-compose a team based on project analysis.
+    ///
+    /// If `preview_only` is true, returns the analysis + proposed agents without deploying.
+    /// If false, instantiates agents, validates topology, writes to agents.json, syncs KB docs.
+    pub async fn auto_compose_team(
+        &self,
+        workdir: String,
+        replace_existing: bool,
+        preview_only: bool,
+    ) -> Result<serde_json::Value, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+
+        // Load or analyze project context
+        let ctx_path = normalized.join(".agentCompany").join("project-context.json");
+        let ctx = if ctx_path.exists() {
+            let content = fs::read_to_string(&ctx_path).await.unwrap_or_default();
+            serde_json::from_str::<project_analyzer::ProjectContext>(&content)
+                .unwrap_or_default()
+        } else {
+            let c = project_analyzer::analyze_project(&normalized).await;
+            let _ = project_analyzer::save_project_context(&normalized, &c).await;
+            c
+        };
+
+        let preview = team_templates::compose_team_for_project(&ctx);
+
+        if preview.agents.is_empty() || ctx.languages.is_empty() {
+            return Err(ApplicationError::Runtime(
+                "감지된 언어가 없어 팀을 구성할 수 없습니다. 프로젝트에 코드가 있는지 확인해 주세요."
+                    .to_string(),
+            ));
+        }
+
+        if preview_only {
+            return serde_json::to_value(&preview)
+                .map_err(|e| ApplicationError::Runtime(format!("직렬화 오류: {e}")));
+        }
+
+        // Deploy
+        let normalized_key = runtime_workdir_key(&normalized);
+        let new_agents = team_templates::instantiate_composed_agents(&preview.agents);
+        let mut settings = self.repository.read_user_agents().await?;
+        let bucket = settings
+            .workdirs
+            .entry(normalized_key.clone())
+            .or_default();
+
+        if replace_existing {
+            bucket.clear();
+        }
+
+        let created: Vec<team_templates::TeamTemplateCreatedAgent> = new_agents
+            .iter()
+            .map(|a| team_templates::TeamTemplateCreatedAgent {
+                agent_id: a.id.clone(),
+                display_name: a.display_name.clone(),
+                org_level: a.org_level.clone(),
+                role_name: a.role_name.clone(),
+            })
+            .collect();
+        let total_created = created.len();
+
+        bucket.extend(new_agents);
+        validate_agent_topology(bucket)?;
+        let all_agents = bucket.clone();
+        self.repository.write_user_agents(&settings).await?;
+
+        // Sync KB docs and broadcast
+        let paths = self.repository.resolve_paths(normalized);
+        for agent in &all_agents {
+            let _ = sync_agent_knowledge_docs(&paths, agent).await;
+        }
+        self.broadcast_org_chart_message(&normalized_key).await;
+
+        let response = team_templates::AutoComposeDeployResponse {
+            ok: true,
+            analysis: preview.analysis,
+            created_agents: created,
+            total_created,
+        };
+        serde_json::to_value(&response)
+            .map_err(|e| ApplicationError::Runtime(format!("직렬화 오류: {e}")))
+    }
+
     /// Export current agents as a team template JSON.
     pub async fn export_agents(
         &self,
@@ -3514,6 +3598,8 @@ impl RuntimeControlService {
     }
 
     fn trigger_project_context_analysis(&self, workdir: PathBuf) {
+        let repository = self.repository.clone();
+        let push_tx = self.push_tx.clone();
         tokio::spawn(async move {
             let ctx = project_analyzer::analyze_project(&workdir).await;
             match project_analyzer::save_project_context(&workdir, &ctx).await {
@@ -3529,8 +3615,12 @@ impl RuntimeControlService {
                 }
                 Err(e) => {
                     warn!("project context save failed: {e}");
+                    return;
                 }
             }
+
+            // Auto-compose team if needed
+            run_auto_compose_if_needed(&workdir, &ctx, &*repository, &push_tx).await;
         });
     }
 
@@ -10455,6 +10545,90 @@ fn runtime_workdir_key(workdir: &Path) -> String {
     workdir.to_string_lossy().to_string()
 }
 
+/// Standalone helper: check if auto-compose is needed after project analysis,
+/// and if so, persist the new team to agents.json and broadcast the change.
+async fn run_auto_compose_if_needed(
+    workdir: &Path,
+    ctx: &project_analyzer::ProjectContext,
+    repository: &dyn RuntimeRepository,
+    push_tx: &broadcast::Sender<WsPushEvent>,
+) {
+    let workdir_key = runtime_workdir_key(workdir);
+
+    // Read current agents for this workdir
+    let current_agents = match repository.read_user_agents().await {
+        Ok(settings) => settings
+            .workdirs
+            .get(&workdir_key)
+            .cloned()
+            .unwrap_or_default(),
+        Err(e) => {
+            warn!("auto-compose: cannot read agents: {e}");
+            return;
+        }
+    };
+
+    let new_agents = match team_templates::maybe_auto_compose(workdir, ctx, &current_agents).await
+    {
+        Some(agents) => agents,
+        None => return, // composition not needed
+    };
+
+    // Persist
+    let mut settings = match repository.read_user_agents().await {
+        Ok(s) => s,
+        Err(e) => {
+            warn!("auto-compose: cannot read agents for persist: {e}");
+            return;
+        }
+    };
+
+    let bucket = settings
+        .workdirs
+        .entry(workdir_key.clone())
+        .or_default();
+    bucket.clear();
+    let created_count = new_agents.len();
+    bucket.extend(new_agents);
+
+    if let Err(e) = validate_agent_topology(bucket) {
+        warn!("auto-compose: topology validation failed: {e}");
+        return;
+    }
+
+    let all_agents = bucket.clone();
+    if let Err(e) = repository.write_user_agents(&settings).await {
+        warn!("auto-compose: failed to write agents: {e}");
+        return;
+    }
+
+    // Sync KB docs
+    let paths = repository.resolve_paths(workdir.to_path_buf());
+    for agent in &all_agents {
+        let _ = sync_agent_knowledge_docs(&paths, agent).await;
+    }
+
+    // Broadcast org chart update via a log event
+    let envelope = build_envelope(
+        "runtime:auto_compose",
+        serde_json::json!({
+            "workdir": workdir_key,
+            "agents_created": created_count,
+        }),
+    );
+    if let Ok(payload) = serde_json::to_value(envelope) {
+        let _ = push_tx.send(WsPushEvent {
+            workdir: Some(workdir_key.clone()),
+            payload,
+        });
+    }
+
+    info!(
+        "auto-compose deployed {} agents for workdir={}",
+        created_count, workdir_key,
+    );
+}
+
 fn empty_runtime_snapshot() -> RuntimeSnapshot {
     RuntimeSnapshot {
         workdir: None,
@@ -10644,13 +10818,15 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     }
                 }
 
-                // 프로젝트 컨텍스트 주기 재분석
+                // 프로젝트 컨텍스트 주기 재분석 + 자동 팀 구성
                 let refresh_interval = args.config.project_context_refresh_interval_sec;
                 if refresh_interval > 0
                     && last_project_context_at.elapsed().as_secs() >= refresh_interval
                 {
                     last_project_context_at = std::time::Instant::now();
                     let ctx_workdir = args.workdir.clone();
+                    let repo_clone = args.repository.clone();
+                    let push_clone = args.push_tx.clone();
                     tokio::spawn(async move {
                         let ctx = project_analyzer::analyze_project(&ctx_workdir).await;
                         match project_analyzer::save_project_context(&ctx_workdir, &ctx).await {
@@ -10663,8 +10839,12 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             }
                             Err(e) => {
                                 warn!("project context refresh save failed: {e}");
+                                return;
                             }
                         }
+                        // Auto-compose team if stack changed
+                        run_auto_compose_if_needed(&ctx_workdir, &ctx, &*repo_clone, &push_clone)
+                            .await;
                     });
                 }
 

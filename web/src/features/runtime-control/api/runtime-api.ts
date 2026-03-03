@@ -608,6 +608,28 @@ export async function deployTeamTemplate(
   );
 }
 
+// --- Auto-compose ---
+
+export async function autoComposeTeamPreview(workdir: string) {
+  return await requestRuntime<import("@/features/runtime-control/model/runtime-types").AutoComposePreviewResponse>(
+    "/api/runtime/team-templates/auto-compose",
+    {
+      method: "POST",
+      body: JSON.stringify({ workdir, previewOnly: true }),
+    },
+  );
+}
+
+export async function autoComposeTeamDeploy(workdir: string, replaceExisting = true) {
+  return await requestRuntime<import("@/features/runtime-control/model/runtime-types").AutoComposeDeployResponse>(
+    "/api/runtime/team-templates/auto-compose",
+    {
+      method: "POST",
+      body: JSON.stringify({ workdir, replaceExisting, previewOnly: false }),
+    },
+  );
+}
+
 // --- Team Export/Import ---
 
 export async function exportAgents(workdir: string) {

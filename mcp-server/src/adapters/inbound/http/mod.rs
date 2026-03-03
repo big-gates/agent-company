@@ -132,6 +132,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/runtime/team-templates/deploy", post(deploy_team_template))
         .route("/api/runtime/team-templates/recommend", get(recommend_team_templates))
         .route("/api/runtime/team-templates/generate", post(generate_team))
+        .route("/api/runtime/team-templates/auto-compose", post(auto_compose_team))
         // Team export/import
         .route("/api/runtime/agents/export", get(export_agents))
         .route("/api/runtime/agents/import", post(import_agents))
@@ -914,6 +915,32 @@ async fn deploy_team_template(
         .deploy_team_template(workdir, template_id, replace)
         .await?;
     Ok(Json(serde_json::to_value(response).unwrap_or_default()))
+}
+
+// --- Auto-compose ---
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AutoComposeTeamRequest {
+    workdir: Option<String>,
+    #[serde(default)]
+    replace_existing: Option<bool>,
+    #[serde(default)]
+    preview_only: Option<bool>,
+}
+
+async fn auto_compose_team(
+    State(state): State<AppState>,
+    Json(request): Json<AutoComposeTeamRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let replace = request.replace_existing.unwrap_or(true);
+    let preview = request.preview_only.unwrap_or(false);
+    let response = state
+        .runtime_service
+        .auto_compose_team(workdir, replace, preview)
+        .await?;
+    Ok(Json(response))
 }
 
 // --- Team Export/Import ---

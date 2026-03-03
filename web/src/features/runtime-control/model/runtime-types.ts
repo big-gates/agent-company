@@ -698,6 +698,44 @@ export type TeamRecommendation = {
 export type TeamRecommendationResponse = {
   recommendations: TeamRecommendation[];
   projectLanguages: string[];
+  autoComposedTeam?: AutoComposePreviewResponse;
+};
+
+// --- Auto-compose ---
+
+export type AutoComposeAnalysis = {
+  stackSummary: string;
+  detectedLanguages: string[];
+  detectedFrameworks: string[];
+  hasTesting: boolean;
+  isPolyglot: boolean;
+};
+
+export type AutoComposeAgentPreview = {
+  displayName: string;
+  type: string;
+  orgLevel: string;
+  roleName: string;
+  domain: string;
+  personaSummary: string;
+  reason: string;
+};
+
+export type AutoComposePreviewResponse = {
+  analysis: AutoComposeAnalysis;
+  agents: AutoComposeAgentPreview[];
+};
+
+export type AutoComposeDeployResponse = {
+  ok: boolean;
+  analysis: AutoComposeAnalysis;
+  createdAgents: Array<{
+    agentId: string;
+    displayName: string;
+    orgLevel: string;
+    roleName: string;
+  }>;
+  totalCreated: number;
 };
 
 export type GenerateTeamResponse = {
