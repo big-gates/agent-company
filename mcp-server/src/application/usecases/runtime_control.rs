@@ -117,7 +117,8 @@ use crate::{
                 RuntimeLogPayload, RuntimeMemberScorePolicyApplyResponse,
                 RuntimeMemberScorePolicyApproveResponse, RuntimeMemberScorePolicyItem,
                 RuntimeMemberScorePolicyPreviewResponse, RuntimeMemberScorePolicyRollbackResponse,
-                RuntimeMetricsResponse, RuntimeOperatingModeResponse, RuntimeOrgChartNodeItem,
+                RuntimeMetricsResponse, RuntimeMigrateAgentsResponse, RuntimeMigrateDetail,
+                RuntimeOperatingModeResponse, RuntimeOrgChartNodeItem,
                 RuntimeOrgChartResponse, RuntimeProvidersResponse, RuntimeScalingDecisionItem,
                 RuntimeScalingLeadStatus, RuntimeScalingMembersStatus, RuntimeScalingPolicyItem,
                 RuntimeScalingPolicyResponse, RuntimeScalingPolicySaveResponse,
@@ -3206,6 +3207,109 @@ impl RuntimeControlService {
         self.repository.write_user_agents(&settings).await?;
         self.broadcast_org_chart_message(workdir_key).await;
         Ok(())
+    }
+
+    /// Migrate agents for an existing workdir: chief→orchestrator, lead/member→worker,
+    /// ensure orchestrator exists, fix reports_to hierarchy.
+    /// Returns details of what was migrated.
+    pub async fn migrate_agents(
+        &self,
+        workdir: String,
+    ) -> Result<RuntimeMigrateAgentsResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let normalized_key = runtime_workdir_key(&normalized);
+        let mut settings = self.repository.read_user_agents().await?;
+        let bucket = settings
+            .workdirs
+            .entry(normalized_key.clone())
+            .or_default();
+
+        let mut details: Vec<RuntimeMigrateDetail> = Vec::new();
+
+        // Rename legacy org_levels
+        for agent in bucket.iter_mut() {
+            let old = agent.org_level.clone();
+            match old.as_str() {
+                "chief" => {
+                    agent.org_level = "orchestrator".to_string();
+                    details.push(RuntimeMigrateDetail {
+                        agent_id: agent.id.clone(),
+                        display_name: agent.display_name.clone(),
+                        old_org_level: old,
+                        new_org_level: "orchestrator".to_string(),
+                    });
+                }
+                "lead" | "member" => {
+                    agent.org_level = "worker".to_string();
+                    details.push(RuntimeMigrateDetail {
+                        agent_id: agent.id.clone(),
+                        display_name: agent.display_name.clone(),
+                        old_org_level: old,
+                        new_org_level: "worker".to_string(),
+                    });
+                }
+                _ => {}
+            }
+        }
+
+        // Ensure at least one orchestrator exists
+        if !bucket.iter().any(|a| a.org_level == "orchestrator") {
+            let new_agent = RuntimeUserAgent {
+                id: uuid::Uuid::new_v4().to_string(),
+                r#type: resolve_default_agent_provider("orchestrator"),
+                display_name: "Strategy Orchestrator".to_string(),
+                persona_summary:
+                    "고정 운영 orchestrator. CEO 지시를 worker에게 위임하고 리스크를 통제한다."
+                        .to_string(),
+                org_level: "orchestrator".to_string(),
+                role_name: "strategy-orchestrator".to_string(),
+                primary_goal: "CEO directive를 안정적으로 분해/위임하고 최종 책임을 진다."
+                    .to_string(),
+                reports_to: None,
+                created_at: chrono::Utc::now().to_rfc3339(),
+                tone: None,
+                strengths: vec![],
+                limitations: vec![],
+                primary_kpis: vec![],
+                model_override: None,
+            };
+            details.push(RuntimeMigrateDetail {
+                agent_id: new_agent.id.clone(),
+                display_name: new_agent.display_name.clone(),
+                old_org_level: "(new)".to_string(),
+                new_org_level: "orchestrator".to_string(),
+            });
+            bucket.insert(0, new_agent);
+        }
+
+        // Fix reports_to hierarchy
+        let orchestrator_id = bucket
+            .iter()
+            .find(|a| a.org_level == "orchestrator")
+            .map(|a| a.id.clone());
+        if let Some(ref orch_id) = orchestrator_id {
+            for worker in bucket.iter_mut().filter(|a| a.org_level == "worker") {
+                if worker.reports_to.as_deref() != Some(orch_id.as_str()) {
+                    worker.reports_to = Some(orch_id.clone());
+                }
+            }
+        }
+
+        let total_agents = bucket.len();
+        let migrated_count = details.len();
+
+        if migrated_count > 0 {
+            validate_agent_topology(bucket)?;
+            self.repository.write_user_agents(&settings).await?;
+            self.broadcast_org_chart_message(&normalized_key).await;
+        }
+
+        Ok(RuntimeMigrateAgentsResponse {
+            ok: true,
+            migrated_count,
+            total_agents,
+            details,
+        })
     }
 
     fn trigger_project_context_analysis(&self, workdir: PathBuf) {

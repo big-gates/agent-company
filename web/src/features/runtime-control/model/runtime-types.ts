@@ -463,7 +463,6 @@ export type RuntimeDirectiveRequest = {
   riskLevel: RuntimeRiskLevel;
   targetChiefs?: string[];
   dueBy?: string;
-  executionMode?: "solo" | "standard" | "full";
 };
 
 export type RuntimeDirectiveDraftRequest = {

@@ -569,6 +569,26 @@ export async function getDirectiveHistory(workdir: string): Promise<DirectiveHis
   return await requestRuntime<DirectiveHistory>(`/api/runtime/directives/history?workdir=${encoded}`);
 }
 
+// Agent data migration (chief→orchestrator, lead/member→worker)
+export interface MigrateAgentsResponse {
+  ok: boolean;
+  migratedCount: number;
+  totalAgents: number;
+  details: Array<{
+    agentId: string;
+    displayName: string;
+    oldOrgLevel: string;
+    newOrgLevel: string;
+  }>;
+}
+
+export async function migrateAgents(workdir: string): Promise<MigrateAgentsResponse> {
+  return await requestRuntime<MigrateAgentsResponse>("/api/runtime/migrate-agents", {
+    method: "POST",
+    body: JSON.stringify({ workdir }),
+  });
+}
+
 export function getRuntimeWebSocketUrl() {
   if (RUNTIME_WS_URL_FROM_ENV.trim()) {
     return RUNTIME_WS_URL_FROM_ENV;

@@ -18,7 +18,7 @@ use crate::{
             RuntimeCommandResponse, RuntimeCreateAgentRequest, RuntimeCycleReportResponse,
             RuntimeDirectiveDraftRequest, RuntimeDirectiveDraftResponse, RuntimeDirectiveRequest,
             RuntimeDirectiveResponse, RuntimeDirectiveStatusResponse,
-            RuntimeExperienceStatsResponse, RuntimeExperienceTimelineResponse,
+            RuntimeExperienceStatsResponse, RuntimeExperienceTimelineResponse, RuntimeMigrateAgentsResponse,
             RuntimeMemberScorePolicyApplyRequest, RuntimeMemberScorePolicyApplyResponse,
             RuntimeMemberScorePolicyApproveRequest, RuntimeMemberScorePolicyApproveResponse,
             RuntimeMemberScorePolicyPreviewRequest, RuntimeMemberScorePolicyPreviewResponse,
@@ -126,6 +126,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/runtime/agent-heatmap", get(agent_heatmap))
         .route("/api/runtime/cycle-completion", get(cycle_completion))
         .route("/api/runtime/directives/history", get(directive_history))
+        .route("/api/runtime/migrate-agents", post(migrate_agents))
         // Phase 57: runtime loop pause/resume
         .route("/api/runtime/pause", post(pause_runtime))
         .route("/api/runtime/resume", post(resume_runtime))
@@ -840,6 +841,16 @@ async fn delete_task(
     let work_id = extract_required_string(request.work_id, "workId를 지정해 주세요.")?;
     let snapshot = state.runtime_service.delete_task(workdir, work_id).await?;
     Ok(Json(snapshot))
+}
+
+/// Migrate agents for an existing workdir (chief→orchestrator, lead/member→worker).
+async fn migrate_agents(
+    State(state): State<AppState>,
+    Json(request): Json<WorkdirRequest>,
+) -> Result<Json<RuntimeMigrateAgentsResponse>, ApiError> {
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let response = state.runtime_service.migrate_agents(workdir).await?;
+    Ok(Json(response))
 }
 
 /// Phase 57: Pause the runtime loop for a workdir.

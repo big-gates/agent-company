@@ -7,6 +7,7 @@ import {
   getRuntimeStatus,
   getRuntimeWebSocketUrl,
   initRuntime,
+  migrateAgents,
   saveRuntimeSettings,
   saveRuntimeOperatingMode,
   type ResetMode,
@@ -361,6 +362,26 @@ export function RuntimeControlPanel({
       refreshStatus();
     },
   });
+  const [migrateResult, setMigrateResult] = useState<string | null>(null);
+  const migrateMutation = useMutation({
+    mutationFn: (workdir: string) => migrateAgents(workdir),
+    onSuccess: (result) => {
+      if (result.migratedCount === 0) {
+        setMigrateResult("이미 최신 상태입니다. 마이그레이션 필요 없음.");
+      } else {
+        const summary = result.details
+          .map((d) => `${d.displayName}: ${d.oldOrgLevel} → ${d.newOrgLevel}`)
+          .join(", ");
+        setMigrateResult(`${result.migratedCount}개 에이전트 마이그레이션 완료: ${summary}`);
+      }
+      refreshStatus();
+      if (hasWorkdir) {
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.runtime.orgChart(activeWorkdir),
+        });
+      }
+    },
+  });
   const modeMutation = useMutation({
     mutationFn: saveRuntimeOperatingMode,
     onSuccess: async (saved) => {
@@ -413,7 +434,7 @@ export function RuntimeControlPanel({
     setDirectiveAutoApproveDraft(loaded);
   }, [runtimeSettingsQuery.data?.execution.directiveAutoApprove]);
 
-  const isMutating = initMutation.isPending;
+  const isMutating = initMutation.isPending || migrateMutation.isPending;
 
   const combinedError =
     socketError ||
@@ -421,6 +442,7 @@ export function RuntimeControlPanel({
     getErrorMessage(operatingModeQuery.error) ||
     getErrorMessage(runtimeStatusQuery.error) ||
     getErrorMessage(initMutation.error) ||
+    getErrorMessage(migrateMutation.error) ||
     getErrorMessage(modeMutation.error) ||
     getErrorMessage(executionSettingsMutation.error) ||
     "";
@@ -513,7 +535,24 @@ export function RuntimeControlPanel({
           >
             업데이트 동기화(데이터 유지)
           </button>
+          <button
+            className="button secondary"
+            disabled={!hasWorkdir || !isInitialized || isMutating}
+            onClick={() => migrateMutation.mutate(activeWorkdir)}
+            title="기존 에이전트를 새 체계로 마이그레이션합니다 (chief→orchestrator, lead/member→worker)."
+          >
+            {migrateMutation.isPending ? "마이그레이션 중..." : "데이터 업데이트"}
+          </button>
         </div>
+        {migrateResult && (
+          <p
+            style={{ fontSize: "12px", color: "#22d3ee", margin: "4px 0 0" }}
+            onClick={() => setMigrateResult(null)}
+            title="클릭하여 닫기"
+          >
+            {migrateResult}
+          </p>
+        )}
 
         {resetDialogOpen && (
           <div className="reset-mode-dialog">
@@ -592,39 +631,13 @@ export function RuntimeControlPanel({
         </div>
 
         <div className="runtime-mode-control">
-          <label htmlFor={`runtime-operating-mode-${activeWorkdir || "empty"}`}>
-            Operating Mode
-          </label>
-          <select
-            id={`runtime-operating-mode-${activeWorkdir || "empty"}`}
-            value={operatingMode}
-            disabled={!canChangeMode}
-            onChange={(event) => {
-              const nextMode = event.target.value as RuntimeOperatingMode;
-              if (!hasWorkdir || nextMode === operatingMode) {
-                return;
-              }
-
-              modeMutation.mutate({
-                workdir: activeWorkdir,
-                operatingMode: nextMode,
-              });
-            }}
-          >
-            {availableModes.map((mode) => (
-              <option key={mode} value={mode}>
-                {mode}
-              </option>
-            ))}
-          </select>
+          <label>Operating Mode</label>
+          <p className="runtime-mode-value" style={{ fontWeight: 600, color: "#22d3ee" }}>
+            Adaptive
+          </p>
           <p className="runtime-mode-description">
             {getOperatingModeDescription(operatingMode)}
           </p>
-          {!isInitialized ? (
-            <p className="runtime-mode-warning">
-              운영 모드 변경은 Runtime 초기화 후 사용할 수 있습니다.
-            </p>
-          ) : null}
         </div>
 
         <div className="runtime-mode-control">

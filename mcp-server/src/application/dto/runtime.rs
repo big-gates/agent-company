@@ -781,6 +781,24 @@ pub struct RuntimeOperatingModeResponse {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RuntimeMigrateAgentsResponse {
+    pub ok: bool,
+    pub migrated_count: usize,
+    pub total_agents: usize,
+    pub details: Vec<RuntimeMigrateDetail>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeMigrateDetail {
+    pub agent_id: String,
+    pub display_name: String,
+    pub old_org_level: String,
+    pub new_org_level: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RuntimeCycleReportResponse {
     pub work_id: String,
     pub title: String,
