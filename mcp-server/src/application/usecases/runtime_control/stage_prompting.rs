@@ -34,6 +34,7 @@ pub(super) fn build_auto_stage_command(
     diff_stat: Option<&str>,           // param 20 — REVIEW diff stat 전용 블록 (Phase 37)
     agentic_plan_ctx: Option<&str>,    // param 21 — Chief PLAN agentic context (Phase 46)
     snapshot_context: Option<&str>,    // param 22 — Phase 58 WORK 이전 실행 스냅샷 (WORK 전용)
+    reasoning_pre_pass: Option<&str>, // param 23 — Phase R1 사전 추론 분석 (PLAN/SOLO_EXECUTE 전용)
 ) -> String {
     let profile = agent_instruction_profile(agent.org_level.as_str(), stage);
     let compacted_title = compact_title(task.title.as_str(), profile.max_title_chars);
@@ -294,6 +295,20 @@ pub(super) fn build_auto_stage_command(
         String::new()
     };
 
+    // Phase R1: PLAN/SOLO_EXECUTE 사전 추론 분석 블록
+    let reasoning_pre_pass_block = if stage == "PLAN" || stage == "SOLO_EXECUTE" {
+        reasoning_pre_pass
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(|v| format!(
+                "\n[사전 추론 분석 — 이 분석을 기반으로 PLAN을 작성하세요]\n{}\n",
+                v
+            ))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
     // Phase 58: WORK/SOLO_EXECUTE 이전 실행 스냅샷 블록 (재시도 컨텍스트 보강)
     let snapshot_context_block = if stage == "WORK" || stage == "SOLO_EXECUTE" {
         snapshot_context
@@ -340,6 +355,7 @@ Non-Goals:\n\
 {directive_history_block}\
 {past_insights_block}\
 {agentic_plan_ctx_block}\
+{reasoning_pre_pass_block}\
 {cross_directive_block}\
 {workstream_template_block}\
 {failure_hints_block}\
@@ -395,6 +411,7 @@ Repository Code Context (target-files):\n\
         workstream_template_block = workstream_template_block,
         diff_stat_block = diff_stat_block,
         agentic_plan_ctx_block = agentic_plan_ctx_block,
+        reasoning_pre_pass_block = reasoning_pre_pass_block,
         stage_instructions = stage_instructions,
         project_context_block = project_context_block,
         context_diagnostics_block = context_diagnostics_block,
@@ -751,6 +768,7 @@ mod tests {
             None, // param 20 — diff_stat
             None, // param 21 — agentic_plan_ctx
             None, // param 22 — snapshot_context (Phase 58)
+            None, // param 23 — reasoning_pre_pass (Phase R1)
         );
 
         assert!(command.contains("lead의 1차 임무는 분해/위임/검증 계획 수립입니다."));
@@ -792,6 +810,7 @@ mod tests {
             None, // param 20 — diff_stat
             None, // param 21 — agentic_plan_ctx
             None, // param 22 — snapshot_context (Phase 58)
+            None, // param 23 — reasoning_pre_pass (Phase R1)
         );
 
         let goal_pos = command.find("테스트 목표").unwrap_or(usize::MAX);
@@ -824,6 +843,7 @@ mod tests {
             None, // param 20 — diff_stat
             None, // param 21 — agentic_plan_ctx
             None, // param 22 — snapshot_context (Phase 58)
+            None, // param 23 — reasoning_pre_pass (Phase R1)
         );
 
         assert!(command.contains("[PLAN Stage Output"));
@@ -855,6 +875,7 @@ mod tests {
             None, // param 20 — diff_stat
             None, // param 21 — agentic_plan_ctx
             None, // param 22 — snapshot_context (Phase 58)
+            None, // param 23 — reasoning_pre_pass (Phase R1)
         );
 
         assert!(command.contains("[재시도 컨텍스트"));
@@ -886,6 +907,7 @@ mod tests {
             None, // param 20 — diff_stat
             None, // param 21 — agentic_plan_ctx
             None, // param 22 — snapshot_context (Phase 58)
+            None, // param 23 — reasoning_pre_pass (Phase R1)
         );
 
         assert!(command.contains("Repository Code Context"));

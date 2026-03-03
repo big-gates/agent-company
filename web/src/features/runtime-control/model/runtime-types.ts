@@ -591,6 +591,9 @@ export type RuntimeExecutionSettings = {
   codexExtraArgs: string;
   claudeExtraArgs: string;
   geminiExtraArgs: string;
+  reasoningProvider?: string;
+  reasoningModel?: string;
+  reasoningThinkingBudget?: number;
 };
 
 export type RuntimeWorktreeItem = {

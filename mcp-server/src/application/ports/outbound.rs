@@ -53,6 +53,19 @@ pub struct RuntimeExecutionSettings {
     /// plan_model_override가 설정된 경우 그것이 우선된다.
     #[serde(default = "default_auto_plan_model_scaling")]
     pub auto_plan_model_scaling: bool,
+    /// Phase R1-R3: 추론 프로바이더 ("claude" | "gemini" | "codex").
+    /// 추론 사전 분석 및 semantic 품질 평가에 사용할 프로바이더를 지정한다.
+    /// 실행 우선순위: binary(CLI) → API key → keyword fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_provider: Option<String>,
+    /// Phase R1-R3: 추론 모델 이름 (예: "claude-opus-4-6", "claude-sonnet-4-6").
+    /// API 모드에서만 사용되며, CLI 모드에서는 무시된다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_model: Option<String>,
+    /// Phase R1-R3: Extended thinking 토큰 예산 (API 모드 전용).
+    /// 기본값: 8000. 높을수록 더 깊은 추론이 가능하지만 비용이 증가한다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_thinking_budget: Option<u32>,
 }
 
 impl Default for RuntimeExecutionSettings {
@@ -76,6 +89,9 @@ impl Default for RuntimeExecutionSettings {
             gemini_extra_args: "-y -p".to_string(),
             plan_model_override: None,
             auto_plan_model_scaling: false,
+            reasoning_provider: None,
+            reasoning_model: None,
+            reasoning_thinking_budget: None,
         }
     }
 }

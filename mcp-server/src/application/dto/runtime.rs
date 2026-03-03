@@ -222,6 +222,9 @@ pub struct RuntimeExecutionSettingsRequest {
     pub codex_extra_args: Option<String>,
     pub claude_extra_args: Option<String>,
     pub gemini_extra_args: Option<String>,
+    pub reasoning_provider: Option<String>,
+    pub reasoning_model: Option<String>,
+    pub reasoning_thinking_budget: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -233,6 +236,12 @@ pub struct RuntimeExecutionSettingsResponse {
     pub codex_extra_args: String,
     pub claude_extra_args: String,
     pub gemini_extra_args: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_thinking_budget: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize)]

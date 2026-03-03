@@ -35,6 +35,7 @@ mod organization_routing;
 mod policy;
 mod project_analyzer;
 mod rag_context;
+mod reasoning_engine;
 mod reflection_engine;
 mod reporting;
 mod runtime_environment;
@@ -10485,6 +10486,15 @@ fn merge_runtime_execution_settings(
     if let Some(value) = patch.gemini_extra_args {
         next.gemini_extra_args = value;
     }
+    if let Some(value) = patch.reasoning_provider {
+        next.reasoning_provider = Some(value).filter(|v| !v.trim().is_empty());
+    }
+    if let Some(value) = patch.reasoning_model {
+        next.reasoning_model = Some(value).filter(|v| !v.trim().is_empty());
+    }
+    if let Some(value) = patch.reasoning_thinking_budget {
+        next.reasoning_thinking_budget = Some(value);
+    }
 
     normalize_runtime_execution_settings(next)
 }
@@ -10499,6 +10509,9 @@ fn to_runtime_execution_settings_response(
         codex_extra_args: settings.codex_extra_args.clone(),
         claude_extra_args: settings.claude_extra_args.clone(),
         gemini_extra_args: settings.gemini_extra_args.clone(),
+        reasoning_provider: settings.reasoning_provider.clone(),
+        reasoning_model: settings.reasoning_model.clone(),
+        reasoning_thinking_budget: settings.reasoning_thinking_budget,
     }
 }
 

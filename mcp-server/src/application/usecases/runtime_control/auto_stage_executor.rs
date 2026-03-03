@@ -2155,6 +2155,56 @@ pub(super) async fn execute_auto_stage_command(
         None
     };
 
+    // Phase R3: REVIEW Deep Analysis — 리뷰 전 계획-구현 gap 분석
+    let review_checklist_str = if stage == "REVIEW" {
+        // plan_context와 diff_content를 사용해 사전 분석 수행
+        let diff_for_analysis = diff_stat_str
+            .as_deref()
+            .unwrap_or("");
+        let plan_for_analysis = plan_context
+            .as_deref()
+            .unwrap_or("");
+
+        let pre_analysis = super::reasoning_engine::execute_review_pre_analysis(
+            plan_for_analysis,
+            diff_for_analysis,
+            active_task,
+            code_context_excerpt.as_deref(),
+            execution_settings,
+        )
+        .await;
+
+        if let Some(ref analysis) = pre_analysis {
+            super::push_agent_stream_message(
+                push_tx,
+                &workdir_string,
+                &selected_agent.id,
+                &init_request_id,
+                "system",
+                format!(
+                    "[Phase R3] REVIEW 사전 분석 완료: coverage={}%, risks={}, provider={}",
+                    analysis.plan_coverage_pct,
+                    analysis.risk_items.len(),
+                    analysis.provider_used,
+                ),
+            );
+        }
+
+        // 기존 review_checklist에 R3 분석 결과를 합산
+        let r3_block = pre_analysis
+            .as_ref()
+            .map(super::reasoning_engine::format_review_pre_analysis_block);
+
+        match (review_checklist_str, r3_block) {
+            (Some(existing), Some(r3)) => Some(format!("{}\n\n{}", existing, r3)),
+            (Some(existing), None) => Some(existing),
+            (None, Some(r3)) => Some(r3),
+            (None, None) => None,
+        }
+    } else {
+        review_checklist_str
+    };
+
     // 프로젝트 구조 컨텍스트 (init 시 저장된 project-context.json)
     let mut project_context_summary = project_analyzer::load_project_context(&workdir_path)
         .await
@@ -2386,6 +2436,40 @@ pub(super) async fn execute_auto_stage_command(
         );
     }
 
+    // Phase R1: Deep Reasoning Pre-Pass (PLAN/SOLO_EXECUTE only)
+    let reasoning_result = if stage == "PLAN" || stage == "SOLO_EXECUTE" {
+        super::reasoning_engine::execute_reasoning_pre_pass(
+            active_task,
+            selected_agent,
+            stage,
+            project_context_summary.as_deref(),
+            rag_excerpt.as_deref(),
+            code_context_excerpt.as_deref(),
+            past_insights_str.as_deref(),
+            directive_history_str.as_deref(),
+            execution_settings,
+        )
+        .await
+    } else {
+        None
+    };
+    if let Some(ref result) = reasoning_result {
+        super::push_agent_stream_message(
+            push_tx,
+            &workdir_string,
+            &selected_agent.id,
+            &init_request_id,
+            "system",
+            format!(
+                "[Phase R1] 사전 추론 완료: confidence={}/100, provider={}, risks={}",
+                result.confidence_score,
+                result.provider_used,
+                result.key_risks.len(),
+            ),
+        );
+    }
+    let reasoning_pre_pass_str = reasoning_result.as_ref().map(|r| r.reasoning_document.as_str());
+
     let pre_worktree_snapshot = {
         if let Some(paths) = read_git_changed_paths(&workdir_path).await {
             let fingerprints = read_git_changed_path_fingerprints(&workdir_path, &paths).await;
@@ -2596,6 +2680,7 @@ pub(super) async fn execute_auto_stage_command(
             diff_stat_str.as_deref(),           // param 20 — Phase 37
             agentic_plan_ctx.as_deref(),        // param 21 — Phase 46
             snapshot_context_str.as_deref(),    // param 22 — Phase 58 WORK 스냅샷
+            reasoning_pre_pass_str,              // param 23 — Phase R1 사전 추론 분석
         );
         let command_with_language = build_agent_instruction(
             &raw_command,
@@ -3063,11 +3148,41 @@ pub(super) async fn execute_auto_stage_command(
                 continue 'attempt_loop;
             }
 
-            // --- Phase 17: PLAN Quality Gate — 품질 점수 50 미만이면 재시도 ---
+            // --- Phase 17+R2: PLAN Quality Gate — semantic 평가 (fallback: keyword scoring) ---
             let plan_content = tokio::fs::read_to_string(&plan_file)
                 .await
                 .unwrap_or_default();
-            let plan_score = score_plan_quality(&plan_content);
+            let reasoning_trace_for_gate = tokio::fs::read_to_string(
+                work_output_dir.join("reasoning-trace.md"),
+            )
+            .await
+            .unwrap_or_default();
+            let plan_score = match super::reasoning_engine::evaluate_plan_quality_semantic(
+                &plan_content,
+                &reasoning_trace_for_gate,
+                active_task,
+                execution_settings,
+            )
+            .await
+            {
+                Some(result) => {
+                    super::push_agent_stream_message(
+                        push_tx,
+                        &workdir_string,
+                        &selected_agent.id,
+                        "plan-quality-gate",
+                        "system",
+                        format!(
+                            "[Phase R2] Semantic PLAN 평가: score={}/100, provider={}, feedback={}",
+                            result.score,
+                            result.provider_used,
+                            result.feedback.chars().take(120).collect::<String>(),
+                        ),
+                    );
+                    result.score
+                }
+                None => score_plan_quality(&plan_content), // keyword fallback
+            };
             super::push_agent_stream_message(
                 push_tx,
                 &workdir_string,
@@ -3870,12 +3985,51 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
             .await;
         }
 
-        // Phase 43: REVIEW 단계 완료 시 품질 점수 계산 및 metrics 기록
+        // Phase 43+R2: REVIEW 단계 완료 시 품질 점수 계산 (semantic → keyword fallback) 및 metrics 기록
         if stage == "REVIEW" {
-            if let Some(quality_score) =
-                compute_review_quality_score(workdir, &active_task.work_id, &selected_agent.id)
-                    .await
+            let review_report_path = workdir
+                .join(".agentCompany")
+                .join("work")
+                .join(&active_task.work_id)
+                .join("review")
+                .join(&selected_agent.id)
+                .join("review-report.md");
+            let review_content = tokio::fs::read_to_string(&review_report_path)
+                .await
+                .unwrap_or_default();
+            let plan_for_review = plan_context.as_deref().unwrap_or("");
+
+            let quality_score = match super::reasoning_engine::evaluate_review_quality_semantic(
+                &review_content,
+                plan_for_review,
+                diff_stat_str.as_deref(),
+                active_task,
+                execution_settings,
+            )
+            .await
             {
+                Some(result) => {
+                    super::push_agent_stream_message(
+                        push_tx,
+                        &workdir_string,
+                        &selected_agent.id,
+                        "review-quality-scorer",
+                        "system",
+                        format!(
+                            "[Phase R2] Semantic REVIEW 평가: score={}/100, provider={}, feedback={}",
+                            result.score,
+                            result.provider_used,
+                            result.feedback.chars().take(120).collect::<String>(),
+                        ),
+                    );
+                    Some(result.score)
+                }
+                None => {
+                    compute_review_quality_score(workdir, &active_task.work_id, &selected_agent.id)
+                        .await
+                }
+            };
+            if let Some(quality_score) = quality_score {
                 super::push_agent_stream_message(
                     push_tx,
                     &workdir_string,
