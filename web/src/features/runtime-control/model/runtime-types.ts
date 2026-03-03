@@ -661,3 +661,77 @@ export type RuntimeSocketMessage =
       type: "runtime:scaling";
       payload: RuntimeScalingSocketPayload;
     };
+
+// --- Team Templates ---
+
+export type TeamTemplateAgentPreview = {
+  displayName: string;
+  orgLevel: string;
+  agentType: string;
+  roleName: string;
+  domain?: string;
+};
+
+export type TeamTemplateSummary = {
+  id: string;
+  name: string;
+  nameKo?: string;
+  category: string;
+  description: string;
+  icon?: string;
+  agentCount: number;
+  agentsPreview: TeamTemplateAgentPreview[];
+};
+
+export type TeamTemplateListResponse = {
+  templates: TeamTemplateSummary[];
+};
+
+export type TeamRecommendation = {
+  templateId: string;
+  templateName: string;
+  templateNameKo?: string;
+  reason: string;
+  confidence: number;
+};
+
+export type TeamRecommendationResponse = {
+  recommendations: TeamRecommendation[];
+  projectLanguages: string[];
+};
+
+export type GenerateTeamResponse = {
+  ok: boolean;
+  instruction: string;
+  generatedTemplate: {
+    id: string;
+    name: string;
+    nameKo?: string;
+    category: string;
+    description: string;
+    icon?: string;
+    agents: Array<{
+      type: string;
+      displayName: string;
+      personaSummary: string;
+      orgLevel: string;
+      roleName: string;
+      primaryGoal: string;
+      domain?: string;
+    }>;
+  };
+  message: string;
+};
+
+export type TeamTemplateDeployResponse = {
+  ok: boolean;
+  templateId: string;
+  templateName: string;
+  createdAgents: Array<{
+    agentId: string;
+    displayName: string;
+    orgLevel: string;
+    roleName: string;
+  }>;
+  totalCreated: number;
+};

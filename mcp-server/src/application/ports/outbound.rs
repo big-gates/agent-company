@@ -133,6 +133,10 @@ pub struct RuntimeUserAgent {
     /// For codex/gemini: if Some, inject --model flag; if None, use CLI default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_override: Option<String>,
+    /// Domain specialization: "development", "marketing", "business", "data", "content".
+    /// Used to inject domain-specific system prompt instructions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]

@@ -3445,3 +3445,345 @@ body {
     grid-template-columns: 1fr;
   }
 }
+
+/* --- Team Template Gallery --- */
+
+.team-template-gallery-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.6);
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  backdrop-filter: blur(4px);
+}
+
+.team-template-gallery {
+  background: var(--md-sys-color-surface-container, #1e1e2e);
+  border-radius: 16px;
+  width: min(720px, 94vw);
+  max-height: 85vh;
+  overflow-y: auto;
+  padding: 20px;
+  position: relative;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+}
+
+.ttg-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.ttg-header h3 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.ttg-close {
+  background: none;
+  border: none;
+  font-size: 22px;
+  cursor: pointer;
+  color: var(--md-sys-color-on-surface, #e0e0e0);
+  padding: 4px 8px;
+}
+
+.ttg-categories {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.ttg-cat-btn {
+  padding: 4px 12px;
+  border-radius: 16px;
+  border: 1px solid var(--md-sys-color-outline-variant, #444);
+  background: transparent;
+  color: var(--md-sys-color-on-surface, #e0e0e0);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.ttg-cat-btn.active {
+  background: var(--md-sys-color-primary, #6366f1);
+  color: #fff;
+  border-color: var(--md-sys-color-primary, #6366f1);
+}
+
+.ttg-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.ttg-card {
+  border: 1px solid var(--md-sys-color-outline-variant, #333);
+  border-radius: 12px;
+  padding: 14px;
+  background: var(--md-sys-color-surface-container-high, #262638);
+  transition: border-color 0.15s;
+}
+
+.ttg-card:hover {
+  border-color: var(--md-sys-color-primary, #6366f1);
+}
+
+.ttg-card-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.ttg-card-icon {
+  font-size: 24px;
+}
+
+.ttg-card-header strong {
+  font-size: 14px;
+}
+
+.ttg-card-badge {
+  display: inline-block;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: var(--md-sys-color-primary, #6366f1);
+  color: #fff;
+  margin-left: 6px;
+  vertical-align: middle;
+}
+
+.ttg-card-desc {
+  font-size: 12px;
+  color: var(--md-sys-color-on-surface-variant, #94a3b8);
+  margin: 0 0 10px;
+  line-height: 1.5;
+}
+
+.ttg-card-agents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+
+.ttg-agent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: var(--md-sys-color-surface-container, #1e1e2e);
+  border: 1px solid var(--md-sys-color-outline-variant, #444);
+}
+
+.ttg-agent-chip.orchestrator {
+  border-color: #a78bfa;
+  color: #a78bfa;
+}
+
+.ttg-agent-chip.worker {
+  border-color: #60a5fa;
+  color: #60a5fa;
+}
+
+.ttg-agent-type {
+  font-size: 9px;
+  opacity: 0.7;
+}
+
+.ttg-deploy-btn {
+  width: 100%;
+  font-size: 12px;
+  padding: 6px;
+  background: linear-gradient(135deg, #6366f1, #8b5cf6) !important;
+  color: #fff !important;
+  border: none !important;
+  border-radius: 8px;
+}
+
+.ttg-deploy-btn:disabled {
+  opacity: 0.5;
+}
+
+.ttg-io-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.ttg-import-label {
+  cursor: pointer;
+}
+
+.ttg-import-info {
+  font-size: 12px;
+  color: #22d3ee;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ttg-result {
+  font-size: 12px;
+  color: #22d3ee;
+  margin: 4px 0;
+  cursor: pointer;
+}
+
+.ttg-error {
+  font-size: 12px;
+  color: #f87171;
+  margin: 4px 0;
+}
+
+.ttg-confirm-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+  z-index: 1100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ttg-confirm {
+  background: var(--md-sys-color-surface-container-high, #262638);
+  border-radius: 12px;
+  padding: 20px;
+  width: min(400px, 90vw);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+}
+
+.ttg-confirm p {
+  margin: 0 0 12px;
+  font-size: 14px;
+}
+
+.ttg-confirm-agents {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+
+.ttg-confirm-agent {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.ttg-confirm-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.ttg-recommend-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.15), rgba(139, 92, 246, 0.15));
+  border: 1px solid rgba(99, 102, 241, 0.4);
+}
+
+.ttg-recommend-content {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+
+.ttg-recommend-icon {
+  font-size: 24px;
+  flex-shrink: 0;
+}
+
+.ttg-recommend-content strong {
+  font-size: 13px;
+  display: block;
+}
+
+.ttg-nl-builder {
+  margin-bottom: 14px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--md-sys-color-surface-container-high, #262638);
+  border: 1px dashed var(--md-sys-color-outline-variant, #444);
+}
+
+.ttg-nl-input-row {
+  display: flex;
+  gap: 8px;
+}
+
+.ttg-nl-input {
+  flex: 1;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--md-sys-color-outline-variant, #444);
+  background: var(--md-sys-color-surface-container, #1e1e2e);
+  color: var(--md-sys-color-on-surface, #e0e0e0);
+  font-size: 13px;
+  outline: none;
+}
+
+.ttg-nl-input:focus {
+  border-color: var(--md-sys-color-primary, #6366f1);
+}
+
+.ttg-nl-btn {
+  flex-shrink: 0;
+  font-size: 12px;
+  padding: 6px 14px;
+  background: linear-gradient(135deg, #10b981, #059669) !important;
+  color: #fff !important;
+  border: none !important;
+  border-radius: 8px;
+}
+
+.ttg-generated-preview {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.ttg-generated-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.ttg-generated-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.ttg-recommend-deploy {
+  flex-shrink: 0;
+  font-size: 12px;
+  padding: 5px 14px;
+  background: linear-gradient(135deg, #6366f1, #8b5cf6) !important;
+  color: #fff !important;
+  border: none !important;
+  border-radius: 8px;
+}

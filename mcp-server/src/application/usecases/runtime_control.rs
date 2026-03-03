@@ -39,6 +39,7 @@ mod reflection_engine;
 mod reporting;
 mod runtime_environment;
 mod stage_prompting;
+pub(crate) mod team_templates;
 mod workstream_agent;
 
 use self::agent_docs::sync_agent_knowledge_docs;
@@ -753,6 +754,8 @@ pub struct CreateAgentInput {
     pub primary_kpis: Vec<String>,
     /// Phase 59: per-agent model override
     pub model_override: Option<String>,
+    /// P4: domain specialization
+    pub domain: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -773,6 +776,8 @@ pub struct UpdateAgentInput {
     pub primary_kpis: Option<Vec<String>>,
     /// Phase 59: per-agent model override (None = keep existing)
     pub model_override: Option<String>,
+    /// P4: domain specialization (None = keep existing)
+    pub domain: Option<String>,
 }
 
 fn runtime_member_score_policy_from_config(config: &RuntimeConfig) -> RuntimeMemberScorePolicyItem {
@@ -1985,6 +1990,7 @@ impl RuntimeControlService {
             limitations,
             primary_kpis,
             model_override,
+            domain,
         } = input;
         let normalized = normalize_workdir(&workdir)?;
         let key = normalized.to_string_lossy().to_string();
@@ -2006,6 +2012,7 @@ impl RuntimeControlService {
             limitations,
             primary_kpis,
             model_override: model_override.filter(|m| !m.trim().is_empty()),
+            domain: domain.filter(|d| !d.trim().is_empty()),
         };
 
         let mut settings = self.repository.read_user_agents().await?;
@@ -2055,6 +2062,7 @@ impl RuntimeControlService {
             limitations,
             primary_kpis,
             model_override,
+            domain,
         } = input;
         let normalized = normalize_workdir(&workdir)?;
         let key = normalized.to_string_lossy().to_string();
@@ -2126,6 +2134,14 @@ impl RuntimeControlService {
         // Phase 59: update model_override if provided
         if let Some(value) = model_override {
             bucket[index].model_override = if value.trim().is_empty() {
+                None
+            } else {
+                Some(value)
+            };
+        }
+        // P4: update domain if provided
+        if let Some(value) = domain {
+            bucket[index].domain = if value.trim().is_empty() {
                 None
             } else {
                 Some(value)
@@ -2980,6 +2996,7 @@ impl RuntimeControlService {
                             limitations: vec![],
                             primary_kpis: vec![],
                             model_override: None,
+                            domain: None,
                         };
                         bucket.push(agent);
                         created += 1;
@@ -3178,6 +3195,7 @@ impl RuntimeControlService {
                     limitations: vec![],
                     primary_kpis: vec![],
                     model_override: None,
+                    domain: None,
                 },
             );
             changed = true;
@@ -3272,6 +3290,7 @@ impl RuntimeControlService {
                 limitations: vec![],
                 primary_kpis: vec![],
                 model_override: None,
+                domain: None,
             };
             details.push(RuntimeMigrateDetail {
                 agent_id: new_agent.id.clone(),
@@ -3309,6 +3328,188 @@ impl RuntimeControlService {
             migrated_count,
             total_agents,
             details,
+        })
+    }
+
+    /// List available team templates.
+    pub fn list_team_templates(&self) -> team_templates::TeamTemplateListResponse {
+        team_templates::list_templates()
+    }
+
+    /// Recommend team templates based on project context.
+    pub async fn recommend_team_templates(
+        &self,
+        workdir: String,
+    ) -> Result<team_templates::TeamRecommendationResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let ctx_path = normalized.join(".agentCompany").join("project-context.json");
+        let ctx = if ctx_path.exists() {
+            let content = fs::read_to_string(&ctx_path).await.unwrap_or_default();
+            serde_json::from_str::<project_analyzer::ProjectContext>(&content)
+                .unwrap_or_default()
+        } else {
+            // Analyze on the fly if not yet cached
+            project_analyzer::analyze_project(&normalized).await
+        };
+        Ok(team_templates::recommend_templates(&ctx))
+    }
+
+    /// Generate a team from natural language using LLM.
+    pub async fn generate_team(
+        &self,
+        instruction: String,
+    ) -> Result<team_templates::GenerateTeamResponse, ApplicationError> {
+        let template = team_templates::generate_team_with_llm(&instruction)
+            .await
+            .map_err(|e| ApplicationError::Runtime(format!("팀 생성 실패: {e}")))?;
+
+        Ok(team_templates::GenerateTeamResponse {
+            ok: true,
+            instruction: instruction.clone(),
+            generated_template: template,
+            message: "LLM이 팀 구성을 생성했습니다. 확인 후 배포해 주세요.".to_string(),
+        })
+    }
+
+    /// Deploy a team template: replaces all agents in the workdir with the template team.
+    pub async fn deploy_team_template(
+        &self,
+        workdir: String,
+        template_id: String,
+        replace_existing: bool,
+    ) -> Result<team_templates::TeamTemplateDeployResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let normalized_key = runtime_workdir_key(&normalized);
+
+        let template = team_templates::find_template(&template_id).ok_or_else(|| {
+            ApplicationError::NotFound(format!(
+                "팀 템플릿 '{template_id}'을 찾을 수 없습니다."
+            ))
+        })?;
+
+        let new_agents = team_templates::instantiate_template_agents(&template);
+        let mut settings = self.repository.read_user_agents().await?;
+        let bucket = settings
+            .workdirs
+            .entry(normalized_key.clone())
+            .or_default();
+
+        if replace_existing {
+            bucket.clear();
+        }
+
+        let created: Vec<team_templates::TeamTemplateCreatedAgent> = new_agents
+            .iter()
+            .map(|a| team_templates::TeamTemplateCreatedAgent {
+                agent_id: a.id.clone(),
+                display_name: a.display_name.clone(),
+                org_level: a.org_level.clone(),
+                role_name: a.role_name.clone(),
+            })
+            .collect();
+        let total_created = created.len();
+
+        bucket.extend(new_agents);
+        validate_agent_topology(bucket)?;
+        let all_agents = bucket.clone();
+        self.repository.write_user_agents(&settings).await?;
+
+        // Sync KB docs and broadcast
+        let paths = self.repository.resolve_paths(normalized);
+        for agent in &all_agents {
+            let _ = sync_agent_knowledge_docs(&paths, agent).await;
+        }
+        self.broadcast_org_chart_message(&normalized_key).await;
+
+        Ok(team_templates::TeamTemplateDeployResponse {
+            ok: true,
+            template_id: template.id,
+            template_name: template.name,
+            created_agents: created,
+            total_created,
+        })
+    }
+
+    /// Export current agents as a team template JSON.
+    pub async fn export_agents(
+        &self,
+        workdir: String,
+    ) -> Result<Vec<RuntimeUserAgent>, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let normalized_key = runtime_workdir_key(&normalized);
+        let settings = self.repository.read_user_agents().await?;
+        let agents = settings
+            .workdirs
+            .get(&normalized_key)
+            .cloned()
+            .unwrap_or_default();
+        Ok(agents)
+    }
+
+    /// Import agents from a JSON array, replacing or appending.
+    pub async fn import_agents(
+        &self,
+        workdir: String,
+        agents_json: Vec<RuntimeUserAgent>,
+        replace_existing: bool,
+    ) -> Result<team_templates::TeamTemplateDeployResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let normalized_key = runtime_workdir_key(&normalized);
+
+        let mut settings = self.repository.read_user_agents().await?;
+        let bucket = settings
+            .workdirs
+            .entry(normalized_key.clone())
+            .or_default();
+
+        if replace_existing {
+            bucket.clear();
+        }
+
+        // Reassign IDs and fix timestamps for imported agents
+        let mut orchestrator_id: Option<String> = None;
+        let mut created_list = Vec::new();
+        for mut agent in agents_json {
+            agent.id = uuid::Uuid::new_v4().to_string();
+            agent.created_at = Utc::now().to_rfc3339();
+            if agent.org_level == "orchestrator" {
+                orchestrator_id = Some(agent.id.clone());
+                agent.reports_to = None;
+            }
+            created_list.push(team_templates::TeamTemplateCreatedAgent {
+                agent_id: agent.id.clone(),
+                display_name: agent.display_name.clone(),
+                org_level: agent.org_level.clone(),
+                role_name: agent.role_name.clone(),
+            });
+            bucket.push(agent);
+        }
+        // Wire up workers to orchestrator if needed
+        if let Some(ref orch_id) = orchestrator_id {
+            for a in bucket.iter_mut() {
+                if a.org_level == "worker" && a.reports_to.is_none() {
+                    a.reports_to = Some(orch_id.clone());
+                }
+            }
+        }
+
+        let total_created = created_list.len();
+        validate_agent_topology(bucket)?;
+        let all_agents = bucket.clone();
+        self.repository.write_user_agents(&settings).await?;
+
+        let paths = self.repository.resolve_paths(normalized);
+        for agent in &all_agents {
+            let _ = sync_agent_knowledge_docs(&paths, agent).await;
+        }
+        self.broadcast_org_chart_message(&normalized_key).await;
+
+        Ok(team_templates::TeamTemplateDeployResponse {
+            ok: true,
+            template_id: "imported".to_string(),
+            template_name: "Imported Team".to_string(),
+            created_agents: created_list,
+            total_created,
         })
     }
 
@@ -8203,6 +8404,51 @@ fn build_claude_system_prompt_dynamic(
                 "주의 (한계): {} — 이 한계를 인지하고 보완 전략을 사용하세요.",
                 ag.limitations.join(", ")
             ));
+        }
+
+        // P4: 도메인별 전문 스킬 프리셋 주입
+        if let Some(ref domain) = ag.domain {
+            let domain_instruction = match domain.as_str() {
+                "development" => "\
+[도메인 전문성: 개발(Development)]\n\
+- 코드 품질: 린트, 포맷팅, 타입 안전성을 최우선으로 확인하세요.\n\
+- 테스트: 변경사항에 대해 단위/통합 테스트를 반드시 작성하거나 업데이트하세요.\n\
+- 아키텍처: 기존 코드베이스 패턴(모듈 구조, 네이밍 컨벤션, 에러 처리)을 따르세요.\n\
+- 보안: OWASP Top 10 취약점(인젝션, XSS 등)에 주의하세요.\n\
+- 성능: 불필요한 할당, N+1 쿼리, 블로킹 호출을 피하세요.",
+                "marketing" => "\
+[도메인 전문성: 마케팅(Marketing)]\n\
+- 콘텐츠 전략: 타겟 오디언스, 채널별 톤앤매너, 핵심 메시지를 명확히 정의하세요.\n\
+- SEO: 키워드 리서치, 메타 태그, 구조화된 데이터를 고려하세요.\n\
+- 데이터 기반: A/B 테스트, 전환율, ROI 등 측정 가능한 지표를 제시하세요.\n\
+- 브랜드 일관성: 브랜드 가이드라인과 톤앤매너를 일관되게 유지하세요.\n\
+- 캠페인 관리: 일정, 예산, KPI를 구체적으로 수립하세요.",
+                "business" => "\
+[도메인 전문성: 사업(Business)]\n\
+- 시장 분석: 경쟁사, 시장 규모, 트렌드를 데이터로 뒷받침하세요.\n\
+- 재무 모델링: 수익 구조, 비용 분석, 손익분기점을 구체적으로 제시하세요.\n\
+- 전략 프레임워크: SWOT, Porter's 5 Forces, BMC 등 적절한 프레임워크를 활용하세요.\n\
+- 리스크 관리: 잠재 리스크와 대응 방안을 사전에 식별하세요.\n\
+- 의사결정: 데이터와 근거에 기반한 명확한 액션 아이템을 도출하세요.",
+                "data" => "\
+[도메인 전문성: 데이터(Data)]\n\
+- 데이터 품질: 입력 데이터의 유효성, 결측치, 이상치를 반드시 검증하세요.\n\
+- 파이프라인 안정성: 멱등성, 재시도 로직, 에러 핸들링을 확보하세요.\n\
+- 통계적 엄밀성: 표본 크기, 신뢰구간, 유의 수준을 명시하세요.\n\
+- 시각화: 인사이트를 명확히 전달하는 차트와 대시보드를 제안하세요.\n\
+- 개인정보: PII 마스킹, 접근 권한, 데이터 보존 정책을 준수하세요.",
+                "content" => "\
+[도메인 전문성: 콘텐츠(Content)]\n\
+- 편집 품질: 맞춤법, 문법, 가독성을 꼼꼼히 검수하세요.\n\
+- 일관성: 스타일 가이드, 용어집, 톤앤매너를 일관되게 적용하세요.\n\
+- 오디언스 참여: 타겟 독자의 관심사와 니즈에 맞는 콘텐츠를 작성하세요.\n\
+- 멀티미디어: 텍스트, 이미지, 영상 등 다양한 형식의 콘텐츠를 고려하세요.\n\
+- SEO 최적화: 검색 엔진에 최적화된 제목, 메타 설명, 키워드를 포함하세요.",
+                _ => "",
+            };
+            if !domain_instruction.is_empty() {
+                parts.push(domain_instruction.to_string());
+            }
         }
     }
 
@@ -14263,6 +14509,7 @@ mod tests {
             limitations: vec![],
             primary_kpis: vec![],
             model_override: None,
+            domain: None,
         }
     }
 

@@ -459,6 +459,7 @@ mod tests {
             limitations: Vec::new(),
             primary_kpis: Vec::new(),
             model_override: None,
+            domain: None,
         }
     }
 

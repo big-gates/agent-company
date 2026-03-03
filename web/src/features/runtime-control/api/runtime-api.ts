@@ -569,6 +569,66 @@ export async function getDirectiveHistory(workdir: string): Promise<DirectiveHis
   return await requestRuntime<DirectiveHistory>(`/api/runtime/directives/history?workdir=${encoded}`);
 }
 
+// --- Team Templates ---
+
+export async function getTeamTemplates() {
+  return await requestRuntime<import("@/features/runtime-control/model/runtime-types").TeamTemplateListResponse>(
+    "/api/runtime/team-templates",
+  );
+}
+
+export async function getTeamRecommendations(workdir: string) {
+  const encoded = encodeURIComponent(workdir);
+  return await requestRuntime<import("@/features/runtime-control/model/runtime-types").TeamRecommendationResponse>(
+    `/api/runtime/team-templates/recommend?workdir=${encoded}`,
+  );
+}
+
+export async function generateTeam(instruction: string) {
+  return await requestRuntime<import("@/features/runtime-control/model/runtime-types").GenerateTeamResponse>(
+    "/api/runtime/team-templates/generate",
+    {
+      method: "POST",
+      body: JSON.stringify({ instruction }),
+    },
+  );
+}
+
+export async function deployTeamTemplate(
+  workdir: string,
+  templateId: string,
+  replaceExisting = true,
+) {
+  return await requestRuntime<import("@/features/runtime-control/model/runtime-types").TeamTemplateDeployResponse>(
+    "/api/runtime/team-templates/deploy",
+    {
+      method: "POST",
+      body: JSON.stringify({ workdir, templateId, replaceExisting }),
+    },
+  );
+}
+
+// --- Team Export/Import ---
+
+export async function exportAgents(workdir: string) {
+  const encoded = encodeURIComponent(workdir);
+  return await requestRuntime<unknown[]>(`/api/runtime/agents/export?workdir=${encoded}`);
+}
+
+export async function importAgents(
+  workdir: string,
+  agents: unknown[],
+  replaceExisting = true,
+) {
+  return await requestRuntime<import("@/features/runtime-control/model/runtime-types").TeamTemplateDeployResponse>(
+    "/api/runtime/agents/import",
+    {
+      method: "POST",
+      body: JSON.stringify({ workdir, agents, replaceExisting }),
+    },
+  );
+}
+
 // Agent data migration (chief→orchestrator, lead/member→worker)
 export interface MigrateAgentsResponse {
   ok: boolean;

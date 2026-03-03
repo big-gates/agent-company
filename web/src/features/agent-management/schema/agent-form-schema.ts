@@ -12,6 +12,8 @@ export const agentFormSchema = z.object({
   primaryGoal: z.string().min(5, "주요 목표는 5자 이상이어야 합니다."),
   /** Phase 59: optional model override (empty string = no override) */
   modelOverride: z.string().optional(),
+  /** P4: domain specialization (empty string = no domain) */
+  domain: z.string().optional(),
 });
 
 export type AgentFormValues = z.infer<typeof agentFormSchema>;

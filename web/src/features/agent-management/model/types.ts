@@ -15,6 +15,8 @@ export type Agent = {
   createdAt: string;
   /** Phase 59: per-agent model override (e.g. "claude-opus-4-5", "gemini-2.0-flash") */
   modelOverride?: string | null;
+  /** P4: domain specialization (development, marketing, business, data, content) */
+  domain?: string | null;
 };
 
 export type CreateAgentInput = Pick<
@@ -24,4 +26,6 @@ export type CreateAgentInput = Pick<
   reportsTo?: string | null;
   /** Phase 59: optional model override for this agent */
   modelOverride?: string | null;
+  /** P4: domain specialization */
+  domain?: string | null;
 };

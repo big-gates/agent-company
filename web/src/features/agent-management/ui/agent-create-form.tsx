@@ -30,7 +30,17 @@ const defaultValues: AgentFormValues = {
   roleName: "",
   primaryGoal: "",
   modelOverride: "",
+  domain: "",
 };
+
+const DOMAIN_OPTIONS = [
+  { value: "", label: "자동 (없음)" },
+  { value: "development", label: "개발 (Development)" },
+  { value: "marketing", label: "마케팅 (Marketing)" },
+  { value: "business", label: "사업 (Business)" },
+  { value: "data", label: "데이터 (Data)" },
+  { value: "content", label: "콘텐츠 (Content)" },
+] as const;
 
 const providerOptions: AgentType[] = ["codex", "claude", "gemini"];
 const preferredProviderByOrgLevel: Record<OrgLevel, AgentType> = {
@@ -208,6 +218,7 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
         orgLevel: orgLevelOptions[0] ?? "worker",
         roleName: roleOptions[0]?.roleName ?? "",
         modelOverride: "",
+        domain: "",
       });
       onSuccess();
     },
@@ -319,6 +330,21 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
         />
         <span className="error">
           {getFieldErrorMessage(form.formState.errors.primaryGoal)}
+        </span>
+      </div>
+
+      {/* P4: Domain Specialization */}
+      <div className="form-field">
+        <label htmlFor="domain">Domain (전문 분야)</label>
+        <select id="domain" {...form.register("domain")}>
+          {DOMAIN_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+        <span style={{ fontSize: "12px", color: "var(--ac-ref-color-slate400, #94a3b8)" }}>
+          도메인을 선택하면 해당 분야 전문 지식이 시스템 프롬프트에 자동 주입됩니다.
         </span>
       </div>
 

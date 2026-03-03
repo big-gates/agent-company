@@ -20,6 +20,7 @@ import type {
 import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
 import { queryKeys } from "@/shared/api/query-keys";
 import { cn } from "@/shared/utils/cn";
+import { TeamTemplateGallery } from "@/features/runtime-control/ui/team-template-gallery";
 
 type RuntimeControlPanelProps = {
   className?: string;
@@ -353,6 +354,7 @@ export function RuntimeControlPanel({
   };
 
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
+  const [templateGalleryOpen, setTemplateGalleryOpen] = useState(false);
 
   const initMutation = useMutation({
     mutationFn: (input: { workdir: string; resetMode?: ResetMode }) =>
@@ -552,6 +554,24 @@ export function RuntimeControlPanel({
           >
             {migrateResult}
           </p>
+        )}
+
+        <div className="runtime-button-row" style={{ marginTop: 6 }}>
+          <button
+            className="button"
+            disabled={!hasWorkdir || !isInitialized}
+            onClick={() => setTemplateGalleryOpen(true)}
+            style={{ background: "linear-gradient(135deg, #6366f1, #8b5cf6)", color: "#fff", border: "none" }}
+          >
+            팀 템플릿 갤러리
+          </button>
+        </div>
+
+        {templateGalleryOpen && hasWorkdir && (
+          <TeamTemplateGallery
+            workdir={activeWorkdir}
+            onClose={() => setTemplateGalleryOpen(false)}
+          />
         )}
 
         {resetDialogOpen && (

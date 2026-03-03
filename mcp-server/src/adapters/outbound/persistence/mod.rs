@@ -474,6 +474,7 @@ impl LocalRuntimeRepository {
             limitations: vec![],
             primary_kpis: vec![],
             model_override: agent.model_override,
+            domain: agent.domain,
         })
     }
 

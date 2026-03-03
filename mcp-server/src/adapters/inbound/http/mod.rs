@@ -127,6 +127,14 @@ pub fn router() -> Router<AppState> {
         .route("/api/runtime/cycle-completion", get(cycle_completion))
         .route("/api/runtime/directives/history", get(directive_history))
         .route("/api/runtime/migrate-agents", post(migrate_agents))
+        // Team templates
+        .route("/api/runtime/team-templates", get(list_team_templates))
+        .route("/api/runtime/team-templates/deploy", post(deploy_team_template))
+        .route("/api/runtime/team-templates/recommend", get(recommend_team_templates))
+        .route("/api/runtime/team-templates/generate", post(generate_team))
+        // Team export/import
+        .route("/api/runtime/agents/export", get(export_agents))
+        .route("/api/runtime/agents/import", post(import_agents))
         // Phase 57: runtime loop pause/resume
         .route("/api/runtime/pause", post(pause_runtime))
         .route("/api/runtime/resume", post(resume_runtime))
@@ -722,6 +730,7 @@ async fn create_agent(
             limitations: request.limitations,
             primary_kpis: request.primary_kpis,
             model_override: request.model_override, // Phase 59
+            domain: request.domain, // P4
         })
         .await?;
     Ok(Json(agent))
@@ -750,6 +759,7 @@ async fn update_agent(
             limitations: request.limitations,
             primary_kpis: request.primary_kpis,
             model_override: request.model_override, // Phase 59
+            domain: request.domain, // P4
         })
         .await?;
     Ok(Json(agent))
@@ -841,6 +851,105 @@ async fn delete_task(
     let work_id = extract_required_string(request.work_id, "workId를 지정해 주세요.")?;
     let snapshot = state.runtime_service.delete_task(workdir, work_id).await?;
     Ok(Json(snapshot))
+}
+
+// --- Team Templates ---
+
+async fn list_team_templates(
+    State(state): State<AppState>,
+) -> Json<serde_json::Value> {
+    let response = state.runtime_service.list_team_templates();
+    Json(serde_json::to_value(response).unwrap_or_default())
+}
+
+async fn recommend_team_templates(
+    State(state): State<AppState>,
+    Query(query): Query<AgentsQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
+    let response = state
+        .runtime_service
+        .recommend_team_templates(workdir)
+        .await?;
+    Ok(Json(serde_json::to_value(response).unwrap_or_default()))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GenerateTeamRequest {
+    instruction: Option<String>,
+}
+
+async fn generate_team(
+    State(state): State<AppState>,
+    Json(request): Json<GenerateTeamRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let instruction =
+        extract_required_string(request.instruction, "instruction을 지정해 주세요.")?;
+    let response = state
+        .runtime_service
+        .generate_team(instruction)
+        .await?;
+    Ok(Json(serde_json::to_value(response).unwrap_or_default()))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeployTeamTemplateRequest {
+    workdir: Option<String>,
+    template_id: Option<String>,
+    #[serde(default)]
+    replace_existing: Option<bool>,
+}
+
+async fn deploy_team_template(
+    State(state): State<AppState>,
+    Json(request): Json<DeployTeamTemplateRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let template_id = extract_required_string(request.template_id, "templateId를 지정해 주세요.")?;
+    let replace = request.replace_existing.unwrap_or(true);
+    let response = state
+        .runtime_service
+        .deploy_team_template(workdir, template_id, replace)
+        .await?;
+    Ok(Json(serde_json::to_value(response).unwrap_or_default()))
+}
+
+// --- Team Export/Import ---
+
+async fn export_agents(
+    State(state): State<AppState>,
+    Query(query): Query<AgentsQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
+    let agents = state.runtime_service.export_agents(workdir).await?;
+    Ok(Json(serde_json::to_value(agents).unwrap_or_default()))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportAgentsRequest {
+    workdir: Option<String>,
+    agents: Option<Vec<RuntimeUserAgent>>,
+    #[serde(default)]
+    replace_existing: Option<bool>,
+}
+
+async fn import_agents(
+    State(state): State<AppState>,
+    Json(request): Json<ImportAgentsRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let workdir = extract_required_string(request.workdir, "workdir를 지정해 주세요.")?;
+    let agents = request
+        .agents
+        .ok_or_else(|| ApplicationError::Validation("agents를 지정해 주세요.".to_string()))?;
+    let replace = request.replace_existing.unwrap_or(true);
+    let response = state
+        .runtime_service
+        .import_agents(workdir, agents, replace)
+        .await?;
+    Ok(Json(serde_json::to_value(response).unwrap_or_default()))
 }
 
 /// Migrate agents for an existing workdir (chief→orchestrator, lead/member→worker).
