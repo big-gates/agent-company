@@ -121,6 +121,7 @@ pub(in crate::application::usecases::runtime_control) fn is_runnable_task_status
             | "reviewing"
             | "review"
             | "compounding"
+            | "solo_executing"
     )
 }
 

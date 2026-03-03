@@ -514,6 +514,7 @@ mod tests {
             directive_id: None,
             risk_level: None,
             due_by: None,
+            execution_mode: None,
         }
     }
 

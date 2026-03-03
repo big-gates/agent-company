@@ -60,6 +60,9 @@ pub(super) struct EpisodeRecord {
     /// Phase 21: 이 사이클에서 변경된 파일 목록 (git diff HEAD~1 --name-only)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changed_files: Vec<String>,
+    /// Phase 3: 실행 모드 (solo/standard/full)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_mode: Option<String>,
     pub created_at: String,
 }
 

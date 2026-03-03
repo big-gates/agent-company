@@ -9,14 +9,13 @@ import { updateAgent } from "@/features/agent-management/api/agents-api";
 import type { Agent } from "@/features/agent-management/model/types";
 import type {
   RuntimeApprovalValidateResult,
-  RuntimeOperatingMode,
 } from "@/features/runtime-control/model/runtime-types";
 import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
 import { queryKeys } from "@/shared/api/query-keys";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
 import { cn } from "@/shared/utils/cn";
 
-const ORG_LEVEL_ORDER: Array<"chief" | "lead" | "member"> = ["chief", "lead", "member"];
+const ORG_LEVEL_ORDER: Array<"orchestrator" | "worker"> = ["orchestrator", "worker"];
 
 function getMutationErrorMessage(error: unknown) {
   if (error instanceof Error) {
@@ -25,20 +24,12 @@ function getMutationErrorMessage(error: unknown) {
   return "전결 검증 요청에 실패했습니다.";
 }
 
-function getOperatingModeLabel(mode: RuntimeOperatingMode) {
-  if (mode === "silicon-valley") {
-    return "silicon-valley (속도 중심)";
-  }
-
-  return "governed (거버넌스 중심)";
+function getOperatingModeLabel() {
+  return "adaptive (적응형)";
 }
 
-function getOperatingModeDescription(mode: RuntimeOperatingMode) {
-  if (mode === "silicon-valley") {
-    return "저위험 전환은 lead/member 위임 규칙으로 계산됩니다.";
-  }
-
-  return "조직 승인 통제 중심 규칙으로 계산됩니다.";
+function getOperatingModeDescription() {
+  return "작업 복잡도에 따라 solo/standard/full 실행 모드를 자동 선택합니다.";
 }
 
 export function OrganizationPage() {
@@ -73,9 +64,8 @@ export function OrganizationPage() {
 
   const nodesByLevel = useMemo(() => {
     const grouped: Record<string, typeof nodes> = {
-      chief: [],
-      lead: [],
-      member: [],
+      orchestrator: [],
+      worker: [],
     };
 
     nodes.forEach((node) => {
@@ -193,7 +183,7 @@ export function OrganizationPage() {
           <section className="section-card org-chart-panel">
             <div className="org-chart-header">
               <h3>회사 조직도</h3>
-              <p>정렬 기준: chief → lead → member</p>
+              <p>정렬 기준: orchestrator → worker</p>
             </div>
 
             {orgChartQuery.isPending ? <p>조직도 로딩 중...</p> : null}
@@ -262,17 +252,17 @@ export function OrganizationPage() {
                               key={node.agentId} 
                               className="org-chart-card"
                               style={{
-                                width: level === "chief" ? "320px" : "280px",
-                                background: level === "chief" 
+                                width: level === "orchestrator" ? "320px" : "280px",
+                                background: level === "orchestrator" 
                                   ? "rgba(139, 92, 246, 0.1)" 
                                   : "rgba(30, 41, 59, 0.6)",
-                                border: level === "chief"
+                                border: level === "orchestrator"
                                   ? "1px solid rgba(139, 92, 246, 0.3)"
                                   : "1px solid rgba(255, 255, 255, 0.08)",
                                 borderRadius: "16px",
                                 padding: "20px",
                                 backdropFilter: "blur(10px)",
-                                boxShadow: level === "chief"
+                                boxShadow: level === "orchestrator"
                                   ? "0 10px 30px rgba(139, 92, 246, 0.15)"
                                   : "0 4px 20px rgba(0, 0, 0, 0.2)",
                                 transition: "transform 0.2s ease"
@@ -280,7 +270,7 @@ export function OrganizationPage() {
                             >
                               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
                                 <strong style={{ 
-                                  fontSize: level === "chief" ? "18px" : "16px",
+                                  fontSize: level === "orchestrator" ? "18px" : "16px",
                                   color: "var(--ac-ref-color-white)" 
                                 }}>{node.displayName}</strong>
                                 <span 
@@ -353,8 +343,8 @@ export function OrganizationPage() {
               <h3>전결 규정 매트릭스</h3>
               {orgChartQuery.data ? (
                 <div className="operating-mode-badge-group">
-                  <span className="badge">{getOperatingModeLabel(orgChartQuery.data.operatingMode)}</span>
-                  <p>{getOperatingModeDescription(orgChartQuery.data.operatingMode)}</p>
+                  <span className="badge">{getOperatingModeLabel()}</span>
+                  <p>{getOperatingModeDescription()}</p>
                 </div>
               ) : null}
             </div>

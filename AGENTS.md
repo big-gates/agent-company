@@ -162,25 +162,17 @@ RAG_ENGINE_KB_ROOT  = {workdir}/.agentCompany/knowledge-base
 
 > 에이전트 사이클의 단계 전환 시 어떤 orgLevel이 승인해야 하는지 정의한다.
 > 런타임이 이 섹션의 마크다운 테이블을 직접 파싱하므로 형식을 유지해야 한다.
+> 실행 모드(Solo/Standard/Full)에 따라 사이클에 포함되는 단계가 다르다.
 
-### 4-1) 전결 매트릭스 (governed)
-
-| 전환 | 필요 orgLevel | 비고 |
-|---|---|---|
-| `PLAN -> WORK` | `chief` | chief가 WORK 착수를 승인한다 |
-| `WORK -> REVIEW` | `lead` 또는 `chief` | lead가 검토를 승인; lead 부재 시 chief 대행 |
-| `REVIEW -> ADDITIONAL_WORK` | `chief` | 추가 작업 복귀는 chief 승인 필수 |
-| `ADDITIONAL_WORK -> REVIEW` | `lead` 또는 `chief` | lead가 검토를 승인; lead 부재 시 chief 대행 |
-| `REVIEW -> COMPOUND` | `chief` | 최종 통합 단계는 chief 승인 필수 |
-| `COMPOUND -> CYCLE_END` | `chief` (사용자 승인 필요) | 사이클 종료는 chief + 사용자 확인 필수 |
-
-### 4-2) 전결 매트릭스 (silicon-valley)
+### 4-1) 전결 매트릭스 (adaptive)
 
 | 전환 | 필요 orgLevel | 비고 |
 |---|---|---|
-| `PLAN -> WORK` | `lead` 또는 `chief` | 저위험은 lead 자율 승인, 고위험은 chief 승인 |
-| `WORK -> REVIEW` | `lead` 또는 `member` | lead 또는 위임된 member가 승인 |
-| `REVIEW -> ADDITIONAL_WORK` | `lead` | lead가 추가 작업 복귀를 결정 |
-| `ADDITIONAL_WORK -> REVIEW` | `lead` 또는 `member` | lead 또는 위임된 member |
-| `REVIEW -> COMPOUND` | `lead` 또는 `chief` | 고위험은 chief 필요, 저위험은 lead 자율 |
-| `COMPOUND -> CYCLE_END` | `chief` (사용자 승인 필요) | 사이클 종료는 chief + 사용자 확인 필수 |
+| `SOLO_EXECUTE -> CYCLE_END` | `orchestrator` (사용자 승인 필요) | Solo 모드 단일 실행 후 사이클 종료 |
+| `PLAN -> WORK` | `orchestrator` | orchestrator가 WORK 착수를 승인한다 |
+| `WORK -> REVIEW` | `orchestrator` 또는 `worker` | worker가 검토 승인; 부재 시 orchestrator 대행 |
+| `REVIEW -> ADDITIONAL_WORK` | `orchestrator` | 추가 작업 복귀는 orchestrator 승인 필수 |
+| `ADDITIONAL_WORK -> REVIEW` | `orchestrator` 또는 `worker` | worker가 검토 승인; 부재 시 orchestrator 대행 |
+| `REVIEW -> CYCLE_END` | `orchestrator` (사용자 승인 필요) | Standard 모드: REVIEW 후 바로 사이클 종료 |
+| `REVIEW -> COMPOUND` | `orchestrator` | Full 모드: 최종 통합 단계는 orchestrator 승인 필수 |
+| `COMPOUND -> CYCLE_END` | `orchestrator` (사용자 승인 필요) | Full 모드: 사이클 종료는 orchestrator + 사용자 확인 필수 |

@@ -26,7 +26,7 @@ const defaultValues: AgentFormValues = {
   type: "codex",
   displayName: "",
   personaSummary: "",
-  orgLevel: "member",
+  orgLevel: "worker",
   roleName: "",
   primaryGoal: "",
   modelOverride: "",
@@ -34,9 +34,8 @@ const defaultValues: AgentFormValues = {
 
 const providerOptions: AgentType[] = ["codex", "claude", "gemini"];
 const preferredProviderByOrgLevel: Record<OrgLevel, AgentType> = {
-  chief: "claude",
-  lead: "codex",
-  member: "codex",
+  orchestrator: "claude",
+  worker: "codex",
 };
 
 function resolveRecommendedProvider(
@@ -56,23 +55,18 @@ function resolveRecommendedProvider(
 
 const fallbackGuidelineRoles: RuntimeAgentGuidelineRole[] = [
   {
-    roleName: "strategy-chief",
-    orgLevel: "chief",
-    sourcePath: "docs/agents/roles/strategy-chief.md",
+    roleName: "strategy-orchestrator",
+    orgLevel: "orchestrator",
+    sourcePath: "docs/agents/roles/strategy-orchestrator.md",
   },
   {
-    roleName: "delivery-lead",
-    orgLevel: "lead",
-    sourcePath: "docs/agents/roles/delivery-lead.md",
-  },
-  {
-    roleName: "implementation-engineer",
-    orgLevel: "member",
-    sourcePath: "docs/agents/roles/implementation-engineer.md",
+    roleName: "implementation-worker",
+    orgLevel: "worker",
+    sourcePath: "docs/agents/roles/implementation-worker.md",
   },
   {
     roleName: "data-analyst",
-    orgLevel: "member",
+    orgLevel: "worker",
     sourcePath: "docs/agents/roles/data-analyst.md",
   },
 ];
@@ -118,7 +112,7 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
     if (fromServer && fromServer.length > 0) {
       return fromServer;
     }
-    return ["chief", "lead", "member"];
+    return ["orchestrator", "worker"];
   }, [guidelineQuery.data?.orgLevels]);
 
   const selectedOrgLevel = form.watch("orgLevel");
@@ -173,7 +167,7 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
 
     const currentOrgLevel = form.getValues("orgLevel");
     if (!orgLevelOptions.includes(currentOrgLevel)) {
-      form.setValue("orgLevel", orgLevelOptions[0] ?? "member", {
+      form.setValue("orgLevel", orgLevelOptions[0] ?? "worker", {
         shouldDirty: true,
         shouldTouch: true,
         shouldValidate: true,
@@ -211,7 +205,7 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
       });
       form.reset({
         ...defaultValues,
-        orgLevel: orgLevelOptions[0] ?? "member",
+        orgLevel: orgLevelOptions[0] ?? "worker",
         roleName: roleOptions[0]?.roleName ?? "",
         modelOverride: "",
       });
@@ -255,7 +249,7 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
           })}
         </select>
         <span style={{ fontSize: "12px", color: "var(--ac-ref-color-slate400, #94a3b8)" }}>
-          기본 전략: chief=claude(기획/리스크), lead/member=codex(코딩). 필요 시 변경 가능.
+          기본 전략: orchestrator=claude(기획/리스크), worker=codex(코딩). 필요 시 변경 가능.
         </span>
         <span className="error">{getFieldErrorMessage(form.formState.errors.type)}</span>
       </div>
@@ -337,7 +331,7 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
           {...form.register("modelOverride")}
         />
         <span style={{ fontSize: "12px", color: "var(--ac-ref-color-slate400, #94a3b8)" }}>
-          비워두면 역할 기반 자동 선택 (chief=opus, lead=sonnet). 수동 지정 시 모든 단계에 적용됨.
+          비워두면 역할 기반 자동 선택 (orchestrator=opus, worker=sonnet). 수동 지정 시 모든 단계에 적용됨.
         </span>
       </div>
 

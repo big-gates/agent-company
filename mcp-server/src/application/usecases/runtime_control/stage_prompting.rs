@@ -155,8 +155,8 @@ pub(super) fn build_auto_stage_command(
         })
         .unwrap_or_default();
 
-    // Directive history block — PLAN 단계, 같은 directive 과거 실행 이력 (Phase 6)
-    let directive_history_block = if stage == "PLAN" {
+    // Directive history block — PLAN/SOLO_EXECUTE 단계, 같은 directive 과거 실행 이력 (Phase 6)
+    let directive_history_block = if stage == "PLAN" || stage == "SOLO_EXECUTE" {
         directive_history
             .map(str::trim)
             .filter(|value| !value.is_empty())
@@ -171,8 +171,8 @@ pub(super) fn build_auto_stage_command(
         String::new()
     };
 
-    // Past insights block — PLAN 단계에서만 주입 (RAG 인덱싱 지연 우회)
-    let past_insights_block = if stage == "PLAN" {
+    // Past insights block — PLAN/SOLO_EXECUTE 단계에서 주입 (RAG 인덱싱 지연 우회)
+    let past_insights_block = if stage == "PLAN" || stage == "SOLO_EXECUTE" {
         past_insights
             .map(str::trim)
             .filter(|value| !value.is_empty())
@@ -187,8 +187,8 @@ pub(super) fn build_auto_stage_command(
         String::new()
     };
 
-    // Failure hints block — WORK 단계에서만 주입 (같은 directive 과거 실패 경보)
-    let failure_hints_block = if stage == "WORK" {
+    // Failure hints block — WORK/SOLO_EXECUTE 단계에서 주입 (같은 directive 과거 실패 경보)
+    let failure_hints_block = if stage == "WORK" || stage == "SOLO_EXECUTE" {
         failure_hints
             .map(str::trim)
             .filter(|value| !value.is_empty())
@@ -219,8 +219,8 @@ pub(super) fn build_auto_stage_command(
         String::new()
     };
 
-    // Cross-directive block — PLAN 단계에서만 주입 (Phase 15)
-    let cross_directive_block = if stage == "PLAN" {
+    // Cross-directive block — PLAN/SOLO_EXECUTE 단계에서 주입 (Phase 15)
+    let cross_directive_block = if stage == "PLAN" || stage == "SOLO_EXECUTE" {
         cross_directive
             .map(str::trim)
             .filter(|value| !value.is_empty())
@@ -235,8 +235,8 @@ pub(super) fn build_auto_stage_command(
         String::new()
     };
 
-    // Learned verifications block — PLAN 단계에서만 주입 (Phase 14)
-    let learned_verifications_block = if stage == "PLAN" {
+    // Learned verifications block — PLAN/SOLO_EXECUTE 단계에서 주입 (Phase 14)
+    let learned_verifications_block = if stage == "PLAN" || stage == "SOLO_EXECUTE" {
         learned_verifications
             .map(str::trim)
             .filter(|value| !value.is_empty())
@@ -283,8 +283,8 @@ pub(super) fn build_auto_stage_command(
         String::new()
     };
 
-    // Phase 46: Chief PLAN agentic context boost (git log + 과거 플랜 패턴)
-    let agentic_plan_ctx_block = if stage == "PLAN" {
+    // Phase 46: Chief PLAN/SOLO_EXECUTE agentic context boost (git log + 과거 플랜 패턴)
+    let agentic_plan_ctx_block = if stage == "PLAN" || stage == "SOLO_EXECUTE" {
         agentic_plan_ctx
             .map(str::trim)
             .filter(|v| !v.is_empty())
@@ -294,8 +294,8 @@ pub(super) fn build_auto_stage_command(
         String::new()
     };
 
-    // Phase 58: WORK 이전 실행 스냅샷 블록 (재시도 컨텍스트 보강)
-    let snapshot_context_block = if stage == "WORK" {
+    // Phase 58: WORK/SOLO_EXECUTE 이전 실행 스냅샷 블록 (재시도 컨텍스트 보강)
+    let snapshot_context_block = if stage == "WORK" || stage == "SOLO_EXECUTE" {
         snapshot_context
             .map(str::trim)
             .filter(|v| !v.is_empty())
@@ -510,6 +510,39 @@ fn build_stage_instructions(
             output_dir = output_dir,
             cycle_end_commit = cycle_end_commit_instruction,
         ),
+        "SOLO_EXECUTE" => format!(
+            "## Solo Mode — 단일 실행으로 분석→구현→검증→커밋을 모두 완료하세요.\n\
+이 작업은 낮은 복잡도로 평가되어 Solo 모드로 실행됩니다. 하나의 실행에서 모든 단계를 수행하세요.\n\
+\n\
+### 1단계: 분석 (PLAN에 해당)\n\
+1) `git log --oneline -10` 으로 최근 변경 흐름을 파악하세요.\n\
+2) `git ls-files | grep -E '\\.(rs|tsx?|ts|py|json|toml|yaml|yml|md|css)$'` 로 파일 목록을 확인하세요.\n\
+3) 작업 관련 핵심 파일 1~3개를 `head -n 80 <파일경로>`로 읽고 현재 구조를 파악하세요.\n\
+\n\
+### 2단계: 구현 (WORK에 해당)\n\
+4) 현재 workdir에서 실제 소스 파일을 수정/생성하여 제목과 DoD를 충족하세요.\n\
+5) 프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경 필수 (artifact-only 금지).\n\
+\n\
+### 3단계: 검증 (REVIEW에 해당)\n\
+6) verification_commands를 실제로 실행하고 실패 시 원인을 수정하세요.\n\
+7) 변경이 기존 동작을 깨뜨리지 않는지 확인하세요.\n\
+\n\
+### 4단계: 커밋 및 보고\n\
+8) 수정한 파일만 스테이징하여 커밋하고, 커밋 해시를 보고에 포함하세요.\n\
+9) outputDir({output_dir})에 `solo-report.md`를 저장하세요. 필수 포함:\n\
+   ## 변경 요약\n\
+   ## 변경 파일 목록\n\
+   ## 검증 결과\n\
+   ## 커밋 해시\n\
+10) 금지: git branch/worktree 조작 / .agentCompany 상태파일 직접수정 / 루트 템플릿 경로 변경\n\
+11) 마지막 응답은 반드시 아래 형식으로 작성하세요.\n\
+- 변경 요약 (1~2문장)\n\
+- 변경 파일 목록\n\
+- 검증 명령과 결과\n\
+- 커밋 해시\n\
+- 남은 리스크",
+            output_dir = output_dir,
+        ),
         "REVIEW" => format!(
             "1) `git diff HEAD -- '*.rs' '*.ts' '*.tsx' '*.py' '*.go'` 로 실제 변경된 파일과 내용을 확인하세요.\n\
 2) outputDir 하위 execution-plan.md(계획)와 실제 변경사항을 비교하세요:\n\
@@ -608,7 +641,7 @@ fn build_work_role_instruction(stage: &str, agent: &RuntimeUserAgent, task: &Wor
                 plan_dir = plan_dir,
             )
         }
-        "member" => {
+        "worker" | "member" => {
             let plan_base = format!(".agentCompany/work/{work_id}/plan", work_id = task.work_id);
             let lead_breakdown_hint = if let Some(lead_id) = agent.reports_to.as_deref() {
                 format!(
@@ -640,7 +673,7 @@ fn build_work_role_instruction(stage: &str, agent: &RuntimeUserAgent, task: &Wor
 }
 
 fn build_cycle_end_commit_instruction(stage: &str) -> &'static str {
-    if stage == "COMPOUND" {
+    if stage == "COMPOUND" || stage == "SOLO_EXECUTE" {
         "3-1) 사이클 종료(CYCLE_END) 전에는 반드시 본인이 수정한 파일만 스테이징하여 커밋하고, 커밋 해시를 최종 보고에 포함하세요.\n"
     } else {
         ""
@@ -669,6 +702,7 @@ mod tests {
             directive_id: None,
             risk_level: None,
             due_by: None,
+            execution_mode: None,
         }
     }
 
@@ -697,7 +731,7 @@ mod tests {
             &sample_task(),
             "WORK",
             &sample_agent("lead"),
-            "governed",
+            "adaptive",
             "policy-hash",
             ".agentCompany/work/work-abc/work/lead-1",
             Some("Lead는 work-breakdown 기반으로 멤버 위임을 우선한다."),
@@ -737,8 +771,8 @@ mod tests {
         let command = build_auto_stage_command(
             &task,
             "WORK",
-            &sample_agent("chief"),
-            "governed",
+            &sample_agent("orchestrator"),
+            "adaptive",
             "policy-hash",
             ".agentCompany/work/work-abc/work/chief-1",
             None,
@@ -769,8 +803,8 @@ mod tests {
         let command = build_auto_stage_command(
             &sample_task(),
             "WORK",
-            &sample_agent("chief"),
-            "governed",
+            &sample_agent("orchestrator"),
+            "adaptive",
             "policy-hash",
             ".agentCompany/work/work-abc/work/chief-1",
             None,
@@ -800,8 +834,8 @@ mod tests {
         let command = build_auto_stage_command(
             &sample_task(),
             "WORK",
-            &sample_agent("chief"),
-            "governed",
+            &sample_agent("orchestrator"),
+            "adaptive",
             "policy-hash",
             ".agentCompany/work/work-abc/work/chief-1",
             None,
@@ -831,8 +865,8 @@ mod tests {
         let command = build_auto_stage_command(
             &sample_task(),
             "WORK",
-            &sample_agent("chief"),
-            "governed",
+            &sample_agent("orchestrator"),
+            "adaptive",
             "policy-hash",
             ".agentCompany/work/work-abc/work/chief-1",
             None,

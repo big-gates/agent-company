@@ -435,8 +435,8 @@ async fn read_plan_stage_context(
         }
     }
 
-    // chief 본인 실행 시에는 본인/상위 후보에서 발견되지 않으면 fallback 순회하지 않는다.
-    if agent.org_level == "chief" {
+    // orchestrator 본인 실행 시에는 본인/상위 후보에서 발견되지 않으면 fallback 순회하지 않는다.
+    if agent.org_level == "orchestrator" || agent.org_level == "chief" {
         return None;
     }
 
@@ -1952,7 +1952,7 @@ pub(super) async fn execute_auto_stage_command(
     )
     .await;
 
-    // Read PLAN stage context for WORK/REVIEW stages
+    // Read PLAN stage context for WORK/REVIEW stages (SOLO_EXECUTE has no prior PLAN output)
     let plan_context = if stage == "WORK" || stage == "REVIEW" {
         read_plan_stage_context(workdir, &active_task.work_id, selected_agent).await
     } else {
@@ -1972,9 +1972,9 @@ pub(super) async fn execute_auto_stage_command(
         plan_context
     };
 
-    // Phase 53: lead/member 에이전트는 chief-brief.md를 plan_context 앞에 prepend한다.
-    // chief 본인은 이미 plan_context가 자기 산출물이므로 제외한다.
-    let plan_context = if stage == "WORK" && selected_agent.org_level != "chief" {
+    // Phase 53: worker 에이전트는 chief-brief.md를 plan_context 앞에 prepend한다.
+    // orchestrator 본인은 이미 plan_context가 자기 산출물이므로 제외한다.
+    let plan_context = if stage == "WORK" && selected_agent.org_level != "orchestrator" && selected_agent.org_level != "chief" {
         let chief_brief = load_chief_brief_for_subordinate(workdir, &active_task.work_id).await;
         match (chief_brief, plan_context) {
             (Some(brief), Some(pc)) => Some(format!("{}\n\n---\n\n{}", brief, pc)),
@@ -1985,8 +1985,8 @@ pub(super) async fn execute_auto_stage_command(
         plan_context
     };
 
-    // Phase 34: WORK 단계는 더 많은 파일·글자를 허용해 코드 컨텍스트를 강화
-    let (code_ctx_max_files, code_ctx_max_chars) = if stage == "WORK" {
+    // Phase 34: WORK/SOLO_EXECUTE 단계는 더 많은 파일·글자를 허용해 코드 컨텍스트를 강화
+    let (code_ctx_max_files, code_ctx_max_chars) = if stage == "WORK" || stage == "SOLO_EXECUTE" {
         (5, 8_000)
     } else {
         (3, 5_000)
@@ -1999,8 +1999,8 @@ pub(super) async fn execute_auto_stage_command(
     )
     .await;
 
-    // Phase 34: WORK 단계에서 code_context가 빈약하면 target_files 내용을 직접 보충
-    if stage == "WORK" && active_task.target_files.len() > 0 {
+    // Phase 34: WORK/SOLO_EXECUTE 단계에서 code_context가 빈약하면 target_files 내용을 직접 보충
+    if (stage == "WORK" || stage == "SOLO_EXECUTE") && active_task.target_files.len() > 0 {
         let ctx_len = code_context_excerpt
             .as_deref()
             .map(|s| s.len())
@@ -2044,24 +2044,25 @@ pub(super) async fn execute_auto_stage_command(
         }
     }
 
-    // Phase 46: Chief PLAN 단계 agentic context boost (git log + 과거 플랜 패턴)
-    let agentic_plan_ctx: Option<String> = if stage == "PLAN" && selected_agent.org_level == "chief"
+    // Phase 46: Orchestrator PLAN/SOLO_EXECUTE 단계 agentic context boost (git log + 과거 플랜 패턴)
+    let agentic_plan_ctx: Option<String> = if (stage == "PLAN" || stage == "SOLO_EXECUTE")
+        && (selected_agent.org_level == "orchestrator" || selected_agent.org_level == "chief")
     {
         build_agentic_plan_context(workdir, active_task).await
     } else {
         None
     };
 
-    // PLAN 단계에서만 최근 에피소드 insights를 로드해 학습 루프를 닫는다.
-    let past_insights_str: Option<String> = if stage == "PLAN" {
+    // PLAN/SOLO_EXECUTE 단계에서 최근 에피소드 insights를 로드해 학습 루프를 닫는다.
+    let past_insights_str: Option<String> = if stage == "PLAN" || stage == "SOLO_EXECUTE" {
         let recent = super::experience_store::load_recent_episodes(workdir, 3).await;
         format_past_insights_block(&recent)
     } else {
         None
     };
 
-    // PLAN 단계에서 같은 directive의 과거 실행 이력을 로드한다 (Phase 6).
-    let directive_history_str: Option<String> = if stage == "PLAN" {
+    // PLAN/SOLO_EXECUTE 단계에서 같은 directive의 과거 실행 이력을 로드한다 (Phase 6).
+    let directive_history_str: Option<String> = if stage == "PLAN" || stage == "SOLO_EXECUTE" {
         if let Some(directive_id) = active_task.directive_id.as_deref() {
             let hist =
                 super::experience_store::load_episodes_by_directive(workdir, directive_id, 3).await;
@@ -2101,8 +2102,8 @@ pub(super) async fn execute_auto_stage_command(
         None
     };
 
-    // WORK 단계에서 같은 directive의 과거 실패 에피소드에서 failure_kind를 추출해 경보 주입 (Phase 8).
-    let failure_hints_str: Option<String> = if stage == "WORK" {
+    // WORK/SOLO_EXECUTE 단계에서 같은 directive의 과거 실패 에피소드에서 failure_kind를 추출해 경보 주입 (Phase 8).
+    let failure_hints_str: Option<String> = if stage == "WORK" || stage == "SOLO_EXECUTE" {
         if let Some(directive_id) = active_task.directive_id.as_deref() {
             let failed = super::experience_store::load_failed_episodes_by_directive(
                 workdir,
@@ -2118,16 +2119,16 @@ pub(super) async fn execute_auto_stage_command(
         None
     };
 
-    // Phase 14: PLAN 단계에서 학습된 검증 명령어 주입
-    let learned_verifications_str: Option<String> = if stage == "PLAN" {
+    // Phase 14: PLAN/SOLO_EXECUTE 단계에서 학습된 검증 명령어 주입
+    let learned_verifications_str: Option<String> = if stage == "PLAN" || stage == "SOLO_EXECUTE" {
         let cmds = super::experience_store::load_learned_verifications(workdir).await;
         format_learned_verifications_block(&cmds)
     } else {
         None
     };
 
-    // Phase 15: PLAN 단계에서 유사 directive 과거 교훈 주입
-    let cross_directive_str: Option<String> = if stage == "PLAN" {
+    // Phase 15: PLAN/SOLO_EXECUTE 단계에서 유사 directive 과거 교훈 주입
+    let cross_directive_str: Option<String> = if stage == "PLAN" || stage == "SOLO_EXECUTE" {
         let similar = super::experience_store::find_similar_directive_episodes(
             workdir,
             &active_task.title,
@@ -2393,22 +2394,23 @@ pub(super) async fn execute_auto_stage_command(
             None
         }
     };
-    let pre_output_artifact_snapshot = if stage == "WORK" && enforce_work_change {
+    let is_work_like = stage == "WORK" || stage == "SOLO_EXECUTE";
+    let pre_output_artifact_snapshot = if is_work_like && enforce_work_change {
         Some(read_work_output_artifact_fingerprints(&workdir_path, &active_task.work_id).await)
     } else {
         None
     };
     let pre_git_branch = read_git_current_branch(&workdir_path).await;
-    // Phase 32: COMPOUND 단계에서도 커밋 전후 비교를 위해 pre_head_commit 캡처
-    let pre_head_commit = if (stage == "WORK" && enforce_work_change) || stage == "COMPOUND" {
+    // Phase 32: COMPOUND/SOLO_EXECUTE 단계에서도 커밋 전후 비교를 위해 pre_head_commit 캡처
+    let pre_head_commit = if (is_work_like && enforce_work_change) || stage == "COMPOUND" {
         read_git_head_commit(&workdir_path).await
     } else {
         None
     };
 
     let base_timeout_ms = super::resolve_cli_timeout_ms(execution_settings);
-    // Phase 51: WORK 단계에서 PLAN 신뢰도 기반 타임아웃 조정
-    let timeout_ms = if stage == "WORK" {
+    // Phase 51: WORK/SOLO_EXECUTE 단계에서 PLAN 신뢰도 기반 타임아웃 조정
+    let timeout_ms = if is_work_like {
         adjust_timeout_for_confidence(base_timeout_ms, workdir, &active_task.work_id).await
     } else {
         base_timeout_ms
@@ -2433,6 +2435,7 @@ pub(super) async fn execute_auto_stage_command(
     };
     let base_attempts: u32 = match stage {
         "WORK" if enforce_work_change => 3,
+        "SOLO_EXECUTE" => 3, // Solo는 WORK와 동일하게 3회 시도
         "PLAN" => adaptive_plan_base,
         "COMPOUND" => 2, // Phase 32: COMPOUND는 커밋 미생성 시 1회 재시도 허용
         _ => 1,
@@ -2442,8 +2445,8 @@ pub(super) async fn execute_auto_stage_command(
     let mut last_outcome =
         super::CommandExecutionOutcome::failed("자동 실행이 시작되지 않았습니다.".to_string());
 
-    // Phase 20: WORK Context Scoring — WORK 착수 전 컨텍스트 품질 점수를 계산해 로깅
-    if stage == "WORK" {
+    // Phase 20: WORK/SOLO_EXECUTE Context Scoring — 착수 전 컨텍스트 품질 점수를 계산해 로깅
+    if is_work_like {
         let ctx_score = score_work_context(
             rag_excerpt.as_deref(),
             plan_context.as_deref(),
@@ -2479,8 +2482,8 @@ pub(super) async fn execute_auto_stage_command(
         }
     }
 
-    // Phase 41: WORK 착수 전 target_files 경로 실존 검증
-    if stage == "WORK" && !active_task.target_files.is_empty() {
+    // Phase 41: WORK/SOLO_EXECUTE 착수 전 target_files 경로 실존 검증
+    if is_work_like && !active_task.target_files.is_empty() {
         let git_ls_out = Command::new("git")
             .args(["ls-files"])
             .current_dir(&workdir_path)
@@ -2541,9 +2544,9 @@ pub(super) async fn execute_auto_stage_command(
         }
     }
 
-    // Phase 58: WORK 단계 첫 시도 전 이전 실행 스냅샷을 로드한다.
+    // Phase 58: WORK/SOLO_EXECUTE 단계 첫 시도 전 이전 실행 스냅샷을 로드한다.
     // 재시도 시 이전 실행의 stdout 내용을 프롬프트에 주입해 컨텍스트를 보강한다.
-    let initial_snapshot_context: Option<String> = if stage == "WORK" {
+    let initial_snapshot_context: Option<String> = if is_work_like {
         load_last_work_snapshot(workdir, &active_task.work_id).await
     } else {
         None
@@ -2699,30 +2702,22 @@ pub(super) async fn execute_auto_stage_command(
                     } else {
                         // Phase 59: role-based auto-selection for claude PLAN
                         let role_model = match selected_agent.org_level.as_str() {
-                            "chief" => Some((
+                            "orchestrator" | "chief" => Some((
                                 "claude-opus-4-6".to_string(),
-                                "역할 자동 선택 chief (Phase 59)",
+                                "역할 자동 선택 orchestrator (Phase 59)",
                             )),
-                            "lead" => Some((
-                                "claude-sonnet-4-6".to_string(),
-                                "역할 자동 선택 lead (Phase 59)",
-                            )),
-                            _ => None,
+                            _ => None, // worker uses CLI default (haiku)
                         };
                         role_model
                     }
                 } else {
                     // Phase 59: role-based auto-selection for non-PLAN stages
                     match selected_agent.org_level.as_str() {
-                        "chief" => Some((
+                        "orchestrator" | "chief" => Some((
                             "claude-opus-4-6".to_string(),
-                            "역할 자동 선택 chief (Phase 59)",
+                            "역할 자동 선택 orchestrator (Phase 59)",
                         )),
-                        "lead" => Some((
-                            "claude-sonnet-4-6".to_string(),
-                            "역할 자동 선택 lead (Phase 59)",
-                        )),
-                        _ => None, // member uses CLI default (haiku or whatever claude default is)
+                        _ => None, // worker uses CLI default (haiku)
                     }
                 }
             } else if provider_binary == "codex" || provider_binary == "gemini" {
@@ -2928,8 +2923,8 @@ pub(super) async fn execute_auto_stage_command(
                 ),
             );
             retry_context = Some(build_retry_context(&normalized_reason, failure_kind));
-            // Phase 48: COMPOUND 단계 병합 충돌 자동 감지 — 충돌이 있으면 retry_context에 힌트 추가
-            if stage == "COMPOUND" {
+            // Phase 48: COMPOUND/SOLO_EXECUTE 단계 병합 충돌 자동 감지 — 충돌이 있으면 retry_context에 힌트 추가
+            if stage == "COMPOUND" || stage == "SOLO_EXECUTE" {
                 let stdout_content = tokio::fs::read_to_string(&stdout_capture_path)
                     .await
                     .unwrap_or_default();
@@ -2943,8 +2938,8 @@ pub(super) async fn execute_auto_stage_command(
                     retry_context = Some(updated);
                 }
             }
-            // Phase 58: WORK 실패 시 stdout 스냅샷 저장 → 재시도 시 컨텍스트로 활용
-            if stage == "WORK" {
+            // Phase 58: WORK/SOLO_EXECUTE 실패 시 stdout 스냅샷 저장 → 재시도 시 컨텍스트로 활용
+            if is_work_like {
                 save_work_snapshot(workdir, &active_task.work_id, &stdout_capture_path).await;
                 // 다음 attempt에서 로드할 수 있도록 즉시 반영
                 snapshot_context_str = load_last_work_snapshot(workdir, &active_task.work_id).await;
@@ -3441,8 +3436,8 @@ pub(super) async fn execute_auto_stage_command(
             return outcome;
         }
 
-        // Phase 32: COMPOUND 단계 커밋 검증 — 실제 git 커밋이 생성됐는지 확인
-        if stage == "COMPOUND" {
+        // Phase 32: COMPOUND/SOLO_EXECUTE 단계 커밋 검증 — 실제 git 커밋이 생성됐는지 확인
+        if stage == "COMPOUND" || stage == "SOLO_EXECUTE" {
             let post_commit = read_git_head_commit(&workdir_path).await;
             let commit_changed = match (pre_head_commit.as_deref(), post_commit.as_deref()) {
                 (Some(before), Some(after)) => before != after,
@@ -3496,7 +3491,8 @@ pub(super) async fn execute_auto_stage_command(
             return outcome;
         }
 
-        if stage == "WORK" && selected_agent.org_level == "lead" {
+        if stage == "WORK" && (selected_agent.org_level == "lead") {
+            // Legacy: lead handoff validation (no-op in 2-tier model)
             if let Err(issues) = validate_lead_work_handoff_artifacts(&work_output_dir).await {
                 let issue_summary = truncate_with_ellipsis(&issues.join(" | "), 600);
                 let reason = format!("lead handoff 산출물 포맷 검증 실패: {}", issue_summary);
@@ -3524,8 +3520,8 @@ pub(super) async fn execute_auto_stage_command(
             }
         }
 
-        // --- For non-WORK or non-enforced: return immediately ---
-        if stage != "WORK" || !enforce_work_change {
+        // --- For non-WORK/SOLO_EXECUTE or non-enforced: return immediately ---
+        if !is_work_like || !enforce_work_change {
             return outcome;
         }
 
@@ -3863,8 +3859,8 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
         )
         .await;
 
-        // Phase 60: WORK stdout에서 진행률 패턴 감지 → RuntimeLog level=progress 이벤트 방출
-        if stage == "WORK" {
+        // Phase 60: WORK/SOLO_EXECUTE stdout에서 진행률 패턴 감지 → RuntimeLog level=progress 이벤트 방출
+        if is_work_like {
             emit_progress_events_from_stdout(
                 push_tx,
                 &workdir_string,
@@ -3924,6 +3920,7 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
         let ep_title = active_task.title.clone();
         let ep_assignee = active_task.assignee.clone();
         let ep_directive_id = active_task.directive_id.clone();
+        let ep_execution_mode = active_task.execution_mode.clone();
         tokio::spawn(async move {
             let episode = super::experience_store::EpisodeRecord {
                 work_id: ep_work_id,
@@ -3938,6 +3935,7 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
                 insights: Vec::new(),
                 kb_patches: Vec::new(),
                 changed_files: Vec::new(),
+                execution_mode: ep_execution_mode,
                 created_at: chrono::Utc::now().to_rfc3339(),
             };
             let _ = super::experience_store::save_episode(&ep_workdir, &episode).await;

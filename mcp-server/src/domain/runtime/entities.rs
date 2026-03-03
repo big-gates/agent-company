@@ -5,7 +5,7 @@ fn default_workdir() -> String {
 }
 
 fn default_operating_mode() -> String {
-    "governed".to_string()
+    "adaptive".to_string()
 }
 
 fn default_risk_level() -> String {
@@ -40,6 +40,9 @@ pub struct WorkTask {
     pub risk_level: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due_by: Option<String>,
+    /// Execution mode determined by complexity: "solo", "standard", "full"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

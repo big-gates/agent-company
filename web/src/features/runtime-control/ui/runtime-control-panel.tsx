@@ -159,12 +159,8 @@ function getSocketBadgeClass(status: SocketStatus) {
   return "badge runtime-status-badge disconnected";
 }
 
-function getOperatingModeDescription(mode: RuntimeOperatingMode) {
-  if (mode === "silicon-valley") {
-    return "속도 중심 모드: 저위험 전환은 lead/member 위임 규칙을 우선 적용합니다.";
-  }
-
-  return "거버넌스 모드: 품질/승인 통제 중심 전결 규칙을 적용합니다.";
+function getOperatingModeDescription(_mode: RuntimeOperatingMode) {
+  return "적응형 모드: 작업 복잡도에 따라 solo/standard/full 실행 모드를 자동 선택합니다.";
 }
 
 function getRagProgressBadgeClass(status: RagProgressStatus) {
@@ -434,15 +430,14 @@ export function RuntimeControlPanel({
   );
   const ragProgressLabel = getRagProgressLabel(ragProgressStatus);
   const isInitialized = runtimeStatusQuery.data?.initialized ?? false;
-  const operatingMode = operatingModeQuery.data?.operatingMode ?? "governed";
+  const operatingMode = operatingModeQuery.data?.operatingMode ?? "adaptive";
   const canChangeMode =
     hasWorkdir &&
     isInitialized &&
     !modeMutation.isPending &&
     !initMutation.isPending;
   const availableModes = operatingModeQuery.data?.availableModes ?? [
-    "governed",
-    "silicon-valley",
+    "adaptive",
   ];
 
   const handleInitialize = () => {

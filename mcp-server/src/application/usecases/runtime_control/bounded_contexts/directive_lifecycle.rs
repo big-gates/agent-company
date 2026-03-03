@@ -110,6 +110,7 @@ mod tests {
             directive_id: directive_id.map(str::to_string),
             risk_level: None,
             due_by: None,
+            execution_mode: None,
         }
     }
 
@@ -121,7 +122,7 @@ mod tests {
             agent: "chief".to_string(),
             workdir: "/tmp/work".to_string(),
             work_id: work_id.to_string(),
-            operating_mode: "governed".to_string(),
+            operating_mode: "adaptive".to_string(),
             risk_level: "low".to_string(),
             policy_hash: "hash".to_string(),
             title: None,

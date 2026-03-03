@@ -12,6 +12,6 @@ pub(crate) use instruction_policy::{
 };
 pub(crate) use rag_context_policy::truncate_with_ellipsis;
 pub(crate) use services::{
-    ROLE_PROMPT_VERSION, STAGES, default_stage_message, role_prompt, stage_level, stage_prompt,
-    transition_task_status,
+    ExecutionMode, ROLE_PROMPT_VERSION, STAGES, default_stage_message, determine_execution_mode,
+    role_prompt, stage_level, stage_prompt, stages_for_mode, transition_task_status,
 };

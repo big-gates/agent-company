@@ -65,8 +65,7 @@ fn role_doc_relative_path(agent: &RuntimeUserAgent) -> String {
 
 fn render_persona_doc(agent: &RuntimeUserAgent) -> String {
     let default_tone = match agent.org_level.as_str() {
-        "chief" => "전략적이고 리스크 중심의 의사결정 커뮤니케이션",
-        "lead" => "명확한 위임/조율 중심의 실행 커뮤니케이션",
+        "orchestrator" | "chief" => "전략적이고 리스크 중심의 의사결정 커뮤니케이션",
         _ => "간결하고 결과 중심의 구현 커뮤니케이션",
     };
     let tone = agent
@@ -76,13 +75,9 @@ fn render_persona_doc(agent: &RuntimeUserAgent) -> String {
         .unwrap_or(default_tone);
 
     let (default_strengths, default_limitations) = match agent.org_level.as_str() {
-        "chief" => (
+        "orchestrator" | "chief" => (
             "방향성 정렬, 우선순위 결정, 리스크 통제",
-            "세부 구현은 lead/member 위임 필요",
-        ),
-        "lead" => (
-            "작업 분해, 핸드오프 관리, 팀 조율",
-            "최종 정책 승인 권한은 chief 의존",
+            "세부 구현은 worker 위임 필요",
         ),
         _ => (
             "빠른 실행, 구체적 검증, 이슈 에스컬레이션",
@@ -130,23 +125,17 @@ fn render_role_doc(agent: &RuntimeUserAgent) -> String {
         .org_level
         .as_str()
     {
-        "chief" => (
+        "orchestrator" | "chief" => (
             "CEO 지시를 해석해 PLAN/WORK/REVIEW 흐름으로 위임하고 리스크를 통제한다.",
             "조직 단위 우선순위, 승인 경계, 최종 책임 결정.",
             "Input: CEO directive, runtime policy. Output: 위임 계획, 승인/보류 결정, 최종 리뷰 결과.",
-            "Chief -> Lead로 작업을 위임하고, REVIEW/COMPOUND 결과를 CEO에 보고한다.",
-        ),
-        "lead" => (
-            "Chief 지시를 팀 실행 단위로 분해하고 member 실행을 조율한다.",
-            "작업 분해, 일정/품질 조정, member 작업 재할당.",
-            "Input: Chief directive, task backlog. Output: 실행 계획, 중간 점검, 리뷰 제출.",
-            "Lead -> Member로 실행 지시, Member -> Lead 보고를 받아 REVIEW로 넘긴다.",
+            "Orchestrator -> Worker로 작업을 위임하고, REVIEW/COMPOUND 결과를 CEO에 보고한다.",
         ),
         _ => (
             "할당된 작업을 구현하고 증거(DoD)를 남긴다.",
             "구현 방식 선택, 테스트/검증 수행, 이슈 즉시 에스컬레이션.",
-            "Input: Lead 작업 지시, DoD. Output: 구현 결과, 검증 로그, 리스크 보고.",
-            "Member는 Lead에게만 보고하고, 완료 기준 충족 시 REVIEW 요청한다.",
+            "Input: Orchestrator 작업 지시, DoD. Output: 구현 결과, 검증 로그, 리스크 보고.",
+            "Worker는 Orchestrator에게 보고하고, 완료 기준 충족 시 REVIEW 요청한다.",
         ),
     };
 

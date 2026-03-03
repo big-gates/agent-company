@@ -6,7 +6,10 @@ use crate::{
         errors::ApplicationError,
         ports::outbound::RuntimeUserAgent,
     },
-    domain::runtime::entities::WorkTask,
+    domain::runtime::{
+        entities::WorkTask,
+        services::ExecutionMode,
+    },
 };
 
 use super::{can_report_to, normalize_task_risk, policy::RISK_LEVEL_HIGH, resolve_runtime_agent};
@@ -101,21 +104,18 @@ impl WorkRoutingPolicy {
 
 pub(super) fn infer_org_level_from_role_name(role_name: &str) -> String {
     let normalized = role_name.trim().to_lowercase();
-    if normalized.contains("chief") {
-        return "chief".to_string();
+    if normalized.contains("chief") || normalized.contains("orchestrator") {
+        return "orchestrator".to_string();
     }
-    if normalized.contains("lead") {
-        return "lead".to_string();
-    }
-    "member".to_string()
+    // "lead" maps to "worker" in the 2-tier system
+    "worker".to_string()
 }
 
 pub(super) fn org_level_priority(level: &str) -> usize {
     match level {
-        "chief" => 0,
-        "lead" => 1,
-        "member" => 2,
-        _ => 3,
+        "orchestrator" | "chief" => 0,
+        "worker" | "lead" | "member" => 1,
+        _ => 2,
     }
 }
 
@@ -148,19 +148,13 @@ pub(super) fn build_effective_reports_to_map(
         }
     }
 
-    let chief_ids: Vec<String> = agents
+    let orchestrator_ids: Vec<String> = agents
         .iter()
-        .filter(|agent| agent.org_level == "chief")
-        .map(|agent| agent.id.clone())
-        .collect();
-    let lead_ids: Vec<String> = agents
-        .iter()
-        .filter(|agent| agent.org_level == "lead")
+        .filter(|agent| agent.org_level == "orchestrator" || agent.org_level == "chief")
         .map(|agent| agent.id.clone())
         .collect();
 
-    let chief_fallback = (chief_ids.len() == 1).then(|| chief_ids[0].clone());
-    let lead_fallback = (lead_ids.len() == 1).then(|| lead_ids[0].clone());
+    let orchestrator_fallback = (orchestrator_ids.len() == 1).then(|| orchestrator_ids[0].clone());
 
     for agent in agents {
         let has_parent = reports_to
@@ -172,10 +166,9 @@ pub(super) fn build_effective_reports_to_map(
         }
 
         let fallback_parent = match agent.org_level.as_str() {
-            "chief" => None,
-            "lead" => chief_fallback.clone().filter(|id| id != &agent.id),
-            "member" => lead_fallback.clone().filter(|id| id != &agent.id),
-            _ => None,
+            "orchestrator" | "chief" => None,
+            // Workers report directly to orchestrator
+            _ => orchestrator_fallback.clone().filter(|id| id != &agent.id),
         };
         reports_to.insert(agent.id.clone(), fallback_parent);
     }
@@ -219,6 +212,7 @@ pub(super) fn resolve_group_root_id(
     root
 }
 
+/// Find the orchestrator (formerly lead/chief) above this agent in the hierarchy.
 pub(super) fn resolve_team_lead_id(
     agent_id: &str,
     reports_to: &HashMap<String, Option<String>>,
@@ -232,7 +226,7 @@ pub(super) fn resolve_team_lead_id(
         }
 
         let level = org_level_by_id.get(&current_id)?;
-        if level == "lead" {
+        if level == "orchestrator" || level == "chief" {
             return Some(current_id);
         }
         cursor = reports_to
@@ -273,12 +267,11 @@ pub(super) fn build_org_chart_groups(
 
         group.agent_ids.push(node.agent_id.clone());
         match node.org_level.as_str() {
-            "chief" => {
+            "orchestrator" | "chief" => {
                 if group.chief_agent_id.is_none() {
                     group.chief_agent_id = Some(node.agent_id.clone());
                 }
             }
-            "lead" => group.lead_agent_ids.push(node.agent_id.clone()),
             _ => group.member_agent_ids.push(node.agent_id.clone()),
         }
     }
@@ -341,15 +334,22 @@ fn resolve_stage_executor(
     let assignee = resolve_runtime_agent(agents, active_task.assignee.as_str())?;
     let assignee_id = assignee.map(|agent| agent.id.clone());
 
-    if stage == "PLAN" {
+    let is_orchestrator = |agent: &RuntimeUserAgent| -> bool {
+        agent.org_level == "orchestrator" || agent.org_level == "chief"
+    };
+    let is_worker = |agent: &RuntimeUserAgent| -> bool {
+        agent.org_level == "worker" || agent.org_level == "member" || agent.org_level == "lead"
+    };
+
+    if stage == "PLAN" || stage == "SOLO_EXECUTE" {
         if let Some(agent) = find_first_agent(agents, |agent| {
-            agent.org_level == "chief" && agent.role_name.to_lowercase().contains("integration")
+            is_orchestrator(agent) && agent.role_name.to_lowercase().contains("integration")
         }) {
             return Ok(agent);
         }
 
         if let Some(agent) = find_first_agent(agents, |agent| {
-            agent.org_level == "chief"
+            is_orchestrator(agent)
                 && reports_to
                     .get(&agent.id)
                     .and_then(|value| value.as_deref())
@@ -358,43 +358,34 @@ fn resolve_stage_executor(
             return Ok(agent);
         }
 
-        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "chief") {
-            return Ok(agent);
-        }
-        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "lead") {
+        if let Some(agent) = find_first_agent(agents, is_orchestrator) {
             return Ok(agent);
         }
     }
 
     if stage == "WORK" {
         if let Some(agent) = assignee.cloned()
-            && (agent.org_level == "member" || agent.org_level == "lead")
+            && is_worker(&agent)
         {
             return Ok(agent);
         }
-        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "lead") {
-            return Ok(agent);
-        }
-        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "member") {
+        if let Some(agent) = find_first_agent(agents, |a| is_worker(a)) {
             return Ok(agent);
         }
         return Err(ApplicationError::Validation(
-            "WORK 단계 실행 가능한 lead/member 에이전트가 없습니다. chief는 WORK 자동 실행 대상이 아닙니다."
+            "WORK 단계 실행 가능한 worker 에이전트가 없습니다. orchestrator는 WORK 자동 실행 대상이 아닙니다."
                 .to_string(),
         ));
     }
 
     if stage == "REVIEW" {
         if let Some(assignee_id) = assignee_id.as_deref()
-            && let Some(lead_id) = resolve_team_lead_id(assignee_id, reports_to, org_level_by_id)
-            && let Some(agent) = find_first_agent(agents, |candidate| candidate.id == lead_id)
+            && let Some(orch_id) = resolve_team_lead_id(assignee_id, reports_to, org_level_by_id)
+            && let Some(agent) = find_first_agent(agents, |candidate| candidate.id == orch_id)
         {
             return Ok(agent);
         }
-        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "lead") {
-            return Ok(agent);
-        }
-        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "chief") {
+        if let Some(agent) = find_first_agent(agents, is_orchestrator) {
             return Ok(agent);
         }
     }
@@ -403,22 +394,19 @@ fn resolve_stage_executor(
         if let Some(assignee_id) = assignee_id.as_deref() {
             let group_root_id = resolve_group_root_id(assignee_id, reports_to);
             if let Some(agent) = find_first_agent(agents, |candidate| {
-                candidate.id == group_root_id && candidate.org_level == "chief"
+                candidate.id == group_root_id && is_orchestrator(candidate)
             }) {
                 return Ok(agent);
             }
         }
 
         if let Some(agent) = find_first_agent(agents, |agent| {
-            agent.org_level == "chief" && agent.role_name.to_lowercase().contains("integration")
+            is_orchestrator(agent) && agent.role_name.to_lowercase().contains("integration")
         }) {
             return Ok(agent);
         }
 
-        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "chief") {
-            return Ok(agent);
-        }
-        if let Some(agent) = find_first_agent(agents, |agent| agent.org_level == "lead") {
+        if let Some(agent) = find_first_agent(agents, is_orchestrator) {
             return Ok(agent);
         }
     }
@@ -449,12 +437,13 @@ pub(super) fn resolve_stage_executors(
     let group_root_id = resolve_group_root_id(&assignee_id, reports_to);
     let routing_policy = routing_policy.sanitized();
 
-    // lead 유무와 관계없이 같은 chief 그룹에 속한 member를 모두 후보로 삼는다.
-    // (lead에게 직접 보고하는 member만 선택하면, chief 직속 member나
-    //  다른 계층의 member가 WORK에서 제외되는 문제 방지)
+    // 같은 orchestrator 그룹에 속한 worker를 모두 후보로 삼는다.
+    let is_worker_level = |level: &str| -> bool {
+        matches!(level, "worker" | "member" | "lead")
+    };
     let mut member_candidates = sorted_agent_refs(agents)
         .into_iter()
-        .filter(|agent| agent.org_level == "member")
+        .filter(|agent| is_worker_level(&agent.org_level))
         .filter(|agent| resolve_group_root_id(&agent.id, reports_to) == group_root_id)
         .cloned()
         .collect::<Vec<_>>();
@@ -462,7 +451,7 @@ pub(super) fn resolve_stage_executors(
     if member_candidates.is_empty() {
         member_candidates = sorted_agent_refs(agents)
             .into_iter()
-            .filter(|agent| agent.org_level == "member")
+            .filter(|agent| is_worker_level(&agent.org_level))
             .cloned()
             .collect::<Vec<_>>();
     }
@@ -506,15 +495,8 @@ pub(super) fn resolve_stage_executors(
     }
 
     let mut selected = Vec::<RuntimeUserAgent>::new();
-    if let Some(lead) = find_first_agent(agents, |agent| {
-        agent.org_level == "lead" && resolve_group_root_id(&agent.id, reports_to) == group_root_id
-    }) {
-        selected.push(lead);
-    } else if let Some(lead) = find_first_agent(agents, |agent| agent.org_level == "lead") {
-        selected.push(lead);
-    }
 
-    // Phase 39: 지시 복잡도 점수 기반으로 member_limit 동적 상향 조정
+    // Phase 39: 지시 복잡도 점수 기반으로 worker_limit 동적 상향 조정
     let base_member_limit = if normalize_task_risk(active_task) == RISK_LEVEL_HIGH {
         routing_policy.multi_high_risk_member_limit
     } else {
@@ -533,14 +515,14 @@ pub(super) fn resolve_stage_executors(
         member_limit,
         required_work_roles,
     ));
-    if primary.org_level == "lead" || primary.org_level == "member" {
+    if is_worker_level(&primary.org_level) {
         selected.push(primary);
     }
 
     let deduped = dedupe_agents(selected);
     if deduped.is_empty() {
         return Err(ApplicationError::Validation(
-            "WORK 단계 실행자를 결정하지 못했습니다. chief를 제외한 lead/member를 확인해 주세요."
+            "WORK 단계 실행자를 결정하지 못했습니다. worker 에이전트를 확인해 주세요."
                 .to_string(),
         ));
     }
@@ -840,7 +822,7 @@ fn normalize_work_role_name(raw: &str) -> String {
 #[derive(Debug, Clone)]
 pub(super) struct WorkExecutionPlan {
     pub(super) lead: Option<RuntimeUserAgent>,
-    pub(super) members: Vec<RuntimeUserAgent>,
+    pub(super) workers: Vec<RuntimeUserAgent>,
 }
 
 pub(super) fn build_work_execution_plan(
@@ -848,21 +830,27 @@ pub(super) fn build_work_execution_plan(
     task: &WorkTask,
     routing_policy: WorkRoutingPolicy,
 ) -> WorkExecutionPlan {
-    let lead = selected_agents
-        .iter()
-        .find(|agent| agent.org_level == "lead")
-        .cloned();
+    let is_worker_level = |level: &str| -> bool {
+        matches!(level, "worker" | "member" | "lead")
+    };
 
-    let mut members = selected_agents
+    // In the 2-tier system there's no separate lead; pick first worker as lead if multiple
+    let lead = if selected_agents.len() > 1 {
+        selected_agents.iter().find(|a| is_worker_level(&a.org_level)).cloned()
+    } else {
+        None
+    };
+
+    let mut workers = selected_agents
         .iter()
-        .filter(|agent| agent.org_level == "member")
+        .filter(|agent| is_worker_level(&agent.org_level))
         .cloned()
         .collect::<Vec<_>>();
     let sanitized = routing_policy.sanitized();
     let scoring = sanitized.scoring;
     let exp_bonus = &sanitized.experience_bonus_by_agent_id;
     let exp2_bonus = &sanitized.expertise_bonus_by_agent_id;
-    members.sort_by(|left, right| {
+    workers.sort_by(|left, right| {
         let left_score = score_member_for_work_task(left, task, &scoring, exp_bonus, exp2_bonus);
         let right_score = score_member_for_work_task(right, task, &scoring, exp_bonus, exp2_bonus);
         right_score
@@ -871,7 +859,7 @@ pub(super) fn build_work_execution_plan(
             .then(left.id.cmp(&right.id))
     });
 
-    WorkExecutionPlan { lead, members }
+    WorkExecutionPlan { lead, workers }
 }
 
 pub(super) fn summarize_work_execution_plan(plan: &WorkExecutionPlan) -> String {
@@ -880,26 +868,29 @@ pub(super) fn summarize_work_execution_plan(plan: &WorkExecutionPlan) -> String 
         .as_ref()
         .map(|agent| format!("{}({})", agent.display_name, agent.id))
         .unwrap_or_else(|| "none".to_string());
-    let member_summary = if plan.members.is_empty() {
+    let worker_summary = if plan.workers.is_empty() {
         "none".to_string()
     } else {
-        plan.members
+        plan.workers
             .iter()
             .map(|agent| format!("{}({})", agent.display_name, agent.id))
             .collect::<Vec<_>>()
             .join(", ")
     };
-    format!("lead-plan={} -> members={}", lead_summary, member_summary)
+    format!("lead={} -> workers={}", lead_summary, worker_summary)
 }
 
-// ── Phase 39: 지시 복잡도 점수 계산 ─────────────────────────────────────────
+// ── Phase 39 → expanded: 지시 복잡도 점수 계산 (0–100) ──────────────────────
 
-/// 작업 복잡도 점수를 계산한다 (Phase 39).
-/// 파일 수·DoD 수·제목 길이·위험도를 종합해 0–40 범위의 점수를 반환한다.
-/// score >= 20 → member_limit 3 강제, score >= 10 → member_limit 2 강제.
+/// 작업 복잡도 점수를 계산한다.
+/// 파일 수·DoD 수·제목+목표 길이·크로스 도메인·위험도를 종합해 0–100 범위의 점수를 반환한다.
+/// ExecutionMode 결정에 사용: <20 Solo, 20-50 Standard, >50 Full.
 pub(super) fn compute_task_complexity_score(task: &WorkTask) -> u32 {
-    let file_score = (task.target_files.len() * 3).min(15) as u32;
-    let dod_score = (task.dod.len() * 4).min(16) as u32;
+    // file_score: 파일당 3점, 최대 30
+    let file_score = (task.target_files.len() * 3).min(30) as u32;
+    // dod_score: DoD 항목당 5점, 최대 30
+    let dod_score = (task.dod.len() * 5).min(30) as u32;
+    // word_score: 제목+목표 단어 수 / 8, 최대 15
     let word_score = {
         let title_words = task.title.split_whitespace().count();
         let goal_words = task
@@ -908,14 +899,31 @@ pub(super) fn compute_task_complexity_score(task: &WorkTask) -> u32 {
             .unwrap_or("")
             .split_whitespace()
             .count();
-        ((title_words + goal_words) / 10).min(4) as u32
+        ((title_words + goal_words) / 8).min(15) as u32
     };
+    // cross_domain_score: 파일이 속한 고유 도메인 수 × 5, 최대 15
+    let cross_domain_score = {
+        let mut domains = std::collections::HashSet::new();
+        for file in &task.target_files {
+            if let Some(domain) = super::experience_store::classify_file_domain(file) {
+                domains.insert(domain);
+            }
+        }
+        (domains.len() * 5).min(15) as u32
+    };
+    // risk_bonus: 고위험 10점
     let risk_bonus: u32 = if normalize_task_risk(task) == RISK_LEVEL_HIGH {
-        5
+        10
     } else {
         0
     };
-    (file_score + dod_score + word_score + risk_bonus).min(40)
+    (file_score + dod_score + word_score + cross_domain_score + risk_bonus).min(100)
+}
+
+/// Determine execution mode for a task based on its complexity score.
+pub(super) fn determine_execution_mode_for_task(task: &WorkTask) -> ExecutionMode {
+    let score = compute_task_complexity_score(task);
+    crate::domain::runtime::services::determine_execution_mode(score)
 }
 
 // ── Phase 52: 전문성 기반 에이전트 우선 배정 ─────────────────────────────────

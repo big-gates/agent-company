@@ -43,6 +43,7 @@ export type WorkTask = {
   directiveId?: string;
   riskLevel?: string;
   dueBy?: string;
+  executionMode?: "solo" | "standard" | "full";
 };
 
 export type CycleReport = {
@@ -69,6 +70,7 @@ export type EpisodeSummary = {
   fileAccuracy: number | null;
   insightsCount: number;
   createdAt: string;
+  executionMode?: "solo" | "standard" | "full";
 };
 
 export type AgentExperienceSummary = {
@@ -190,14 +192,14 @@ export type RuntimeProvidersResponse = {
 
 export type RuntimeAgentGuidelineRole = {
   roleName: string;
-  orgLevel: "chief" | "lead" | "member";
+  orgLevel: "orchestrator" | "worker";
   sourcePath: string;
 };
 
 export type RuntimeAgentGuidelinesResponse = {
   workdir: string;
   docsRoot: string;
-  orgLevels: Array<"chief" | "lead" | "member">;
+  orgLevels: Array<"orchestrator" | "worker">;
   roles: RuntimeAgentGuidelineRole[];
 };
 
@@ -205,11 +207,11 @@ export type RuntimeApprovalRule = {
   fromStage: string;
   toStage: string;
   transitionKey: string;
-  requiredOrgLevels: Array<"chief" | "lead" | "member">;
+  requiredOrgLevels: Array<"orchestrator" | "worker">;
   requiresUserApproval: boolean;
 };
 
-export type RuntimeOperatingMode = "governed" | "silicon-valley";
+export type RuntimeOperatingMode = "adaptive";
 export type RuntimePriority = "low" | "medium" | "high";
 export type RuntimeRiskLevel = "low" | "high" | "unknown";
 
@@ -217,7 +219,7 @@ export type RuntimeOrgChartNode = {
   agentId: string;
   displayName: string;
   agentType: "claude" | "gemini" | "codex";
-  orgLevel: "chief" | "lead" | "member";
+  orgLevel: "orchestrator" | "worker";
   roleName: string;
   primaryGoal: string;
   groupId: string;
@@ -231,8 +233,7 @@ export type RuntimeOrgChartGroup = {
   groupName: string;
   rootAgentId: string;
   chiefAgentId?: string | null;
-  leadAgentIds: string[];
-  memberAgentIds: string[];
+  workerAgentIds: string[];
   agentIds: string[];
 };
 
@@ -240,7 +241,7 @@ export type RuntimeOrgChartResponse = {
   workdir: string;
   generatedAt: string;
   operatingMode: RuntimeOperatingMode;
-  orgLevels: Array<"chief" | "lead" | "member">;
+  orgLevels: Array<"orchestrator" | "worker">;
   nodes: RuntimeOrgChartNode[];
   groups: RuntimeOrgChartGroup[];
   approvalRules: RuntimeApprovalRule[];
@@ -280,12 +281,12 @@ export type RuntimeApprovalValidateResult = {
   allowed: boolean;
   transitionKey: string;
   operatingMode: RuntimeOperatingMode;
-  requiredOrgLevels: Array<"chief" | "lead" | "member">;
+  requiredOrgLevels: Array<"orchestrator" | "worker">;
   requiresUserApproval: boolean;
   approver?: {
     agentId: string;
     displayName: string;
-    orgLevel: "chief" | "lead" | "member";
+    orgLevel: "orchestrator" | "worker";
     roleName: string;
   };
   reason: string;
@@ -462,6 +463,7 @@ export type RuntimeDirectiveRequest = {
   riskLevel: RuntimeRiskLevel;
   targetChiefs?: string[];
   dueBy?: string;
+  executionMode?: "solo" | "standard" | "full";
 };
 
 export type RuntimeDirectiveDraftRequest = {
@@ -526,11 +528,7 @@ export type RuntimeScalingStatus = {
   queueDepth: number;
   inProgressWorkOrders: number;
   riskHighCount: number;
-  lead: {
-    required: boolean;
-    active: boolean;
-  };
-  members: {
+  workers: {
     desired: number;
     active: number;
     draining: number;
@@ -540,7 +538,7 @@ export type RuntimeScalingStatus = {
 };
 
 export type RuntimeScalingDecision = {
-  roleType: "lead" | "member" | string;
+  roleType: "orchestrator" | "worker" | string;
   action: "up" | "down" | "activate" | "deactivate" | string;
   delta: number;
   reason: string;

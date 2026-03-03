@@ -301,6 +301,7 @@ mod tests {
             directive_id: None,
             risk_level: None,
             due_by: None,
+            execution_mode: None,
         };
         assert!(validate_task_required_structured_fields(&task).is_err());
     }

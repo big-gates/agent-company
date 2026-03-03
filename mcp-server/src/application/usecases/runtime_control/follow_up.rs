@@ -404,6 +404,7 @@ mod tests {
             directive_id: Some("directive-123".to_string()),
             risk_level: Some("high".to_string()),
             due_by: Some("2026-02-24T00:00:00Z".to_string()),
+            execution_mode: None,
         }
     }
 

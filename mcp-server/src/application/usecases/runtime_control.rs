@@ -80,7 +80,7 @@ use self::organization_routing::{
     summarize_work_execution_plan,
 };
 use self::policy::{
-    ApprovalRuleDef, OPERATING_MODE_GOVERNED, OPERATING_MODE_SILICON_VALLEY, OPERATING_MODES,
+    ApprovalRuleDef, OPERATING_MODE_ADAPTIVE,
     ORG_LEVELS, RISK_LEVEL_HIGH, RISK_LEVEL_LOW, RISK_LEVEL_UNKNOWN,
     TRANSITION_COMPOUND_TO_CYCLE_END, allowed_command_org_levels, build_transition_key,
     has_approved_transition, has_user_approved_transition, load_approval_rules,
@@ -135,9 +135,10 @@ use crate::{
     },
     domain::runtime::{
         InstructionPolicyContext, LiveStateFile, ROLE_PROMPT_VERSION, RuntimeEvent,
-        RuntimeStateFile, STAGES, WorkTask, build_agent_instruction, default_stage_message,
-        role_prompt, stage_level, stage_prompt, transition_task_status, truncate_stream_payload,
-        truncate_with_ellipsis, validate_optional_language,
+        ExecutionMode, RuntimeStateFile, STAGES, WorkTask, build_agent_instruction,
+        default_stage_message, determine_execution_mode, role_prompt, stage_level, stage_prompt,
+        stages_for_mode, transition_task_status, truncate_stream_payload, truncate_with_ellipsis,
+        validate_optional_language,
     },
 };
 
@@ -1001,10 +1002,7 @@ impl RuntimeControlService {
         Ok(RuntimeOperatingModeResponse {
             workdir: key,
             operating_mode: mode,
-            available_modes: OPERATING_MODES
-                .iter()
-                .map(|value| (*value).to_string())
-                .collect(),
+            available_modes: vec![OPERATING_MODE_ADAPTIVE.to_string()],
             initialized: paths.config_path.exists(),
             config_path: paths.config_path.to_string_lossy().to_string(),
         })
@@ -1032,10 +1030,7 @@ impl RuntimeControlService {
             return Ok(RuntimeOperatingModeResponse {
                 workdir: key,
                 operating_mode: current_mode,
-                available_modes: OPERATING_MODES
-                    .iter()
-                    .map(|value| (*value).to_string())
-                    .collect(),
+                available_modes: vec![OPERATING_MODE_ADAPTIVE.to_string()],
                 initialized: true,
                 config_path: paths.config_path.to_string_lossy().to_string(),
             });
@@ -1080,10 +1075,7 @@ impl RuntimeControlService {
         Ok(RuntimeOperatingModeResponse {
             workdir: key,
             operating_mode: normalized_mode,
-            available_modes: OPERATING_MODES
-                .iter()
-                .map(|value| (*value).to_string())
-                .collect(),
+            available_modes: vec![OPERATING_MODE_ADAPTIVE.to_string()],
             initialized: true,
             config_path: paths.config_path.to_string_lossy().to_string(),
         })
@@ -1499,10 +1491,13 @@ impl RuntimeControlService {
         if normalized_risk_level == RISK_LEVEL_HIGH
             && !normalized_required_approver
                 .to_lowercase()
+                .contains("orchestrator")
+            && !normalized_required_approver
+                .to_lowercase()
                 .contains("chief")
         {
             return Err(ApplicationError::Validation(
-                "riskLevel=high에서는 requiredApprover를 chief 이상으로 지정해야 합니다."
+                "riskLevel=high에서는 requiredApprover를 orchestrator로 지정해야 합니다."
                     .to_string(),
             ));
         }
@@ -2016,18 +2011,13 @@ impl RuntimeControlService {
         let bucket = settings.workdirs.entry(key.clone()).or_default();
         let mut next_bucket = bucket.clone();
         next_bucket.retain(|item| item.id != agent.id);
-        if agent.org_level != "chief" && agent.reports_to.is_none() {
+        if agent.org_level != "orchestrator" && agent.org_level != "chief" && agent.reports_to.is_none() {
             agent.reports_to =
                 default_parent_for_org_level(&next_bucket, &agent.id, &agent.org_level);
             if agent.reports_to.is_none() {
-                let required_parent_level = if agent.org_level == "lead" {
-                    "chief"
-                } else {
-                    "lead"
-                };
                 return Err(ApplicationError::Validation(format!(
-                    "{} 생성에는 reportsTo가 필요합니다. {} 에이전트를 먼저 생성하거나 reportsTo를 지정해 주세요.",
-                    agent.org_level, required_parent_level
+                    "{} 생성에는 reportsTo가 필요합니다. orchestrator 에이전트를 먼저 생성하거나 reportsTo를 지정해 주세요.",
+                    agent.org_level
                 )));
             }
         }
@@ -2095,14 +2085,16 @@ impl RuntimeControlService {
         }
         if let Some(value) = org_level {
             let next_level = normalize_org_level(&value)?;
-            if bucket[index].org_level == "chief" && next_level != "chief" {
-                let chief_count = bucket
+            let is_orch = bucket[index].org_level == "orchestrator" || bucket[index].org_level == "chief";
+            let next_is_orch = next_level == "orchestrator" || next_level == "chief";
+            if is_orch && !next_is_orch {
+                let orch_count = bucket
                     .iter()
-                    .filter(|agent| agent.org_level == "chief")
+                    .filter(|agent| agent.org_level == "orchestrator" || agent.org_level == "chief")
                     .count();
-                if chief_count <= 1 {
+                if orch_count <= 1 {
                     return Err(ApplicationError::Validation(
-                        "최소 1명의 chief는 고정 운영되어야 하므로 orgLevel을 변경할 수 없습니다."
+                        "최소 1명의 orchestrator는 고정 운영되어야 하므로 orgLevel을 변경할 수 없습니다."
                             .to_string(),
                     ));
                 }
@@ -2138,7 +2130,8 @@ impl RuntimeControlService {
                 Some(value)
             };
         }
-        if bucket[index].org_level == "chief" {
+        let is_orch_level = bucket[index].org_level == "orchestrator" || bucket[index].org_level == "chief";
+        if is_orch_level {
             bucket[index].reports_to = None;
         } else if bucket[index].reports_to.is_none() {
             let fallback_parent = {
@@ -2148,14 +2141,9 @@ impl RuntimeControlService {
             if let Some(parent_id) = fallback_parent {
                 bucket[index].reports_to = Some(parent_id);
             } else {
-                let required_parent_level = if bucket[index].org_level == "lead" {
-                    "chief"
-                } else {
-                    "lead"
-                };
                 return Err(ApplicationError::Validation(format!(
-                    "{}(orgLevel={}) 업데이트에는 reportsTo가 필요합니다. {} 에이전트를 먼저 생성하거나 reportsTo를 지정해 주세요.",
-                    bucket[index].display_name, bucket[index].org_level, required_parent_level
+                    "{}(orgLevel={}) 업데이트에는 reportsTo가 필요합니다. orchestrator 에이전트를 먼저 생성하거나 reportsTo를 지정해 주세요.",
+                    bucket[index].display_name, bucket[index].org_level
                 )));
             }
         }
@@ -2196,14 +2184,15 @@ impl RuntimeControlService {
                 normalized_id
             )));
         };
-        if bucket[index].org_level == "chief" {
-            let chief_count = bucket
+        let is_orch = bucket[index].org_level == "orchestrator" || bucket[index].org_level == "chief";
+        if is_orch {
+            let orch_count = bucket
                 .iter()
-                .filter(|agent| agent.org_level == "chief")
+                .filter(|agent| agent.org_level == "orchestrator" || agent.org_level == "chief")
                 .count();
-            if chief_count <= 1 {
+            if orch_count <= 1 {
                 return Err(ApplicationError::Validation(
-                    "최소 1명의 chief는 고정 운영되어야 하므로 삭제할 수 없습니다.".to_string(),
+                    "최소 1명의 orchestrator는 고정 운영되어야 하므로 삭제할 수 없습니다.".to_string(),
                 ));
             }
         }
@@ -2212,13 +2201,9 @@ impl RuntimeControlService {
             .iter()
             .map(|agent| (agent.id.clone(), agent.org_level.clone()))
             .collect();
-        let fallback_lead_parent = sorted_agent_refs(bucket)
+        let fallback_orchestrator_parent = sorted_agent_refs(bucket)
             .into_iter()
-            .find(|agent| agent.org_level == "lead")
-            .map(|agent| agent.id.clone());
-        let fallback_chief_parent = sorted_agent_refs(bucket)
-            .into_iter()
-            .find(|agent| agent.org_level == "chief")
+            .find(|agent| agent.org_level == "orchestrator" || agent.org_level == "chief")
             .map(|agent| agent.id.clone());
 
         for child in bucket.iter_mut() {
@@ -2233,9 +2218,8 @@ impl RuntimeControlService {
                     .then_some(parent_id.clone())
             });
             let fallback_parent = match child.org_level.as_str() {
-                "lead" => fallback_chief_parent.clone().filter(|id| id != &child.id),
-                "member" => fallback_lead_parent.clone().filter(|id| id != &child.id),
-                _ => None,
+                "orchestrator" | "chief" => None,
+                _ => fallback_orchestrator_parent.clone().filter(|id| id != &child.id),
             };
             child.reports_to = inherited_parent.or(fallback_parent);
         }
@@ -2536,6 +2520,7 @@ impl RuntimeControlService {
                 directive_id: Some(directive_id.clone()),
                 risk_level: Some(normalized_risk_level.clone()),
                 due_by: Some(normalized_due_by.clone()),
+                execution_mode: None,
             });
 
             let chief_group_id = resolve_group_root_id(&chief.id, &reports_to_map);
@@ -2981,10 +2966,10 @@ impl RuntimeControlService {
                         };
                         let agent = RuntimeUserAgent {
                             id: uuid::Uuid::new_v4().to_string(),
-                            r#type: resolve_default_agent_provider("member"),
-                            display_name: format!("Member {} {}", target_group_id, index + 1),
+                            r#type: resolve_default_agent_provider("worker"),
+                            display_name: format!("Worker {} {}", target_group_id, index + 1),
                             persona_summary: "자동 스케일업으로 생성된 실행 담당".to_string(),
-                            org_level: "member".to_string(),
+                            org_level: "worker".to_string(),
                             role_name: "implementation-engineer".to_string(),
                             primary_goal: "백로그 처리량 안정화".to_string(),
                             reports_to: Some(reports_to),
@@ -3036,80 +3021,9 @@ impl RuntimeControlService {
                         });
                     }
                 }
-                (ROLE_TYPE_LEAD, ACTION_ACTIVATE) => {
-                    if !bucket.iter().any(|agent| {
-                        agent.org_level == "lead"
-                            && resolve_group_root_id(
-                                &agent.id,
-                                &build_effective_reports_to_map(&bucket),
-                            ) == target_group_id
-                    }) {
-                        let lead = RuntimeUserAgent {
-                            id: uuid::Uuid::new_v4().to_string(),
-                            r#type: resolve_default_agent_provider("lead"),
-                            display_name: format!("Lead {}", target_group_id),
-                            persona_summary: "자동 활성화된 팀 리드".to_string(),
-                            org_level: "lead".to_string(),
-                            role_name: "delivery-lead".to_string(),
-                            primary_goal: "작업 조율 및 리스크 관리".to_string(),
-                            reports_to: target_stats.chief_agent_id.clone(),
-                            created_at: Utc::now().to_rfc3339(),
-                            tone: None,
-                            strengths: vec![],
-                            limitations: vec![],
-                            primary_kpis: vec![],
-                            model_override: None,
-                        };
-                        bucket.push(lead);
-                        applied.push(RuntimeScalingDecisionItem {
-                            role_type: ROLE_TYPE_LEAD.to_string(),
-                            action: ACTION_ACTIVATE.to_string(),
-                            delta: 1,
-                            reason: decision.reason,
-                        });
-                    }
-                }
-                (ROLE_TYPE_LEAD, ACTION_DEACTIVATE) => {
-                    let reports_to_map = build_effective_reports_to_map(&bucket);
-                    let removable = bucket
-                        .iter()
-                        .filter(|agent| agent.org_level == "lead")
-                        .filter(|agent| is_auto_managed_lead(agent))
-                        .filter(|agent| {
-                            resolve_group_root_id(&agent.id, &reports_to_map) == target_group_id
-                        })
-                        .map(|lead| lead.id.clone())
-                        .next();
-                    let chief_parent_id = target_stats.chief_agent_id.clone().or_else(|| {
-                        bucket
-                            .iter()
-                            .find(|agent| {
-                                agent.org_level == "chief"
-                                    && resolve_group_root_id(&agent.id, &reports_to_map)
-                                        == target_group_id
-                            })
-                            .map(|agent| agent.id.clone())
-                    });
-                    if let Some(lead_id) = removable
-                        && let Some(index) = bucket.iter().position(|agent| agent.id == lead_id)
-                    {
-                        if let Some(chief_id) = chief_parent_id {
-                            for member in bucket.iter_mut().filter(|agent| {
-                                agent.org_level == "member"
-                                    && agent.reports_to.as_deref() == Some(lead_id.as_str())
-                            }) {
-                                member.reports_to = Some(chief_id.clone());
-                            }
-                        }
-                        bucket.remove(index);
-                        applied.push(RuntimeScalingDecisionItem {
-                            role_type: ROLE_TYPE_LEAD.to_string(),
-                            action: ACTION_DEACTIVATE.to_string(),
-                            delta: 1,
-                            reason: decision.reason,
-                        });
-                    }
-                }
+                // Lead activate/deactivate are no-ops in the 2-tier model
+                (ROLE_TYPE_LEAD, ACTION_ACTIVATE) => {}
+                (ROLE_TYPE_LEAD, ACTION_DEACTIVATE) => {}
                 _ => {}
             }
         }
@@ -3213,13 +3127,13 @@ impl RuntimeControlService {
         self.repository
             .init_workspace(normalized.clone(), reset)
             .await?;
-        self.ensure_fixed_chief_agent(&normalized_key).await?;
+        self.ensure_fixed_orchestrator_agent(&normalized_key).await?;
         self.trigger_project_context_analysis(normalized.clone());
         self.trigger_rag_reindex_on_init(normalized.clone());
         self.start(normalized_key).await
     }
 
-    async fn ensure_fixed_chief_agent(&self, workdir_key: &str) -> Result<(), ApplicationError> {
+    async fn ensure_fixed_orchestrator_agent(&self, workdir_key: &str) -> Result<(), ApplicationError> {
         let mut settings = self.repository.read_user_agents().await?;
         let bucket = settings
             .workdirs
@@ -3227,18 +3141,33 @@ impl RuntimeControlService {
             .or_default();
         let mut changed = false;
 
-        if !bucket.iter().any(|agent| agent.org_level == "chief") {
+        // Data migration: rename legacy org_levels
+        for agent in bucket.iter_mut() {
+            match agent.org_level.as_str() {
+                "chief" => {
+                    agent.org_level = "orchestrator".to_string();
+                    changed = true;
+                }
+                "lead" | "member" => {
+                    agent.org_level = "worker".to_string();
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+
+        if !bucket.iter().any(|agent| agent.org_level == "orchestrator") {
             bucket.insert(
                 0,
                 RuntimeUserAgent {
                     id: uuid::Uuid::new_v4().to_string(),
-                    r#type: resolve_default_agent_provider("chief"),
-                    display_name: "Strategy Chief".to_string(),
+                    r#type: resolve_default_agent_provider("orchestrator"),
+                    display_name: "Strategy Orchestrator".to_string(),
                     persona_summary:
-                        "고정 운영 chief. CEO 지시를 lead/team으로 위임하고 리스크를 통제한다."
+                        "고정 운영 orchestrator. CEO 지시를 worker에게 위임하고 리스크를 통제한다."
                             .to_string(),
-                    org_level: "chief".to_string(),
-                    role_name: "strategy-chief".to_string(),
+                    org_level: "orchestrator".to_string(),
+                    role_name: "strategy-orchestrator".to_string(),
                     primary_goal: "CEO directive를 안정적으로 분해/위임하고 최종 책임을 진다."
                         .to_string(),
                     reports_to: None,
@@ -3253,17 +3182,18 @@ impl RuntimeControlService {
             changed = true;
         }
 
-        let Some(chief_id) = bucket
+        let Some(orchestrator_id) = bucket
             .iter()
-            .find(|agent| agent.org_level == "chief")
+            .find(|agent| agent.org_level == "orchestrator")
             .map(|agent| agent.id.clone())
         else {
             return Ok(());
         };
 
-        for lead in bucket.iter_mut().filter(|agent| agent.org_level == "lead") {
-            if lead.reports_to.as_deref() != Some(chief_id.as_str()) {
-                lead.reports_to = Some(chief_id.clone());
+        // Ensure all workers report to orchestrator
+        for worker in bucket.iter_mut().filter(|agent| agent.org_level == "worker") {
+            if worker.reports_to.as_deref() != Some(orchestrator_id.as_str()) {
+                worker.reports_to = Some(orchestrator_id.clone());
                 changed = true;
             }
         }
@@ -3965,6 +3895,7 @@ impl RuntimeControlService {
                 file_accuracy: ep.file_accuracy,
                 insights_count: ep.insights.len(),
                 created_at: ep.created_at.clone(),
+                execution_mode: ep.execution_mode.clone(),
             })
             .collect();
 
@@ -3979,7 +3910,7 @@ impl RuntimeControlService {
                 .and_then(|s| s.workdirs.get(&key).cloned())
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|a| a.org_level == "member")
+                .filter(|a| matches!(a.org_level.as_str(), "worker" | "member" | "lead"))
                 .map(|a| a.id)
                 .collect();
 
@@ -4443,7 +4374,7 @@ impl RuntimeControlService {
             self.trigger_rag_reindex_for_domain(normalized.clone(), None);
         }
 
-        self.ensure_fixed_chief_agent(&runtime_key).await?;
+        self.ensure_fixed_orchestrator_agent(&runtime_key).await?;
         let tasks = self.repository.read_tasks(&paths).await?;
         let guideline_path = runtime_guideline_path_for_paths(&paths);
         let guideline_content = read_runtime_guideline_content(&paths).await?;
@@ -5280,28 +5211,23 @@ fn parse_role_guideline_content(content: &str) -> ParsedRoleGuideline {
 fn default_guideline_roles() -> Vec<RuntimeAgentGuidelineRoleItem> {
     vec![
         RuntimeAgentGuidelineRoleItem {
-            role_name: "strategy-chief".to_string(),
-            org_level: "chief".to_string(),
+            role_name: "strategy-orchestrator".to_string(),
+            org_level: "orchestrator".to_string(),
             source_path: "knowledge-base/agents/roles/strategy-chief.md".to_string(),
         },
         RuntimeAgentGuidelineRoleItem {
-            role_name: "delivery-lead".to_string(),
-            org_level: "lead".to_string(),
-            source_path: "knowledge-base/agents/roles/delivery-lead.md".to_string(),
-        },
-        RuntimeAgentGuidelineRoleItem {
-            role_name: "implementation-engineer".to_string(),
-            org_level: "member".to_string(),
+            role_name: "implementation-worker".to_string(),
+            org_level: "worker".to_string(),
             source_path: "knowledge-base/agents/roles/implementation-engineer.md".to_string(),
         },
         RuntimeAgentGuidelineRoleItem {
             role_name: "data-analyst".to_string(),
-            org_level: "member".to_string(),
+            org_level: "worker".to_string(),
             source_path: "knowledge-base/agents/roles/data-analyst.md".to_string(),
         },
         RuntimeAgentGuidelineRoleItem {
             role_name: "rag-engineer".to_string(),
-            org_level: "member".to_string(),
+            org_level: "worker".to_string(),
             source_path: "knowledge-base/agents/roles/rag-engineer.md".to_string(),
         },
     ]
@@ -5333,6 +5259,7 @@ fn normalize_runtime_stage_from_status(status: &str) -> Result<String, Applicati
         "compounding" | "done" | "completed" | "compound" | "archived" => {
             Ok("COMPOUND".to_string())
         }
+        "solo_executing" => Ok("SOLO_EXECUTE".to_string()),
         _ => Err(ApplicationError::Validation(format!(
             "지원하지 않는 runtime task status입니다: {}",
             status
@@ -5532,6 +5459,7 @@ async fn register_auto_compound_follow_up_directive(
         directive_id: Some(directive_id.clone()),
         risk_level: Some(risk_level.clone()),
         due_by: Some(due_by),
+        execution_mode: None,
     });
     write_tasks_with_merge(repository, paths, &tasks).await?;
 
@@ -5593,17 +5521,7 @@ fn scaling_log_path(paths: &RuntimePaths) -> PathBuf {
     paths.company_dir.join("logs").join("scaling.ndjson")
 }
 
-fn default_scaling_policy(operating_mode: &str) -> RuntimeScalingPolicyItem {
-    if operating_mode == OPERATING_MODE_SILICON_VALLEY {
-        return RuntimeScalingPolicyItem {
-            min_members: 0,
-            max_members: 8,
-            target_throughput_per_member: 2,
-            evaluation_interval_sec: 30,
-            cooldown_sec: 300,
-        };
-    }
-
+fn default_scaling_policy(_operating_mode: &str) -> RuntimeScalingPolicyItem {
     RuntimeScalingPolicyItem {
         min_members: 0,
         max_members: 6,
@@ -5707,8 +5625,8 @@ fn normalize_priority(value: &str) -> Result<String, ApplicationError> {
 
 fn preferred_provider_for_org_level(org_level: &str) -> &'static str {
     match org_level.trim().to_lowercase().as_str() {
-        "chief" => "claude",
-        "lead" | "member" => "codex",
+        "orchestrator" | "chief" => "claude",
+        "worker" | "lead" | "member" => "codex",
         _ => "codex",
     }
 }
@@ -5966,6 +5884,7 @@ fn build_readjustment_task(source: &WorkTask, new_work_id: String, reason: &str)
         directive_id: source.directive_id.clone(),
         risk_level: source.risk_level.clone(),
         due_by: source.due_by.clone().or(Some(fallback_due_by)),
+        execution_mode: source.execution_mode.clone(),
     }
 }
 
@@ -6005,16 +5924,12 @@ fn compute_capacity_group_stats(
             });
 
         match agent.org_level.as_str() {
-            "chief" => {
+            "orchestrator" | "chief" => {
                 if entry.chief_agent_id.is_none() {
                     entry.chief_agent_id = Some(agent.id.clone());
                 }
             }
-            "lead" => {
-                entry.lead_active = true;
-                entry.lead_agent_ids.push(agent.id.clone());
-            }
-            "member" => {
+            "worker" | "lead" | "member" => {
                 entry.member_active += 1;
                 entry.member_agent_ids.push(agent.id.clone());
             }
@@ -6076,7 +5991,7 @@ fn first_chief_group_id(agents: &[RuntimeUserAgent]) -> Option<String> {
     let reports_to = build_effective_reports_to_map(agents);
     sorted_agent_refs(agents)
         .into_iter()
-        .find(|agent| agent.org_level == "chief")
+        .find(|agent| agent.org_level == "orchestrator" || agent.org_level == "chief")
         .map(|agent| resolve_group_root_id(&agent.id, &reports_to))
 }
 
@@ -6190,14 +6105,9 @@ fn choose_parent_for_new_member(
     chief_group_id: &str,
     agents: &[RuntimeUserAgent],
 ) -> Option<String> {
-    let reports_to = build_effective_reports_to_map(agents);
-    // lead가 있으면 lead에게, 없으면 chief에게 직접 보고하도록 한다.
-    // (lead 없는 소규모 팀에서 스케일 아웃이 막히는 문제 방지)
-    find_first_agent(agents, |agent| {
-        agent.org_level == "lead" && resolve_group_root_id(&agent.id, &reports_to) == chief_group_id
-    })
-    .or_else(|| find_first_agent(agents, |agent| agent.id == chief_group_id))
-    .map(|agent| agent.id.clone())
+    // Workers report directly to orchestrator
+    find_first_agent(agents, |agent| agent.id == chief_group_id)
+        .map(|agent| agent.id.clone())
 }
 
 fn resolve_scaling_apply_event_type(applied: &[RuntimeScalingDecisionItem]) -> &'static str {
@@ -6229,7 +6139,7 @@ fn resolve_scaling_apply_event_type(applied: &[RuntimeScalingDecisionItem]) -> &
 }
 
 fn is_auto_managed_lead(agent: &RuntimeUserAgent) -> bool {
-    if agent.org_level != "lead" {
+    if agent.org_level != "worker" && agent.org_level != "lead" {
         return false;
     }
 
@@ -7850,10 +7760,11 @@ fn normalize_optional_agent_reference(
 
 fn can_report_to(org_level: &str, parent_org_level: &str) -> bool {
     match org_level {
-        "chief" => false,
-        "lead" => parent_org_level == "chief",
-        // lead가 없는 소규모 팀에서는 member가 chief에게 직접 보고할 수 있다
-        "member" => parent_org_level == "lead" || parent_org_level == "chief",
+        "orchestrator" | "chief" => false,
+        // Workers report directly to orchestrator
+        "worker" | "lead" | "member" => {
+            parent_org_level == "orchestrator" || parent_org_level == "chief"
+        }
         _ => false,
     }
 }
@@ -7864,13 +7775,13 @@ fn default_parent_for_org_level(
     org_level: &str,
 ) -> Option<String> {
     match org_level {
-        "lead" => sorted_agent_refs(agents)
+        // Workers report directly to orchestrator
+        "worker" | "lead" | "member" => sorted_agent_refs(agents)
             .into_iter()
-            .find(|agent| agent.org_level == "chief" && agent.id != agent_id)
-            .map(|agent| agent.id.clone()),
-        "member" => sorted_agent_refs(agents)
-            .into_iter()
-            .find(|agent| agent.org_level == "lead" && agent.id != agent_id)
+            .find(|agent| {
+                (agent.org_level == "orchestrator" || agent.org_level == "chief")
+                    && agent.id != agent_id
+            })
             .map(|agent| agent.id.clone()),
         _ => None,
     }
@@ -7883,13 +7794,14 @@ fn validate_agent_topology(agents: &[RuntimeUserAgent]) -> Result<(), Applicatio
         .collect();
 
     for agent in agents {
-        if agent.org_level == "chief" && agent.reports_to.is_some() {
+        let is_orch = agent.org_level == "orchestrator" || agent.org_level == "chief";
+        if is_orch && agent.reports_to.is_some() {
             return Err(ApplicationError::Validation(format!(
-                "chief 레벨 에이전트는 reportsTo를 가질 수 없습니다: {}",
+                "orchestrator 레벨 에이전트는 reportsTo를 가질 수 없습니다: {}",
                 agent.display_name
             )));
         }
-        if agent.org_level != "chief" && agent.reports_to.is_none() {
+        if !is_orch && agent.reports_to.is_none() {
             return Err(ApplicationError::Validation(format!(
                 "{}(orgLevel={})는 reportsTo가 필수입니다.",
                 agent.display_name, agent.org_level
@@ -8010,7 +7922,10 @@ fn normalize_org_level(value: &str) -> Result<String, ApplicationError> {
     }
 
     match normalized.as_str() {
-        "chief" | "lead" | "member" => Ok(normalized),
+        "orchestrator" | "worker" => Ok(normalized),
+        // Legacy compat: map old names
+        "chief" => Ok("orchestrator".to_string()),
+        "lead" | "member" => Ok("worker".to_string()),
         _ => Err(ApplicationError::Validation(format!(
             "지원하지 않는 orgLevel입니다: {}",
             value
@@ -8161,9 +8076,8 @@ fn build_claude_system_prompt_dynamic(
     // 기본 역할 선언 (에이전트 개인화)
     let role_intro = if let Some(ag) = agent {
         let org_desc = match ag.org_level.as_str() {
-            "chief" => "전략 총괄 책임자(Chief)로서",
-            "lead" => "기술 리드(Lead)로서",
-            "member" => "구현 담당 엔지니어(Member)로서",
+            "orchestrator" | "chief" => "전략 총괄(Orchestrator)로서",
+            "worker" | "lead" | "member" => "실행 담당(Worker)로서",
             _ => "소프트웨어 엔지니어로서",
         };
         format!(
@@ -8208,7 +8122,7 @@ fn build_claude_system_prompt_dynamic(
         }
 
         // Phase 44: Chief PLAN 전용 — What+Why 집중, How는 Lead에게 위임
-        let is_chief = agent.map(|ag| ag.org_level == "chief").unwrap_or(false);
+        let is_chief = agent.map(|ag| ag.org_level == "orchestrator" || ag.org_level == "chief").unwrap_or(false);
         if is_chief && st == "PLAN" {
             parts.push(
                 "Chief PLAN 원칙:\n\
@@ -8324,7 +8238,7 @@ fn is_runtime_auto_execute_enabled() -> bool {
 }
 
 fn default_auto_execute_stage(stage: &str) -> bool {
-    matches!(stage, "PLAN" | "WORK" | "REVIEW" | "COMPOUND")
+    matches!(stage, "PLAN" | "WORK" | "REVIEW" | "COMPOUND" | "SOLO_EXECUTE")
 }
 
 fn is_stage_selected_by_env(stage: &str, raw_config: &str) -> bool {
@@ -8832,6 +8746,7 @@ async fn enqueue_server_follow_up_directive(
             directive_id: Some(directive_id.clone()),
             risk_level: Some(normalized_risk_level.clone()),
             due_by: Some(due_by.clone()),
+            execution_mode: None,
         });
 
         let chief_group_id = resolve_group_root_id(&chief.id, &reports_to_map);
@@ -9827,6 +9742,8 @@ struct ExperienceReflectionSpawnArgs {
     verification_commands: Vec<String>,
     /// Phase 21: 마지막 커밋에서 변경된 파일 목록
     changed_files: Vec<String>,
+    /// Phase 3: 실행 모드 (solo/standard/full)
+    execution_mode: Option<String>,
 }
 
 /// CYCLE_END 이후 백그라운드에서 EpisodeRecord를 저장하고 반성문을 생성한다.
@@ -9845,6 +9762,7 @@ async fn run_experience_and_reflection(args: ExperienceReflectionSpawnArgs) {
         logs,
         verification_commands,
         changed_files,
+        execution_mode,
     } = args;
 
     // 1. file_accuracy 읽기
@@ -9862,6 +9780,7 @@ async fn run_experience_and_reflection(args: ExperienceReflectionSpawnArgs) {
         insights: Vec::new(),
         kb_patches: Vec::new(),
         changed_files,
+        execution_mode,
         created_at: Utc::now().to_rfc3339(),
     };
 
@@ -10417,7 +10336,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         if last_blocked_transition.as_deref() != Some(blocked_key) {
                             let fallback_mode = read_operating_mode_from_config(&args.paths)
                                 .await
-                                .unwrap_or_else(|_| OPERATING_MODE_GOVERNED.to_string());
+                                .unwrap_or_else(|_| OPERATING_MODE_ADAPTIVE.to_string());
                             let blocked_event = RuntimeEvent {
                                 timestamp: now.clone(),
                                 level: "warning".to_string(),
@@ -10666,11 +10585,25 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     continue;
                 };
 
+                // --- Determine execution mode for this task ---
+                let exec_mode: ExecutionMode = active_task
+                    .execution_mode
+                    .as_deref()
+                    .and_then(ExecutionMode::from_str_opt)
+                    .unwrap_or_else(|| {
+                        let score =
+                            organization_routing::compute_task_complexity_score(active_task);
+                        let mode = determine_execution_mode(score);
+                        active_task.execution_mode = Some(mode.as_str().to_string());
+                        mode
+                    });
+                let mode_stages = stages_for_mode(exec_mode);
+
                 if stage_index == 0
                     && let Ok(stage_from_status) =
                         normalize_runtime_stage_from_status(active_task.status.as_str())
                     && let Some(mapped_stage_index) =
-                        STAGES.iter().position(|candidate| *candidate == stage_from_status)
+                        mode_stages.iter().position(|candidate| *candidate == stage_from_status)
                 {
                     stage_index = mapped_stage_index;
                 }
@@ -10787,11 +10720,23 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     }
                 }
 
-                let stage = STAGES[stage_index];
+                let stage = mode_stages[stage_index];
                 let waiting_cycle_end_approval =
-                    stage_index >= STAGES.len() - 1 && active_task.status == "done";
+                    stage_index >= mode_stages.len() - 1 && active_task.status == "done";
                 if waiting_cycle_end_approval {
-                    let from_stage = STAGES[STAGES.len() - 1];
+                    // Solo 모드: 승인 없이 자동 CYCLE_END
+                    if exec_mode == ExecutionMode::Solo {
+                        let solo_end_log = format!(
+                            "[{}] [solo-auto] task {} Solo 모드 자동 완료 (SOLO_EXECUTE → CYCLE_END)",
+                            Utc::now().to_rfc3339(),
+                            active_task.work_id
+                        );
+                        push_stdout(&args.logs, solo_end_log.clone()).await;
+                        push_log_message(&args.push_tx, &workdir_string, "stdout", &solo_end_log);
+
+                        // skip all approval gates — go directly to CYCLE_END completion below
+                    } else {
+                    let from_stage = mode_stages[mode_stages.len() - 1];
                     let to_stage = "CYCLE_END";
                     let transition_key = build_transition_key(from_stage, to_stage);
                     let split_backlog_gate_required =
@@ -11087,13 +11032,13 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                         "transitionKey": transition_key,
                                         "fromStage": from_stage,
                                         "toStage": to_stage,
-                                        "requiredOrgLevels": ["chief"],
+                                        "requiredOrgLevels": ["orchestrator"],
                                         "requiresUserApproval": false,
                                         "allowed": true,
                                         "approver": {
                                             "agentId": active_task.assignee,
                                             "displayName": "auto-chief",
-                                            "orgLevel": "chief",
+                                            "orgLevel": "orchestrator",
                                             "roleName": "strategy-chief",
                                         },
                                         "reason": "directive_auto_approve=true: self-healing 승인 이벤트 자동 주입",
@@ -11384,6 +11329,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
 
                         last_blocked_transition = None;
                     }
+                    } // end of else (non-Solo approval path)
 
                     // CYCLE_END 완료 — 백그라운드에서 사이클 요약본 생성
                     {
@@ -11417,6 +11363,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         let ep_directive_id = active_task.directive_id.clone();
                         let ep_assignee = active_task.assignee.clone();
                         let ep_verification_commands = active_task.verification_commands.clone();
+                        let ep_execution_mode = active_task.execution_mode.clone();
                         // Phase 21: 마지막 커밋의 변경 파일 목록 수집
                         let ep_changed_files =
                             read_last_commit_changed_files(&args.workdir).await;
@@ -11442,6 +11389,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 logs: ep_logs,
                                 verification_commands: ep_verification_commands,
                                 changed_files: ep_changed_files,
+                                execution_mode: ep_execution_mode,
                             })
                             .await
                         });
@@ -11490,7 +11438,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                 }
 
                 if stage_index > 0 {
-                    let from_stage = STAGES[stage_index - 1];
+                    let from_stage = mode_stages[stage_index - 1];
                     if find_approval_rule(&approval_rules, from_stage, stage).is_some() {
                         let transition_key = build_transition_key(from_stage, stage);
                         let blocked_key = format!("{}::{}", active_task.work_id, transition_key);
@@ -11545,13 +11493,13 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                         "transitionKey": transition_key,
                                         "fromStage": from_stage,
                                         "toStage": stage,
-                                        "requiredOrgLevels": ["chief"],
+                                        "requiredOrgLevels": ["orchestrator"],
                                         "requiresUserApproval": false,
                                         "allowed": true,
                                         "approver": {
                                             "agentId": active_task.assignee,
                                             "displayName": "auto-chief",
-                                            "orgLevel": "chief",
+                                            "orgLevel": "orchestrator",
                                             "roleName": "strategy-chief",
                                         },
                                         "reason": "directive_auto_approve=true: self-healing 승인 이벤트 자동 주입",
@@ -11837,7 +11785,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                 let experience_bonus_by_agent_id: HashMap<String, i32> = {
                     let member_ids: Vec<String> = agents
                         .iter()
-                        .filter(|a| a.org_level == "member")
+                        .filter(|a| matches!(a.org_level.as_str(), "worker" | "member" | "lead"))
                         .map(|a| a.id.clone())
                         .collect();
                     if member_ids.is_empty() {
@@ -12076,8 +12024,8 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     let mut active_worktree_session =
                         pending_worktree_sessions.get(&task_snapshot.work_id).cloned();
 
-                    // WORK 단계 시작 시 latest.log 초기화 (이번 사이클 출력만 보관)
-                    if stage_execution_key == "WORK" {
+                    // WORK/SOLO_EXECUTE 단계 시작 시 latest.log 초기화 (이번 사이클 출력만 보관)
+                    if stage_execution_key == "WORK" || stage_execution_key == "SOLO_EXECUTE" {
                         if let Some(parent) = args.paths.latest_log_path.parent() {
                             let _ = tokio::fs::create_dir_all(parent).await;
                         }
@@ -12088,7 +12036,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             .open(&args.paths.latest_log_path)
                             .await;
                     }
-                    let log_tail = if stage_execution_key == "WORK" {
+                    let log_tail = if stage_execution_key == "WORK" || stage_execution_key == "SOLO_EXECUTE" {
                         Some(args.paths.latest_log_path.clone())
                     } else {
                         None
@@ -12257,7 +12205,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             }
                         }
 
-                        if failed_reason.is_none() && !work_plan.members.is_empty() {
+                        if failed_reason.is_none() && !work_plan.workers.is_empty() {
                             let mut member_sessions: Vec<(
                                 RuntimeUserAgent,
                                 auto_stage_executor::RuntimeWorktreeSession,
@@ -12298,7 +12246,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                             .as_ref()
                                             .map(|agent| agent.id.clone())
                                             .or_else(|| {
-                                                work_plan.members.first().map(|agent| agent.id.clone())
+                                                work_plan.workers.first().map(|agent| agent.id.clone())
                                             });
                                         failed_reason = Some(format!(
                                             "WORK 리드 체크포인트 커밋 실패: {}",
@@ -12308,9 +12256,9 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                 }
 
                                 if failed_reason.is_none() {
-                                    let member_total = work_plan.members.len();
+                                    let member_total = work_plan.workers.len();
                                     for (member_index, member_agent) in
-                                        work_plan.members.iter().enumerate()
+                                        work_plan.workers.iter().enumerate()
                                     {
                                         let member_worktree_key = format!(
                                             "{}-member-{:02}-{}",
@@ -12522,7 +12470,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                     .lead
                                     .as_ref()
                                     .map(|agent| agent.id.clone())
-                                    .or_else(|| work_plan.members.first().map(|agent| agent.id.clone()));
+                                    .or_else(|| work_plan.workers.first().map(|agent| agent.id.clone()));
                                 failed_reason = Some(
                                     "WORK 병렬 실행에 필요한 통합 worktree 세션을 찾지 못했습니다."
                                         .to_string(),
@@ -12550,7 +12498,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
 
                         if failed_reason.is_none()
                             && work_plan.lead.is_none()
-                            && work_plan.members.is_empty()
+                            && work_plan.workers.is_empty()
                             && let Some(fallback_agent) = selected_agents_snapshot.first().cloned()
                         {
                             let fallback_outcome = auto_stage_executor::execute_auto_stage_command(
@@ -12752,7 +12700,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                                 .first()
                                                 .cloned()
                                                 .or_else(|| work_plan.lead.clone())
-                                                .or_else(|| work_plan.members.first().cloned());
+                                                .or_else(|| work_plan.workers.first().cloned());
                                             if let Some(metric_agent) = metric_agent {
                                                 let _ = reporting::append_work_file_accuracy_metric(
                                                     &args.paths,
@@ -12820,7 +12768,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                                             .lead
                                                             .clone()
                                                             .or_else(|| {
-                                                                work_plan.members.first().cloned()
+                                                                work_plan.workers.first().cloned()
                                                             })
                                                     });
                                                 if let Some(verifier_agent) = verifier_agent {
@@ -13001,7 +12949,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                                 .first()
                                                 .cloned()
                                                 .or_else(|| work_plan.lead.clone())
-                                                .or_else(|| work_plan.members.first().cloned());
+                                                .or_else(|| work_plan.workers.first().cloned());
                                             if let Some(metric_agent) = metric_agent {
                                                 let _ = reporting::append_work_file_accuracy_metric(
                                                     &args.paths,
@@ -13069,7 +13017,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                                                             .lead
                                                             .clone()
                                                             .or_else(|| {
-                                                                work_plan.members.first().cloned()
+                                                                work_plan.workers.first().cloned()
                                                             })
                                                     });
                                                 if let Some(verifier_agent) = verifier_agent {
@@ -13216,8 +13164,8 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                         }
                     }
 
-                    // Phase 55: COMPOUND 성공 후 gh PR 자동 생성 (non-blocking spawn)
-                    if failed_reason.is_none() && stage_execution_key == "COMPOUND" {
+                    // Phase 55: COMPOUND/SOLO_EXECUTE 성공 후 gh PR 자동 생성 (non-blocking spawn)
+                    if failed_reason.is_none() && (stage_execution_key == "COMPOUND" || stage_execution_key == "SOLO_EXECUTE") {
                         let pr_workdir = args.workdir.clone();
                         let pr_work_id = task_snapshot.work_id.clone();
                         let pr_directive = task_snapshot.title.clone();
@@ -13709,8 +13657,8 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             push_stdout(&args.logs, blocked_line.clone()).await;
                             push_log_message(&args.push_tx, &workdir_string, "stdout", &blocked_line);
 
-                            // Phase 28: REVIEW High-Risk도 WORK 실패와 동일하게 ADDITIONAL_WORK readjustment 생성
-                            if (stage_execution_key == "WORK" || stage_execution_key == "REVIEW")
+                            // Phase 28: REVIEW/SOLO_EXECUTE High-Risk도 WORK 실패와 동일하게 ADDITIONAL_WORK readjustment 생성
+                            if (stage_execution_key == "WORK" || stage_execution_key == "REVIEW" || stage_execution_key == "SOLO_EXECUTE")
                                 && !has_open_readjustment_task(&tasks, &active_work_id)
                             {
                                 let max_readjust_depth = resolve_max_readjust_depth();
@@ -13998,7 +13946,7 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     active_task.status = "done".to_string();
                 }
 
-                if stage_index < STAGES.len() - 1 {
+                if stage_index < mode_stages.len() - 1 {
                     stage_index += 1;
                     // PLAN / WORK / REVIEW 완료 → 다음 스테이지를 즉시 처리하도록 루프를 깨운다.
                     args.loop_wakeup.notify_one();
@@ -14165,6 +14113,7 @@ mod tests {
             directive_id: Some("directive-123".to_string()),
             risk_level: Some("high".to_string()),
             due_by: Some("2026-02-24T00:00:00Z".to_string()),
+            execution_mode: None,
         }
     }
 
@@ -14176,7 +14125,7 @@ mod tests {
             instruction: instruction.to_string(),
             structured_fields: None,
             priority: "high".to_string(),
-            operating_mode: "governed".to_string(),
+            operating_mode: "adaptive".to_string(),
             risk_level: "high".to_string(),
             status: "routed".to_string(),
             target_chiefs: vec!["strategy-chief".to_string()],
@@ -14197,7 +14146,7 @@ mod tests {
             display_name: display_name.to_string(),
             persona_summary: persona_summary.to_string(),
             org_level: org_level.to_string(),
-            role_name: if org_level == "lead" {
+            role_name: if org_level == "lead" || org_level == "worker" {
                 "delivery-lead".to_string()
             } else {
                 "implementation-engineer".to_string()

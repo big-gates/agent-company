@@ -54,7 +54,7 @@ use crate::{
 };
 
 const RUNTIME_VERSION: &str = "1.0.1";
-const DEFAULT_OPERATING_MODE: &str = "governed";
+const DEFAULT_OPERATING_MODE: &str = "adaptive";
 const COMPANY_GITIGNORE_CONTENT: &str = "# Runtime artifacts\n*\n!.gitignore\n";
 const FNV1A64_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
 const FNV1A64_PRIME: u64 = 0x00000100000001B3;
@@ -394,13 +394,10 @@ impl LocalRuntimeRepository {
 
     fn infer_org_level_from_role_name(role_name: &str) -> String {
         let normalized = role_name.trim().to_lowercase();
-        if normalized.contains("chief") {
-            return "chief".to_string();
+        if normalized.contains("orchestrator") || normalized.contains("chief") {
+            return "orchestrator".to_string();
         }
-        if normalized.contains("lead") {
-            return "lead".to_string();
-        }
-        "member".to_string()
+        "worker".to_string()
     }
 
     fn normalize_agent_value(agent: RuntimeUserAgent) -> Option<RuntimeUserAgent> {
@@ -431,7 +428,12 @@ impl LocalRuntimeRepository {
 
         let org_level = {
             let normalized = agent.org_level.trim().to_lowercase();
-            if normalized == "chief" || normalized == "lead" || normalized == "member" {
+            if normalized == "orchestrator"
+                || normalized == "worker"
+                || normalized == "chief"
+                || normalized == "lead"
+                || normalized == "member"
+            {
                 normalized
             } else {
                 Self::infer_org_level_from_role_name(&role_name)
@@ -477,9 +479,13 @@ impl LocalRuntimeRepository {
 
     fn can_report_to(child_level: &str, parent_level: &str) -> bool {
         match child_level {
-            "chief" => false,
-            "lead" => parent_level == "chief",
-            "member" => parent_level == "lead",
+            "orchestrator" | "chief" => false,
+            "worker" | "lead" | "member" => {
+                parent_level == "orchestrator"
+                    || parent_level == "chief"
+                    || parent_level == "lead"
+                    || parent_level == "worker"
+            }
             _ => false,
         }
     }
@@ -491,7 +497,7 @@ impl LocalRuntimeRepository {
             .collect();
 
         for agent in agents.iter_mut() {
-            if agent.org_level == "chief" {
+            if agent.org_level == "orchestrator" || agent.org_level == "chief" {
                 agent.reports_to = None;
                 continue;
             }

@@ -40,6 +40,7 @@ const STOP_WORDS: &[&str] = &[
     "please",
     "ceo",
     "chief",
+    "orchestrator",
     "agent",
     "company",
     "그리고",
@@ -216,7 +217,7 @@ pub(super) fn resolve_directive_target_chiefs(
     if target_chiefs.is_empty() {
         let candidate_chiefs: Vec<RuntimeUserAgent> = sorted_agent_refs(agents)
             .into_iter()
-            .filter(|agent| agent.org_level == "chief")
+            .filter(|agent| agent.org_level == "orchestrator" || agent.org_level == "chief")
             .cloned()
             .collect();
         if candidate_chiefs.is_empty() {
@@ -238,7 +239,7 @@ pub(super) fn resolve_directive_target_chiefs(
                 ApplicationError::NotFound(format!("chief를 찾을 수 없습니다: {target}"))
             })?
             .clone();
-        if chief.org_level != "chief" {
+        if chief.org_level != "orchestrator" && chief.org_level != "chief" {
             return Err(ApplicationError::Forbidden(format!(
                 "directive 수신자는 chief만 허용됩니다: {}({})",
                 chief.display_name, chief.org_level
@@ -448,7 +449,7 @@ mod tests {
             r#type: "codex".to_string(),
             display_name: id.to_string(),
             persona_summary: summary.to_string(),
-            org_level: "chief".to_string(),
+            org_level: "orchestrator".to_string(),
             role_name: role.to_string(),
             primary_goal: summary.to_string(),
             reports_to: None,

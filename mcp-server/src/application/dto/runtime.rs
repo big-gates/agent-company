@@ -857,6 +857,8 @@ pub struct RuntimeEpisodeSummary {
     pub file_accuracy: Option<f64>,
     pub insights_count: usize,
     pub created_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

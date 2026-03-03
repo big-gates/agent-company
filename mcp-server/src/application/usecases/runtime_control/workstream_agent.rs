@@ -36,8 +36,10 @@ pub(super) async fn ensure_work_agents_from_plan(
     }
 
     let existing_roles = collect_existing_roles(agents);
-    let chief_id = find_first_agent_id_by_level(agents, "chief");
-    let existing_lead_id = find_first_agent_id_by_level(agents, "lead");
+    let chief_id = find_first_agent_id_by_level(agents, "orchestrator")
+        .or_else(|| find_first_agent_id_by_level(agents, "chief"));
+    let existing_lead_id = find_first_agent_id_by_level(agents, "worker")
+        .or_else(|| find_first_agent_id_by_level(agents, "lead"));
     let Some(parent_id) = existing_lead_id.clone().or_else(|| chief_id.clone()) else {
         return required_role_set;
     };
@@ -142,7 +144,7 @@ fn find_first_agent_id_by_level(agents: &[RuntimeUserAgent], org_level: &str) ->
 fn resolve_default_agent_type(agents: &[RuntimeUserAgent]) -> String {
     agents
         .iter()
-        .find(|agent| agent.org_level != "chief")
+        .find(|agent| agent.org_level != "orchestrator" && agent.org_level != "chief")
         .or_else(|| agents.first())
         .map(|agent| agent.r#type.clone())
         .unwrap_or_else(|| "claude".to_string())
@@ -168,7 +170,7 @@ fn resolve_effective_member_parent_id(
         r#type: default_type.to_string(),
         display_name: "Tech Lead (auto)".to_string(),
         persona_summary: "워크스트림 분할·멤버 위임을 담당하는 자동 생성 lead".to_string(),
-        org_level: "lead".to_string(),
+        org_level: "worker".to_string(),
         role_name: "delivery-lead".to_string(),
         primary_goal:
             "execution-plan.md를 기반으로 work-breakdown.md를 작성하고 각 멤버에게 파일 범위를 위임한다."
@@ -215,7 +217,7 @@ async fn build_missing_member_agents(
     let mut output = Vec::<RuntimeUserAgent>::new();
 
     for role_name in required_roles {
-        if role_name.contains("lead") || role_name.contains("chief") {
+        if role_name.contains("lead") || role_name.contains("chief") || role_name.contains("orchestrator") {
             continue;
         }
         if existing_roles.contains(role_name) || planned_roles.contains(role_name) {
@@ -223,7 +225,7 @@ async fn build_missing_member_agents(
         }
 
         let profile = load_role_profile(kb_roles_dir, role_name).await;
-        if profile.org_level != "member" {
+        if !(profile.org_level == "worker" || profile.org_level == "member") {
             continue;
         }
 
@@ -421,7 +423,7 @@ async fn load_role_profile(kb_roles_dir: &Path, role_name: &str) -> RoleProfile 
 }
 
 fn parse_role_doc(content: &str, role_name: &str) -> RoleProfile {
-    let mut org_level = "member".to_string();
+    let mut org_level = "worker".to_string();
     let mut responsibilities: Vec<String> = Vec::new();
     let mut in_org = false;
     let mut in_resp = false;
@@ -447,12 +449,12 @@ fn parse_role_doc(content: &str, role_name: &str) -> RoleProfile {
 
         if in_org && trimmed.starts_with('`') {
             let raw = trimmed.trim_matches('`').trim().to_lowercase();
-            if raw.contains("chief") {
-                org_level = "chief".to_string();
+            if raw.contains("chief") || raw.contains("orchestrator") {
+                org_level = "orchestrator".to_string();
             } else if raw.contains("lead") {
-                org_level = "lead".to_string();
+                org_level = "worker".to_string();
             } else {
-                org_level = "member".to_string();
+                org_level = "worker".to_string();
             }
             in_org = false;
         }
@@ -488,10 +490,10 @@ async fn scaffold_role_doc(role_name: &str, kb_roles_dir: &Path) -> RoleProfile 
 ## Role Name\n\n\
 `{role_name}`\n\n\
 ## Org Level\n\n\
-`member`\n\n\
+`worker`\n\n\
 ## Responsibilities\n\n\
 - {display_name} 역할 수행\n\
-- chief/lead 지시에 따른 실행\n\n\
+- orchestrator 지시에 따른 실행\n\n\
 ## Decision Scope\n\n\
 - 단독 결정 가능: 세부 구현\n\
 - 승인 필요: 범위 변경, 아키텍처 경계 수정\n\n\
@@ -514,9 +516,9 @@ async fn scaffold_role_doc(role_name: &str, kb_roles_dir: &Path) -> RoleProfile 
 
     RoleProfile {
         display_name,
-        org_level: "member".to_string(),
+        org_level: "worker".to_string(),
         persona_summary: format!("{} 역할 수행", role_name),
-        primary_goal: format!("chief/lead 지시에 따라 {} 담당 범위를 구현한다.", role_name),
+        primary_goal: format!("orchestrator 지시에 따라 {} 담당 범위를 구현한다.", role_name),
     }
 }
 

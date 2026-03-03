@@ -1,6 +1,6 @@
 use std::{collections::HashMap, path::PathBuf};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::fs;
 
 use crate::application::{errors::ApplicationError, ports::outbound::RuntimePaths};
@@ -13,49 +13,28 @@ pub(super) struct ApprovalRuleDef {
     pub requires_user_approval: bool,
 }
 
-pub(super) const ORG_LEVELS: [&str; 3] = ["chief", "lead", "member"];
-pub(super) const OPERATING_MODE_GOVERNED: &str = "governed";
-pub(super) const OPERATING_MODE_SILICON_VALLEY: &str = "silicon-valley";
-pub(super) const OPERATING_MODES: [&str; 2] =
-    [OPERATING_MODE_GOVERNED, OPERATING_MODE_SILICON_VALLEY];
+pub(super) const ORG_LEVELS: [&str; 2] = ["orchestrator", "worker"];
+pub(super) const OPERATING_MODE_ADAPTIVE: &str = "adaptive";
 pub(super) const RISK_LEVEL_LOW: &str = "low";
 pub(super) const RISK_LEVEL_HIGH: &str = "high";
 pub(super) const RISK_LEVEL_UNKNOWN: &str = "unknown";
+pub(super) const TRANSITION_SOLO_EXECUTE_TO_CYCLE_END: &str = "SOLO_EXECUTE->CYCLE_END";
 pub(super) const TRANSITION_COMPOUND_TO_CYCLE_END: &str = "COMPOUND->CYCLE_END";
 const TRANSITION_PLAN_TO_WORK: &str = "PLAN->WORK";
 const TRANSITION_WORK_TO_REVIEW: &str = "WORK->REVIEW";
-const TRANSITION_REVIEW_TO_ADDITIONAL_WORK: &str = "REVIEW->ADDITIONAL_WORK";
-const TRANSITION_ADDITIONAL_WORK_TO_REVIEW: &str = "ADDITIONAL_WORK->REVIEW";
+const TRANSITION_REVIEW_TO_CYCLE_END: &str = "REVIEW->CYCLE_END";
 const TRANSITION_REVIEW_TO_COMPOUND: &str = "REVIEW->COMPOUND";
-const APPROVAL_MATRIX_KEYS: [&str; 6] = [
-    TRANSITION_PLAN_TO_WORK,
-    TRANSITION_WORK_TO_REVIEW,
-    TRANSITION_REVIEW_TO_ADDITIONAL_WORK,
-    TRANSITION_ADDITIONAL_WORK_TO_REVIEW,
-    TRANSITION_REVIEW_TO_COMPOUND,
-    TRANSITION_COMPOUND_TO_CYCLE_END,
-];
-const COMMAND_LEVELS_PLAN: [&str; 2] = ["chief", "lead"];
-const COMMAND_LEVELS_WORK: [&str; 2] = ["lead", "member"];
-const COMMAND_LEVELS_REVIEW_GOVERNED: [&str; 2] = ["chief", "lead"];
-const COMMAND_LEVELS_REVIEW_SILICON_VALLEY: [&str; 3] = ["chief", "lead", "member"];
-const COMMAND_LEVELS_COMPOUND: [&str; 2] = ["chief", "lead"];
+
+const COMMAND_LEVELS_ORCHESTRATOR: [&str; 1] = ["orchestrator"];
+const COMMAND_LEVELS_WORKER: [&str; 2] = ["orchestrator", "worker"];
 
 pub(super) fn allowed_command_org_levels(
     stage: &str,
-    operating_mode: &str,
+    _operating_mode: &str,
 ) -> Result<&'static [&'static str], ApplicationError> {
     match stage {
-        "PLAN" => Ok(&COMMAND_LEVELS_PLAN),
-        "WORK" => Ok(&COMMAND_LEVELS_WORK),
-        "REVIEW" => {
-            if operating_mode == OPERATING_MODE_SILICON_VALLEY {
-                Ok(&COMMAND_LEVELS_REVIEW_SILICON_VALLEY)
-            } else {
-                Ok(&COMMAND_LEVELS_REVIEW_GOVERNED)
-            }
-        }
-        "COMPOUND" => Ok(&COMMAND_LEVELS_COMPOUND),
+        "PLAN" | "REVIEW" | "COMPOUND" | "SOLO_EXECUTE" => Ok(&COMMAND_LEVELS_ORCHESTRATOR),
+        "WORK" => Ok(&COMMAND_LEVELS_WORKER),
         _ => Err(ApplicationError::Validation(format!(
             "지원하지 않는 runtime stage입니다: {}",
             stage
@@ -133,18 +112,13 @@ pub(super) fn normalize_transition_key(value: &str) -> Result<String, Applicatio
 pub(super) fn normalize_operating_mode(value: &str) -> Result<String, ApplicationError> {
     let normalized = value.trim().to_lowercase();
     if normalized.is_empty() {
-        return Err(ApplicationError::Validation(
-            "operatingMode는 비어있지 않은 문자열이어야 합니다.".to_string(),
-        ));
+        return Ok(OPERATING_MODE_ADAPTIVE.to_string());
     }
 
+    // Accept legacy values and map to adaptive
     match normalized.as_str() {
-        OPERATING_MODE_GOVERNED | OPERATING_MODE_SILICON_VALLEY => Ok(normalized),
-        _ => Err(ApplicationError::Validation(format!(
-            "지원하지 않는 operatingMode입니다: {} (지원: {})",
-            normalized,
-            OPERATING_MODES.join("|")
-        ))),
+        "adaptive" | "governed" | "silicon-valley" => Ok(OPERATING_MODE_ADAPTIVE.to_string()),
+        _ => Ok(OPERATING_MODE_ADAPTIVE.to_string()),
     }
 }
 
@@ -169,23 +143,10 @@ pub(super) fn normalize_risk_level(value: Option<String>) -> Result<String, Appl
 }
 
 pub(super) async fn read_operating_mode_from_config(
-    paths: &RuntimePaths,
+    _paths: &RuntimePaths,
 ) -> Result<String, ApplicationError> {
-    if !paths.config_path.exists() {
-        return Ok(OPERATING_MODE_GOVERNED.to_string());
-    }
-
-    let raw = fs::read_to_string(&paths.config_path).await?;
-    let parsed = serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| json!({}));
-    let from_config = parsed
-        .get("operatingMode")
-        .and_then(|value| value.as_str())
-        .unwrap_or(OPERATING_MODE_GOVERNED);
-
-    match normalize_operating_mode(from_config) {
-        Ok(value) => Ok(value),
-        Err(_) => Ok(OPERATING_MODE_GOVERNED.to_string()),
-    }
+    // Always return adaptive — governed/silicon-valley modes are removed
+    Ok(OPERATING_MODE_ADAPTIVE.to_string())
 }
 
 pub(super) fn fnv1a64_hex(bytes: &[u8]) -> String {
@@ -245,14 +206,6 @@ pub(super) async fn read_runtime_guideline_content(
     Ok(content)
 }
 
-fn approval_matrix_section_marker(operating_mode: &str) -> &'static str {
-    if operating_mode == OPERATING_MODE_SILICON_VALLEY {
-        "### 4-2)"
-    } else {
-        "### 4-1)"
-    }
-}
-
 fn normalize_markdown_table_cells(line: &str) -> Vec<String> {
     line.split('|')
         .map(str::trim)
@@ -267,6 +220,17 @@ fn extract_required_org_levels(raw: &str) -> Vec<String> {
     for level in ORG_LEVELS {
         if normalized.contains(level) {
             levels.push(level.to_string());
+        }
+    }
+    // Legacy fallback: map old level names
+    if levels.is_empty() {
+        if normalized.contains("chief") {
+            levels.push("orchestrator".to_string());
+        }
+        if normalized.contains("lead") || normalized.contains("member") {
+            if !levels.contains(&"worker".to_string()) {
+                levels.push("worker".to_string());
+            }
         }
     }
     levels
@@ -288,11 +252,28 @@ fn parse_matrix_transition(raw: &str) -> Result<(String, String), ApplicationErr
     Ok((from_stage.to_string(), to_stage.to_string()))
 }
 
+/// Extract applicable execution modes from a table cell (e.g. "solo", "standard, full")
+fn extract_applicable_modes(raw: &str) -> Vec<String> {
+    let normalized = raw.to_lowercase();
+    let mut modes = Vec::new();
+    if normalized.contains("solo") {
+        modes.push("solo".to_string());
+    }
+    if normalized.contains("standard") {
+        modes.push("standard".to_string());
+    }
+    if normalized.contains("full") {
+        modes.push("full".to_string());
+    }
+    modes
+}
+
 fn parse_approval_rules_from_guideline(
     content: &str,
-    operating_mode: &str,
+    _operating_mode: &str,
 ) -> Result<Vec<ApprovalRuleDef>, ApplicationError> {
-    let marker = approval_matrix_section_marker(operating_mode);
+    // Look for the adaptive approval matrix section
+    let markers = ["### 전결 매트릭스", "### 4-1)", "### 4-2)"];
     let mut in_section = false;
     let mut parsed = Vec::<ApprovalRuleDef>::new();
 
@@ -302,8 +283,7 @@ fn parse_approval_rules_from_guideline(
             if in_section {
                 break;
             }
-
-            in_section = trimmed.contains(marker);
+            in_section = markers.iter().any(|m| trimmed.contains(m));
             continue;
         }
 
@@ -334,6 +314,11 @@ fn parse_approval_rules_from_guideline(
             )));
         }
         let requires_user_approval = cells.iter().any(|cell| cell.contains("사용자"));
+        let _applicable_modes = if cells.len() >= 3 {
+            extract_applicable_modes(&cells[2])
+        } else {
+            vec!["solo".to_string(), "standard".to_string(), "full".to_string()]
+        };
 
         parsed.push(ApprovalRuleDef {
             from_stage,
@@ -344,10 +329,9 @@ fn parse_approval_rules_from_guideline(
     }
 
     if parsed.is_empty() {
-        return Err(ApplicationError::Validation(format!(
-            "전결 매트릭스 섹션을 찾지 못했습니다: mode={}, marker={}",
-            operating_mode, marker
-        )));
+        return Err(ApplicationError::Validation(
+            "전결 매트릭스 섹션을 찾지 못했습니다.".to_string(),
+        ));
     }
 
     let mut by_transition = HashMap::<String, ApprovalRuleDef>::new();
@@ -362,20 +346,13 @@ fn parse_approval_rules_from_guideline(
         by_transition.insert(key, rule);
     }
 
-    let mut ordered = Vec::<ApprovalRuleDef>::new();
-    for key in APPROVAL_MATRIX_KEYS {
-        let Some(rule) = by_transition.remove(key) else {
-            return Err(ApplicationError::Validation(format!(
-                "전결 매트릭스에 필수 전환이 누락되었습니다: {}",
-                key
-            )));
-        };
-        if key == TRANSITION_COMPOUND_TO_CYCLE_END && !rule.requires_user_approval {
-            return Err(ApplicationError::Validation(
-                "COMPOUND->CYCLE_END 전환에는 사용자 승인 요구가 포함되어야 합니다.".to_string(),
-            ));
-        }
-        ordered.push(rule);
+    // Collect all present rules in order (no longer require fixed 6 keys)
+    let ordered: Vec<ApprovalRuleDef> = by_transition.into_values().collect();
+
+    if ordered.is_empty() {
+        return Err(ApplicationError::Validation(
+            "전결 매트릭스에 유효한 전환이 없습니다.".to_string(),
+        ));
     }
 
     Ok(ordered)
@@ -400,7 +377,7 @@ pub(super) async fn read_runtime_policy_context(
 pub(super) async fn has_approved_transition(
     paths: &RuntimePaths,
     work_id: &str,
-    operating_mode: &str,
+    _operating_mode: &str,
     from_stage: &str,
     to_stage: &str,
     policy_hash: &str,
@@ -434,12 +411,9 @@ pub(super) async fn has_approved_transition(
             continue;
         }
 
-        let matched_mode = value
-            .get("operatingMode")
-            .and_then(Value::as_str)
-            .map(|value| value == operating_mode)
-            .unwrap_or(false);
-        if !matched_mode {
+        // Accept any operating mode (legacy governed/silicon-valley or new adaptive)
+        let has_mode = value.get("operatingMode").and_then(Value::as_str).is_some();
+        if !has_mode {
             continue;
         }
 
@@ -470,7 +444,7 @@ pub(super) async fn has_approved_transition(
 pub(super) async fn has_user_approved_transition(
     paths: &RuntimePaths,
     work_id: &str,
-    operating_mode: &str,
+    _operating_mode: &str,
     transition_key: &str,
     policy_hash: &str,
 ) -> Result<bool, ApplicationError> {
@@ -499,15 +473,6 @@ pub(super) async fn has_user_approved_transition(
             .map(|value| value == work_id)
             .unwrap_or(false);
         if !matched_work_id {
-            continue;
-        }
-
-        let matched_mode = value
-            .get("operatingMode")
-            .and_then(Value::as_str)
-            .map(|value| value == operating_mode)
-            .unwrap_or(false);
-        if !matched_mode {
             continue;
         }
 

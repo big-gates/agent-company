@@ -1,5 +1,5 @@
 export type AgentType = "claude" | "gemini" | "codex";
-export type OrgLevel = "chief" | "lead" | "member";
+export type OrgLevel = "orchestrator" | "worker";
 
 export type Agent = {
   id: string;

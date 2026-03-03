@@ -1170,6 +1170,11 @@ pub(super) fn summarize_member_score_tuning(
                 .get("orgLevel")
                 .and_then(Value::as_str)
                 .unwrap_or_default()
+                == "worker"
+            || event
+                .get("orgLevel")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
                 == "member"
         {
             if let Some(ratio) = event.get("correctFileRatio").and_then(Value::as_f64) {
@@ -1747,7 +1752,7 @@ mod tests {
         let events = vec![
             json!({"eventType":"stage.execution.blocked","stage":"WORK","failureKind":"ScopeViolation","workId":"work-1"}),
             json!({"eventType":"stage.execution.blocked","stage":"WORK","failureKind":"TargetFileCoverageLow","workId":"work-2"}),
-            json!({"eventType":"work.file_accuracy","orgLevel":"member","correctFileRatio":0.4,"workId":"work-3"}),
+            json!({"eventType":"work.file_accuracy","orgLevel":"worker","correctFileRatio":0.4,"workId":"work-3"}),
         ];
         let current = RuntimeMemberScorePolicyItem {
             base_implementation_profile_bonus: 2,

@@ -334,7 +334,7 @@ function toAgentActivityEvent(message: Extract<RuntimeSocketMessage, { type: "ru
     agent: message.payload.agent,
     workdir: message.payload.workdir,
     workId: message.payload.requestId,
-    operatingMode: "governed",
+    operatingMode: "adaptive",
     riskLevel: stream === "stderr" ? "high" : "unknown",
     policyHash: "unknown",
     message: message.payload.content,
@@ -938,24 +938,24 @@ function buildBlockedGuide(item: StageInboxItem): BlockedGuide {
 
   if (reasonCode === "lead-handoff-invalid") {
     return {
-      typeLabel: "Lead 핸드오프 포맷 오류",
-      headline: "lead 산출물 포맷이 표준과 달라 멤버 실행이 차단됐습니다.",
+      typeLabel: "핸드오프 포맷 오류",
+      headline: "산출물 포맷이 표준과 달라 worker 실행이 차단됐습니다.",
       businessCause:
-        "member 파싱 안정성을 위해 lead 산출물 3종(work-breakdown/member-handoff/verification-plan)에 필수 섹션/표가 없으면 WORK가 중단됩니다.",
+        "worker 파싱 안정성을 위해 산출물 3종(work-breakdown/worker-handoff/verification-plan)에 필수 섹션/표가 없으면 WORK가 중단됩니다.",
       reasonSummary,
       actions: [
         "work-breakdown.md: Scope Matrix, File Lock Strategy 섹션을 채웁니다.",
-        "member-handoff.md: Delegation Matrix, Escalation Rules 섹션을 채웁니다.",
+        "worker-handoff.md: Delegation Matrix, Escalation Rules 섹션을 채웁니다.",
         "verification-plan.md: Command Matrix, Failure Handling 섹션을 채웁니다.",
       ],
       directiveTemplate: buildBlockedDirectiveTemplate(
-        "Lead 핸드오프 문서 보강",
+        "핸드오프 문서 보강",
         workTitle,
         item,
         transitionLabel,
         reasonSummary,
         [
-          "outputDir의 work-breakdown/member-handoff/verification-plan 3개 문서를 표준 포맷으로 보강",
+          "outputDir의 work-breakdown/worker-handoff/verification-plan 3개 문서를 표준 포맷으로 보강",
           "각 문서의 필수 섹션/표 헤더를 포함",
           "보강 후 WORK 재실행",
         ],
@@ -1350,7 +1350,7 @@ function buildBlockedGuide(item: StageInboxItem): BlockedGuide {
         "실행 단계별 담당 에이전트가 비어 있으면 런타임은 작업 분배를 할 수 없어 BLOCKED 처리합니다.",
       reasonSummary,
       actions: [
-        "현재 workdir에 chief/lead/member 에이전트를 최소 1명 이상 등록합니다.",
+        "현재 workdir에 orchestrator/worker 에이전트를 최소 1명 이상 등록합니다.",
         "필요 역할이 누락됐는지 org 차트를 확인합니다.",
         "등록 후 동일 작업을 재실행합니다.",
       ],
@@ -1361,7 +1361,7 @@ function buildBlockedGuide(item: StageInboxItem): BlockedGuide {
         transitionLabel,
         reasonSummary,
         [
-          "workdir 대상 에이전트 등록(최소 chief 1명)",
+          "workdir 대상 에이전트 등록(최소 orchestrator 1명)",
           "역할별 라우팅 가능 여부 확인",
           "등록 완료 후 WORK 재실행",
         ],
@@ -1683,7 +1683,7 @@ function toFriendlyActivityMemo(event?: RuntimeEvent | null) {
     return "보고서와 지식 기록을 반영하고 있어요.";
   }
 
-  if (hasToken("directive", "지시", "routed to chief", "chief")) {
+  if (hasToken("directive", "지시", "routed to orchestrator", "orchestrator")) {
     return "새 지시를 팀에 전달하고 담당을 배정하고 있어요.";
   }
 
@@ -1717,15 +1717,11 @@ function toFriendlyActivityMemo(event?: RuntimeEvent | null) {
 }
 
 function toFriendlyOrgLevelLabel(level: string) {
-  if (level === "chief") {
+  if (level === "orchestrator") {
     return "총괄";
   }
 
-  if (level === "lead") {
-    return "리더";
-  }
-
-  if (level === "member") {
+  if (level === "worker") {
     return "실행";
   }
 
@@ -1907,21 +1903,21 @@ function toFriendlyTaskTitle(task: WorkTask): string {
 }
 
 type CodeChangeDodEvidenceItem = {
-  key: "chiefBriefConfirmed" | "leadMemberReviewed" | "dashboardReflected";
+  key: "orchestratorBriefConfirmed" | "workerReviewed" | "dashboardReflected";
   label: string;
   pattern: RegExp;
 };
 
 const CODE_CHANGE_DOD_EVIDENCE_ITEMS: CodeChangeDodEvidenceItem[] = [
   {
-    key: "chiefBriefConfirmed",
-    label: "Chief brief 확정",
-    pattern: /chief\s*brief.*(?:작성|확정)|chief\s*brief.*confirmed/i,
+    key: "orchestratorBriefConfirmed",
+    label: "Orchestrator brief 확정",
+    pattern: /(?:orchestrator|chief)\s*brief.*(?:작성|확정)|(?:orchestrator|chief)\s*brief.*confirmed/i,
   },
   {
-    key: "leadMemberReviewed",
-    label: "Lead/Member 리뷰 완료",
-    pattern: /lead\s*\/?\s*member.*리뷰|lead\s*\/?\s*member.*reviewed/i,
+    key: "workerReviewed",
+    label: "Worker 리뷰 완료",
+    pattern: /worker.*리뷰|worker.*reviewed|lead\s*\/?\s*member.*리뷰|lead\s*\/?\s*member.*reviewed/i,
   },
   {
     key: "dashboardReflected",
@@ -2046,7 +2042,7 @@ export function DashboardPage() {
   const [directivePriority, setDirectivePriority] = useState<"low" | "medium" | "high">("high");
   const [directiveRiskLevel, setDirectiveRiskLevel] = useState<RuntimeRiskLevel>("low");
   const [directiveOperatingMode, setDirectiveOperatingMode] =
-    useState<RuntimeOperatingMode>("governed");
+    useState<RuntimeOperatingMode>("adaptive");
   const [directiveMessage, setDirectiveMessage] = useState("");
   const [directiveComplexityWarning, setDirectiveComplexityWarning] = useState<string | null>(null);
   const [autoFollowUpEnabled, setAutoFollowUpEnabled] = useState(false);
@@ -2628,7 +2624,7 @@ export function DashboardPage() {
         priority: directivePriority,
         operatingMode: directiveOperatingMode,
         riskLevel: directiveRiskLevel,
-        // backend가 지시문 의미를 기반으로 chief를 자동 라우팅하도록 기본값을 사용한다.
+        // backend가 지시문 의미를 기반으로 orchestrator를 자동 라우팅하도록 기본값을 사용한다.
         dueBy: toDirectiveDueBy(24),
       }),
     onSuccess: (response) => {
@@ -2753,10 +2749,10 @@ export function DashboardPage() {
       const rule = orgChart.approvalRules.find(
         (approvalRule) => approvalRule.transitionKey === transition.transitionKey,
       );
-      const requiredLevels: Array<"chief" | "lead" | "member"> =
+      const requiredLevels: Array<"orchestrator" | "worker"> =
         rule?.requiredOrgLevels.length
           ? [...rule.requiredOrgLevels]
-          : ["chief"];
+          : ["orchestrator"];
 
       const candidates = orgChart.nodes.filter(
         (node) =>
@@ -3914,7 +3910,7 @@ export function DashboardPage() {
       return "자동 연쇄 실행 OFF 예약: 현재 진행 중인 실행이 끝나면 중지합니다.";
     }
     if (autoFollowUpEnabled && !hasChiefTarget) {
-      return "자동 연쇄 실행을 위해 chief 에이전트를 먼저 생성해 주세요.";
+      return "자동 연쇄 실행을 위해 orchestrator 에이전트를 먼저 생성해 주세요.";
     }
     if (!followUpTargetWorkId) {
       return autoFollowUpEnabled
@@ -4297,7 +4293,7 @@ export function DashboardPage() {
             const trimmed = directiveInstructionTrimmed;
             if (!trimmed || !normalizedWorkdir) return;
             if (!hasChiefTarget) {
-              setDirectiveMessage("Directive 실행 전 chief 에이전트를 최소 1명 생성해 주세요.");
+              setDirectiveMessage("Directive 실행 전 orchestrator 에이전트를 최소 1명 생성해 주세요.");
               return;
             }
             if (isSimpleDirectiveMode) {
@@ -4707,7 +4703,7 @@ export function DashboardPage() {
           )}
           {!hasChiefTarget && (
             <p className="ceo-feedback-warn">
-              chief 에이전트가 없습니다. 사이드바에서 에이전트를 먼저 생성해 주세요.
+              orchestrator 에이전트가 없습니다. 사이드바에서 에이전트를 먼저 생성해 주세요.
             </p>
           )}
         </form>
@@ -5649,7 +5645,7 @@ export function DashboardPage() {
                   return;
                 }
                 if (!hasChiefTarget) {
-                  setDirectiveMessage("자동 후속 실행 전 chief 에이전트를 최소 1명 생성해 주세요.");
+                  setDirectiveMessage("자동 후속 실행 전 orchestrator 에이전트를 최소 1명 생성해 주세요.");
                   return;
                 }
                 autoFollowUpSubmittedKeysRef.current.clear();
@@ -5785,7 +5781,7 @@ export function DashboardPage() {
                 const normalizedTaskStatus = task.status.trim().toLowerCase();
                 const isBlocked = normalizedTaskStatus === "blocked";
                 const isInProgress = [
-                  "working", "work", "in-progress", "reviewing", "review", "compounding",
+                  "working", "work", "in-progress", "reviewing", "review", "compounding", "solo_executing",
                 ].includes(normalizedTaskStatus);
 
                 const statusMeta = isDone
@@ -5802,7 +5798,16 @@ export function DashboardPage() {
                           ? { label: "검토 중", color: "#f59e0b", icon: "🔍" }
                           : normalizedTaskStatus === "compound" || normalizedTaskStatus === "compounding"
                             ? { label: "통합 중", color: "#a78bfa", icon: "🔗" }
-                            : { label: task.status.toUpperCase(), color: "#94a3b8", icon: "◎" };
+                            : normalizedTaskStatus === "solo_executing"
+                              ? { label: "Solo 실행", color: "#22d3ee", icon: "⚡" }
+                              : { label: task.status.toUpperCase(), color: "#94a3b8", icon: "◎" };
+                const executionModeMeta = task.executionMode === "solo"
+                  ? { label: "Solo", color: "#22d3ee" }
+                  : task.executionMode === "standard"
+                    ? { label: "Standard", color: "#60a5fa" }
+                    : task.executionMode === "full"
+                      ? { label: "Full", color: "#a78bfa" }
+                      : null;
                 const relatedWorkId = extractRelatedWorkId(task);
                 const taskTitle = toFriendlyTaskTitle(task);
                 const codeChangeDodEvidence = buildCodeChangeDodEvidence(task);
@@ -5831,6 +5836,20 @@ export function DashboardPage() {
                       >
                         {statusMeta.icon} {statusMeta.label}
                       </span>
+                      {executionModeMeta && (
+                        <span
+                          className="ceo-task-status-badge"
+                          style={{
+                            color: executionModeMeta.color,
+                            borderColor: `${executionModeMeta.color}30`,
+                            background: `${executionModeMeta.color}12`,
+                            fontSize: "10px",
+                            marginLeft: "4px",
+                          }}
+                        >
+                          {executionModeMeta.label}
+                        </span>
+                      )}
                     </div>
                     <p className="ceo-task-title">{taskTitle}</p>
                     <p className="ceo-task-work-id" title={task.workId}>
