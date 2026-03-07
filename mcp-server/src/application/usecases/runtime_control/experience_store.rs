@@ -63,6 +63,15 @@ pub(super) struct EpisodeRecord {
     /// Phase 3: 실행 모드 (solo/standard/full)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_mode: Option<String>,
+    /// Phase R5: PLAN 단계 confidence_score (0-100)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_confidence: Option<u32>,
+    /// Phase R5: 결과 기반 사후 confidence (0-100)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_confidence: Option<u32>,
+    /// Phase R5: 불확실했던 영역 목록
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uncertainty_areas: Vec<String>,
     pub created_at: String,
 }
 

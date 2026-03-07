@@ -239,6 +239,40 @@ fn is_valid_rag_engine_root(path: &Path) -> bool {
     path.join("cli.py").exists() && path.join("pyproject.toml").exists()
 }
 
+fn is_valid_learning_engine_root(path: &Path) -> bool {
+    path.join("learning_engine").join("cli.py").exists()
+        && path.join("pyproject.toml").exists()
+}
+
+/// learning-engine 디렉토리를 자동 탐색한다 (rag-engine과 유사한 패턴).
+pub(super) fn discover_learning_engine_root() -> Option<PathBuf> {
+    if let Ok(raw) = env::var("AGENT_COMPANY_LEARNING_ENGINE_ROOT") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let parsed = PathBuf::from(trimmed);
+            let resolved = if parsed.is_absolute() {
+                parsed
+            } else {
+                let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+                cwd.join(parsed)
+            };
+            if is_valid_learning_engine_root(&resolved) {
+                return Some(resolved);
+            }
+        }
+    }
+
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let candidates = vec![
+        cwd.join("learning-engine"),
+        cwd.join("../learning-engine"),
+    ];
+
+    candidates
+        .into_iter()
+        .find(|path| is_valid_learning_engine_root(path))
+}
+
 fn discover_latest_versioned_rag_engine_root(base: &Path) -> Option<PathBuf> {
     let entries = std::fs::read_dir(base).ok()?;
     let mut latest: Option<(SystemTime, PathBuf)> = None;

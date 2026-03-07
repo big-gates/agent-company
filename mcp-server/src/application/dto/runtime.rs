@@ -926,6 +926,9 @@ pub struct RuntimeExperienceStatsResponse {
     /// Phase 54: 최근 에피소드의 REVIEW 달성률 평균 0-100 (None = 데이터 없음)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub avg_review_completion_pct: Option<f64>,
+    /// Phase R5: 평균 보정 계수 (1.0=정확, <1.0=과신, >1.0=과소평가, None=데이터 부족)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avg_calibration_factor: Option<f64>,
 }
 
 // ── Phase 24: Episode Timeline ────────────────────────────────────────────────
@@ -945,6 +948,76 @@ pub struct RuntimeEpisodeDayItem {
     pub success_count: usize,
     pub failure_count: usize,
     pub total_count: usize,
+}
+
+// ── Learning Engine ──────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeLearningExtractResponse {
+    pub success: bool,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeLearningStatsResponse {
+    pub has_learning_engine: bool,
+    pub has_data: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub features_size_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rewards_size_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeQualityPredictRequest {
+    pub workdir: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeQualityPredictResponse {
+    pub prediction: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeLearningTrainRequest {
+    pub workdir: Option<String>,
+    pub timesteps: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeLearningTrainResponse {
+    pub success: bool,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeLearningPredictRequest {
+    pub workdir: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeLearningPredictResponse {
+    pub recommendation: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 // ── Phase 25: Next Directive Suggestion ──────────────────────────────────────

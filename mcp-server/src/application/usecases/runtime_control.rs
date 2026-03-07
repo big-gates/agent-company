@@ -100,8 +100,9 @@ use self::reporting::{
     summarize_stage_input_tokens,
 };
 use self::runtime_environment::{
-    discover_rag_engine_root_runtime, format_exit_status_detail, is_binary_installed,
-    resolve_rag_reindex_mode_runtime, resolve_uv_binary_runtime, should_emit_rag_progress_line,
+    discover_learning_engine_root, discover_rag_engine_root_runtime, format_exit_status_detail,
+    is_binary_installed, resolve_rag_reindex_mode_runtime, resolve_uv_binary_runtime,
+    should_emit_rag_progress_line,
 };
 use self::stage_prompting::build_auto_stage_command;
 
@@ -4366,6 +4367,16 @@ impl RuntimeControlService {
             }
         };
 
+        // Phase R5: 보정 계수 계산
+        let calibration = reasoning_engine::compute_calibration_factor(&episodes);
+        let avg_calibration_factor = if calibration == 1.0 {
+            // 데이터 부족 (< 3 episodes with pre/post) → None
+            let has_data = episodes.iter().any(|ep| ep.pre_confidence.is_some() && ep.post_confidence.is_some());
+            if has_data { Some(calibration) } else { None }
+        } else {
+            Some(calibration)
+        };
+
         Ok(RuntimeExperienceStatsResponse {
             total_episodes,
             avg_file_accuracy,
@@ -4380,7 +4391,323 @@ impl RuntimeControlService {
             total_failures,
             health_score,
             avg_review_completion_pct,
+            avg_calibration_factor,
         })
+    }
+
+    /// Learning Engine: 학습 데이터를 수동 추출한다.
+    pub async fn trigger_learning_extract(
+        &self,
+        workdir: String,
+    ) -> Result<crate::application::dto::runtime::RuntimeLearningExtractResponse, ApplicationError>
+    {
+        let normalized = normalize_workdir(&workdir)?;
+        let workdir_path = std::path::Path::new(&normalized);
+
+        let Some(learning_root) = discover_learning_engine_root() else {
+            return Err(ApplicationError::Runtime(
+                "learning-engine root not found. Set AGENT_COMPANY_LEARNING_ENGINE_ROOT or place learning-engine/ next to mcp-server/".to_string(),
+            ));
+        };
+
+        let Some(uv_bin) = resolve_uv_binary_runtime() else {
+            return Err(ApplicationError::Runtime(
+                "uv binary not found".to_string(),
+            ));
+        };
+
+        let project_arg = learning_root.to_string_lossy().to_string();
+        let cli_path = learning_root
+            .join("learning_engine")
+            .join("cli.py")
+            .to_string_lossy()
+            .to_string();
+        let workdir_arg = workdir_path.to_string_lossy().to_string();
+
+        let output = tokio::process::Command::new(&uv_bin)
+            .args([
+                "run",
+                "--project",
+                &project_arg,
+                &cli_path,
+                "extract",
+                "--workdir",
+                &workdir_arg,
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .await
+            .map_err(|e| ApplicationError::Runtime(format!("learning-engine spawn error: {e}")))?;
+
+        let stdout_str = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr_str = String::from_utf8_lossy(&output.stderr).to_string();
+
+        if !output.status.success() {
+            return Err(ApplicationError::Runtime(format!(
+                "learning-engine extract failed: {}",
+                stderr_str.trim()
+            )));
+        }
+
+        // summary.json 읽기
+        let summary_path = workdir_path
+            .join(".agentCompany")
+            .join("learning-data")
+            .join("summary.json");
+        let summary = if summary_path.is_file() {
+            tokio::fs::read_to_string(&summary_path)
+                .await
+                .ok()
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        } else {
+            None
+        };
+
+        Ok(crate::application::dto::runtime::RuntimeLearningExtractResponse {
+            success: true,
+            message: stdout_str.trim().to_string(),
+            summary,
+        })
+    }
+
+    /// Learning Engine: 학습 데이터 통계를 반환한다.
+    pub async fn get_learning_stats(
+        &self,
+        workdir: String,
+    ) -> Result<crate::application::dto::runtime::RuntimeLearningStatsResponse, ApplicationError>
+    {
+        let normalized = normalize_workdir(&workdir)?;
+        let workdir_path = std::path::Path::new(&normalized);
+
+        let learning_data_dir = workdir_path.join(".agentCompany").join("learning-data");
+
+        let summary_path = learning_data_dir.join("summary.json");
+        let summary = if summary_path.is_file() {
+            tokio::fs::read_to_string(&summary_path)
+                .await
+                .ok()
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        } else {
+            None
+        };
+
+        let features_path = learning_data_dir.join("features.parquet");
+        let features_size_bytes = if features_path.is_file() {
+            tokio::fs::metadata(&features_path)
+                .await
+                .ok()
+                .map(|m| m.len())
+        } else {
+            None
+        };
+
+        let rewards_path = learning_data_dir.join("rewards.parquet");
+        let rewards_size_bytes = if rewards_path.is_file() {
+            tokio::fs::metadata(&rewards_path)
+                .await
+                .ok()
+                .map(|m| m.len())
+        } else {
+            None
+        };
+
+        let has_learning_engine = discover_learning_engine_root().is_some();
+
+        Ok(crate::application::dto::runtime::RuntimeLearningStatsResponse {
+            has_learning_engine,
+            has_data: summary.is_some(),
+            summary,
+            features_size_bytes,
+            rewards_size_bytes,
+        })
+    }
+
+    /// Learning Engine RL: PPO 학습을 트리거한다.
+    pub async fn trigger_learning_train(
+        &self,
+        workdir: String,
+        timesteps: u32,
+    ) -> Result<crate::application::dto::runtime::RuntimeLearningTrainResponse, ApplicationError>
+    {
+        let normalized = normalize_workdir(&workdir)?;
+
+        let Some(learning_root) = discover_learning_engine_root() else {
+            return Err(ApplicationError::Runtime(
+                "learning-engine root not found".to_string(),
+            ));
+        };
+
+        let Some(uv_bin) = resolve_uv_binary_runtime() else {
+            return Err(ApplicationError::Runtime("uv binary not found".to_string()));
+        };
+
+        let project_arg = learning_root.to_string_lossy().to_string();
+        let workdir_arg = normalized.to_string_lossy().to_string();
+        let timesteps_str = timesteps.to_string();
+
+        let output = tokio::process::Command::new(&uv_bin)
+            .args([
+                "run",
+                "--project",
+                &project_arg,
+                "-m",
+                "learning_engine",
+                "train",
+                "--workdir",
+                &workdir_arg,
+                "--timesteps",
+                &timesteps_str,
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .await
+            .map_err(|e| ApplicationError::Runtime(format!("train spawn error: {e}")))?;
+
+        let stdout_str = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr_str = String::from_utf8_lossy(&output.stderr).to_string();
+
+        if !output.status.success() {
+            return Err(ApplicationError::Runtime(format!(
+                "training failed: {}",
+                stderr_str.trim()
+            )));
+        }
+
+        let model_dir = normalized
+            .join(".agentCompany")
+            .join("learning-data")
+            .join("models")
+            .join("orchestrator");
+        let model_path = if model_dir.join("ppo_orchestrator.zip").exists() {
+            Some(model_dir.join("ppo_orchestrator.zip").to_string_lossy().to_string())
+        } else {
+            None
+        };
+
+        Ok(crate::application::dto::runtime::RuntimeLearningTrainResponse {
+            success: true,
+            message: stdout_str.trim().to_string(),
+            model_path,
+        })
+    }
+
+    /// Learning Engine RL: 학습된 모델로 오케스트레이션 추천을 생성한다.
+    pub async fn get_learning_predict(
+        &self,
+        workdir: String,
+        state: Option<serde_json::Value>,
+    ) -> Result<crate::application::dto::runtime::RuntimeLearningPredictResponse, ApplicationError>
+    {
+        let normalized = normalize_workdir(&workdir)?;
+
+        let state_json = if let Some(s) = state {
+            serde_json::to_string(&s).unwrap_or_default()
+        } else {
+            // 최근 에피소드에서 state 자동 추출
+            let episodes = experience_store::load_recent_episodes(&normalized, 1).await;
+            if episodes.is_empty() {
+                return Err(ApplicationError::Runtime(
+                    "no episodes found for prediction".to_string(),
+                ));
+            }
+            serde_json::to_string(&episodes[0]).unwrap_or_default()
+        };
+
+        let result = query_rl_orchestrator(&normalized, &state_json).await;
+
+        match result {
+            Some(recommendation) => {
+                let source = recommendation
+                    .get("source")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                Ok(crate::application::dto::runtime::RuntimeLearningPredictResponse {
+                    recommendation,
+                    source,
+                })
+            }
+            None => {
+                // 모델 없음 — 기본 추천
+                let default_rec = serde_json::json!({
+                    "agent_type": "claude",
+                    "member_count": 1,
+                    "timeout_sec": 600,
+                    "retry_attempts": 3,
+                    "source": "default (no model)"
+                });
+                Ok(crate::application::dto::runtime::RuntimeLearningPredictResponse {
+                    recommendation: default_rec,
+                    source: Some("default (no model)".to_string()),
+                })
+            }
+        }
+    }
+
+    /// DL 품질 예측: 사이클 성공/실패 확률 + 품질 점수 + 실패 유형 예측.
+    pub async fn predict_quality(
+        &self,
+        workdir: String,
+        state: Option<serde_json::Value>,
+    ) -> Result<crate::application::dto::runtime::RuntimeQualityPredictResponse, ApplicationError>
+    {
+        let normalized = normalize_workdir(&workdir)?;
+
+        let Some(learning_root) = discover_learning_engine_root() else {
+            return Err(ApplicationError::Runtime(
+                "learning-engine root not found".to_string(),
+            ));
+        };
+
+        let Some(uv_bin) = resolve_uv_binary_runtime() else {
+            return Err(ApplicationError::Runtime("uv binary not found".to_string()));
+        };
+
+        let model_dir = normalized
+            .join(".agentCompany")
+            .join("learning-data")
+            .join("models")
+            .join("quality");
+        let model_dir_arg = model_dir.to_string_lossy().to_string();
+
+        let state_json = if let Some(s) = state {
+            serde_json::to_string(&s).unwrap_or_default()
+        } else {
+            let episodes = experience_store::load_recent_episodes(&normalized, 1).await;
+            if episodes.is_empty() {
+                return Err(ApplicationError::Runtime(
+                    "no episodes found for prediction".to_string(),
+                ));
+            }
+            serde_json::to_string(&episodes[0]).unwrap_or_default()
+        };
+
+        let project_arg = learning_root.to_string_lossy().to_string();
+
+        let output = tokio::process::Command::new(&uv_bin)
+            .args([
+                "run",
+                "--project",
+                &project_arg,
+                "-m",
+                "learning_engine.dl.inference",
+                "--model-dir",
+                &model_dir_arg,
+                "--state-json",
+                &state_json,
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .await
+            .map_err(|e| ApplicationError::Runtime(format!("quality predict spawn error: {e}")))?;
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let prediction: serde_json::Value = serde_json::from_str(stdout.trim())
+            .unwrap_or_else(|_| serde_json::json!({"error": "parse failed", "raw": stdout.trim()}));
+
+        Ok(crate::application::dto::runtime::RuntimeQualityPredictResponse { prediction })
     }
 
     /// Phase 24: 최근 `days`일 동안의 날짜별 에피소드 타임라인을 반환한다.
@@ -10209,6 +10536,34 @@ async fn run_experience_and_reflection(args: ExperienceReflectionSpawnArgs) {
     // 1. file_accuracy 읽기
     let file_accuracy = experience_store::read_last_file_accuracy(&paths, &work_id).await;
 
+    // Phase R5: plan-confidence.json에서 pre_confidence 읽기
+    let (pre_confidence, uncertainty_areas) = {
+        let conf_path = workdir
+            .join(".agentCompany")
+            .join("work")
+            .join(&work_id)
+            .join("plan-confidence.json");
+        if let Ok(raw) = tokio::fs::read_to_string(&conf_path).await {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                let pre = val.get("confidenceScore").and_then(|v| v.as_u64()).map(|v| v as u32);
+                let areas: Vec<String> = val
+                    .get("uncertaintyAreas")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                (pre, areas)
+            } else {
+                (None, Vec::new())
+            }
+        } else {
+            (None, Vec::new())
+        }
+    };
+    // Phase R5: post_confidence = file_accuracy 기반 (Success → accuracy*100, 없으면 70)
+    let post_confidence = Some(
+        file_accuracy.map(|acc| (acc * 100.0).round().min(100.0) as u32).unwrap_or(70)
+    );
+
     // 2. EpisodeRecord 구성 및 저장
     let episode = experience_store::EpisodeRecord {
         work_id: work_id.clone(),
@@ -10222,6 +10577,9 @@ async fn run_experience_and_reflection(args: ExperienceReflectionSpawnArgs) {
         kb_patches: Vec::new(),
         changed_files,
         execution_mode,
+        pre_confidence,
+        post_confidence,
+        uncertainty_areas,
         created_at: Utc::now().to_rfc3339(),
     };
 
@@ -10254,6 +10612,26 @@ async fn run_experience_and_reflection(args: ExperienceReflectionSpawnArgs) {
         tokio::spawn(async move {
             experience_store::maybe_generate_performance_report(&perf_workdir).await;
         });
+    }
+
+    // Learning Engine: 에피소드 10개마다 학습 데이터 자동 추출 (백그라운드)
+    {
+        let ep_count_for_learning = experience_store::count_episodes(&workdir).await;
+        if ep_count_for_learning > 0 && ep_count_for_learning % 10 == 0 {
+            let le_workdir = workdir.clone();
+            let le_logs = logs.clone();
+            let le_push_tx = push_tx.clone();
+            let le_workdir_string = workdir_string.clone();
+            tokio::spawn(async move {
+                trigger_learning_data_extraction(
+                    &le_workdir,
+                    &le_logs,
+                    &le_push_tx,
+                    &le_workdir_string,
+                )
+                .await;
+            });
+        }
     }
 
     // Phase 9: 에피소드 5개마다 consolidated-insights.md 재생성 (백그라운드)
@@ -10418,6 +10796,144 @@ async fn append_auto_insights_to_kb(
         );
         push_stdout(logs, msg.clone()).await;
         push_log_message(push_tx, workdir_string, "stdout", &msg);
+    }
+}
+
+/// Learning Engine: 에피소드/메트릭 데이터를 ML feature parquet로 변환한다.
+/// `uv run --project <learning-engine> learning_engine/cli.py extract --workdir <workdir>`
+async fn trigger_learning_data_extraction(
+    workdir: &std::path::Path,
+    logs: &Arc<RwLock<LogBuffers>>,
+    push_tx: &broadcast::Sender<WsPushEvent>,
+    workdir_string: &str,
+) {
+    let Some(learning_root) = discover_learning_engine_root() else {
+        tracing::debug!(
+            "[learning-engine] root not found, skipping feature extraction (set AGENT_COMPANY_LEARNING_ENGINE_ROOT)"
+        );
+        return;
+    };
+
+    let Some(uv_bin) = resolve_uv_binary_runtime() else {
+        tracing::debug!("[learning-engine] uv binary not found, skipping");
+        return;
+    };
+
+    let project_arg = learning_root.to_string_lossy().to_string();
+    let cli_path = learning_root
+        .join("learning_engine")
+        .join("cli.py")
+        .to_string_lossy()
+        .to_string();
+    let workdir_arg = workdir.to_string_lossy().to_string();
+
+    let msg = format!(
+        "[learning-engine] feature extraction started: workdir={}",
+        workdir_arg
+    );
+    push_stdout(logs, msg.clone()).await;
+    push_log_message(push_tx, workdir_string, "stdout", &msg);
+
+    let result = tokio::process::Command::new(&uv_bin)
+        .args([
+            "run",
+            "--project",
+            &project_arg,
+            &cli_path,
+            "extract",
+            "--workdir",
+            &workdir_arg,
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .await;
+
+    match result {
+        Ok(output) => {
+            let status = output.status;
+            let stdout_str = String::from_utf8_lossy(&output.stdout);
+            let stderr_str = String::from_utf8_lossy(&output.stderr);
+            if status.success() {
+                let msg = format!(
+                    "[learning-engine] feature extraction done: workdir={}",
+                    workdir_arg
+                );
+                push_stdout(logs, msg.clone()).await;
+                push_log_message(push_tx, workdir_string, "stdout", &msg);
+            } else {
+                let msg = format!(
+                    "[learning-engine] extraction failed ({}): stdout={}, stderr={}",
+                    format_exit_status_detail(&status),
+                    stdout_str.trim(),
+                    stderr_str.trim()
+                );
+                push_stdout(logs, msg.clone()).await;
+                push_log_message(push_tx, workdir_string, "stderr", &msg);
+            }
+        }
+        Err(err) => {
+            let msg = format!("[learning-engine] extraction spawn error: {err}");
+            push_stdout(logs, msg.clone()).await;
+            push_log_message(push_tx, workdir_string, "stderr", &msg);
+        }
+    }
+}
+
+/// Learning Engine RL: 오케스트레이션 추천을 가져온다.
+/// 모델이 없으면 heuristic_fallback을 반환한다.
+/// 실패 시 None (기존 라우팅 유지).
+pub(crate) async fn query_rl_orchestrator(
+    workdir: &std::path::Path,
+    state_json: &str,
+) -> Option<serde_json::Value> {
+    let Some(learning_root) = discover_learning_engine_root() else {
+        return None;
+    };
+
+    let Some(uv_bin) = resolve_uv_binary_runtime() else {
+        return None;
+    };
+
+    let model_dir = workdir
+        .join(".agentCompany")
+        .join("learning-data")
+        .join("models")
+        .join("orchestrator");
+
+    // 모델이 없으면 건너뛰기
+    let has_model = model_dir.join("ppo_orchestrator.zip").exists()
+        || model_dir.join("orchestrator_policy.onnx").exists();
+    if !has_model {
+        return None;
+    }
+
+    let project_arg = learning_root.to_string_lossy().to_string();
+    let model_dir_arg = model_dir.to_string_lossy().to_string();
+
+    let result = tokio::process::Command::new(&uv_bin)
+        .args([
+            "run",
+            "--project",
+            &project_arg,
+            "-m",
+            "learning_engine.rl.inference",
+            "--model-dir",
+            &model_dir_arg,
+            "--state-json",
+            state_json,
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .await;
+
+    match result {
+        Ok(output) if output.status.success() => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            serde_json::from_str(stdout.trim()).ok()
+        }
+        _ => None,
     }
 }
 
@@ -12705,6 +13221,54 @@ async fn run_runtime_loop(args: RuntimeLoopArgs) {
                             "stdout",
                             &orchestrator_line,
                         );
+
+                        // Phase R6: Cross-Agent Reasoning Debate
+                        // multi-agent path + members 존재 시, chief reasoning과 plan context를 비교
+                        if !work_plan.workers.is_empty() {
+                            let chief_id = selected_agents_snapshot
+                                .first()
+                                .map(|a| a.id.clone())
+                                .unwrap_or_default();
+                            let chief_reasoning_path = args.workdir
+                                .join(".agentCompany")
+                                .join("work")
+                                .join(&task_snapshot.work_id)
+                                .join("plan")
+                                .join(&chief_id)
+                                .join("reasoning-trace.md");
+                            let chief_reasoning = tokio::fs::read_to_string(&chief_reasoning_path)
+                                .await
+                                .unwrap_or_default();
+                            if !chief_reasoning.trim().is_empty() {
+                                if let Some(debate_result) = reasoning_engine::execute_reasoning_debate(
+                                    &chief_reasoning,
+                                    &plan_summary,
+                                    &task_snapshot,
+                                    &execution_settings,
+                                ).await {
+                                    push_agent_stream_message(
+                                        &args.push_tx,
+                                        &workdir_string,
+                                        &chief_id,
+                                        "reasoning-debate",
+                                        "system",
+                                        format!(
+                                            "[Phase R6] Cross-Agent Debate: confidence={}, disagreements={}, provider={}",
+                                            debate_result.final_confidence,
+                                            debate_result.disagreement_areas.len(),
+                                            debate_result.provider_used,
+                                        ),
+                                    );
+                                    // debate 결과를 debate-summary.md로 저장
+                                    let debate_path = args.workdir
+                                        .join(".agentCompany")
+                                        .join("work")
+                                        .join(&task_snapshot.work_id)
+                                        .join("debate-summary.md");
+                                    let _ = tokio::fs::write(&debate_path, &debate_result.debate_summary).await;
+                                }
+                            }
+                        }
 
                         if let Some(lead_agent) = work_plan.lead.clone() {
                             push_agent_stream_message(

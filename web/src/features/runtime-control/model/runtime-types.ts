@@ -96,6 +96,8 @@ export type ExperienceStats = {
   healthScore: number;
   /** Phase 54: 최근 에피소드 REVIEW 달성률 평균 0-100 */
   avgReviewCompletionPct?: number;
+  /** Phase R5: 평균 보정 계수 (1.0=정확, <1.0=과신, >1.0=과소평가) */
+  avgCalibrationFactor?: number;
 };
 
 export type EpisodeDayItem = {
@@ -118,6 +120,45 @@ export type NextDirectiveSuggestion = {
   reason: string | null;
   basedOnWorkId: string | null;
   generatedAt: string | null;
+};
+
+// Learning Engine
+export type LearningExtractResponse = {
+  success: boolean;
+  message: string;
+  summary?: Record<string, unknown>;
+};
+
+export type LearningStatsResponse = {
+  hasLearningEngine: boolean;
+  hasData: boolean;
+  summary?: Record<string, unknown>;
+  featuresSizeBytes?: number;
+  rewardsSizeBytes?: number;
+};
+
+export type LearningTrainResponse = {
+  success: boolean;
+  message: string;
+  modelPath?: string;
+};
+
+export type LearningPredictResponse = {
+  recommendation: Record<string, unknown>;
+  source?: string;
+};
+
+export type QualityPredictResponse = {
+  prediction: {
+    p_success: number;
+    quality_score: number;
+    failure_kind: string;
+    failure_confidence: number;
+    est_time_sec: number;
+    risk_level: 'low' | 'medium' | 'high';
+    recommendation: string;
+    source?: string;
+  };
 };
 
 // Phase 33: Agent Heatmap

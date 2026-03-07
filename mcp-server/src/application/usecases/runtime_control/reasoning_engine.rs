@@ -690,6 +690,267 @@ pub(super) fn format_review_pre_analysis_block(analysis: &ReviewPreAnalysis) -> 
     block
 }
 
+// ── Phase R4: Self-Critique Loop ─────────────────────────────────────────
+
+/// Phase R4: 악마의 대변인 관점의 자기 비판 결과
+pub(super) struct SelfCritiqueResult {
+    pub has_fatal_flaw: bool,
+    pub critique: String,
+    pub fatal_flaws: Vec<String>,
+    pub improvement_suggestions: Vec<String>,
+    pub provider_used: String,
+}
+
+fn build_self_critique_prompt(plan_content: &str, reasoning_trace: &str, task: &WorkTask) -> String {
+    let plan_trimmed: String = plan_content.chars().take(5000).collect();
+    let trace_trimmed: String = reasoning_trace.chars().take(3000).collect();
+
+    format!(
+        "당신은 악마의 대변인(Devil's Advocate)입니다.\n\
+        아래 execution-plan.md와 reasoning-trace.md에서 치명적 결함을 찾으세요.\n\n\
+        ## 작업 정보\n\
+        제목: {title}\n\
+        목표: {goal}\n\
+        대상 파일: {target_files}\n\n\
+        ## execution-plan.md\n\
+        {plan}\n\n\
+        ## reasoning-trace.md\n\
+        {trace}\n\n\
+        ## 비판 프레임워크\n\
+        1. 전제 오류: 잘못된 가정에 기반한 결정이 있는가?\n\
+        2. 누락된 엣지 케이스: 실패할 수 있는 입력/상태가 있는가?\n\
+        3. 과잉 엔지니어링: 불필요하게 복잡한 접근이 있는가?\n\
+        4. 의존성 리스크: 외부 의존성이 실패하면 전체가 무너지는가?\n\
+        5. 검증 사각지대: 검증 계획이 놓치는 시나리오가 있는가?\n\n\
+        ## 판정\n\
+        - FATAL: 실행 전 반드시 수정해야 하는 결함 (예: 잘못된 파일 경로, API 호환성 오류)\n\
+        - WARNING: 개선하면 좋지만 실행 가능한 문제\n\n\
+        JSON으로만 응답하세요 (다른 텍스트 없이):\n\
+        {{\"hasFatalFlaw\":true/false,\"fatalFlaws\":[\"...\"],\"improvements\":[\"...\"],\"critique\":\"...\"}}\n",
+        title = task.title,
+        goal = task.goal.as_deref().unwrap_or(""),
+        target_files = task.target_files.join(", "),
+        plan = plan_trimmed,
+        trace = trace_trimmed,
+    )
+}
+
+fn parse_self_critique_result(output: &str, provider_used: &str) -> SelfCritiqueResult {
+    if let Some(json_str) = extract_json_block(output) {
+        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&json_str) {
+            let has_fatal = parsed["hasFatalFlaw"].as_bool().unwrap_or(false);
+            let fatal_flaws: Vec<String> = parsed["fatalFlaws"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let improvements: Vec<String> = parsed["improvements"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let critique = parsed["critique"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+
+            return SelfCritiqueResult {
+                has_fatal_flaw: has_fatal && !fatal_flaws.is_empty(),
+                critique,
+                fatal_flaws,
+                improvement_suggestions: improvements,
+                provider_used: provider_used.to_string(),
+            };
+        }
+    }
+
+    // JSON 파싱 실패 시 — 텍스트에서 FATAL 키워드 탐색
+    let lower = output.to_lowercase();
+    let has_fatal = lower.contains("fatal") && !lower.contains("no fatal");
+    SelfCritiqueResult {
+        has_fatal_flaw: has_fatal,
+        critique: output.chars().take(500).collect(),
+        fatal_flaws: Vec::new(),
+        improvement_suggestions: Vec::new(),
+        provider_used: provider_used.to_string(),
+    }
+}
+
+/// Phase R4: PLAN quality gate 후 악마의 대변인 관점에서 치명적 결함 탐지
+pub(super) async fn execute_self_critique(
+    plan_content: &str,
+    reasoning_trace: &str,
+    task: &WorkTask,
+    execution_settings: &RuntimeExecutionSettings,
+) -> Option<SelfCritiqueResult> {
+    if plan_content.trim().is_empty() {
+        return None;
+    }
+    let prompt = build_self_critique_prompt(plan_content, reasoning_trace, task);
+    let (output, provider_label) = execute_with_fallback(execution_settings, &prompt).await?;
+    Some(parse_self_critique_result(&output, &provider_label))
+}
+
+// ── Phase R5: Uncertainty Tracking & Epistemic Calibration ──────────────
+
+/// Phase R5: 과거 에피소드의 pre/post confidence 비교 → 보정 계수 계산
+///
+/// calibration = avg_post / avg_pre (1.0이면 정확, <1.0이면 과신, >1.0이면 과소평가)
+/// 데이터 부족(< 3 episodes) → 1.0 (보정 없음)
+pub(super) fn compute_calibration_factor(episodes: &[super::experience_store::EpisodeRecord]) -> f64 {
+    let pairs: Vec<(f64, f64)> = episodes
+        .iter()
+        .filter_map(|ep| {
+            let pre = ep.pre_confidence? as f64;
+            let post = ep.post_confidence? as f64;
+            Some((pre, post))
+        })
+        .take(10)
+        .collect();
+
+    if pairs.len() < 3 {
+        return 1.0;
+    }
+
+    let avg_pre: f64 = pairs.iter().map(|(p, _)| p).sum::<f64>() / pairs.len() as f64;
+    let avg_post: f64 = pairs.iter().map(|(_, p)| p).sum::<f64>() / pairs.len() as f64;
+
+    if avg_pre <= 0.0 {
+        return 1.0;
+    }
+
+    (avg_post / avg_pre).clamp(0.5, 2.0)
+}
+
+/// Phase R5: 불확실성 영역을 WORK 프롬프트용 경고 블록으로 변환
+pub(super) fn build_uncertainty_warning_block(
+    confidence_score: u32,
+    uncertainty_areas: &[String],
+    calibration_factor: f64,
+) -> String {
+    if uncertainty_areas.is_empty() && confidence_score >= 70 {
+        return String::new();
+    }
+
+    let calibrated = ((confidence_score as f64) * calibration_factor).round().min(100.0) as u32;
+    let cal_label = if calibration_factor < 0.9 {
+        "과신 보정"
+    } else if calibration_factor > 1.1 {
+        "과소평가 보정"
+    } else {
+        "보정 없음"
+    };
+
+    let mut block = format!(
+        "[불확실성 경고 — 이 영역들은 특히 주의하세요]\n\
+        PLAN 신뢰도: {confidence_score}/100 → 보정 후: {calibrated}/100 ({cal_label})\n"
+    );
+
+    if !uncertainty_areas.is_empty() {
+        block.push_str("불확실한 영역:\n");
+        for area in uncertainty_areas.iter().take(5) {
+            block.push_str(&format!("- ⚠ {}\n", area));
+        }
+        block.push_str("위 영역에서는 방어적으로 코딩하고 추가 검증을 수행하세요.\n");
+    }
+
+    block
+}
+
+// ── Phase R6: Cross-Agent Reasoning Debate ──────────────────────────────
+
+/// Phase R6: 교차 에이전트 추론 토론 결과
+pub(super) struct ReasoningDebateResult {
+    pub consensus_approach: String,
+    pub debate_summary: String,
+    pub disagreement_areas: Vec<String>,
+    pub final_confidence: u32,
+    pub provider_used: String,
+}
+
+fn build_reasoning_debate_prompt(
+    chief_reasoning: &str,
+    lead_plan_context: &str,
+    task: &WorkTask,
+) -> String {
+    let chief_trimmed: String = chief_reasoning.chars().take(4000).collect();
+    let lead_trimmed: String = lead_plan_context.chars().take(3000).collect();
+
+    format!(
+        "두 관점을 비교하고 합의안을 도출하세요.\n\n\
+        ## 작업 정보\n\
+        제목: {title}\n\
+        목표: {goal}\n\
+        대상 파일: {target_files}\n\n\
+        ## Chief의 추론 (전략적 관점)\n\
+        {chief}\n\n\
+        ## Lead의 실행 컨텍스트\n\
+        {lead}\n\n\
+        ## 토론 프레임워크\n\
+        1. 관점 차이 식별: 두 관점에서 서로 다른 판단은?\n\
+        2. 각 관점의 강점: 어떤 부분이 더 설득력 있는가?\n\
+        3. 갈등 해소: 차이를 어떻게 통합할 수 있는가?\n\
+        4. 합의 결론: 최종 접근법과 근거\n\
+        5. 남은 불확실성: 합의했지만 확신 낮은 영역\n\n\
+        ## 출력 형식 (마크다운)\n\
+        ### 관점 차이\n\
+        ### 합의 결론\n\
+        ### 합의 신뢰도 (confidence: N/100)\n\
+        ### 남은 불확실성\n",
+        title = task.title,
+        goal = task.goal.as_deref().unwrap_or(""),
+        target_files = task.target_files.join(", "),
+        chief = chief_trimmed,
+        lead = lead_trimmed,
+    )
+}
+
+fn parse_reasoning_debate_result(
+    output: &str,
+    provider_used: &str,
+) -> ReasoningDebateResult {
+    let lower = output.to_lowercase();
+    let confidence = extract_confidence_score(&lower);
+
+    let consensus = extract_section(output, "합의 결론")
+        .unwrap_or_else(|| "합의 도출 완료".to_string());
+
+    let disagreements = extract_list_items(output, "관점 차이")
+        .into_iter()
+        .chain(extract_list_items(output, "남은 불확실성"))
+        .take(5)
+        .collect();
+
+    ReasoningDebateResult {
+        consensus_approach: consensus,
+        debate_summary: output.to_string(),
+        disagreement_areas: disagreements,
+        final_confidence: confidence,
+        provider_used: provider_used.to_string(),
+    }
+}
+
+/// Phase R6: Multi-agent WORK 전 chief-lead 추론 토론
+pub(super) async fn execute_reasoning_debate(
+    chief_reasoning: &str,
+    lead_plan_context: &str,
+    task: &WorkTask,
+    execution_settings: &RuntimeExecutionSettings,
+) -> Option<ReasoningDebateResult> {
+    if chief_reasoning.trim().is_empty() || lead_plan_context.trim().is_empty() {
+        return None;
+    }
+    let prompt = build_reasoning_debate_prompt(chief_reasoning, lead_plan_context, task);
+    let (output, provider_label) = execute_with_fallback(execution_settings, &prompt).await?;
+    Some(parse_reasoning_debate_result(&output, &provider_label))
+}
+
 // ── Parsing Helpers ────────────────────────────────────────────────────────
 
 fn extract_confidence_score(lower_text: &str) -> u32 {

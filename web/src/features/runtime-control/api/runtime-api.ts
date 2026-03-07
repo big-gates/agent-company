@@ -5,7 +5,12 @@ import type {
   DirectiveHistory,
   ExperienceStats,
   ExperienceTimeline,
+  LearningExtractResponse,
+  LearningPredictResponse,
+  LearningStatsResponse,
+  LearningTrainResponse,
   NextDirectiveSuggestion,
+  QualityPredictResponse,
   RuntimeApprovalValidateRequest,
   RuntimeApprovalValidateResult,
   RuntimeAgentMessageRequest,
@@ -548,6 +553,55 @@ export async function getNextDirectiveSuggestion(
   const encoded = encodeURIComponent(workdir);
   return await requestRuntime<NextDirectiveSuggestion>(
     `/api/runtime/next-directive-suggestion?workdir=${encoded}`,
+  );
+}
+
+// Learning Engine
+export async function triggerLearningExtract(
+  workdir: string,
+): Promise<LearningExtractResponse> {
+  return await requestRuntime<LearningExtractResponse>(
+    `/api/runtime/learning/extract`,
+    { method: "POST", body: JSON.stringify({ workdir }) },
+  );
+}
+
+export async function getLearningStats(
+  workdir: string,
+): Promise<LearningStatsResponse> {
+  const encoded = encodeURIComponent(workdir);
+  return await requestRuntime<LearningStatsResponse>(
+    `/api/runtime/learning/stats?workdir=${encoded}`,
+  );
+}
+
+export async function triggerLearningTrain(
+  workdir: string,
+  timesteps = 10000,
+): Promise<LearningTrainResponse> {
+  return await requestRuntime<LearningTrainResponse>(
+    `/api/runtime/learning/train`,
+    { method: "POST", body: JSON.stringify({ workdir, timesteps }) },
+  );
+}
+
+export async function getLearningPredict(
+  workdir: string,
+  state?: Record<string, unknown>,
+): Promise<LearningPredictResponse> {
+  return await requestRuntime<LearningPredictResponse>(
+    `/api/runtime/learning/predict`,
+    { method: "POST", body: JSON.stringify({ workdir, state }) },
+  );
+}
+
+export async function predictQuality(
+  workdir: string,
+  state?: Record<string, unknown>,
+): Promise<QualityPredictResponse> {
+  return await requestRuntime<QualityPredictResponse>(
+    `/api/runtime/learning/predict-quality`,
+    { method: "POST", body: JSON.stringify({ workdir, state }) },
   );
 }
 

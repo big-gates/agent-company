@@ -18,7 +18,12 @@ use crate::{
             RuntimeCommandResponse, RuntimeCreateAgentRequest, RuntimeCycleReportResponse,
             RuntimeDirectiveDraftRequest, RuntimeDirectiveDraftResponse, RuntimeDirectiveRequest,
             RuntimeDirectiveResponse, RuntimeDirectiveStatusResponse,
-            RuntimeExperienceStatsResponse, RuntimeExperienceTimelineResponse, RuntimeMigrateAgentsResponse,
+            RuntimeExperienceStatsResponse, RuntimeExperienceTimelineResponse,
+            RuntimeLearningExtractResponse, RuntimeLearningPredictRequest,
+            RuntimeLearningPredictResponse, RuntimeLearningStatsResponse,
+            RuntimeLearningTrainRequest, RuntimeLearningTrainResponse,
+            RuntimeMigrateAgentsResponse, RuntimeQualityPredictRequest,
+            RuntimeQualityPredictResponse,
             RuntimeMemberScorePolicyApplyRequest, RuntimeMemberScorePolicyApplyResponse,
             RuntimeMemberScorePolicyApproveRequest, RuntimeMemberScorePolicyApproveResponse,
             RuntimeMemberScorePolicyPreviewRequest, RuntimeMemberScorePolicyPreviewResponse,
@@ -139,6 +144,12 @@ pub fn router() -> Router<AppState> {
         // Phase 57: runtime loop pause/resume
         .route("/api/runtime/pause", post(pause_runtime))
         .route("/api/runtime/resume", post(resume_runtime))
+        // Learning Engine
+        .route("/api/runtime/learning/extract", post(learning_extract))
+        .route("/api/runtime/learning/stats", get(learning_stats))
+        .route("/api/runtime/learning/train", post(learning_train))
+        .route("/api/runtime/learning/predict", post(learning_predict))
+        .route("/api/runtime/learning/predict-quality", post(quality_predict))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1092,6 +1103,61 @@ async fn experience_stats(
     let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
     let stats = state.runtime_service.get_experience_stats(workdir).await?;
     Ok(Json(stats))
+}
+
+async fn learning_extract(
+    State(state): State<AppState>,
+    Json(body): Json<StatusQuery>,
+) -> Result<Json<RuntimeLearningExtractResponse>, ApiError> {
+    let workdir = extract_required_string(body.workdir, "workdir를 지정해 주세요.")?;
+    let result = state.runtime_service.trigger_learning_extract(workdir).await?;
+    Ok(Json(result))
+}
+
+async fn learning_stats(
+    State(state): State<AppState>,
+    Query(query): Query<StatusQuery>,
+) -> Result<Json<RuntimeLearningStatsResponse>, ApiError> {
+    let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
+    let result = state.runtime_service.get_learning_stats(workdir).await?;
+    Ok(Json(result))
+}
+
+async fn learning_train(
+    State(state): State<AppState>,
+    Json(body): Json<RuntimeLearningTrainRequest>,
+) -> Result<Json<RuntimeLearningTrainResponse>, ApiError> {
+    let workdir = extract_required_string(body.workdir, "workdir를 지정해 주세요.")?;
+    let timesteps = body.timesteps.unwrap_or(10_000);
+    let result = state
+        .runtime_service
+        .trigger_learning_train(workdir, timesteps)
+        .await?;
+    Ok(Json(result))
+}
+
+async fn learning_predict(
+    State(state): State<AppState>,
+    Json(body): Json<RuntimeLearningPredictRequest>,
+) -> Result<Json<RuntimeLearningPredictResponse>, ApiError> {
+    let workdir = extract_required_string(body.workdir, "workdir를 지정해 주세요.")?;
+    let result = state
+        .runtime_service
+        .get_learning_predict(workdir, body.state)
+        .await?;
+    Ok(Json(result))
+}
+
+async fn quality_predict(
+    State(state): State<AppState>,
+    Json(body): Json<RuntimeQualityPredictRequest>,
+) -> Result<Json<RuntimeQualityPredictResponse>, ApiError> {
+    let workdir = extract_required_string(body.workdir, "workdir를 지정해 주세요.")?;
+    let result = state
+        .runtime_service
+        .predict_quality(workdir, body.state)
+        .await?;
+    Ok(Json(result))
 }
 
 async fn experience_timeline(

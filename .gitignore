@@ -22,6 +22,11 @@ mcp-server/target/
 rag-engine/data/
 rag-engine/.venv/
 
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
 # Env files
 .env
 .env.*

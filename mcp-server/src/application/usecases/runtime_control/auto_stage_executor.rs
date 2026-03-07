@@ -1985,6 +1985,13 @@ pub(super) async fn execute_auto_stage_command(
         plan_context
     };
 
+    // Phase R5: 불확실성 영역 경고 로드 (WORK/SOLO_EXECUTE)
+    let uncertainty_warning_str: Option<String> = if stage == "WORK" || stage == "SOLO_EXECUTE" {
+        load_uncertainty_warning(workdir, &active_task.work_id).await
+    } else {
+        None
+    };
+
     // Phase 34: WORK/SOLO_EXECUTE 단계는 더 많은 파일·글자를 허용해 코드 컨텍스트를 강화
     let (code_ctx_max_files, code_ctx_max_chars) = if stage == "WORK" || stage == "SOLO_EXECUTE" {
         (5, 8_000)
@@ -2681,6 +2688,7 @@ pub(super) async fn execute_auto_stage_command(
             agentic_plan_ctx.as_deref(),        // param 21 — Phase 46
             snapshot_context_str.as_deref(),    // param 22 — Phase 58 WORK 스냅샷
             reasoning_pre_pass_str,              // param 23 — Phase R1 사전 추론 분석
+            uncertainty_warning_str.as_deref(),   // param 24 — Phase R5 불확실성 경고
         );
         let command_with_language = build_agent_instruction(
             &raw_command,
@@ -3311,15 +3319,26 @@ pub(super) async fn execute_auto_stage_command(
                     ),
                 );
 
-                // Phase 51: 신뢰도 점수를 WORK 타임아웃 조정용으로 저장
+                // Phase 51 + R5: 신뢰도 점수 + 불확실성 영역을 저장 (WORK 타임아웃 조정 + 불확실성 경고용)
                 {
                     let conf_path = workdir
                         .join(".agentCompany")
                         .join("work")
                         .join(&active_task.work_id)
                         .join("plan-confidence.json");
-                    let conf_json =
-                        serde_json::json!({ "confidenceScore": confidence_score }).to_string();
+                    // Phase R5: R1 pre-pass의 key_risks를 uncertainty_areas로 사용
+                    let uncertainty_areas: Vec<String> = reasoning_result
+                        .as_ref()
+                        .map(|r| r.key_risks.clone())
+                        .unwrap_or_default();
+                    let recent_episodes = super::experience_store::load_recent_episodes(workdir, 20).await;
+                    let calibration = super::reasoning_engine::compute_calibration_factor(&recent_episodes);
+                    let calibrated = ((confidence_score as f64) * calibration).round().min(100.0) as u32;
+                    let conf_json = serde_json::json!({
+                        "confidenceScore": confidence_score,
+                        "uncertaintyAreas": uncertainty_areas,
+                        "calibratedConfidence": calibrated,
+                    }).to_string();
                     let _ = tokio::fs::write(&conf_path, conf_json).await;
                 }
             }
@@ -3500,6 +3519,43 @@ pub(super) async fn execute_auto_stage_command(
                         gate_msg,
                     ),
                 );
+            }
+
+            // Phase R4: Self-Critique Loop — 악마의 대변인 비판
+            // 마지막 시도가 아닌 경우에만 실행 (무한 재시도 방지)
+            if attempt + 1 < max_attempts {
+                if let Some(critique_result) = super::reasoning_engine::execute_self_critique(
+                    &plan_content,
+                    &reasoning_content,
+                    active_task,
+                    execution_settings,
+                ).await {
+                    super::push_agent_stream_message(
+                        push_tx,
+                        &workdir_string,
+                        &selected_agent.id,
+                        "self-critique",
+                        "system",
+                        format!(
+                            "[Phase R4] Self-Critique: fatal_flaws={}, provider={}",
+                            critique_result.fatal_flaws.len(),
+                            critique_result.provider_used,
+                        ),
+                    );
+                    if critique_result.has_fatal_flaw {
+                        let flaw_summary = critique_result.fatal_flaws.join("; ");
+                        retry_context = Some(format!(
+                            "[Self-Critique 결함 발견] {}\n\n개선 제안:\n{}",
+                            flaw_summary,
+                            critique_result.improvement_suggestions.join("\n"),
+                        ));
+                        last_outcome = super::CommandExecutionOutcome::failed(tagged_failure(
+                            RuntimeFailureKind::PlanArtifactMissing,
+                            &format!("Self-Critique 치명적 결함: {}", flaw_summary),
+                        ));
+                        continue 'attempt_loop;
+                    }
+                }
             }
 
             // Phase 47 (formerly 45): 고복잡도 지시 자동 후속 분할 — phase-plan.md 생성 제안
@@ -4090,6 +4146,9 @@ output artifact changes={}, 신규 내부 상태 변경={}, commit range={}",
                 kb_patches: Vec::new(),
                 changed_files: Vec::new(),
                 execution_mode: ep_execution_mode,
+                pre_confidence: None,
+                post_confidence: Some(0), // Phase R5: 실패 → post_confidence=0
+                uncertainty_areas: Vec::new(),
                 created_at: chrono::Utc::now().to_rfc3339(),
             };
             let _ = super::experience_store::save_episode(&ep_workdir, &episode).await;
@@ -7117,8 +7176,9 @@ fn generate_chief_brief_from_parsed(plan: &ParsedPlan, task_title: &str) -> Stri
     lines.join("\n")
 }
 
-// ── Phase 53: lead/member용 chief-brief.md 로더 ──────────────────────────────
+// ── Phase 53 + R6: lead/member용 chief-brief.md + debate-summary.md 로더 ──────
 /// PLAN 단계에서 chief가 생성한 chief-brief.md를 읽어 반환한다 (Phase 53).
+/// R6: debate-summary.md도 검색하여 합산한다.
 /// {workdir}/.agentCompany/work/{work_id}/plan/*/chief-brief.md 를 검색한다.
 async fn load_chief_brief_for_subordinate(workdir: &Path, work_id: &str) -> Option<String> {
     let plan_dir = workdir
@@ -7127,19 +7187,89 @@ async fn load_chief_brief_for_subordinate(workdir: &Path, work_id: &str) -> Opti
         .join(work_id)
         .join("plan");
 
-    let mut entries = tokio::fs::read_dir(&plan_dir).await.ok()?;
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let brief_path = entry.path().join("chief-brief.md");
-        if let Ok(content) = tokio::fs::read_to_string(&brief_path).await {
-            if !content.trim().is_empty() {
-                return Some(format!(
-                    "[Chief Brief — lead/member 참조용 (Phase 53)]\n{}",
-                    content.trim()
-                ));
+    let mut result_parts: Vec<String> = Vec::new();
+
+    // 1) chief-brief.md (기존)
+    if let Ok(mut entries) = tokio::fs::read_dir(&plan_dir).await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let brief_path = entry.path().join("chief-brief.md");
+            if let Ok(content) = tokio::fs::read_to_string(&brief_path).await {
+                if !content.trim().is_empty() {
+                    result_parts.push(format!(
+                        "[Chief Brief — lead/member 참조용 (Phase 53)]\n{}",
+                        content.trim()
+                    ));
+                    break;
+                }
             }
         }
     }
-    None
+
+    // 2) debate-summary.md (R6 신규)
+    let debate_path = workdir
+        .join(".agentCompany")
+        .join("work")
+        .join(work_id)
+        .join("debate-summary.md");
+    if let Ok(debate) = tokio::fs::read_to_string(&debate_path).await {
+        if !debate.trim().is_empty() {
+            result_parts.push(format!(
+                "[Cross-Agent Debate Summary — 합의된 접근법 (Phase R6)]\n{}",
+                debate.trim()
+            ));
+        }
+    }
+
+    if result_parts.is_empty() {
+        None
+    } else {
+        Some(result_parts.join("\n\n---\n\n"))
+    }
+}
+
+// ── Phase R5: 불확실성 경고 로더 ─────────────────────────────────────────────
+/// plan-confidence.json에서 불확실성 영역을 읽어 WORK 프롬프트용 경고 블록을 생성한다.
+async fn load_uncertainty_warning(workdir: &Path, work_id: &str) -> Option<String> {
+    let conf_path = workdir
+        .join(".agentCompany")
+        .join("work")
+        .join(work_id)
+        .join("plan-confidence.json");
+
+    let raw = tokio::fs::read_to_string(&conf_path).await.ok()?;
+    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+
+    let confidence_score = val.get("confidenceScore").and_then(|v| v.as_u64()).unwrap_or(50) as u32;
+    let uncertainty_areas: Vec<String> = val
+        .get("uncertaintyAreas")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let calibrated_conf = val.get("calibratedConfidence").and_then(|v| v.as_u64());
+    let calibration_factor = if let Some(cal) = calibrated_conf {
+        if confidence_score > 0 {
+            cal as f64 / confidence_score as f64
+        } else {
+            1.0
+        }
+    } else {
+        1.0
+    };
+
+    let block = super::reasoning_engine::build_uncertainty_warning_block(
+        confidence_score,
+        &uncertainty_areas,
+        calibration_factor,
+    );
+    if block.is_empty() {
+        None
+    } else {
+        Some(block)
+    }
 }
 
 // ── Phase 51: PLAN 신뢰도 기반 WORK 타임아웃 조정 ────────────────────────────
