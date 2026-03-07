@@ -16,9 +16,9 @@
 | `rag-engine/**` | [rag-engine/AGENTS.md](./rag-engine/AGENTS.md) | Hybrid RAG Pipeline (Python/uv + ChromaDB + BM25) |
 | `rag-agent-core/**` | [rag-agent-core/AGENTS.md](./rag-agent-core/AGENTS.md) | RAG 컨텍스트 모델 (36 Query Patterns) |
 | `knowledge-base/**` | 이 파일 §2, §3, §7 | 단일 SoT (RAG 지식 베이스) |
-| `learning-engine/**` | — | Self-Learning Engine (Python) |
-| `designsystem/**` | — | Material3 Design Tokens |
-| `scripts/**` | — | 운영 스크립트 |
+| `learning-engine/**` | [learning-engine/AGENTS.md](./learning-engine/AGENTS.md) | Self-Learning Engine (Python) |
+| `designsystem/**` | [designsystem/AGENTS.md](./designsystem/AGENTS.md) | Material3 Design Tokens |
+| `tools/**` | [tools/AGENTS.md](./tools/AGENTS.md) | 벤치마크 메트릭/분석 유틸리티 |
 
 ### 모듈별 세부 문서 인덱스
 
@@ -62,13 +62,35 @@
 |---|---|
 | [docs/architecture/README.md](./rag-agent-core/docs/architecture/README.md) | 36 쿼리 패턴, 역할별 검색 설정 확인 시 |
 
+#### learning-engine (자기 학습 엔진)
+
+| 문서 | 읽어야 할 때 |
+|---|---|
+| [docs/architecture/README.md](./learning-engine/docs/architecture/README.md) | 전체 학습 파이프라인, 출력 경로 확인 시 |
+| [docs/cli/command-guide.md](./learning-engine/docs/cli/command-guide.md) | CLI 서브커맨드 추가/수정 시 |
+| [docs/ml/training-guide.md](./learning-engine/docs/ml/training-guide.md) | RL/DL/Evolution/Meta 로직 수정 시 |
+| [docs/python/naming-guide.md](./learning-engine/docs/python/naming-guide.md) | Python 네이밍 및 모듈 분리 규칙 확인 시 |
+
+#### designsystem (디자인 토큰)
+
+| 문서 | 읽어야 할 때 |
+|---|---|
+| [docs/architecture/README.md](./designsystem/docs/architecture/README.md) | 토큰 패키지 구조, 산출물 확인 시 |
+| [docs/tokens/token-guide.md](./designsystem/docs/tokens/token-guide.md) | 토큰 추가/수정, 네임스페이스 규칙 확인 시 |
+| [docs/build/build-guide.md](./designsystem/docs/build/build-guide.md) | 빌드 스크립트/출력 포맷 수정 시 |
+
+#### tools (메트릭/벤치마크 유틸리티)
+
+| 문서 | 읽어야 할 때 |
+|---|---|
+| [docs/architecture/README.md](./tools/docs/architecture/README.md) | `tools/metrics/` 구조, 입력/출력 확인 시 |
+| [docs/metrics/benchmark-guide.md](./tools/docs/metrics/benchmark-guide.md) | KPI 계산, 벤치마크 포맷 수정 시 |
+| [docs/node/cli-guide.md](./tools/docs/node/cli-guide.md) | Node CLI 패턴, 인자 파싱 수정 시 |
+
 #### 추가 모듈 참조
 
 | 모듈 | 진입점 | 참조 시점 |
 |---|---|---|
-| `learning-engine` | `learning_engine/cli.py` | 학습 엔진 CLI 커맨드, 진화 연산자, 메타 러닝 수정 시 |
-| `designsystem` | `scripts/build.mjs` | 디자인 토큰 추가/변경, 빌드 파이프라인 수정 시 |
-| `scripts` | 각 스크립트 파일 | 운영/검증/벤치마크 스크립트 추가/수정 시 |
 | `docs` | `docs/operations/` | 빠른 시작·트러블슈팅 가이드 확인 시 |
 
 ### 우선순위 규칙
@@ -111,6 +133,7 @@
 | `learning-engine` | Python 3.10+ + PyTorch + stable-baselines3 | 자기 학습 — 진화적 프롬프트, 메타 러닝, RL 오케스트레이터 |
 | `designsystem` | Node.js + DTCG 토큰 | Material 3 디자인 토큰 → CSS/Android/iOS 빌드 |
 | `scripts` | Bash/Python | 운영 스크립트, 검증 스크립트, A/B 벤치마크 |
+| `tools` | Node.js + JSON 템플릿 | 벤치마크 실행, KPI 집계, 결과 검증 |
 
 ## 2) 디렉토리 규칙 (Mandatory)
 
@@ -123,11 +146,10 @@
 | `rag-engine/` | 하이브리드 검색 파이프라인 | Python, ChromaDB, BM25, uv | [rag-engine/AGENTS.md](./rag-engine/AGENTS.md) |
 | `rag-agent-core/` | RAG 컨텍스트 모델 (36 쿼리 패턴) | Markdown/YAML | [rag-agent-core/AGENTS.md](./rag-agent-core/AGENTS.md) |
 | `knowledge-base/` | 단일 SoT — 에이전트 지식 베이스 | Markdown (RAG-indexed) | 이 파일 §7 |
-| `learning-engine/` | 자기 학습 엔진 (진화 프롬프트, RL, DL) | Python, PyTorch, stable-baselines3 | — |
-| `designsystem/` | Material 3 디자인 토큰 빌드 | Node.js, DTCG format | — |
+| `learning-engine/` | 자기 학습 엔진 (진화 프롬프트, RL, DL) | Python, PyTorch, stable-baselines3 | [learning-engine/AGENTS.md](./learning-engine/AGENTS.md) |
+| `designsystem/` | Material 3 디자인 토큰 빌드 | Node.js, DTCG format | [designsystem/AGENTS.md](./designsystem/AGENTS.md) |
 | `scripts/` | 운영·검증·벤치마크 스크립트 | Bash/Python | — |
-| `tools/` | 벤치마크 메트릭 템플릿 | JSON | — |
-| `docs/` | 운영 가이드 (빠른 시작, 트러블슈팅, 학습 로드맵) | Markdown | — |
+| `tools/` | 벤치마크 메트릭 템플릿 | Node.js, JSON | [tools/AGENTS.md](./tools/AGENTS.md) |
 
 ### knowledge-base/ — 단일 SoT (RAG 지식 베이스)
 
@@ -161,7 +183,7 @@
 - 에피소드 기반 학습 데이터 추출, RL 오케스트레이터 훈련, DL 품질 예측을 제공한다.
 - 진화적 프롬프트 최적화: 게놈 초기화(`evo-init`) → 선택(`evo-select`) → 진화(`evo-evolve`)
 - 메타 러닝: 병목 감지(`meta-analyze`), A/B 테스트 관리(`meta-status`)
-- 진입점: `learning-engine/learning_engine/cli.py` (15개 서브커맨드)
+- 진입점: `learning-engine/learning_engine/cli.py` (13개 서브커맨드)
 - 데이터 출력: `{workdir}/.agentCompany/learning-data/`
 
 ### designsystem/ — Material 3 디자인 토큰
@@ -169,6 +191,12 @@
 - SoT 토큰: `tokens/material3.tokens.json` (DTCG 형식)
 - 빌드: `scripts/build.mjs` → CSS/Android/iOS/Portable 4개 플랫폼 출력
 - 웹 동기화: `cd web && npm run sync:designsystem-css`
+
+### tools/ — 메트릭/벤치마크 유틸리티
+
+- 하위 도메인: `tools/metrics/`
+- 포맷: Node.js ESM CLI + JSON 템플릿
+- 주요 유틸리티: KPI 집계(`benchmark-ab-kpi.mjs`), 벤치마크 실행(`run-benchmark-ab.mjs`), 태스크셋 검증(`validate-benchmark-set.mjs`)
 
 ## 2-1) `.agentCompany/` 워크스페이스 구조 규칙 (CRITICAL — 절대 위반 금지)
 
@@ -221,6 +249,9 @@ RAG_ENGINE_KB_ROOT  = {workdir}/.agentCompany/knowledge-base
 | mcp-server에 새 API 엔드포인트 추가 | API 설계 문서 갱신 | `mcp-server/docs/convention/api-design-guide.md` |
 | web에 새 Feature 모듈 추가 | 폴더 구조 가이드 갱신 | `web/docs/architecture/folder-structure.md` |
 | rag-engine에 새 모듈 추가 | 파이프라인 가이드 갱신 | `rag-engine/docs/architecture/pipeline-guide.md` |
+| learning-engine에 새 학습 서브시스템 추가 | 아키텍처/CLI 가이드 갱신 | `learning-engine/docs/architecture/README.md`, `learning-engine/docs/cli/command-guide.md` |
+| designsystem에 새 토큰 네임스페이스 추가 | 토큰/빌드 가이드 갱신 | `designsystem/docs/tokens/token-guide.md`, `designsystem/docs/build/build-guide.md` |
+| tools에 새 메트릭 CLI 추가 | 벤치마크 가이드 갱신 | `tools/docs/metrics/benchmark-guide.md` |
 
 ### 공통 규칙
 
