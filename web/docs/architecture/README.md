@@ -1,0 +1,142 @@
+# 아키텍처 개요
+
+## 1. 기술 스택
+
+| 영역 | 기술 | 역할 |
+|---|---|---|
+| UI 프레임워크 | React 19.2 | 컴포넌트 기반 UI 렌더링 |
+| 빌드 도구 | Vite 7.1 | 번들링, HMR, 개발 서버 |
+| 라우팅 | React Router 7.2 | SPA 클라이언트 라우팅 |
+| 서버 상태 | TanStack Query 5.66 | API 캐싱, 동기화, 재시도 |
+| 클라이언트 상태 | Zustand 5.0 | 전역 클라이언트 상태 관리 |
+| 폼 관리 | React Hook Form 7.58 | 폼 상태, 유효성 검증 |
+| 스키마 검증 | Zod 3.24 | 런타임 타입 검증 |
+| 드래그 앤 드롭 | @dnd-kit (core 6.2 + sortable 10.0) | 요소 정렬, 드래그 UI |
+| 관측성 | OpenTelemetry 1.9 + Sentry 9.0 | 분산 트레이싱, 에러 모니터링 |
+| 언어 | TypeScript 5.8 strict | 정적 타입 검사 |
+
+---
+
+## 2. 레이어 구조
+
+| 레이어 | 위치 | 역할 | 포함 요소 |
+|---|---|---|---|
+| App | `src/app/` | 앱 초기 설정, 진입점 | `main.tsx`, `routes/`, `providers/`, `styles/` |
+| Features | `src/features/` | 도메인별 기능 모듈 | 각 도메인의 `ui/`, `model/`, `api/`, `schema/`, `store/`, `routes/` |
+| Shared | `src/shared/` | 공용 유틸리티 (도메인 비종속) | `api/`, `ui/`, `types/`, `utils/`, `state/`, `lib/` |
+
+### 의존 방향
+
+| 방향 | 허용 여부 |
+|---|---|
+| `app/` → `features/` → `shared/` | 허용 |
+| `app/` → `shared/` | 허용 |
+| `features/{A}` → `features/{B}` | 금지 |
+| `shared/` → `features/` | 금지 |
+| `features/` → `app/` | 금지 |
+
+---
+
+## 3. Feature 모듈 구조
+
+각 기능 모듈(`features/{feature-name}/`)은 아래 내부 구조를 따른다.
+
+```
+features/{feature-name}/
+├── ui/          # UI 컴포넌트 (presentational + container)
+├── model/       # 타입 정의 (interface, type)
+├── api/         # API 호출 함수 (TanStack Query용)
+├── schema/      # Zod 스키마 (폼 검증, API 응답 검증)
+├── store/       # Zustand 스토어 (클라이언트 전역 상태)
+└── routes/      # 페이지 컴포넌트 (라우트 진입점)
+```
+
+---
+
+## 4. 의존성 규칙
+
+### 금지 규칙
+
+| 규칙 | 설명 |
+|---|---|
+| `features/{A}` → `features/{B}` | 도메인 모듈 간 직접 의존 금지 |
+| `shared/` → `features/` | 공유 계층이 도메인에 의존 금지 |
+| `features/` → `app/` | 기능 모듈이 앱 계층에 의존 금지 |
+
+### 도메인 간 통신 패턴
+
+도메인 모듈 간 데이터 공유가 필요한 경우:
+
+1. **공유 타입**: `shared/types/`에 공통 인터페이스 정의
+2. **공유 API 키**: `shared/api/query-keys.ts`에 공통 쿼리 키 정의
+3. **이벤트 기반**: Zustand 스토어의 `subscribe()`를 활용한 반응형 동기화
+
+---
+
+## 5. 앱 계층 (`app/`)
+
+### 5-1. 진입점
+
+`main.tsx`가 React 앱의 진입점이다. 프로바이더를 조립하고 `RouterProvider`를 렌더링한다.
+
+### 5-2. 프로바이더 (`providers/`)
+
+| 파일 | 역할 |
+|---|---|
+| `query-client.tsx` | TanStack Query의 `QueryClient` 인스턴스 생성 및 `QueryClientProvider` 제공 |
+| `router.tsx` | React Router의 `createBrowserRouter` 기반 라우터 정의 |
+| `store-provider.tsx` | Zustand 스토어 초기화 (필요 시 Provider 래핑) |
+| `observability.ts` | OpenTelemetry + Sentry 초기화 |
+
+### 5-3. 라우트 (`routes/`)
+
+`src/app/routes/` 아래에 라우트 진입점 파일을 배치한다. 각 라우트 파일은 `features/{feature-name}/routes/` 페이지 컴포넌트를 import하여 렌더링한다.
+
+### 5-4. 스타일 (`styles/`)
+
+| 파일 | 역할 |
+|---|---|
+| `material3.css` | Material Design 3 디자인 시스템 토큰 (CSS Custom Properties) |
+
+---
+
+## 6. 공유 계층 (`shared/`)
+
+| 경로 | 역할 |
+|---|---|
+| `api/http-client.ts` | HTTP 클라이언트 설정 (base URL, 인터셉터) |
+| `api/query-keys.ts` | TanStack Query 키 팩토리 |
+| `ui/components/` | 공통 UI 컴포넌트 (PageShell 등) |
+| `ui/hooks/` | 공용 커스텀 훅 |
+| `types/` | 공용 타입 선언 (환경변수 등) |
+| `utils/` | 유틸리티 함수 |
+| `state/` | Zustand 스토어 팩토리 함수 |
+| `lib/` | 서드파티 라이브러리 래퍼 (telemetry, sentry, zod error-map 등) |
+
+---
+
+## 7. 백엔드 통신
+
+### 7-1. REST API
+
+- **HTTP 클라이언트**: `shared/api/http-client.ts`
+- **API 함수**: `features/{feature-name}/api/{feature-name}-api.ts`
+
+### 7-2. WebSocket
+
+- **상태 관리**: Zustand 스토어에서 WS 연결 및 메시지 상태 관리
+- **이벤트 처리**: 스토어의 `onmessage` 핸들러에서 메시지 타입별 분기
+
+### 7-3. 경로 별칭
+
+```typescript
+// vite.config.ts
+resolve: {
+  alias: {
+    '@/': path.resolve(__dirname, 'src/'),
+  },
+}
+```
+
+- `@/features/{feature-name}/api/{feature-name}-api` → `src/features/{feature-name}/api/{feature-name}-api.ts`
+- `@/shared/api/http-client` → `src/shared/api/http-client.ts`
