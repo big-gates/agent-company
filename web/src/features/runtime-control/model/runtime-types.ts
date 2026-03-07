@@ -161,6 +161,121 @@ export type QualityPredictResponse = {
   };
 };
 
+// Layer 4: Prompt Evolution
+export type EvoInitResponse = {
+  status: string;
+  generation: number;
+  populationSize: number;
+};
+
+export type EvoSelectResponse = {
+  genomeId: string;
+  generation: number;
+  genes: Record<string, string>;
+  modifiers: Record<string, string>;
+  fitness: number;
+  episodeCount: number;
+};
+
+export type EvoEvolveResponse = {
+  status: string;
+  generation: number;
+  prevBestFitness?: number;
+  prevBestGenomeId?: string;
+  newBestGenomeId?: string;
+  elitePreserved?: number;
+  populationSize?: number;
+  message?: string;
+};
+
+export type EvoGenomeSummary = {
+  genomeId: string;
+  fitness: number;
+  episodeCount: number;
+  generation: number;
+};
+
+export type EvoStatusResponse = {
+  initialized: boolean;
+  generation: number;
+  populationSize: number;
+  totalAssignments?: number;
+  bestGenomeId?: string;
+  bestFitness?: number;
+  avgFitness?: number;
+  bestGenes?: Record<string, string>;
+  genomes?: EvoGenomeSummary[];
+};
+
+// Layer 5: Meta-Learning (Self-Improvement Loop)
+export type MetaBottleneck = {
+  category: string;
+  severity: 'critical' | 'warning' | 'info';
+  title: string;
+  description: string;
+  evidence: Record<string, unknown>;
+  suggestedAction: string;
+};
+
+export type MetaSelfDirective = {
+  directiveId: string;
+  title: string;
+  hypothesis: string;
+  targetArea: string;
+  targetFiles: string[];
+  dod: string[];
+  verificationCommands: string[];
+  priority: 'high' | 'medium' | 'low';
+  sourceBottleneck: string;
+  autoApproved: boolean;
+  createdAt: string;
+  status: 'pending_approval' | 'approved' | 'executed' | 'rejected';
+};
+
+export type MetaAnalyzeResponse = {
+  bottleneckCount: number;
+  bottlenecks: MetaBottleneck[];
+  directiveCount: number;
+  directives: MetaSelfDirective[];
+};
+
+export type MetaStatusResponse = {
+  totalDirectives: number;
+  pending: number;
+  approved: number;
+  executed: number;
+  rejected: number;
+  directives: MetaSelfDirective[];
+  abTests: MetaABTestResult[];
+};
+
+export type MetaApproveResponse = {
+  status: string;
+  directiveId: string;
+  directiveText?: string;
+  title?: string;
+  targetFiles?: string[];
+  dod?: string[];
+  verificationCommands?: string[];
+};
+
+export type MetaABTestResult = {
+  testId: string;
+  directiveId: string;
+  status: string;
+  baselineEpisodes: number;
+  treatmentEpisodes: number;
+  baselineSuccessRate: number;
+  treatmentSuccessRate: number;
+  improvement: number;
+  verdict: 'merge' | 'rollback' | 'inconclusive' | '';
+  reason: string;
+};
+
+export type MetaABResponse = {
+  result: MetaABTestResult;
+};
+
 // Phase 33: Agent Heatmap
 export type AgentHeatmapRow = {
   agentId: string;

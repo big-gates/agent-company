@@ -327,6 +327,140 @@ def train_quality(
     console.print("[bold green]Quality model training complete.[/]")
 
 
+@app.command(name="evo-init")
+def evo_init(
+    workdir: str = typer.Option(..., help="프로젝트 워크디렉토리 경로"),
+    pop_size: int = typer.Option(10, help="집단 크기"),
+) -> None:
+    """프롬프트 진화 초기 집단을 생성한다."""
+    from .evo.evolver import initialize
+
+    result = initialize(workdir, pop_size)
+    console.print(f"[green]{result['status']}[/] — generation {result['generation']}, pop={result['population_size']}")
+
+
+@app.command(name="evo-select")
+def evo_select(
+    workdir: str = typer.Option(..., help="프로젝트 워크디렉토리 경로"),
+    work_id: str = typer.Option(..., help="작업 ID"),
+    epsilon: float = typer.Option(0.2, help="탐색 확률"),
+) -> None:
+    """실행할 프롬프트 genome을 선택한다."""
+    import json as json_mod
+
+    from .evo.evolver import select_for_execution
+
+    result = select_for_execution(workdir, work_id, epsilon)
+
+    table = Table(title="Selected Prompt Genome")
+    table.add_column("Gene", style="cyan")
+    table.add_column("Value", style="green")
+
+    table.add_row("Genome ID", result["genome_id"])
+    table.add_row("Generation", str(result["generation"]))
+    table.add_row("Fitness", f"{result['fitness']:.2f}")
+    for gene_name, gene_val in result["genes"].items():
+        table.add_row(f"  {gene_name}", gene_val)
+
+    console.print(table)
+
+    mods = result.get("modifiers", {})
+    if mods:
+        console.print("\n[bold]Active Modifiers:[/]")
+        for k, v in mods.items():
+            if v:
+                console.print(f"  [cyan]{k}[/]: {v}")
+
+    console.print(f"\n[dim]{json_mod.dumps(result, ensure_ascii=False)}[/]")
+
+
+@app.command(name="evo-evolve")
+def evo_evolve(
+    workdir: str = typer.Option(..., help="프로젝트 워크디렉토리 경로"),
+    mutation_rate: float = typer.Option(0.15, help="돌연변이 확률"),
+) -> None:
+    """에피소드 결과 기반으로 프롬프트 집단을 진화시킨다."""
+    console.print("[bold blue]Loading episodes...[/]")
+    episodes = data_loader.load_episodes(workdir, limit=200)
+    if not episodes:
+        console.print("[yellow]No episodes found.[/]")
+        raise typer.Exit(1)
+
+    console.print(f"[green]Loaded {len(episodes)} episodes[/]")
+    console.print("[bold blue]Evolving population...[/]")
+
+    from .evo.evolver import evolve
+
+    result = evolve(workdir, episodes, mutation_rate=mutation_rate)
+
+    if result["status"] == "insufficient_data":
+        console.print(f"[yellow]{result['message']}[/]")
+    else:
+        console.print(f"[green]Evolution complete → generation {result['generation']}[/]")
+        console.print(f"  Best genome: {result.get('new_best_genome_id', '?')}")
+        console.print(f"  Prev best fitness: {result.get('prev_best_fitness', 0):.2f}")
+        console.print(f"  Elite preserved: {result.get('elite_preserved', 0)}")
+
+
+@app.command(name="evo-status")
+def evo_status(
+    workdir: str = typer.Option(..., help="프로젝트 워크디렉토리 경로"),
+) -> None:
+    """프롬프트 진화 현재 상태를 출력한다."""
+    from .evo.evolver import get_status
+
+    status = get_status(workdir)
+
+    if not status.get("initialized"):
+        console.print("[yellow]Not initialized. Run 'evo-init' first.[/]")
+        raise typer.Exit(0)
+
+    table = Table(title=f"Prompt Evolution Status (Gen {status['generation']})")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", style="green")
+
+    table.add_row("Generation", str(status["generation"]))
+    table.add_row("Population Size", str(status["population_size"]))
+    table.add_row("Total Assignments", str(status["total_assignments"]))
+    table.add_row("Best Fitness", f"{status['best_fitness']:.2f}")
+    table.add_row("Avg Fitness", f"{status['avg_fitness']:.2f}")
+    table.add_row("Worst Fitness", f"{status['worst_fitness']:.2f}")
+    table.add_row("Best Genome", status["best_genome_id"])
+
+    console.print(table)
+
+    # Genome 상세
+    genomes = status.get("genomes", [])
+    if genomes:
+        gen_table = Table(title="Population Ranking")
+        gen_table.add_column("#", style="dim")
+        gen_table.add_column("Genome ID", style="cyan")
+        gen_table.add_column("Fitness", style="green", justify="right")
+        gen_table.add_column("Episodes", justify="right")
+        gen_table.add_column("Gen", justify="right")
+
+        for i, g in enumerate(genomes):
+            gen_table.add_row(
+                str(i + 1),
+                g["genome_id"],
+                f"{g['fitness']:.2f}",
+                str(g["episode_count"]),
+                str(g["generation"]),
+            )
+
+        console.print(gen_table)
+
+    # Best genome genes
+    best_genes = status.get("best_genes", {})
+    if best_genes:
+        gene_table = Table(title="Best Genome Genes")
+        gene_table.add_column("Gene", style="cyan")
+        gene_table.add_column("Value", style="green")
+        for k, v in best_genes.items():
+            gene_table.add_row(k, v)
+        console.print(gene_table)
+
+
 @app.command(name="predict-quality")
 def predict_quality(
     workdir: str = typer.Option(..., help="프로젝트 워크디렉토리 경로"),
@@ -381,6 +515,128 @@ def predict_quality(
 
     console.print(table)
     console.print(f"\n[dim]{json_mod.dumps(result, ensure_ascii=False)}[/]")
+
+
+@app.command(name="meta-analyze")
+def meta_analyze(
+    workdir: str = typer.Option(..., help="프로젝트 워크디렉토리 경로"),
+) -> None:
+    """시스템 병목을 감지하고 Self-Directive를 생성한다."""
+    console.print("[bold blue]Loading episodes for analysis...[/]")
+    episodes = data_loader.load_episodes(workdir, limit=100)
+
+    if len(episodes) < 5:
+        console.print(f"[yellow]Not enough episodes ({len(episodes)}). Need at least 5.[/]")
+        raise typer.Exit(0)
+
+    console.print(f"[green]Loaded {len(episodes)} episodes[/]")
+
+    from .meta.bottleneck_detector import detect_all
+    from .meta.directive_generator import generate_directives, save_directives
+
+    bottlenecks = detect_all(episodes)
+
+    if not bottlenecks:
+        console.print("[green]No bottlenecks detected. System is healthy.[/]")
+        raise typer.Exit(0)
+
+    # Bottleneck table
+    bn_table = Table(title=f"Detected Bottlenecks ({len(bottlenecks)})")
+    bn_table.add_column("#", style="dim")
+    bn_table.add_column("Severity")
+    bn_table.add_column("Category", style="cyan")
+    bn_table.add_column("Title")
+
+    for i, bn in enumerate(bottlenecks):
+        sev_style = {"critical": "red bold", "warning": "yellow", "info": "dim"}.get(bn.severity, "white")
+        bn_table.add_row(str(i + 1), f"[{sev_style}]{bn.severity}[/]", bn.category, bn.title)
+
+    console.print(bn_table)
+
+    # Generate directives
+    directives = generate_directives(bottlenecks)
+
+    if directives:
+        meta_dir = _resolve_output_dir(workdir).parent / "learning-data" / "meta"
+        save_directives(directives, meta_dir)
+
+        dir_table = Table(title=f"Generated Self-Directives ({len(directives)})")
+        dir_table.add_column("#", style="dim")
+        dir_table.add_column("Priority")
+        dir_table.add_column("Title", style="cyan")
+        dir_table.add_column("Target Area")
+        dir_table.add_column("Status")
+
+        for i, d in enumerate(directives):
+            pri_style = {"high": "red", "medium": "yellow", "low": "green"}.get(d.priority, "white")
+            dir_table.add_row(
+                str(i + 1),
+                f"[{pri_style}]{d.priority}[/]",
+                d.title,
+                d.target_area,
+                d.status,
+            )
+
+        console.print(dir_table)
+        console.print(f"\n[dim]Saved to: {meta_dir / 'self-directives.json'}[/]")
+    else:
+        console.print("[dim]No actionable directives generated.[/]")
+
+
+@app.command(name="meta-status")
+def meta_status(
+    workdir: str = typer.Option(..., help="프로젝트 워크디렉토리 경로"),
+) -> None:
+    """Self-Directive 및 A/B 테스트 현황을 출력한다."""
+    from .meta.directive_generator import load_directives
+    from .meta.ab_tester import get_all_tests
+
+    meta_dir = _resolve_output_dir(workdir).parent / "learning-data" / "meta"
+    directives = load_directives(meta_dir)
+    tests = get_all_tests(meta_dir)
+
+    if not directives and not tests:
+        console.print("[yellow]No self-directives or A/B tests. Run 'meta-analyze' first.[/]")
+        raise typer.Exit(0)
+
+    if directives:
+        table = Table(title="Self-Directives")
+        table.add_column("ID", style="dim", max_width=16)
+        table.add_column("Priority")
+        table.add_column("Status")
+        table.add_column("Title", style="cyan")
+        table.add_column("Target")
+
+        for d in directives:
+            pri_style = {"high": "red", "medium": "yellow", "low": "green"}.get(d.priority, "white")
+            status_style = {
+                "pending_approval": "yellow", "approved": "green",
+                "executed": "blue", "rejected": "dim",
+            }.get(d.status, "white")
+            table.add_row(
+                d.directive_id, f"[{pri_style}]{d.priority}[/]",
+                f"[{status_style}]{d.status}[/]", d.title, d.target_area,
+            )
+        console.print(table)
+
+    if tests:
+        test_table = Table(title="A/B Tests")
+        test_table.add_column("Test ID", style="dim")
+        test_table.add_column("Status")
+        test_table.add_column("Baseline SR", justify="right")
+        test_table.add_column("Treatment SR", justify="right")
+        test_table.add_column("Improvement", justify="right")
+        test_table.add_column("Verdict")
+
+        for t in tests:
+            verdict_style = {"merge": "green", "rollback": "red", "inconclusive": "yellow"}.get(t.verdict, "white")
+            imp = f"{t.improvement:+.0%}p" if t.improvement else "-"
+            test_table.add_row(
+                t.test_id, t.status,
+                f"{t.baseline_success_rate:.0%}", f"{t.treatment_success_rate:.0%}",
+                imp, f"[{verdict_style}]{t.verdict}[/]" if t.verdict else "-",
+            )
+        console.print(test_table)
 
 
 if __name__ == "__main__":

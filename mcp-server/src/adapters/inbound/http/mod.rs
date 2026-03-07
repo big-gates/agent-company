@@ -23,7 +23,13 @@ use crate::{
             RuntimeLearningPredictResponse, RuntimeLearningStatsResponse,
             RuntimeLearningTrainRequest, RuntimeLearningTrainResponse,
             RuntimeMigrateAgentsResponse, RuntimeQualityPredictRequest,
-            RuntimeQualityPredictResponse,
+            RuntimeQualityPredictResponse, RuntimeEvoInitRequest,
+            RuntimeEvoInitResponse, RuntimeEvoSelectRequest,
+            RuntimeEvoSelectResponse, RuntimeEvoEvolveResponse,
+            RuntimeEvoStatusResponse, RuntimeMetaAnalyzeResponse,
+            RuntimeMetaStatusResponse, RuntimeMetaApproveRequest,
+            RuntimeMetaApproveResponse, RuntimeMetaABCreateRequest,
+            RuntimeMetaABEvalRequest, RuntimeMetaABResponse,
             RuntimeMemberScorePolicyApplyRequest, RuntimeMemberScorePolicyApplyResponse,
             RuntimeMemberScorePolicyApproveRequest, RuntimeMemberScorePolicyApproveResponse,
             RuntimeMemberScorePolicyPreviewRequest, RuntimeMemberScorePolicyPreviewResponse,
@@ -150,6 +156,18 @@ pub fn router() -> Router<AppState> {
         .route("/api/runtime/learning/train", post(learning_train))
         .route("/api/runtime/learning/predict", post(learning_predict))
         .route("/api/runtime/learning/predict-quality", post(quality_predict))
+        // Prompt Evolution
+        .route("/api/runtime/evo/init", post(evo_init))
+        .route("/api/runtime/evo/select", post(evo_select))
+        .route("/api/runtime/evo/evolve", post(evo_evolve))
+        .route("/api/runtime/evo/status", get(evo_status))
+        // Meta-Learning
+        .route("/api/runtime/meta/analyze", post(meta_analyze))
+        .route("/api/runtime/meta/status", get(meta_status))
+        .route("/api/runtime/meta/approve", post(meta_approve))
+        .route("/api/runtime/meta/reject", post(meta_reject))
+        .route("/api/runtime/meta/ab-create", post(meta_ab_create))
+        .route("/api/runtime/meta/ab-eval", post(meta_ab_eval))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1157,6 +1175,103 @@ async fn quality_predict(
         .runtime_service
         .predict_quality(workdir, body.state)
         .await?;
+    Ok(Json(result))
+}
+
+// ── Prompt Evolution handlers ─────────────────────────────────────────────────
+
+async fn evo_init(
+    State(state): State<AppState>,
+    Json(body): Json<RuntimeEvoInitRequest>,
+) -> Result<Json<RuntimeEvoInitResponse>, ApiError> {
+    let workdir = extract_required_string(body.workdir, "workdir를 지정해 주세요.")?;
+    let result = state.runtime_service.evo_init(workdir, body.pop_size).await?;
+    Ok(Json(result))
+}
+
+async fn evo_select(
+    State(state): State<AppState>,
+    Json(body): Json<RuntimeEvoSelectRequest>,
+) -> Result<Json<RuntimeEvoSelectResponse>, ApiError> {
+    let workdir = extract_required_string(body.workdir, "workdir를 지정해 주세요.")?;
+    let result = state
+        .runtime_service
+        .evo_select(workdir, body.work_id, body.epsilon)
+        .await?;
+    Ok(Json(result))
+}
+
+async fn evo_evolve(
+    State(state): State<AppState>,
+    Json(body): Json<WorkdirRequest>,
+) -> Result<Json<RuntimeEvoEvolveResponse>, ApiError> {
+    let workdir = extract_required_string(body.workdir, "workdir를 지정해 주세요.")?;
+    let result = state.runtime_service.evo_evolve(workdir).await?;
+    Ok(Json(result))
+}
+
+async fn evo_status(
+    State(state): State<AppState>,
+    Query(query): Query<StatusQuery>,
+) -> Result<Json<RuntimeEvoStatusResponse>, ApiError> {
+    let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
+    let result = state.runtime_service.evo_status(workdir).await?;
+    Ok(Json(result))
+}
+
+// ── Meta-Learning handlers ───────────────────────────────────────────────────
+
+async fn meta_analyze(
+    State(state): State<AppState>,
+    Json(body): Json<WorkdirRequest>,
+) -> Result<Json<RuntimeMetaAnalyzeResponse>, ApiError> {
+    let workdir = extract_required_string(body.workdir, "workdir를 지정해 주세요.")?;
+    let result = state.runtime_service.meta_analyze(workdir).await?;
+    Ok(Json(result))
+}
+
+async fn meta_status(
+    State(state): State<AppState>,
+    Query(query): Query<StatusQuery>,
+) -> Result<Json<RuntimeMetaStatusResponse>, ApiError> {
+    let workdir = extract_required_string(query.workdir, "workdir를 지정해 주세요.")?;
+    let result = state.runtime_service.meta_status(workdir).await?;
+    Ok(Json(result))
+}
+
+async fn meta_approve(
+    State(state): State<AppState>,
+    Json(body): Json<RuntimeMetaApproveRequest>,
+) -> Result<Json<RuntimeMetaApproveResponse>, ApiError> {
+    let workdir = extract_required_string(body.workdir, "workdir를 지정해 주세요.")?;
+    let result = state.runtime_service.meta_approve(workdir, body.directive_id).await?;
+    Ok(Json(result))
+}
+
+async fn meta_reject(
+    State(state): State<AppState>,
+    Json(body): Json<RuntimeMetaApproveRequest>,
+) -> Result<Json<RuntimeMetaApproveResponse>, ApiError> {
+    let workdir = extract_required_string(body.workdir, "workdir를 지정해 주세요.")?;
+    let result = state.runtime_service.meta_reject(workdir, body.directive_id).await?;
+    Ok(Json(result))
+}
+
+async fn meta_ab_create(
+    State(state): State<AppState>,
+    Json(body): Json<RuntimeMetaABCreateRequest>,
+) -> Result<Json<RuntimeMetaABResponse>, ApiError> {
+    let workdir = extract_required_string(body.workdir, "workdir를 지정해 주세요.")?;
+    let result = state.runtime_service.meta_ab_create(workdir, body.directive_id).await?;
+    Ok(Json(result))
+}
+
+async fn meta_ab_eval(
+    State(state): State<AppState>,
+    Json(body): Json<RuntimeMetaABEvalRequest>,
+) -> Result<Json<RuntimeMetaABResponse>, ApiError> {
+    let workdir = extract_required_string(body.workdir, "workdir를 지정해 주세요.")?;
+    let result = state.runtime_service.meta_ab_eval(workdir, body.test_id).await?;
     Ok(Json(result))
 }
 

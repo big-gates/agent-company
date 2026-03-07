@@ -2542,6 +2542,16 @@ impl RuntimeControlService {
                 execution_mode: None,
             });
 
+            // Layer 4: 프롬프트 진화 — 새 work_id에 genome 할당 (비차단)
+            {
+                let evo_workdir = workdir_key.clone();
+                let evo_work_id = work_id.clone();
+                let evo_self = self.clone();
+                tokio::spawn(async move {
+                    let _ = evo_self.select_prompt_genome(&evo_workdir, &evo_work_id).await;
+                });
+            }
+
             let chief_group_id = resolve_group_root_id(&chief.id, &reports_to_map);
             let routed_event = RuntimeEvent {
                 timestamp: Utc::now().to_rfc3339(),
@@ -4708,6 +4718,349 @@ impl RuntimeControlService {
             .unwrap_or_else(|_| serde_json::json!({"error": "parse failed", "raw": stdout.trim()}));
 
         Ok(crate::application::dto::runtime::RuntimeQualityPredictResponse { prediction })
+    }
+
+    // ── Layer 4: Prompt Evolution ────────────────────────────────────────────
+
+    /// 프롬프트 진화 초기 집단을 생성한다.
+    pub async fn evo_init(
+        &self,
+        workdir: String,
+        pop_size: Option<u32>,
+    ) -> Result<crate::application::dto::runtime::RuntimeEvoInitResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let norm_str = normalized.to_string_lossy().to_string();
+        let pop_str = pop_size.unwrap_or(10).to_string();
+        let result = self.call_evo_subprocess(
+            &norm_str,
+            &["init", "--workdir", &norm_str, "--pop-size", &pop_str],
+        ).await?;
+
+        Ok(crate::application::dto::runtime::RuntimeEvoInitResponse {
+            status: result["status"].as_str().unwrap_or("unknown").to_string(),
+            generation: result["generation"].as_u64().unwrap_or(0) as u32,
+            population_size: result["population_size"].as_u64().unwrap_or(0) as u32,
+        })
+    }
+
+    /// 실행할 프롬프트 genome을 선택한다.
+    pub async fn evo_select(
+        &self,
+        workdir: String,
+        work_id: String,
+        epsilon: Option<f64>,
+    ) -> Result<crate::application::dto::runtime::RuntimeEvoSelectResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let norm_str = normalized.to_string_lossy().to_string();
+        let eps = epsilon.unwrap_or(0.2).to_string();
+        let result = self.call_evo_subprocess(
+            &norm_str,
+            &["select", "--workdir", &norm_str, "--work-id", &work_id, "--epsilon", &eps],
+        ).await?;
+
+        Ok(crate::application::dto::runtime::RuntimeEvoSelectResponse {
+            genome_id: result["genome_id"].as_str().unwrap_or("").to_string(),
+            generation: result["generation"].as_u64().unwrap_or(0) as u32,
+            genes: result["genes"].clone(),
+            modifiers: result["modifiers"].clone(),
+            fitness: result["fitness"].as_f64().unwrap_or(0.0),
+            episode_count: result["episode_count"].as_u64().unwrap_or(0) as u32,
+        })
+    }
+
+    /// 에피소드 결과 기반으로 프롬프트 집단을 진화시킨다.
+    pub async fn evo_evolve(
+        &self,
+        workdir: String,
+    ) -> Result<crate::application::dto::runtime::RuntimeEvoEvolveResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let norm_str = normalized.to_string_lossy().to_string();
+        let result = self.call_evo_subprocess(
+            &norm_str,
+            &["evolve", "--workdir", &norm_str],
+        ).await?;
+
+        Ok(crate::application::dto::runtime::RuntimeEvoEvolveResponse {
+            status: result["status"].as_str().unwrap_or("unknown").to_string(),
+            generation: result["generation"].as_u64().unwrap_or(0) as u32,
+            prev_best_fitness: result.get("prev_best_fitness").and_then(|v| v.as_f64()),
+            prev_best_genome_id: result.get("prev_best_genome_id").and_then(|v| v.as_str()).map(String::from),
+            new_best_genome_id: result.get("new_best_genome_id").and_then(|v| v.as_str()).map(String::from),
+            elite_preserved: result.get("elite_preserved").and_then(|v| v.as_u64()).map(|v| v as u32),
+            population_size: result.get("population_size").and_then(|v| v.as_u64()).map(|v| v as u32),
+            message: result.get("message").and_then(|v| v.as_str()).map(String::from),
+        })
+    }
+
+    /// 프롬프트 진화 현재 상태를 반환한다.
+    pub async fn evo_status(
+        &self,
+        workdir: String,
+    ) -> Result<crate::application::dto::runtime::RuntimeEvoStatusResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let norm_str = normalized.to_string_lossy().to_string();
+        let result = self.call_evo_subprocess(
+            &norm_str,
+            &["status", "--workdir", &norm_str],
+        ).await?;
+
+        Ok(crate::application::dto::runtime::RuntimeEvoStatusResponse {
+            initialized: result["initialized"].as_bool().unwrap_or(false),
+            generation: result["generation"].as_u64().unwrap_or(0) as u32,
+            population_size: result["population_size"].as_u64().unwrap_or(0) as u32,
+            total_assignments: result.get("total_assignments").and_then(|v| v.as_u64()).map(|v| v as u32),
+            best_genome_id: result.get("best_genome_id").and_then(|v| v.as_str()).map(String::from),
+            best_fitness: result.get("best_fitness").and_then(|v| v.as_f64()),
+            avg_fitness: result.get("avg_fitness").and_then(|v| v.as_f64()),
+            best_genes: result.get("best_genes").cloned(),
+            genomes: result.get("genomes").cloned(),
+        })
+    }
+
+    /// 프롬프트 진화 subprocess 호출 유틸리티.
+    async fn call_evo_subprocess(
+        &self,
+        _workdir: &str,
+        sub_args: &[&str],
+    ) -> Result<serde_json::Value, ApplicationError> {
+        let Some(learning_root) = discover_learning_engine_root() else {
+            return Err(ApplicationError::Runtime(
+                "learning-engine root not found".to_string(),
+            ));
+        };
+
+        let Some(uv_bin) = resolve_uv_binary_runtime() else {
+            return Err(ApplicationError::Runtime("uv binary not found".to_string()));
+        };
+
+        let project_arg = learning_root.to_string_lossy().to_string();
+
+        let mut args = vec![
+            "run",
+            "--project",
+            &project_arg,
+            "-m",
+            "learning_engine.evo.inference",
+        ];
+        args.extend_from_slice(sub_args);
+
+        let output = tokio::process::Command::new(&uv_bin)
+            .args(&args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .await
+            .map_err(|e| ApplicationError::Runtime(format!("evo subprocess spawn error: {e}")))?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(ApplicationError::Runtime(format!(
+                "evo subprocess failed: {}",
+                stderr.chars().take(500).collect::<String>()
+            )));
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        serde_json::from_str(stdout.trim())
+            .map_err(|e| ApplicationError::Runtime(format!("evo output parse error: {e}")))
+    }
+
+    /// 사이클 시작 시 genome을 선택하고 modifiers를 반환한다 (내부 사용).
+    pub(super) async fn select_prompt_genome(
+        &self,
+        workdir: &str,
+        work_id: &str,
+    ) -> Option<serde_json::Value> {
+        match self.call_evo_subprocess(
+            workdir,
+            &["select", "--workdir", workdir, "--work-id", work_id, "--epsilon", "0.2"],
+        ).await {
+            Ok(result) => {
+                let modifiers = result.get("modifiers").cloned().unwrap_or_default();
+                if modifiers.is_object() && !modifiers.as_object().map_or(true, |m| m.is_empty()) {
+                    Some(modifiers)
+                } else {
+                    None
+                }
+            }
+            Err(_) => None,
+        }
+    }
+
+    // ── Layer 5: Meta-Learning (Self-Improvement Loop) ─────────────────────
+
+    /// 병목 감지 + Self-Directive 자동 생성.
+    pub async fn meta_analyze(
+        &self,
+        workdir: String,
+    ) -> Result<crate::application::dto::runtime::RuntimeMetaAnalyzeResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let norm_str = normalized.to_string_lossy().to_string();
+        let result = self.call_meta_subprocess(
+            &norm_str,
+            &["analyze", "--workdir", &norm_str],
+        ).await?;
+
+        Ok(crate::application::dto::runtime::RuntimeMetaAnalyzeResponse {
+            bottleneck_count: result["bottleneck_count"].as_u64().unwrap_or(0) as u32,
+            bottlenecks: result.get("bottlenecks").cloned().unwrap_or_default(),
+            directive_count: result["directive_count"].as_u64().unwrap_or(0) as u32,
+            directives: result.get("directives").cloned().unwrap_or_default(),
+        })
+    }
+
+    /// Self-Directive 및 A/B 테스트 현황 조회.
+    pub async fn meta_status(
+        &self,
+        workdir: String,
+    ) -> Result<crate::application::dto::runtime::RuntimeMetaStatusResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let norm_str = normalized.to_string_lossy().to_string();
+        let result = self.call_meta_subprocess(
+            &norm_str,
+            &["status", "--workdir", &norm_str],
+        ).await?;
+
+        Ok(crate::application::dto::runtime::RuntimeMetaStatusResponse {
+            total_directives: result["total_directives"].as_u64().unwrap_or(0) as u32,
+            pending: result["pending"].as_u64().unwrap_or(0) as u32,
+            approved: result["approved"].as_u64().unwrap_or(0) as u32,
+            executed: result["executed"].as_u64().unwrap_or(0) as u32,
+            rejected: result["rejected"].as_u64().unwrap_or(0) as u32,
+            directives: result.get("directives").cloned().unwrap_or_default(),
+            ab_tests: result.get("ab_tests").cloned().unwrap_or_default(),
+        })
+    }
+
+    /// Self-Directive 승인 (CEO Human-in-the-loop).
+    pub async fn meta_approve(
+        &self,
+        workdir: String,
+        directive_id: String,
+    ) -> Result<crate::application::dto::runtime::RuntimeMetaApproveResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let norm_str = normalized.to_string_lossy().to_string();
+        let result = self.call_meta_subprocess(
+            &norm_str,
+            &["approve", "--workdir", &norm_str, "--directive-id", &directive_id],
+        ).await?;
+
+        Ok(crate::application::dto::runtime::RuntimeMetaApproveResponse {
+            status: result["status"].as_str().unwrap_or("unknown").to_string(),
+            directive_id: result["directive_id"].as_str().unwrap_or("").to_string(),
+            directive_text: result.get("directive_text").and_then(|v| v.as_str()).map(String::from),
+            title: result.get("title").and_then(|v| v.as_str()).map(String::from),
+            target_files: result.get("target_files").and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect()),
+            dod: result.get("dod").and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect()),
+            verification_commands: result.get("verification_commands").and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect()),
+        })
+    }
+
+    /// Self-Directive 거부.
+    pub async fn meta_reject(
+        &self,
+        workdir: String,
+        directive_id: String,
+    ) -> Result<crate::application::dto::runtime::RuntimeMetaApproveResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let norm_str = normalized.to_string_lossy().to_string();
+        let result = self.call_meta_subprocess(
+            &norm_str,
+            &["reject", "--workdir", &norm_str, "--directive-id", &directive_id],
+        ).await?;
+
+        Ok(crate::application::dto::runtime::RuntimeMetaApproveResponse {
+            status: result["status"].as_str().unwrap_or("unknown").to_string(),
+            directive_id: result["directive_id"].as_str().unwrap_or("").to_string(),
+            directive_text: None,
+            title: None,
+            target_files: None,
+            dod: None,
+            verification_commands: None,
+        })
+    }
+
+    /// A/B 테스트 생성 (baseline 기록).
+    pub async fn meta_ab_create(
+        &self,
+        workdir: String,
+        directive_id: String,
+    ) -> Result<crate::application::dto::runtime::RuntimeMetaABResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let norm_str = normalized.to_string_lossy().to_string();
+        let result = self.call_meta_subprocess(
+            &norm_str,
+            &["ab-create", "--workdir", &norm_str, "--directive-id", &directive_id],
+        ).await?;
+
+        Ok(crate::application::dto::runtime::RuntimeMetaABResponse { result })
+    }
+
+    /// A/B 테스트 평가 (treatment vs baseline).
+    pub async fn meta_ab_eval(
+        &self,
+        workdir: String,
+        test_id: String,
+    ) -> Result<crate::application::dto::runtime::RuntimeMetaABResponse, ApplicationError> {
+        let normalized = normalize_workdir(&workdir)?;
+        let norm_str = normalized.to_string_lossy().to_string();
+        let result = self.call_meta_subprocess(
+            &norm_str,
+            &["ab-eval", "--workdir", &norm_str, "--test-id", &test_id],
+        ).await?;
+
+        Ok(crate::application::dto::runtime::RuntimeMetaABResponse { result })
+    }
+
+    /// Meta-Learning subprocess 호출 유틸리티.
+    async fn call_meta_subprocess(
+        &self,
+        _workdir: &str,
+        sub_args: &[&str],
+    ) -> Result<serde_json::Value, ApplicationError> {
+        let Some(learning_root) = discover_learning_engine_root() else {
+            return Err(ApplicationError::Runtime(
+                "learning-engine root not found".to_string(),
+            ));
+        };
+
+        let Some(uv_bin) = resolve_uv_binary_runtime() else {
+            return Err(ApplicationError::Runtime("uv binary not found".to_string()));
+        };
+
+        let project_arg = learning_root.to_string_lossy().to_string();
+
+        let mut args = vec![
+            "run",
+            "--project",
+            &project_arg,
+            "-m",
+            "learning_engine.meta.inference",
+        ];
+        args.extend_from_slice(sub_args);
+
+        let output = tokio::process::Command::new(&uv_bin)
+            .args(&args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .await
+            .map_err(|e| ApplicationError::Runtime(format!("meta subprocess spawn error: {e}")))?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(ApplicationError::Runtime(format!(
+                "meta subprocess failed: {}",
+                stderr.chars().take(500).collect::<String>()
+            )));
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        serde_json::from_str(stdout.trim())
+            .map_err(|e| ApplicationError::Runtime(format!("meta output parse error: {e}")))
     }
 
     /// Phase 24: 최근 `days`일 동안의 날짜별 에피소드 타임라인을 반환한다.
@@ -10630,6 +10983,87 @@ async fn run_experience_and_reflection(args: ExperienceReflectionSpawnArgs) {
                     &le_workdir_string,
                 )
                 .await;
+            });
+        }
+    }
+
+    // Layer 4: 에피소드 10개마다 프롬프트 진화 실행 (백그라운드)
+    {
+        let ep_count_for_evo = experience_store::count_episodes(&workdir).await;
+        if ep_count_for_evo > 0 && ep_count_for_evo % 10 == 0 {
+            let evo_workdir = workdir_string.clone();
+            let evo_push_tx = push_tx.clone();
+            tokio::spawn(async move {
+                if let Some(learning_root) = discover_learning_engine_root() {
+                    if let Some(uv_bin) = resolve_uv_binary_runtime() {
+                        let project_arg = learning_root.to_string_lossy().to_string();
+                        let output = tokio::process::Command::new(&uv_bin)
+                            .args([
+                                "run", "--project", &project_arg,
+                                "-m", "learning_engine.evo.inference",
+                                "evolve", "--workdir", &evo_workdir,
+                            ])
+                            .stdout(std::process::Stdio::piped())
+                            .stderr(std::process::Stdio::piped())
+                            .output()
+                            .await;
+
+                        if let Ok(out) = output {
+                            let stdout = String::from_utf8_lossy(&out.stdout);
+                            let msg = if out.status.success() {
+                                format!("Prompt evolution complete: {}", stdout.trim().chars().take(200).collect::<String>())
+                            } else {
+                                "Prompt evolution skipped (no population or insufficient data)".to_string()
+                            };
+                            push_log_message(&evo_push_tx, &evo_workdir, "system", &msg);
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    // Layer 5: 에피소드 20개마다 병목 분석 + Self-Directive 생성 (백그라운드)
+    {
+        let ep_count_for_meta = experience_store::count_episodes(&workdir).await;
+        if ep_count_for_meta > 0 && ep_count_for_meta % 20 == 0 {
+            let meta_workdir = workdir_string.clone();
+            let meta_push_tx = push_tx.clone();
+            tokio::spawn(async move {
+                if let Some(learning_root) = discover_learning_engine_root() {
+                    if let Some(uv_bin) = resolve_uv_binary_runtime() {
+                        let project_arg = learning_root.to_string_lossy().to_string();
+                        let output = tokio::process::Command::new(&uv_bin)
+                            .args([
+                                "run", "--project", &project_arg,
+                                "-m", "learning_engine.meta.inference",
+                                "analyze", "--workdir", &meta_workdir,
+                            ])
+                            .stdout(std::process::Stdio::piped())
+                            .stderr(std::process::Stdio::piped())
+                            .output()
+                            .await;
+
+                        if let Ok(out) = output {
+                            if out.status.success() {
+                                let stdout = String::from_utf8_lossy(&out.stdout);
+                                if let Ok(val) = serde_json::from_str::<serde_json::Value>(stdout.trim()) {
+                                    let bn_count = val["bottleneck_count"].as_u64().unwrap_or(0);
+                                    let dir_count = val["directive_count"].as_u64().unwrap_or(0);
+                                    if bn_count > 0 {
+                                        push_log_message(
+                                            &meta_push_tx, &meta_workdir, "system",
+                                            &format!(
+                                                "[Meta-Learning] 병목 {}건 감지, Self-Directive {}건 생성. 대시보드에서 확인/승인하세요.",
+                                                bn_count, dir_count
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             });
         }
     }

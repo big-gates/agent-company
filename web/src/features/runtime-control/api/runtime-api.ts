@@ -11,6 +11,14 @@ import type {
   LearningTrainResponse,
   NextDirectiveSuggestion,
   QualityPredictResponse,
+  EvoInitResponse,
+  EvoSelectResponse,
+  EvoEvolveResponse,
+  EvoStatusResponse,
+  MetaAnalyzeResponse,
+  MetaStatusResponse,
+  MetaApproveResponse,
+  MetaABResponse,
   RuntimeApprovalValidateRequest,
   RuntimeApprovalValidateResult,
   RuntimeAgentMessageRequest,
@@ -603,6 +611,97 @@ export async function predictQuality(
     `/api/runtime/learning/predict-quality`,
     { method: "POST", body: JSON.stringify({ workdir, state }) },
   );
+}
+
+// Layer 4: Prompt Evolution
+export async function evoInit(
+  workdir: string,
+  popSize?: number,
+): Promise<EvoInitResponse> {
+  return await requestRuntime<EvoInitResponse>(`/api/runtime/evo/init`, {
+    method: "POST",
+    body: JSON.stringify({ workdir, popSize }),
+  });
+}
+
+export async function evoSelect(
+  workdir: string,
+  workId: string,
+  epsilon?: number,
+): Promise<EvoSelectResponse> {
+  return await requestRuntime<EvoSelectResponse>(`/api/runtime/evo/select`, {
+    method: "POST",
+    body: JSON.stringify({ workdir, workId, epsilon }),
+  });
+}
+
+export async function evoEvolve(workdir: string): Promise<EvoEvolveResponse> {
+  return await requestRuntime<EvoEvolveResponse>(`/api/runtime/evo/evolve`, {
+    method: "POST",
+    body: JSON.stringify({ workdir }),
+  });
+}
+
+export async function evoStatus(workdir: string): Promise<EvoStatusResponse> {
+  const encoded = encodeURIComponent(workdir);
+  return await requestRuntime<EvoStatusResponse>(
+    `/api/runtime/evo/status?workdir=${encoded}`,
+  );
+}
+
+// Layer 5: Meta-Learning
+export async function metaAnalyze(workdir: string): Promise<MetaAnalyzeResponse> {
+  return await requestRuntime<MetaAnalyzeResponse>(`/api/runtime/meta/analyze`, {
+    method: "POST",
+    body: JSON.stringify({ workdir }),
+  });
+}
+
+export async function metaStatus(workdir: string): Promise<MetaStatusResponse> {
+  const encoded = encodeURIComponent(workdir);
+  return await requestRuntime<MetaStatusResponse>(
+    `/api/runtime/meta/status?workdir=${encoded}`,
+  );
+}
+
+export async function metaApprove(
+  workdir: string,
+  directiveId: string,
+): Promise<MetaApproveResponse> {
+  return await requestRuntime<MetaApproveResponse>(`/api/runtime/meta/approve`, {
+    method: "POST",
+    body: JSON.stringify({ workdir, directiveId }),
+  });
+}
+
+export async function metaReject(
+  workdir: string,
+  directiveId: string,
+): Promise<MetaApproveResponse> {
+  return await requestRuntime<MetaApproveResponse>(`/api/runtime/meta/reject`, {
+    method: "POST",
+    body: JSON.stringify({ workdir, directiveId }),
+  });
+}
+
+export async function metaABCreate(
+  workdir: string,
+  directiveId: string,
+): Promise<MetaABResponse> {
+  return await requestRuntime<MetaABResponse>(`/api/runtime/meta/ab-create`, {
+    method: "POST",
+    body: JSON.stringify({ workdir, directiveId }),
+  });
+}
+
+export async function metaABEval(
+  workdir: string,
+  testId: string,
+): Promise<MetaABResponse> {
+  return await requestRuntime<MetaABResponse>(`/api/runtime/meta/ab-eval`, {
+    method: "POST",
+    body: JSON.stringify({ workdir, testId }),
+  });
 }
 
 // Phase 33: Agent Heatmap

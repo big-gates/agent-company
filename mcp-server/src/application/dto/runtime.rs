@@ -1020,6 +1020,149 @@ pub struct RuntimeLearningPredictResponse {
     pub source: Option<String>,
 }
 
+// ── Layer 4: Prompt Evolution ─────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeEvoInitRequest {
+    pub workdir: Option<String>,
+    pub pop_size: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeEvoInitResponse {
+    pub status: String,
+    pub generation: u32,
+    pub population_size: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeEvoSelectRequest {
+    pub workdir: Option<String>,
+    pub work_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub epsilon: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeEvoSelectResponse {
+    pub genome_id: String,
+    pub generation: u32,
+    pub genes: serde_json::Value,
+    pub modifiers: serde_json::Value,
+    pub fitness: f64,
+    pub episode_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeEvoEvolveResponse {
+    pub status: String,
+    pub generation: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prev_best_fitness: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prev_best_genome_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_best_genome_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elite_preserved: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub population_size: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeEvoStatusResponse {
+    pub initialized: bool,
+    pub generation: u32,
+    pub population_size: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_assignments: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub best_genome_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub best_fitness: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avg_fitness: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub best_genes: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub genomes: Option<serde_json::Value>,
+}
+
+// ── Layer 5: Meta-Learning (Self-Improvement Loop) ───────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeMetaAnalyzeResponse {
+    pub bottleneck_count: u32,
+    pub bottlenecks: serde_json::Value,
+    pub directive_count: u32,
+    pub directives: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeMetaStatusResponse {
+    pub total_directives: u32,
+    pub pending: u32,
+    pub approved: u32,
+    pub executed: u32,
+    pub rejected: u32,
+    pub directives: serde_json::Value,
+    pub ab_tests: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeMetaApproveRequest {
+    pub workdir: Option<String>,
+    pub directive_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeMetaApproveResponse {
+    pub status: String,
+    pub directive_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub directive_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_files: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dod: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification_commands: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeMetaABCreateRequest {
+    pub workdir: Option<String>,
+    pub directive_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeMetaABEvalRequest {
+    pub workdir: Option<String>,
+    pub test_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeMetaABResponse {
+    pub result: serde_json::Value,
+}
+
 // ── Phase 25: Next Directive Suggestion ──────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

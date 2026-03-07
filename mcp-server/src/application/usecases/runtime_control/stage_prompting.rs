@@ -36,6 +36,7 @@ pub(super) fn build_auto_stage_command(
     snapshot_context: Option<&str>,    // param 22 — Phase 58 WORK 이전 실행 스냅샷 (WORK 전용)
     reasoning_pre_pass: Option<&str>, // param 23 — Phase R1 사전 추론 분석 (PLAN/SOLO_EXECUTE 전용)
     uncertainty_warning: Option<&str>, // param 24 — Phase R5 불확실성 경고 (WORK/SOLO_EXECUTE 전용)
+    evo_modifiers: Option<&str>,       // param 25 — Layer 4 프롬프트 진화 genome modifier (전 단계)
 ) -> String {
     let profile = agent_instruction_profile(agent.org_level.as_str(), stage);
     let compacted_title = compact_title(task.title.as_str(), profile.max_title_chars);
@@ -332,6 +333,13 @@ pub(super) fn build_auto_stage_command(
         String::new()
     };
 
+    // Layer 4: 프롬프트 진화 genome modifiers 블록
+    let evo_modifiers_block = evo_modifiers
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|v| format!("\n[프롬프트 최적화 지침]\n{}\n", v))
+        .unwrap_or_default();
+
     // P0-A + P0-B: stage별 맞춤 지시 (PLAN은 git ls-files 기반 파일 탐색 강제)
     let stage_instructions =
         build_stage_instructions(stage, output_dir, cycle_end_commit_instruction);
@@ -385,6 +393,7 @@ RAG Context Excerpt (role/stage):\n\
 Repository Code Context (target-files):\n\
 {code_context_block}\n\
 {work_role_instruction_block}\
+{evo_modifiers_block}\
 \n\
 [실행 규칙]\n\
 협업 규칙:\n\
@@ -430,6 +439,7 @@ Repository Code Context (target-files):\n\
         project_context_block = project_context_block,
         context_diagnostics_block = context_diagnostics_block,
         snapshot_context_block = snapshot_context_block,
+        evo_modifiers_block = evo_modifiers_block,
     )
 }
 
@@ -784,6 +794,7 @@ mod tests {
             None, // param 22 — snapshot_context (Phase 58)
             None, // param 23 — reasoning_pre_pass (Phase R1)
             None, // param 24 — uncertainty_warning (Phase R5)
+            None, // param 25 — evo_modifiers (Layer 4)
         );
 
         assert!(command.contains("lead의 1차 임무는 분해/위임/검증 계획 수립입니다."));
@@ -827,6 +838,7 @@ mod tests {
             None, // param 22 — snapshot_context (Phase 58)
             None, // param 23 — reasoning_pre_pass (Phase R1)
             None, // param 24 — uncertainty_warning (Phase R5)
+            None, // param 25 — evo_modifiers (Layer 4)
         );
 
         let goal_pos = command.find("테스트 목표").unwrap_or(usize::MAX);
@@ -861,6 +873,7 @@ mod tests {
             None, // param 22 — snapshot_context (Phase 58)
             None, // param 23 — reasoning_pre_pass (Phase R1)
             None, // param 24 — uncertainty_warning (Phase R5)
+            None, // param 25 — evo_modifiers (Layer 4)
         );
 
         assert!(command.contains("[PLAN Stage Output"));
@@ -894,6 +907,7 @@ mod tests {
             None, // param 22 — snapshot_context (Phase 58)
             None, // param 23 — reasoning_pre_pass (Phase R1)
             None, // param 24 — uncertainty_warning (Phase R5)
+            None, // param 25 — evo_modifiers (Layer 4)
         );
 
         assert!(command.contains("[재시도 컨텍스트"));
@@ -927,6 +941,7 @@ mod tests {
             None, // param 22 — snapshot_context (Phase 58)
             None, // param 23 — reasoning_pre_pass (Phase R1)
             None, // param 24 — uncertainty_warning (Phase R5)
+            None, // param 25 — evo_modifiers (Layer 4)
         );
 
         assert!(command.contains("Repository Code Context"));

@@ -148,55 +148,139 @@ uv run --project learning-engine --extra ml python -m learning_engine.dl.inferen
 
 ---
 
-## Layer 4: 프롬프트 진화 (Evolutionary Optimization)
+## Layer 4: 프롬프트 진화 (Evolutionary Optimization) [IMPLEMENTED]
 
 프롬프트를 유전자로 취급하여, 성과 기반으로 자동 진화시킨다.
 
-### 4-1. Prompt Genome
+### 4-1. Prompt Genome (10개 유전자)
 
-- sections: role_framing, constraint_style, context_position, plan_format, verification_emphasis, example_count
-- fitness: 실제 사이클 review_score x 0.5 + success x 30 + file_accuracy x 20
+| Gene | 가능한 값 | 제어 대상 |
+|---|---|---|
+| `role_framing` | strict_hierarchy / collaborative / autonomous | 역할 프레이밍 스타일 |
+| `constraint_emphasis` | minimal / moderate / strict | 제약 조건 강조 수준 |
+| `context_ordering` | plan_first / goal_first / context_first | 핵심 컨텍스트 배치 순서 |
+| `plan_detail_level` | concise / standard / verbose | PLAN 산출물 상세도 |
+| `verification_emphasis` | light / moderate / thorough | 검증 명령 강조 수준 |
+| `example_style` | none / brief / detailed | 예시 포함 수준 |
+| `exploration_depth` | minimal / standard / deep | PLAN 전 파일 탐색 깊이 |
+| `failure_avoidance_weight` | low / medium / high | 과거 실패 회피 강조 |
+| `dod_strictness` | flexible / standard / strict | DoD 준수 엄격도 |
+| `reporting_verbosity` | brief / standard / detailed | 산출물 보고 상세도 |
+
+- **Fitness**: success × 30 + file_accuracy × 20 + review_score × 0.5 + verification_bonus(3) - time_penalty(t/600)
 
 ### 4-2. 진화 전략
 
-- Population: 10개 프롬프트 변형
-- Selection: 상위 30% 보존 (elite)
-- Crossover + Mutation: 다음 세대 생성
-- 세대 전환: 10 에피소드마다
+- **Population**: 10개 프롬프트 변형 (기본 genome 1개 + 랜덤 9개)
+- **Selection**: 토너먼트 선택 (k=3) + 상위 30% 보존 (elite)
+- **Crossover**: 균일 교차 (각 유전자 50% 확률로 부모 선택)
+- **Mutation**: 점 돌연변이 (mutation_rate=0.15)
+- **Genome 선택**: epsilon-greedy (ε=0.2) — 80% 최고 fitness, 20% under-explored genome
+- **세대 전환**: 에피소드 10개마다 자동 진화
+
+### 4-3. 실행
+
+```bash
+# 초기 집단 생성
+uv run --project learning-engine python -m learning_engine evo-init --workdir /path
+
+# genome 선택 (실행 전)
+uv run --project learning-engine python -m learning_engine evo-select --workdir /path --work-id work-123
+
+# 진화 실행
+uv run --project learning-engine python -m learning_engine evo-evolve --workdir /path
+
+# 상태 조회
+uv run --project learning-engine python -m learning_engine evo-status --workdir /path
+```
+
+### 4-4. Rust 통합
+
+- Directive 생성 시 `select_prompt_genome()` → genome 자동 할당 (비차단)
+- auto_stage_executor: `load_evo_modifiers()` → genome genes → 프롬프트 수정 지시문 주입
+- `build_auto_stage_command()` param 25: `evo_modifiers` — `[프롬프트 최적화 지침]` 블록
+- 에피소드 10개마다 `evolve` 자동 실행 (백그라운드 tokio::spawn)
+- REST API: `POST /api/runtime/evo/init`, `POST /api/runtime/evo/select`, `POST /api/runtime/evo/evolve`, `GET /api/runtime/evo/status`
+
+### 4-5. 산출물
+
+| 파일 | 용도 |
+|---|---|
+| `prompt-evo/population.json` | 현재 세대 집단 (genome × 10) |
+| `prompt-evo/generation-NNNN.json` | 세대별 스냅샷 |
+| `prompt-evo/genome-assignments.json` | work_id → genome_id 매핑 |
+| `prompt-evo/evolution-history.jsonl` | 진화 이력 로그 |
 
 ---
 
-## Layer 5: 자기 개선 루프 (Meta-Learning)
+## Layer 5: 자기 개선 루프 (Meta-Learning) [IMPLEMENTED]
 
 시스템이 자기 자신의 병목을 감지하고 개선 Directive를 자동 생성한다.
 
-### 5-1. 병목 감지
+### 5-1. 병목 감지 (5가지 detector)
 
-- 단계별 실패율 분석
-- 에이전트별 성과 편차 감지
-- 시계열 성과 추세 하락 감지
+| Detector | 감지 대상 | Severity 기준 |
+|---|---|---|
+| `stage_failure` | 단계별 실패율 (PLAN/WORK/RAG) | ≥ 80% → critical, ≥ 60% → warning |
+| `agent_underperform` | 에이전트별 성과 편차 | 전체 평균 대비 gap > 0.4 → critical |
+| `trend_decline` | 시계열 성과 추세 하락 (최근 절반 vs 이전 절반) | > 30%p 하락 → critical |
+| `recurring_failure` | 같은 failure_kind 반복 | ≥ 50% 비율 → critical |
+| `low_accuracy` | 도메인별 파일 정확도 | < 30% → critical |
 
 ### 5-2. Self-Directive 생성
 
-- 병목 → 가설 → 수정 대상 파일/함수 → Directive 텍스트 자동 생성
-- CEO 승인 후 실행 (Human-in-the-loop)
+- 병목 → 가설(hypothesis) → 수정 대상(target_area: prompt/config/code/system) → Directive 구조체 자동 생성
+- `target_files`, `dod`, `verification_commands` 포함
+- **CEO 승인 필수** (Human-in-the-loop): `POST /api/runtime/meta/approve` 로 승인
+- 거부: `POST /api/runtime/meta/reject`
 
 ### 5-3. A/B 테스트
 
-- 변경 전/후 동일 Directive 5회 실행
-- 성공률 70% 이상이면 merge, 아니면 rollback
+- `POST /api/runtime/meta/ab-create`: 최근 10건 에피소드를 baseline으로 기록
+- Directive 적용 후 `POST /api/runtime/meta/ab-eval`: treatment 에피소드와 비교
+- **판정 기준**: treatment 성공률 ≥ 70% → merge, 아니면 rollback
+- baseline 대비 10%p 이상 개선 시 기준 미달이어도 merge 허용
+
+### 5-4. 실행
+
+```bash
+# 병목 분석 + Self-Directive 생성
+uv run --project learning-engine python -m learning_engine meta-analyze --workdir /path
+
+# 현황 조회
+uv run --project learning-engine python -m learning_engine meta-status --workdir /path
+```
+
+### 5-5. Rust 통합
+
+- 에피소드 20개마다 `analyze` 자동 실행 (백그라운드 tokio::spawn)
+- 병목 감지 시 WebSocket `runtime:log` 로 대시보드 알림
+- REST API:
+  - `POST /api/runtime/meta/analyze` — 병목 감지 + directive 생성
+  - `GET /api/runtime/meta/status` — Self-Directive / A/B 테스트 현황
+  - `POST /api/runtime/meta/approve` — directive 승인
+  - `POST /api/runtime/meta/reject` — directive 거부
+  - `POST /api/runtime/meta/ab-create` — A/B 테스트 baseline 생성
+  - `POST /api/runtime/meta/ab-eval` — A/B 테스트 평가
+
+### 5-6. 산출물
+
+| 파일 | 용도 |
+|---|---|
+| `meta/self-directives.json` | 생성된 Self-Directive 목록 |
+| `meta/ab-tests.json` | A/B 테스트 결과 |
 
 ---
 
 ## 구현 순서
 
-| Phase | 기간 | 내용 | 의존성 |
-|---|---|---|---|
-| **Layer 1** | 1-2주 | 데이터 파이프라인: feature 추출, parquet 저장 | 없음 |
-| **Layer 2** | 2-3주 | RL 오케스트레이터: PPO 학습 + ONNX 추론 | Layer 1 |
-| **Layer 3** | 2-3주 | 품질 예측 모델: MLP 학습 + 서빙 | Layer 1 |
-| **Layer 4** | 2-3주 | 프롬프트 진화: 유전 알고리즘 + A/B 테스트 | Layer 1, 3 |
-| **Layer 5** | 3-4주 | 자기 개선: 병목 감지 + Self-Directive | Layer 1-4 |
+| Phase | 내용 | 상태 |
+|---|---|---|
+| **Layer 1** | 데이터 파이프라인: feature 추출, parquet 저장 | IMPLEMENTED |
+| **Layer 2** | RL 오케스트레이터: PPO 학습 + ONNX 추론 | IMPLEMENTED |
+| **Layer 3** | 품질 예측 모델: MLP 학습 + 서빙 | IMPLEMENTED |
+| **Layer 4** | 프롬프트 진화: 유전 알고리즘 + genome 선택 | IMPLEMENTED |
+| **Layer 5** | 자기 개선: 병목 감지 + Self-Directive + A/B 테스트 | IMPLEMENTED |
 
 ---
 
@@ -218,5 +302,3 @@ uv run --project learning-engine --extra ml python -m learning_engine.dl.inferen
 1. **Human-in-the-loop**: 자기 수정 Directive는 CEO 승인 필수
 2. **Sandbox**: 자기 코드 수정은 별도 branch에서만 실행
 3. **Rollback**: 성과 하락 시 자동 git revert
-4. **Budget cap**: 일일 토큰/API 비용 상한선
-5. **Guardrail**: 수정 가능 파일 화이트리스트 (core 로직 보호)

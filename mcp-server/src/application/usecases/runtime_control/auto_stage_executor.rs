@@ -1992,6 +1992,9 @@ pub(super) async fn execute_auto_stage_command(
         None
     };
 
+    // Layer 4: 프롬프트 진화 genome modifier 로드
+    let evo_modifiers_str: Option<String> = load_evo_modifiers(workdir, &active_task.work_id).await;
+
     // Phase 34: WORK/SOLO_EXECUTE 단계는 더 많은 파일·글자를 허용해 코드 컨텍스트를 강화
     let (code_ctx_max_files, code_ctx_max_chars) = if stage == "WORK" || stage == "SOLO_EXECUTE" {
         (5, 8_000)
@@ -2689,6 +2692,7 @@ pub(super) async fn execute_auto_stage_command(
             snapshot_context_str.as_deref(),    // param 22 — Phase 58 WORK 스냅샷
             reasoning_pre_pass_str,              // param 23 — Phase R1 사전 추론 분석
             uncertainty_warning_str.as_deref(),   // param 24 — Phase R5 불확실성 경고
+            evo_modifiers_str.as_deref(),          // param 25 — Layer 4 프롬프트 진화 genome modifier
         );
         let command_with_language = build_agent_instruction(
             &raw_command,
@@ -7269,6 +7273,96 @@ async fn load_uncertainty_warning(workdir: &Path, work_id: &str) -> Option<Strin
         None
     } else {
         Some(block)
+    }
+}
+
+// ── Layer 4: 프롬프트 진화 genome modifiers 로드 ─────────────────────────────
+
+/// 프롬프트 진화 시스템에서 현재 work_id에 할당된 genome의 modifier를 로드한다.
+/// genome-assignments.json에서 work_id 매핑 확인 → population.json에서 genes 조회 → modifiers 텍스트 반환.
+async fn load_evo_modifiers(workdir: &std::path::Path, work_id: &str) -> Option<String> {
+    let evo_dir = workdir.join(".agentCompany").join("learning-data").join("prompt-evo");
+
+    // 1. assignments에서 genome_id 조회
+    let assignments_path = evo_dir.join("genome-assignments.json");
+    let raw = tokio::fs::read_to_string(&assignments_path).await.ok()?;
+    let assignments: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let genome_id = assignments.get(work_id)?.as_str()?;
+
+    // 2. population.json에서 해당 genome의 modifiers 조회
+    let pop_path = evo_dir.join("population.json");
+    let pop_raw = tokio::fs::read_to_string(&pop_path).await.ok()?;
+    let pop: serde_json::Value = serde_json::from_str(&pop_raw).ok()?;
+    let genomes = pop.get("genomes")?.as_array()?;
+
+    let genome = genomes.iter().find(|g| {
+        g.get("genome_id").and_then(|v| v.as_str()) == Some(genome_id)
+    })?;
+
+    let genes = genome.get("genes")?.as_object()?;
+
+    // 3. genes → modifier 텍스트 변환 (간소화된 Rust 측 변환)
+    let mut lines: Vec<String> = Vec::new();
+
+    if let Some(val) = genes.get("role_framing").and_then(|v| v.as_str()) {
+        match val {
+            "strict_hierarchy" => lines.push("- 반드시 chief → lead → member 위계를 엄격히 지키세요.".to_string()),
+            "autonomous" => lines.push("- 자율적으로 판단하여 실행하세요.".to_string()),
+            _ => {} // collaborative = default, no modifier
+        }
+    }
+    if let Some(val) = genes.get("constraint_emphasis").and_then(|v| v.as_str()) {
+        match val {
+            "minimal" => lines.push("- 규칙보다 결과를 우선하세요.".to_string()),
+            "strict" => lines.push("- 모든 제약 조건을 엄격히 준수하세요. Non-Goals를 절대 건드리지 마세요.".to_string()),
+            _ => {}
+        }
+    }
+    if let Some(val) = genes.get("plan_detail_level").and_then(|v| v.as_str()) {
+        match val {
+            "concise" => lines.push("- PLAN은 핵심 변경사항만 간결하게 작성하세요.".to_string()),
+            "verbose" => lines.push("- PLAN을 최대한 상세하게 작성하세요. 변경 위치, 이유, 예상 부작용, 검증 방법을 모두 포함.".to_string()),
+            _ => {}
+        }
+    }
+    if let Some(val) = genes.get("verification_emphasis").and_then(|v| v.as_str()) {
+        match val {
+            "light" => lines.push("- 빌드 통과 여부만 빠르게 확인하세요.".to_string()),
+            "thorough" => lines.push("- 검증을 철저히 수행하세요. 빌드, 테스트, 타입 체크, 린트를 모두 실행하고 결과를 기록하세요.".to_string()),
+            _ => {}
+        }
+    }
+    if let Some(val) = genes.get("exploration_depth").and_then(|v| v.as_str()) {
+        match val {
+            "minimal" => lines.push("- 파일 탐색을 최소화하세요. 이미 알고 있는 파일만 수정하세요.".to_string()),
+            "deep" => lines.push("- 파일 탐색을 깊이 수행하세요. 관련 파일 5개 이상을 읽은 뒤 계획을 세우세요.".to_string()),
+            _ => {}
+        }
+    }
+    if let Some(val) = genes.get("failure_avoidance_weight").and_then(|v| v.as_str()) {
+        if val == "high" {
+            lines.push("- [경고] 과거 실패 패턴을 최우선으로 회피하세요.".to_string());
+        }
+    }
+    if let Some(val) = genes.get("dod_strictness").and_then(|v| v.as_str()) {
+        match val {
+            "flexible" => lines.push("- DoD는 가이드라인으로 참고하되 유연하게 적용하세요.".to_string()),
+            "strict" => lines.push("- DoD의 모든 항목을 빠짐없이 달성하세요.".to_string()),
+            _ => {}
+        }
+    }
+    if let Some(val) = genes.get("reporting_verbosity").and_then(|v| v.as_str()) {
+        match val {
+            "brief" => lines.push("- 보고서는 핵심만 간결하게 작성하세요.".to_string()),
+            "detailed" => lines.push("- 보고서를 상세히 작성하세요. 변경 이유, 접근법 비교, 검증 결과를 포함.".to_string()),
+            _ => {}
+        }
+    }
+
+    if lines.is_empty() {
+        None
+    } else {
+        Some(lines.join("\n"))
     }
 }
 
