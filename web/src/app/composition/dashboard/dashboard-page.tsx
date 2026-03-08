@@ -19,6 +19,7 @@ import { DashboardExecutiveSummaryBar } from "@/app/composition/dashboard/dashbo
 import { useDashboardApprovalFlow } from "@/app/composition/dashboard/use-dashboard-approval-flow";
 import { useDashboardAdvancedControls } from "@/app/composition/dashboard/use-dashboard-advanced-controls";
 import { useDashboardCanvasLayout } from "@/app/composition/dashboard/use-dashboard-canvas-layout";
+import { useDashboardCanvasSceneProps } from "@/app/composition/dashboard/use-dashboard-canvas-scene-props";
 import { useDashboardDirectiveFlow } from "@/app/composition/dashboard/use-dashboard-directive-flow";
 import { useDashboardMemberScorePolicy } from "@/app/composition/dashboard/use-dashboard-member-score-policy";
 import { useDashboardOverlayPanels } from "@/app/composition/dashboard/use-dashboard-overlay-panels";
@@ -60,6 +61,10 @@ export function DashboardPage() {
   const { workdir, workdirs } = useRuntimeControlStore();
   const normalizedWorkdir = workdir.trim();
   const [directiveMessage, setDirectiveMessage] = useState("");
+  const overlayPanels = useDashboardOverlayPanels({
+    normalizedWorkdir,
+    queryClient,
+  });
   const {
     closeAddPanel,
     closeLogTerminal,
@@ -70,10 +75,7 @@ export function DashboardPage() {
     openLogTerminal,
     toggleAddPanel,
     toggleOrganization,
-  } = useDashboardOverlayPanels({
-    normalizedWorkdir,
-    queryClient,
-  });
+  } = overlayPanels;
 
   // Spatial State
   const {
@@ -85,6 +87,11 @@ export function DashboardPage() {
     queryKey: queryKeys.agents.list(normalizedWorkdir || "none"),
     queryFn: () => listAgents(normalizedWorkdir),
     enabled: !!normalizedWorkdir,
+  });
+  const canvasLayout = useDashboardCanvasLayout({
+    normalizedWorkdir,
+    agents: agentsQuery.data,
+    queryClient,
   });
   const {
     activeDragId,
@@ -102,11 +109,7 @@ export function DashboardPage() {
     sensors,
     setCanvasContainerRef,
     zoom,
-  } = useDashboardCanvasLayout({
-    normalizedWorkdir,
-    agents: agentsQuery.data,
-    queryClient,
-  });
+  } = canvasLayout;
   const {
     hasChiefTarget,
     orgChartQuery,
@@ -119,6 +122,12 @@ export function DashboardPage() {
     setSelectedChiefGroupId,
   } = useDashboardRuntimeQueries({
     normalizedWorkdir,
+  });
+  const reportCenter = useDashboardReportCenter({
+    normalizedWorkdir,
+    runtimeSettingWorkdirs: runtimeSettingsQuery.data?.workdirs,
+    setDirectiveMessage,
+    workdirs,
   });
   const {
     currentSeenReportWorkIds,
@@ -133,12 +142,7 @@ export function DashboardPage() {
     setIsReportHubOpen,
     setReportHubWorkdir,
     setReportModalTask,
-  } = useDashboardReportCenter({
-    normalizedWorkdir,
-    runtimeSettingWorkdirs: runtimeSettingsQuery.data?.workdirs,
-    setDirectiveMessage,
-    workdirs,
-  });
+  } = reportCenter;
   const {
     agentHeatmap,
     contextWarnings,
@@ -154,6 +158,15 @@ export function DashboardPage() {
   } = useDashboardRuntimeInsights({
     normalizedWorkdir,
   });
+  const runtimeActivity = useDashboardRuntimeActivity({
+    normalizedWorkdir,
+    agents: agentsQuery.data,
+    agentBusy,
+    queryClient,
+    incrementReportRefetchKey,
+    setDirectiveMessage,
+    setSelectedChiefGroupId,
+  });
   const {
     activityNowMs,
     agentEventsMap,
@@ -165,15 +178,7 @@ export function DashboardPage() {
     executionStatusCounts,
     receivingState,
     reportingPulses,
-  } = useDashboardRuntimeActivity({
-    normalizedWorkdir,
-    agents: agentsQuery.data,
-    agentBusy,
-    queryClient,
-    incrementReportRefetchKey,
-    setDirectiveMessage,
-    setSelectedChiefGroupId,
-  });
+  } = runtimeActivity;
 
   const {
     canSubmitSimpleDraft,
@@ -321,6 +326,10 @@ export function DashboardPage() {
     submitDirective: submitDirectiveMutation.mutateAsync,
   });
 
+  const workTasksState = useDashboardWorkTasks({
+    runtimeSnapshot,
+    currentSeenReportWorkIds,
+  });
   const {
     activeExecutionMessage,
     completedWorkTasks,
@@ -334,9 +343,14 @@ export function DashboardPage() {
     unreadReportCount,
     visibleWorkTasks,
     workTasks,
-  } = useDashboardWorkTasks({
-    runtimeSnapshot,
-    currentSeenReportWorkIds,
+  } = workTasksState;
+  const canvasSceneProps = useDashboardCanvasSceneProps({
+    agents: agentsQuery.data ?? [],
+    canvasLayout,
+    overlayPanels,
+    reportCenter,
+    runtimeActivity,
+    workTasks: workTasksState,
   });
 
   const liveAgentCount = agentsQuery.data?.length ?? summary.agentCount;
@@ -541,40 +555,7 @@ export function DashboardPage() {
         }}
       />
 
-      <DashboardCanvasScene
-        activeDragId={activeDragId}
-        agentEventsMap={agentEventsMap}
-        agentExecutionSummaryMap={agentExecutionSummaryMap}
-        agentPositions={agentPositions}
-        agentSizes={agentSizes}
-        agents={agentsQuery.data ?? []}
-        branchColorMap={branchColorMap}
-        collisionDetection={collisionDetection}
-        commandPulses={commandPulses}
-        completedTaskCount={completedTaskCount}
-        decreaseZoom={decreaseZoom}
-        handleCanvasMouseDown={handleCanvasMouseDown}
-        handleDragEnd={handleDragEnd}
-        handleDragStart={handleDragStart}
-        hasUnreadReports={hasUnreadReports}
-        increaseZoom={increaseZoom}
-        isAddPanelOpen={isAddPanelOpen}
-        isOrgPanelOpen={isOrgPanelOpen}
-        onCloseAddPanel={closeAddPanel}
-        onCloseOrganization={closeOrganization}
-        onOpenReports={() => openReports(completedWorkTasks.map((task) => task.workId))}
-        onToggleAddPanel={toggleAddPanel}
-        onToggleOrganization={toggleOrganization}
-        openWindows={openWindows}
-        pan={pan}
-        receivingState={receivingState}
-        reportingPulses={reportingPulses}
-        resetCanvasView={resetCanvasView}
-        sensors={sensors}
-        setCanvasContainerRef={setCanvasContainerRef}
-        unreadReportCount={unreadReportCount}
-        zoom={zoom}
-      />
+      <DashboardCanvasScene {...canvasSceneProps} />
     </div>
   );
 }
