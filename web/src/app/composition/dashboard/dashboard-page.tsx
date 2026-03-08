@@ -57,8 +57,6 @@ import {
   STAGE_GUIDES,
   buildStageDirectiveTemplate,
   isApprovalGateBlockedItem,
-  resolveInboxTransition,
-  type StageInboxItem,
 } from "@/app/composition/dashboard/dashboard-stage-workflow";
 import { DashboardAgentActivityRail } from "@/app/composition/dashboard/dashboard-agent-activity-rail";
 import {
@@ -76,16 +74,14 @@ import { DashboardFloatingActions } from "@/app/composition/dashboard/dashboard-
 import { DashboardTaskSection } from "@/app/composition/dashboard/dashboard-task-section";
 import { memberScorePolicyDistance } from "@/app/composition/dashboard/dashboard-member-score";
 import {
-  APPROVAL_USER_ID_KEY,
-  APPROVAL_USER_TOKEN_KEY,
   dedupeNonEmptyStrings,
   joinSimpleDraftItems,
-  readLocalStorageValue,
   readSeenReportWorkIds,
-  saveLocalStorageValue,
   saveSeenReportWorkIds,
 } from "@/app/composition/dashboard/dashboard-storage";
+import { useDashboardApprovalFlow } from "@/app/composition/dashboard/use-dashboard-approval-flow";
 import { useDashboardAutoFollowUp } from "@/app/composition/dashboard/use-dashboard-auto-follow-up";
+import { useDashboardMemberScorePolicy } from "@/app/composition/dashboard/use-dashboard-member-score-policy";
 import { useDashboardWorkTasks } from "@/app/composition/dashboard/use-dashboard-work-tasks";
 import {
   getAgentLayout,
@@ -110,21 +106,15 @@ import {
   getRuntimeSettings,
   getRuntimeStatus,
   getRuntimeMetrics,
-  previewRuntimeMemberScorePolicy,
-  approveRuntimeMemberScorePolicy,
-  applyRuntimeMemberScorePolicy,
-  rollbackRuntimeMemberScorePolicy,
   getRuntimeScalingPolicy,
   getRuntimeScalingStatus,
   getRuntimeWorktrees,
-  recordRuntimeUserApproval,
   reconcileRuntimeScaling,
   deleteRuntimeWorktree,
   saveRuntimeSettings,
   saveRuntimeScalingPolicy,
   draftRuntimeDirective,
   submitRuntimeDirective,
-  validateRuntimeApproval,
   getRuntimeWebSocketUrl,
   pauseTask,
   resumeTask,
@@ -143,11 +133,7 @@ import type {
   RuntimeEvent,
   RuntimeExecutionSettings,
   RuntimeDirectiveDraftResponse,
-  RuntimeMemberScorePolicyApproveResponse,
-  RuntimeMemberScorePolicyPreviewResponse,
   RuntimeMemberScorePolicy,
-  RuntimeMemberScorePolicyApplyResponse,
-  RuntimeMemberScorePolicyRollbackResponse,
   RuntimeOperatingMode,
   RuntimeRiskLevel,
   RuntimeScalingPolicy,
@@ -287,21 +273,6 @@ export function DashboardPage() {
     useState<RuntimeScalingPolicy>(DEFAULT_SCALING_POLICY);
   const [executionSettingsDraft, setExecutionSettingsDraft] =
     useState<RuntimeExecutionSettings>(DEFAULT_EXECUTION_SETTINGS);
-  const [memberScorePolicyPreviewResult, setMemberScorePolicyPreviewResult] =
-    useState<RuntimeMemberScorePolicyPreviewResponse | null>(null);
-  const [memberScorePolicyApproveResult, setMemberScorePolicyApproveResult] =
-    useState<RuntimeMemberScorePolicyApproveResponse | null>(null);
-  const [memberScorePolicyApplyResult, setMemberScorePolicyApplyResult] =
-    useState<RuntimeMemberScorePolicyApplyResponse | null>(null);
-  const [memberScorePolicyRollbackResult, setMemberScorePolicyRollbackResult] =
-    useState<RuntimeMemberScorePolicyRollbackResponse | null>(null);
-  const [approvalActor, setApprovalActor] = useState(() =>
-    readLocalStorageValue(APPROVAL_USER_ID_KEY, "ceo-user"),
-  );
-  const [approvalToken, setApprovalToken] = useState(() =>
-    readLocalStorageValue(APPROVAL_USER_TOKEN_KEY, ""),
-  );
-  const [activeApprovalItemId, setActiveApprovalItemId] = useState("");
   
   const sensors = useSensors(
     useSensor(MouseSensor, {
@@ -792,87 +763,20 @@ export function DashboardPage() {
     },
   });
 
-  const previewMemberScorePolicyMutation = useMutation({
-    mutationFn: (policy?: RuntimeMemberScorePolicy) =>
-      previewRuntimeMemberScorePolicy({
-        workdir: normalizedWorkdir,
-        policy,
-      }),
-    onSuccess: (response) => {
-      setMemberScorePolicyPreviewResult(response);
-      setDirectiveMessage(
-        `추천 정책 드라이런 완료 (Δ ${response.recommendationDistanceBefore} -> ${response.recommendationDistanceAfter})`,
-      );
-    },
-    onError: (error) => {
-      setDirectiveMessage(
-        `추천 정책 드라이런 실패: ${toUiErrorMessage(error, "member score dry-run 중 오류가 발생했습니다.")}`,
-      );
-    },
-  });
-
-  const approveMemberScorePolicyMutation = useMutation({
-    mutationFn: (policy?: RuntimeMemberScorePolicy) =>
-      approveRuntimeMemberScorePolicy({
-        workdir: normalizedWorkdir,
-        policy,
-      }),
-    onSuccess: (response) => {
-      setMemberScorePolicyApproveResult(response);
-      setDirectiveMessage(
-        `정책 승인 토큰 발급 완료: ${response.approvalId} (만료 ${response.approvalExpiresAt})`,
-      );
-    },
-    onError: (error) => {
-      setDirectiveMessage(
-        `추천 정책 승인 실패: ${toUiErrorMessage(error, "member score approve 중 오류가 발생했습니다.")}`,
-      );
-    },
-  });
-
-  const applyMemberScorePolicyMutation = useMutation({
-    mutationFn: (payload: { policy?: RuntimeMemberScorePolicy; approvalId?: string }) =>
-      applyRuntimeMemberScorePolicy({
-        workdir: normalizedWorkdir,
-        policy: payload.policy,
-        approvalId: payload.approvalId,
-      }),
-    onSuccess: (response) => {
-      setMemberScorePolicyApplyResult(response);
-      setDirectiveMessage(
-        `추천 member score 정책 적용 완료 (Δ ${response.recommendationDistanceBefore} -> ${response.recommendationDistanceAfter})`,
-      );
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.runtime.metrics(normalizedWorkdir || "none", 1200),
-      });
-    },
-    onError: (error) => {
-      setDirectiveMessage(
-        `추천 정책 적용 실패: ${toUiErrorMessage(error, "member score 정책 적용 중 오류가 발생했습니다.")}`,
-      );
-    },
-  });
-
-  const rollbackMemberScorePolicyMutation = useMutation({
-    mutationFn: (note?: string) =>
-      rollbackRuntimeMemberScorePolicy({
-        workdir: normalizedWorkdir,
-        note,
-      }),
-    onSuccess: (response) => {
-      setMemberScorePolicyRollbackResult(response);
-      setDirectiveMessage(
-        `member score 정책 롤백 완료 (Δ ${response.recommendationDistanceBefore} -> ${response.recommendationDistanceAfter})`,
-      );
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.runtime.metrics(normalizedWorkdir || "none", 1200),
-      });
-    },
-    onError: (error) => {
-      setDirectiveMessage(
-        `정책 롤백 실패: ${toUiErrorMessage(error, "member score 롤백 중 오류가 발생했습니다.")}`,
-      );
-    },
+  const {
+    applyMemberScorePolicyMutation,
+    approveMemberScorePolicyMutation,
+    memberScorePolicyApplyResult,
+    memberScorePolicyApproveResult,
+    memberScorePolicyPreviewResult,
+    memberScorePolicyRollbackResult,
+    previewMemberScorePolicyMutation,
+    rollbackMemberScorePolicyMutation,
+  } = useDashboardMemberScorePolicy({
+    normalizedWorkdir,
+    queryClient,
+    setDirectiveMessage,
+    toUiErrorMessage,
   });
 
   const reconcileScalingMutation = useMutation({
@@ -1052,122 +956,20 @@ export function DashboardPage() {
     },
   });
 
-  const createApprovalEventMutation = useMutation({
-    mutationFn: async (item: StageInboxItem) => {
-      if (!normalizedWorkdir) {
-        throw new Error("workdir를 먼저 선택해 주세요.");
-      }
-      const orgChart = orgChartQuery.data;
-      if (!orgChart) {
-        throw new Error("조직도 데이터를 불러온 뒤 다시 시도해 주세요.");
-      }
-
-      const transition = resolveInboxTransition(item);
-      if (!transition) {
-        throw new Error("승인 이벤트를 만들 전환 정보를 찾지 못했습니다.");
-      }
-
-      const rule = orgChart.approvalRules.find(
-        (approvalRule) => approvalRule.transitionKey === transition.transitionKey,
-      );
-      const requiredLevels: Array<"orchestrator" | "worker"> =
-        rule?.requiredOrgLevels.length
-          ? [...rule.requiredOrgLevels]
-          : ["orchestrator"];
-
-      const candidates = orgChart.nodes.filter(
-        (node) =>
-          node.approvableTransitions.includes(transition.transitionKey) &&
-          requiredLevels.includes(node.orgLevel),
-      );
-      const scopedCandidates =
-        selectedGroupId
-          ? candidates.filter((node) => node.groupId === selectedGroupId)
-          : candidates;
-      const approver = scopedCandidates[0] ?? candidates[0];
-      if (!approver) {
-        throw new Error(
-          `승인 가능한 에이전트를 찾을 수 없습니다 (${transition.transitionKey}).`,
-        );
-      }
-
-      const validateResult = await validateRuntimeApproval({
-        workdir: normalizedWorkdir,
-        workId: item.workId,
-        fromStage: transition.fromStage,
-        toStage: transition.toStage,
-        approverAgentId: approver.agentId,
-        riskLevel: item.level === "critical" ? "high" : "unknown",
-      });
-      if (!validateResult.allowed) {
-        throw new Error(
-          validateResult.reason || "승인 검증이 거절되었습니다. approver를 점검해 주세요.",
-        );
-      }
-
-      const needsUserApproval =
-        validateResult.requiresUserApproval ||
-        validateResult.transitionKey === "COMPOUND->CYCLE_END" ||
-        item.requiresUserApproval === true;
-
-      if (!needsUserApproval) {
-        return {
-          transitionKey: validateResult.transitionKey,
-          userApproved: false,
-        };
-      }
-
-      const userApproval = await recordRuntimeUserApproval(
-        {
-          workdir: normalizedWorkdir,
-          workId: item.workId,
-          transitionKey: validateResult.transitionKey,
-          approved: true,
-          note: "dashboard approval inbox",
-        },
-        {
-          userId: approvalActor.trim() || "ceo-user",
-          token: approvalToken.trim(),
-        },
-      );
-
-      return {
-        transitionKey: userApproval.transitionKey,
-        userApproved: true,
-      };
-    },
-    onMutate: (item) => {
-      setActiveApprovalItemId(item.id);
-    },
-    onSuccess: async (result, item) => {
-      setDirectiveMessage(
-        result.userApproved
-          ? `승인 이벤트 완료: ${result.transitionKey} (사용자 최종 승인 포함)`
-          : `승인 이벤트 완료: ${result.transitionKey}`,
-      );
-      await queryClient.invalidateQueries({
-        queryKey: queryKeys.runtime.status(normalizedWorkdir || "none"),
-      });
-      await queryClient.invalidateQueries({
-        queryKey: queryKeys.runtime.orgChart(normalizedWorkdir || "none"),
-      });
-      await queryClient.invalidateQueries({
-        queryKey: queryKeys.runtime.scalingStatus(
-          normalizedWorkdir || "none",
-          selectedGroupId || "none",
-        ),
-      });
-      setActiveApprovalItemId((current) => (current === item.id ? "" : current));
-    },
-    onError: (error) => {
-      setDirectiveMessage(
-        `승인 이벤트 생성 실패: ${toUiErrorMessage(error, "승인 이벤트 생성 중 오류가 발생했습니다.")}`,
-      );
-      setActiveApprovalItemId("");
-    },
-    onSettled: () => {
-      setActiveApprovalItemId("");
-    },
+  const {
+    activeApprovalItemId,
+    approvalActor,
+    approvalToken,
+    createApprovalEventMutation,
+    setApprovalActor,
+    setApprovalToken,
+  } = useDashboardApprovalFlow({
+    normalizedWorkdir,
+    orgChart: orgChartQuery.data,
+    queryClient,
+    selectedGroupId,
+    setDirectiveMessage,
+    toUiErrorMessage,
   });
 
   // Phase 57: runtime-level pause/resume mutations
@@ -1239,10 +1041,6 @@ export function DashboardPage() {
       setSelectedChiefGroupId("");
       setScalingFeed([]);
       setDirectiveMessage("");
-      setMemberScorePolicyPreviewResult(null);
-      setMemberScorePolicyApproveResult(null);
-      setMemberScorePolicyApplyResult(null);
-      setMemberScorePolicyRollbackResult(null);
       return;
     }
 
@@ -1265,14 +1063,6 @@ export function DashboardPage() {
     }
     setExecutionSettingsDraft(runtimeSettingsQuery.data.execution);
   }, [runtimeSettingsQuery.data]);
-
-  useEffect(() => {
-    saveLocalStorageValue(APPROVAL_USER_ID_KEY, approvalActor);
-  }, [approvalActor]);
-
-  useEffect(() => {
-    saveLocalStorageValue(APPROVAL_USER_TOKEN_KEY, approvalToken);
-  }, [approvalToken]);
 
   useEffect(() => {
     agentsQuery.data?.forEach((agent) => {
