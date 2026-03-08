@@ -1,20 +1,8 @@
 import {
   DndContext,
   DragOverlay,
-  type DragEndEvent,
-  type DragStartEvent,
-  useSensor,
-  useSensors,
-  PointerSensor,
-  MouseSensor,
-  TouchSensor,
-  defaultDropAnimationSideEffects,
-  type DropAnimation,
-  closestCorners,
-  useDroppable,
-  type CollisionDetection,
 } from "@dnd-kit/core";
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { useLoaderData } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -71,16 +59,14 @@ import {
 import { useDashboardApprovalFlow } from "@/app/composition/dashboard/use-dashboard-approval-flow";
 import { useDashboardAdvancedControls } from "@/app/composition/dashboard/use-dashboard-advanced-controls";
 import { useDashboardAutoFollowUp } from "@/app/composition/dashboard/use-dashboard-auto-follow-up";
+import { useDashboardCanvasLayout } from "@/app/composition/dashboard/use-dashboard-canvas-layout";
 import { useDashboardDirectiveFlow } from "@/app/composition/dashboard/use-dashboard-directive-flow";
 import { useDashboardMemberScorePolicy } from "@/app/composition/dashboard/use-dashboard-member-score-policy";
 import { useDashboardReports } from "@/app/composition/dashboard/use-dashboard-reports";
 import { useDashboardRuntimeTaskControls } from "@/app/composition/dashboard/use-dashboard-runtime-task-controls";
 import { useDashboardWorkTasks } from "@/app/composition/dashboard/use-dashboard-work-tasks";
 import {
-  getAgentLayout,
   listAgents,
-  saveAgentLayout,
-  updateAgent,
 } from "@/features/agent-management/api/agents-api";
 import { AgentCharacterCard } from "@/features/agent-management/ui/agent-character-card";
 import { AgentConnectionMap } from "@/features/agent-management/ui/agent-connection-map";
@@ -123,11 +109,7 @@ import { RuntimeLogTerminal } from "@/features/runtime-control/ui/runtime-log-te
 import { ReportsHubModal } from "@/features/runtime-control/ui/reports-hub-modal";
 import { WorkReportModal } from "@/features/runtime-control/ui/work-report-modal";
 import { queryKeys } from "@/shared/api/query-keys";
-import {
-  type ElementSize,
-  type WindowPosition,
-  useTerminalStore,
-} from "@/shared/state/runtime-shell-store";
+import { useTerminalStore } from "@/shared/state/runtime-shell-store";
 import { useRuntimeControlStore } from "@/shared/state/runtime-workspace-store";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
 
@@ -221,79 +203,13 @@ export function DashboardPage() {
   const [isAddPanelOpen, setAddPanelOpen] = useState(false);
   const [isOrgPanelOpen, setOrgPanelOpen] = useState(false);
   const [isLogTerminalOpen, setIsLogTerminalOpen] = useState(false);
-  const [loadedLayoutWorkdir, setLoadedLayoutWorkdir] = useState("");
   const { workdir, workdirs } = useRuntimeControlStore();
   const normalizedWorkdir = workdir.trim();
-  const [activeDragId, setActiveDragId] = useState<string | null>(null);
   const [activityNowMs, setActivityNowMs] = useState(() => Date.now());
   const [selectedChiefGroupId, setSelectedChiefGroupId] = useState("");
   const [directiveMessage, setDirectiveMessage] = useState("");
   const [focusedStage, setFocusedStage] = useState<ExecutionStage>("PLAN");
   const [scalingFeed, setScalingFeed] = useState<ScalingFeedItem[]>([]);
-  
-  const sensors = useSensors(
-    useSensor(MouseSensor, {
-      activationConstraint: {
-        distance: 5,
-      },
-    }),
-    useSensor(TouchSensor, {
-      activationConstraint: {
-        delay: 250,
-        tolerance: 5,
-      },
-    })
-  );
-
-  const { setNodeRef: setCanvasDroppableRef } = useDroppable({
-    id: "canvas-background",
-    data: { type: "background" },
-  });
-
-  const updateMutation = useMutation({
-    mutationFn: (args: { agentId: string; reportsTo: string | null }) => 
-      updateAgent(normalizedWorkdir, args.agentId, { reportsTo: args.reportsTo }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.agents.list(normalizedWorkdir) });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.runtime.orgChart(normalizedWorkdir) });
-      void queryClient.invalidateQueries({
-        queryKey: ["runtime", "scaling-status", normalizedWorkdir],
-      });
-    },
-  });
-
-  const handleDragStart = (event: DragStartEvent) => {
-    if (event.active.data.current?.type === "org-reorder") {
-      setActiveDragId(event.active.data.current.agentId);
-    }
-  };
-
-  const handleDragEnd = (event: DragEndEvent) => {
-    setActiveDragId(null);
-    const { active, over } = event;
-
-    if (!over || !active.data.current || active.data.current.type !== "org-reorder") {
-      return;
-    }
-
-    const sourceAgentId = active.data.current.agentId;
-    const targetId = over.id as string;
-
-    // 1. 배경에 드롭한 경우 -> 상급자 해제 (CEO 소속으로)
-    if (targetId === "canvas-background") {
-      updateMutation.mutate({ agentId: sourceAgentId, reportsTo: null });
-      return;
-    }
-
-    // 2. 다른 에이전트 카드 위에 드롭한 경우
-    if (sourceAgentId !== targetId) {
-      const sourceAgent = agentsQuery.data?.find(a => a.id === sourceAgentId);
-      // 이미 해당 상급자 소속이면 무시
-      if (sourceAgent?.reportsTo === targetId) return;
-
-      updateMutation.mutate({ agentId: sourceAgentId, reportsTo: targetId });
-    }
-  };
 
   const [agentActivityMap, setAgentActivityMap] = useState<Record<string, RuntimeEvent>>({});
   const [agentActivityHistoryMap, setAgentActivityHistoryMap] = useState<Record<string, RuntimeEvent[]>>({});
@@ -303,8 +219,6 @@ export function DashboardPage() {
   // Phase 60: per-agent progress percent from WORK stdout (workId -> pct)
   const [agentProgressMap, setAgentProgressMap] = useState<Record<string, number>>({});
   const previousActivityRef = useRef<Record<string, boolean>>({});
-  const storedPositionIdsRef = useRef<Set<string>>(new Set());
-  const layoutFetchSeqRef = useRef(0);
 
   const toggleAddPanel = () => {
     const nextOpen = !isAddPanelOpen;
@@ -320,66 +234,9 @@ export function DashboardPage() {
 
   // Spatial State
   const {
-    zoom,
-    setZoom,
-    pan,
-    setPan,
-    openWindows,
-    agentPositions,
-    agentSizes,
-    updateAgentPosition,
-    updateAgentSize,
     registerAgentAliases,
     agentBusy,
   } = useTerminalStore();
-
-  // 줌을 고려한 커스텀 충돌 감지 로직
-  const zoomAwareCollisionDetection: CollisionDetection = ({
-    active,
-    droppableContainers,
-    pointerCoordinates,
-  }) => {
-    if (!pointerCoordinates) return [];
-
-    // 배경 드롭(CEO 복귀) 우선 확인
-    const backgroundContainer = droppableContainers.find(c => c.id === "canvas-background");
-    
-    // 에이전트 카드들만 필터링
-    const agentContainers = droppableContainers.filter(c => 
-      c.id !== "canvas-background" && c.id !== active.id
-    );
-
-    // 마우스 포인터 아래에 있는 카드 찾기
-    const collisions = agentContainers
-      .map((container) => {
-      const rect = container.rect.current;
-      if (!rect) {
-        return null;
-      }
-
-      // dnd-kit이 이미 Viewport rect를 제공하므로, 
-      // 포인터가 해당 사각형 안에 있는지 확인
-      const isHit = 
-        pointerCoordinates.x >= rect.left &&
-        pointerCoordinates.x <= rect.right &&
-        pointerCoordinates.y >= rect.top &&
-        pointerCoordinates.y <= rect.bottom;
-
-      return isHit ? { id: container.id } : null;
-    })
-      .filter(
-        (collision): collision is { id: string | number } => collision !== null,
-      );
-
-    // 겹치는 카드가 있다면 가장 위에 있는 것(또는 첫 번째 것) 반환
-    if (collisions.length > 0) {
-      return collisions;
-    }
-
-    // 카드와 겹치지 않으면 배경(CEO 복귀용) 반환
-    return backgroundContainer ? [{ id: backgroundContainer.id }] : [];
-  };
-  const canvasRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -395,6 +252,27 @@ export function DashboardPage() {
     queryKey: queryKeys.agents.list(normalizedWorkdir || "none"),
     queryFn: () => listAgents(normalizedWorkdir),
     enabled: !!normalizedWorkdir,
+  });
+  const {
+    activeDragId,
+    agentPositions,
+    agentSizes,
+    collisionDetection,
+    decreaseZoom,
+    handleCanvasMouseDown,
+    handleDragEnd,
+    handleDragStart,
+    increaseZoom,
+    openWindows,
+    pan,
+    resetCanvasView,
+    sensors,
+    setCanvasContainerRef,
+    zoom,
+  } = useDashboardCanvasLayout({
+    normalizedWorkdir,
+    agents: agentsQuery.data,
+    queryClient,
   });
 
   const orgChartQuery = useQuery({
@@ -693,194 +571,6 @@ export function DashboardPage() {
   }, [agentsQuery.data, registerAgentAliases]);
 
   useEffect(() => {
-    if (!normalizedWorkdir) {
-      setLoadedLayoutWorkdir("");
-      storedPositionIdsRef.current = new Set();
-      setZoom(1);
-      return;
-    }
-
-    const requestSeq = layoutFetchSeqRef.current + 1;
-    layoutFetchSeqRef.current = requestSeq;
-    setLoadedLayoutWorkdir("");
-    setZoom(1);
-
-    void getAgentLayout(normalizedWorkdir)
-      .then((layout) => {
-        if (layoutFetchSeqRef.current !== requestSeq) {
-          return;
-        }
-
-        storedPositionIdsRef.current = new Set(Object.keys(layout.positions));
-        if (typeof layout.zoom === "number" && Number.isFinite(layout.zoom)) {
-          setZoom(layout.zoom);
-        }
-        Object.entries(layout.positions).forEach(([agentId, position]) => {
-          updateAgentPosition(agentId, position);
-        });
-        Object.entries(layout.sizes).forEach(([agentId, size]) => {
-          updateAgentSize(agentId, size);
-        });
-      })
-      .catch(() => {
-        if (layoutFetchSeqRef.current !== requestSeq) {
-          return;
-        }
-
-        storedPositionIdsRef.current = new Set();
-      })
-      .finally(() => {
-        if (layoutFetchSeqRef.current !== requestSeq) {
-          return;
-        }
-
-        setLoadedLayoutWorkdir(normalizedWorkdir);
-      });
-  }, [normalizedWorkdir, setZoom, updateAgentPosition, updateAgentSize]);
-
-  useEffect(() => {
-    if (!normalizedWorkdir || loadedLayoutWorkdir !== normalizedWorkdir) {
-      return;
-    }
-
-    const agents = agentsQuery.data ?? [];
-    if (agents.length === 0) {
-      return;
-    }
-
-    const rect = canvasRef.current?.getBoundingClientRect();
-    const viewportCenterX = rect ? rect.width / 2 : window.innerWidth / 2;
-    const viewportCenterY = rect ? rect.height / 2 : window.innerHeight / 2;
-    const worldCenterX = (viewportCenterX - pan.x) / zoom;
-    const worldCenterY = (viewportCenterY - pan.y) / zoom;
-
-    let missingIndex = 0;
-    agents.forEach((agent) => {
-      if (storedPositionIdsRef.current.has(agent.id)) {
-        return;
-      }
-
-      if (agentPositions[agent.id]) {
-        return;
-      }
-
-      const size = agentSizes[agent.id] ?? DEFAULT_AGENT_SIZE;
-      const offset = missingIndex * CENTER_STACK_OFFSET;
-      updateAgentPosition(agent.id, {
-        x: worldCenterX - size.width / 2 + offset,
-        y: worldCenterY - size.height / 2 + offset,
-      });
-      missingIndex += 1;
-    });
-  }, [
-    agentPositions,
-    agentSizes,
-    agentsQuery.data,
-    loadedLayoutWorkdir,
-    normalizedWorkdir,
-    pan.x,
-    pan.y,
-    zoom,
-    updateAgentPosition,
-  ]);
-
-  useEffect(() => {
-    if (!normalizedWorkdir || loadedLayoutWorkdir !== normalizedWorkdir) {
-      return;
-    }
-
-    const agents = agentsQuery.data ?? [];
-    const positions: Record<string, WindowPosition> = {};
-    const sizes: Record<string, ElementSize> = {};
-
-    agents.forEach((agent) => {
-      if (agentPositions[agent.id]) {
-        positions[agent.id] = agentPositions[agent.id];
-      }
-
-      if (agentSizes[agent.id]) {
-        sizes[agent.id] = agentSizes[agent.id];
-      }
-    });
-
-    const payload = { positions, sizes, zoom };
-    const timeout = window.setTimeout(() => {
-      void saveAgentLayout(normalizedWorkdir, payload).catch(() => {
-        // no-op
-      });
-    }, 150);
-
-    return () => window.clearTimeout(timeout);
-  }, [
-    normalizedWorkdir,
-    loadedLayoutWorkdir,
-    agentsQuery.data,
-    agentPositions,
-    agentSizes,
-    zoom,
-  ]);
-
-  useEffect(() => {
-    const prevBodyOverflow = document.body.style.overflow;
-    const prevHtmlOverflow = document.documentElement.style.overflow;
-    const prevBodyOverscroll = document.body.style.overscrollBehavior;
-
-    document.body.style.overflow = "hidden";
-    document.documentElement.style.overflow = "hidden";
-    document.body.style.overscrollBehavior = "none";
-
-    return () => {
-      document.body.style.overflow = prevBodyOverflow;
-      document.documentElement.style.overflow = prevHtmlOverflow;
-      document.body.style.overscrollBehavior = prevBodyOverscroll;
-    };
-  }, []);
-
-  // Handle Canvas Pan & Zoom
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    const handleWheelManual = (e: WheelEvent) => {
-      // 오버레이나 팝업 내부에서의 스크롤은 캔버스 이동을 무시
-      const target = e.target as HTMLElement;
-      if (target.closest(".section-card") || target.closest(".add-agent-popover")) {
-        return;
-      }
-
-      if (e.ctrlKey || e.metaKey) {
-        e.preventDefault();
-        const rect = canvas.getBoundingClientRect();
-        const pointerX = e.clientX - rect.left;
-        const pointerY = e.clientY - rect.top;
-
-        const previousZoom = zoom;
-        const zoomSpeed = 0.005;
-        const delta = -e.deltaY * zoomSpeed;
-        const nextZoom = clampZoom(previousZoom + delta);
-        if (nextZoom === previousZoom) {
-          return;
-        }
-
-        const worldX = (pointerX - pan.x) / previousZoom;
-        const worldY = (pointerY - pan.y) / previousZoom;
-        const nextPan = {
-          x: pointerX - worldX * nextZoom,
-          y: pointerY - worldY * nextZoom,
-        };
-
-        setZoom(nextZoom);
-        setPan(nextPan);
-      } else {
-        setPan({ x: pan.x - e.deltaX, y: pan.y - e.deltaY });
-      }
-    };
-
-    canvas.addEventListener("wheel", handleWheelManual, { passive: false });
-    return () => canvas.removeEventListener("wheel", handleWheelManual);
-  }, [zoom, pan, setZoom, setPan]);
-
-  useEffect(() => {
     // workdir 변경(또는 초기화) 시 에이전트 활동 기록 초기화
     setAgentActivityMap({});
     setAgentActivityHistoryMap({});
@@ -1045,24 +735,6 @@ export function DashboardPage() {
       socket.close();
     };
   }, [normalizedWorkdir, queryClient]);
-
-  const handleMouseDown = (e: React.MouseEvent) => {
-    if (e.target !== canvasRef.current) return;
-    const startX = e.clientX - pan.x;
-    const startY = e.clientY - pan.y;
-
-    const handleMouseMove = (moveEvent: MouseEvent) => {
-      setPan({ x: moveEvent.clientX - startX, y: moveEvent.clientY - startY });
-    };
-
-    const handleMouseUp = () => {
-      document.removeEventListener("mousemove", handleMouseMove);
-      document.removeEventListener("mouseup", handleMouseUp);
-    };
-
-    document.addEventListener("mousemove", handleMouseMove);
-    document.addEventListener("mouseup", handleMouseUp);
-  };
 
   const agentEventsMap = useMemo(() => agentActivityMap, [agentActivityMap]);
 
@@ -1659,18 +1331,15 @@ export function DashboardPage() {
 
       </section>
 
-      <div 
+        <div 
         className="canvas-container" 
-        ref={(el) => {
-          canvasRef.current = el;
-          setCanvasDroppableRef(el);
-        }}
-        onMouseDown={handleMouseDown}
+        ref={setCanvasContainerRef}
+        onMouseDown={handleCanvasMouseDown}
         style={{ width: "100%", height: "100%", position: "absolute", top: 0, left: 0 }}
       >
                         <DndContext 
                           sensors={sensors} 
-                          collisionDetection={zoomAwareCollisionDetection}
+                          collisionDetection={collisionDetection}
                           onDragStart={handleDragStart}
                           onDragEnd={handleDragEnd}
                         >
@@ -1827,9 +1496,9 @@ export function DashboardPage() {
         {/* 캔버스 컨트롤 UI (화면 고정) */}
         <div className="canvas-controls">
           <div className="zoom-indicator">{Math.round(zoom * 100)}%</div>
-          <button className="button secondary" style={{ padding: "4px 8px" }} onClick={() => setZoom(zoom + 0.1)}>+</button>
-          <button className="button secondary" style={{ padding: "4px 8px" }} onClick={() => setZoom(zoom - 0.1)}>-</button>
-          <button className="button secondary" style={{ padding: "4px 8px" }} onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}>초기화</button>
+          <button className="button secondary" style={{ padding: "4px 8px" }} onClick={increaseZoom}>+</button>
+          <button className="button secondary" style={{ padding: "4px 8px" }} onClick={decreaseZoom}>-</button>
+          <button className="button secondary" style={{ padding: "4px 8px" }} onClick={resetCanvasView}>초기화</button>
         </div>
 
         {/* 최상위 드래그 오버레이 (캔버스 밖) */}
