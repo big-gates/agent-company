@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   DashboardCommandCenter,
 } from "@/app/composition/dashboard/dashboard-command-center";
+import { getDashboardCommandCenterProps } from "@/app/composition/dashboard/dashboard-command-center-props";
 import { DashboardCanvasScene } from "@/app/composition/dashboard/dashboard-canvas-scene";
 import { DashboardRuntimeOverlays } from "@/app/composition/dashboard/dashboard-runtime-overlays";
 import {
@@ -65,17 +66,6 @@ export function DashboardPage() {
     normalizedWorkdir,
     queryClient,
   });
-  const {
-    closeAddPanel,
-    closeLogTerminal,
-    closeOrganization,
-    isAddPanelOpen,
-    isLogTerminalOpen,
-    isOrgPanelOpen,
-    openLogTerminal,
-    toggleAddPanel,
-    toggleOrganization,
-  } = overlayPanels;
 
   // Spatial State
   const {
@@ -93,23 +83,6 @@ export function DashboardPage() {
     agents: agentsQuery.data,
     queryClient,
   });
-  const {
-    activeDragId,
-    agentPositions,
-    agentSizes,
-    collisionDetection,
-    decreaseZoom,
-    handleCanvasMouseDown,
-    handleDragEnd,
-    handleDragStart,
-    increaseZoom,
-    openWindows,
-    pan,
-    resetCanvasView,
-    sensors,
-    setCanvasContainerRef,
-    zoom,
-  } = canvasLayout;
   const {
     hasChiefTarget,
     orgChartQuery,
@@ -129,33 +102,7 @@ export function DashboardPage() {
     setDirectiveMessage,
     workdirs,
   });
-  const {
-    currentSeenReportWorkIds,
-    incrementReportRefetchKey,
-    isReportHubOpen,
-    markReportWorkIdsAsSeen,
-    openReports,
-    reportHubWorkdir,
-    reportModalTask,
-    reportRefetchKey,
-    reportWorkdirOptions,
-    setIsReportHubOpen,
-    setReportHubWorkdir,
-    setReportModalTask,
-  } = reportCenter;
-  const {
-    agentHeatmap,
-    contextWarnings,
-    cycleCompletion,
-    directiveHistory,
-    experienceStats,
-    experienceTimeline,
-    memberScoreRecommendationDistance,
-    memberScoreTuning,
-    nextDirectiveSuggestionText,
-    stageInputTokenSummaries,
-    stageTokenCalibrationSummaries,
-  } = useDashboardRuntimeInsights({
+  const runtimeInsights = useDashboardRuntimeInsights({
     normalizedWorkdir,
   });
   const runtimeActivity = useDashboardRuntimeActivity({
@@ -163,53 +110,11 @@ export function DashboardPage() {
     agents: agentsQuery.data,
     agentBusy,
     queryClient,
-    incrementReportRefetchKey,
+    incrementReportRefetchKey: reportCenter.incrementReportRefetchKey,
     setDirectiveMessage,
     setSelectedChiefGroupId,
   });
-  const {
-    activityNowMs,
-    agentEventsMap,
-    agentExecutionSnapshots,
-    agentExecutionSummaryMap,
-    agentProgressMap,
-    branchColorMap,
-    commandPulses,
-    executionStatusCounts,
-    receivingState,
-    reportingPulses,
-  } = runtimeActivity;
-
-  const {
-    canSubmitSimpleDraft,
-    directiveComplexityWarning,
-    directiveInstruction,
-    directiveInstructionTrimmed,
-    directivePriority,
-    directiveRiskLevel,
-    directiveSubmitDisabled,
-    draftDirectiveMutation,
-    handleDirectiveHeroSubmit,
-    handleDirectiveInstructionChange,
-    handleDirectiveModeChange,
-    handleRegenerateSimpleDraft,
-    handleScopeReviewedChange,
-    handleSimpleDraftGoalChange,
-    handleSimpleDraftNonGoalsChange,
-    handleSimpleDraftTargetFilesChange,
-    handleSimpleDraftVerificationCommandsChange,
-    handleVerificationReviewedChange,
-    hasSimpleDraftReady,
-    isSimpleDirectiveMode,
-    setDirectiveInstruction,
-    setDirectiveOperatingMode,
-    setDirectivePriority,
-    setDirectiveRiskLevel,
-    simpleDirectiveDraft,
-    simpleDirectiveDraftEdit,
-    simpleDraftChecklist,
-    submitDirectiveMutation,
-  } = useDashboardDirectiveFlow({
+  const directiveFlow = useDashboardDirectiveFlow({
     normalizedWorkdir,
     hasChiefTarget,
     queryClient,
@@ -223,37 +128,17 @@ export function DashboardPage() {
     operatingMode: orgChartQuery.data?.operatingMode,
     registerAgentAliases,
     setDirectiveMessage,
-    setDirectiveOperatingMode,
+    setDirectiveOperatingMode: directiveFlow.setDirectiveOperatingMode,
   });
 
-  const {
-    applyMemberScorePolicyMutation,
-    approveMemberScorePolicyMutation,
-    memberScorePolicyApplyResult,
-    memberScorePolicyApproveResult,
-    memberScorePolicyPreviewResult,
-    memberScorePolicyRollbackResult,
-    previewMemberScorePolicyMutation,
-    rollbackMemberScorePolicyMutation,
-  } = useDashboardMemberScorePolicy({
+  const memberScorePolicy = useDashboardMemberScorePolicy({
     normalizedWorkdir,
     queryClient,
     setDirectiveMessage,
     toUiErrorMessage,
   });
 
-  const {
-    deleteAllRuntimeWorktreesMutation,
-    deleteRuntimeWorktreeMutation,
-    executionSettingsDraft,
-    reconcileScalingMutation,
-    resetExecutionSettingsDraft,
-    saveExecutionSettingsMutation,
-    saveScalingPolicyMutation,
-    scalingPolicyDraft,
-    setExecutionSettingsDraft,
-    setScalingPolicyDraft,
-  } = useDashboardAdvancedControls({
+  const advancedControls = useDashboardAdvancedControls({
     normalizedWorkdir,
     queryClient,
     runtimeSettings: runtimeSettingsQuery.data,
@@ -264,14 +149,7 @@ export function DashboardPage() {
     toUiErrorMessage,
   });
 
-  const {
-    activeApprovalItemId,
-    approvalActor,
-    approvalToken,
-    createApprovalEventMutation,
-    setApprovalActor,
-    setApprovalToken,
-  } = useDashboardApprovalFlow({
+  const approvalFlow = useDashboardApprovalFlow({
     normalizedWorkdir,
     orgChart: orgChartQuery.data,
     queryClient,
@@ -280,70 +158,31 @@ export function DashboardPage() {
     toUiErrorMessage,
   });
 
-  const {
-    deleteTaskMutation,
-    pauseRuntimeMutation,
-    pauseTaskMutation,
-    resumeRuntimeMutation,
-    resumeTaskMutation,
-    retryTaskMutation,
-    runtimePaused,
-  } = useDashboardRuntimeTaskControls({
+  const runtimeTaskControls = useDashboardRuntimeTaskControls({
     normalizedWorkdir,
     queryClient,
     setDirectiveMessage,
     toUiErrorMessage,
   });
-  const {
-    approvalInboxItems,
-    applyFollowUpDraft,
-    autoFollowUpEnabled,
-    autoFollowUpHintText,
-    autoFollowUpStopAfterCurrent,
-    canApplyFollowUpDraft,
-    canEnableAutoFollowUp,
-    compoundFollowUpStatusText,
-    cycleStageItems,
-    isAdvancedOptionLocked,
-    onToggleAutoFollowUp,
-    runtimeSnapshot,
-    runtimeStageContext,
-    setFocusedStage,
-    shouldShowAdvancedRecoveryWarning,
-    stageSummaryText,
-  } = useDashboardStageCoordination({
-    activeApprovalItemId,
-    activityNowMs,
-    approveInboxItem: (item) => createApprovalEventMutation.mutate(item),
+  const stageCoordination = useDashboardStageCoordination({
+    activeApprovalItemId: approvalFlow.activeApprovalItemId,
+    activityNowMs: runtimeActivity.activityNowMs,
+    approveInboxItem: (item) => approvalFlow.createApprovalEventMutation.mutate(item),
     hasChiefTarget,
-    isApproving: createApprovalEventMutation.isPending,
-    isSubmitDirectivePending: submitDirectiveMutation.isPending,
+    isApproving: approvalFlow.createApprovalEventMutation.isPending,
+    isSubmitDirectivePending: directiveFlow.submitDirectiveMutation.isPending,
     normalizedWorkdir,
     queryClient,
     runtimeStatus: runtimeStatusQuery.data,
-    setDirectiveInstruction,
+    setDirectiveInstruction: directiveFlow.setDirectiveInstruction,
     setDirectiveMessage,
-    submitDirective: submitDirectiveMutation.mutateAsync,
+    submitDirective: directiveFlow.submitDirectiveMutation.mutateAsync,
   });
 
   const workTasksState = useDashboardWorkTasks({
-    runtimeSnapshot,
-    currentSeenReportWorkIds,
+    runtimeSnapshot: stageCoordination.runtimeSnapshot,
+    currentSeenReportWorkIds: reportCenter.currentSeenReportWorkIds,
   });
-  const {
-    activeExecutionMessage,
-    completedWorkTasks,
-    completedTaskCount,
-    hasMoreWorkTasks,
-    hasUnreadReports,
-    hiddenWorkTaskCount,
-    inProgressTaskCount,
-    isTaskListExpanded,
-    setIsTaskListExpanded,
-    unreadReportCount,
-    visibleWorkTasks,
-    workTasks,
-  } = workTasksState;
   const canvasSceneProps = useDashboardCanvasSceneProps({
     agents: agentsQuery.data ?? [],
     canvasLayout,
@@ -352,24 +191,50 @@ export function DashboardPage() {
     runtimeActivity,
     workTasks: workTasksState,
   });
+  const commandCenterProps = getDashboardCommandCenterProps({
+    advancedControls,
+    approvalFlow,
+    directiveFlow,
+    directiveMessage,
+    groupOptions: orgChartQuery.data?.groups ?? [],
+    hasChiefTarget,
+    isRefreshingWorktrees: runtimeWorktreesQuery.isFetching,
+    memberScorePolicy,
+    normalizedWorkdir,
+    onRefreshWorktrees: () => {
+      void runtimeWorktreesQuery.refetch();
+    },
+    openLogTerminal: overlayPanels.openLogTerminal,
+    runtimeActivity,
+    runtimeInsights,
+    runtimeTaskControls,
+    runtimeWorktreeItems,
+    selectedGroupId,
+    setSelectedChiefGroupId,
+    shouldShowAdvancedRecoveryWarning: stageCoordination.shouldShowAdvancedRecoveryWarning,
+    stageCoordination,
+    workTasks: workTasksState,
+    worktreeRootLabel:
+      runtimeWorktreesQuery.data?.root || `${normalizedWorkdir}/.agentCompany/worktrees`,
+  });
 
   const liveAgentCount = agentsQuery.data?.length ?? summary.agentCount;
 
   return (
     <div style={{ position: "relative", width: "100%", height: "100vh", overflow: "hidden" }}>
       <DashboardRuntimeOverlays
-        isLogTerminalOpen={isLogTerminalOpen}
-        isReportHubOpen={isReportHubOpen}
-        markReportWorkIdsAsSeen={markReportWorkIdsAsSeen}
+        isLogTerminalOpen={overlayPanels.isLogTerminalOpen}
+        isReportHubOpen={reportCenter.isReportHubOpen}
+        markReportWorkIdsAsSeen={reportCenter.markReportWorkIdsAsSeen}
         normalizedWorkdir={normalizedWorkdir}
-        onCloseLogTerminal={closeLogTerminal}
-        reportHubWorkdir={reportHubWorkdir}
-        reportModalTask={reportModalTask}
-        reportRefetchKey={reportRefetchKey}
-        reportWorkdirOptions={reportWorkdirOptions}
-        setIsReportHubOpen={setIsReportHubOpen}
-        setReportHubWorkdir={setReportHubWorkdir}
-        setReportModalTask={setReportModalTask}
+        onCloseLogTerminal={overlayPanels.closeLogTerminal}
+        reportHubWorkdir={reportCenter.reportHubWorkdir}
+        reportModalTask={reportCenter.reportModalTask}
+        reportRefetchKey={reportCenter.reportRefetchKey}
+        reportWorkdirOptions={reportCenter.reportWorkdirOptions}
+        setIsReportHubOpen={reportCenter.setIsReportHubOpen}
+        setReportHubWorkdir={reportCenter.setReportHubWorkdir}
+        setReportModalTask={reportCenter.setReportModalTask}
       />
       <DashboardExecutiveSummaryBar
         liveAgentCount={liveAgentCount}
@@ -378,182 +243,15 @@ export function DashboardPage() {
       />
       <DashboardAgentActivityRail
         agents={agentsQuery.data ?? []}
-        executionStatusCounts={executionStatusCounts}
-        snapshots={agentExecutionSnapshots}
+        executionStatusCounts={runtimeActivity.executionStatusCounts}
+        snapshots={runtimeActivity.agentExecutionSnapshots}
         formatOrgLevelLabel={toFriendlyOrgLevelLabel}
         formatHistoryLabel={toFriendlyActivityHistoryLabel}
         formatMemo={toFriendlyActivityMemo}
         truncateMessage={truncateMessage}
       />
 
-      <DashboardCommandCenter
-        groupOptions={orgChartQuery.data?.groups ?? []}
-        selectedGroupId={selectedGroupId}
-        onSelectedGroupChange={setSelectedChiefGroupId}
-        heroProps={{
-          hasChiefTarget,
-          isSimpleDirectiveMode,
-          directiveInstruction,
-          directivePriority,
-          directiveRiskLevel,
-          nextDirectiveSuggestionText,
-          onApplyNextDirectiveSuggestion: () => {
-            setDirectiveInstruction(nextDirectiveSuggestionText ?? "");
-          },
-          onSelectSimpleMode: () => handleDirectiveModeChange("simple"),
-          onSelectAdvancedMode: () => handleDirectiveModeChange("advanced"),
-          onDirectiveInstructionChange: handleDirectiveInstructionChange,
-          onDirectivePriorityChange: setDirectivePriority,
-          onDirectiveRiskLevelChange: setDirectiveRiskLevel,
-          onSubmit: handleDirectiveHeroSubmit,
-          simpleDirectiveDraft,
-          simpleDirectiveDraftEdit,
-          simpleDraftChecklist,
-          onSimpleDraftGoalChange: handleSimpleDraftGoalChange,
-          onSimpleDraftTargetFilesChange: handleSimpleDraftTargetFilesChange,
-          onSimpleDraftVerificationCommandsChange: handleSimpleDraftVerificationCommandsChange,
-          onSimpleDraftNonGoalsChange: handleSimpleDraftNonGoalsChange,
-          onScopeReviewedChange: handleScopeReviewedChange,
-          onVerificationReviewedChange: handleVerificationReviewedChange,
-          onRegenerateSimpleDraft: handleRegenerateSimpleDraft,
-          canRegenerateSimpleDraft:
-            !draftDirectiveMutation.isPending && Boolean(directiveInstructionTrimmed),
-          hasSimpleDraftReady,
-          canSubmitSimpleDraft,
-          isSubmitPending: submitDirectiveMutation.isPending,
-          isDraftPending: draftDirectiveMutation.isPending,
-          submitDisabled: directiveSubmitDisabled,
-          directiveMessage,
-          directiveComplexityWarning,
-          activeExecutionMessage,
-          showRuntimeControls: Boolean(normalizedWorkdir),
-          runtimePaused,
-          isPauseRuntimePending: pauseRuntimeMutation.isPending,
-          isResumeRuntimePending: resumeRuntimeMutation.isPending,
-          onPauseRuntime: () => pauseRuntimeMutation.mutate(),
-          onResumeRuntime: () => resumeRuntimeMutation.mutate(),
-        }}
-        insightsProps={{
-          inProgressTaskCount,
-          inboxCount: runtimeStageContext.inbox.length,
-          completedTaskCount,
-          stageInputTokenSummaries,
-          stageTokenCalibrationSummaries,
-          contextWarnings,
-          memberScoreTuning,
-          memberScoreRecommendationDistance,
-          canPreviewMemberScorePolicy: Boolean(memberScoreTuning && normalizedWorkdir),
-          isPreviewMemberScorePolicyPending: previewMemberScorePolicyMutation.isPending,
-          onPreviewMemberScorePolicy: () => {
-            if (!memberScoreTuning) {
-              return;
-            }
-            previewMemberScorePolicyMutation.mutate(memberScoreTuning.recommended);
-          },
-          canApproveMemberScorePolicy: Boolean(memberScoreTuning && normalizedWorkdir),
-          isApproveMemberScorePolicyPending: approveMemberScorePolicyMutation.isPending,
-          onApproveMemberScorePolicy: () => {
-            if (!memberScoreTuning) {
-              return;
-            }
-            approveMemberScorePolicyMutation.mutate(memberScoreTuning.recommended);
-          },
-          canApplyMemberScorePolicy: Boolean(
-            memberScoreTuning &&
-            normalizedWorkdir &&
-            memberScorePolicyApproveResult?.approvalId,
-          ),
-          isApplyMemberScorePolicyPending: applyMemberScorePolicyMutation.isPending,
-          onApplyMemberScorePolicy: () => {
-            if (!memberScoreTuning || !memberScorePolicyApproveResult?.approvalId) {
-              return;
-            }
-            applyMemberScorePolicyMutation.mutate({
-              policy: memberScoreTuning.recommended,
-              approvalId: memberScorePolicyApproveResult.approvalId,
-            });
-          },
-          canRollbackMemberScorePolicy: Boolean(normalizedWorkdir),
-          isRollbackMemberScorePolicyPending: rollbackMemberScorePolicyMutation.isPending,
-          onRollbackMemberScorePolicy: () =>
-            rollbackMemberScorePolicyMutation.mutate("dashboard one-click"),
-          memberScorePolicyPreviewResult,
-          memberScorePolicyApproveResult,
-          memberScorePolicyApplyResult,
-          memberScorePolicyRollbackResult,
-          experienceStats,
-          agentHeatmap,
-          cycleCompletion,
-          directiveHistory,
-          experienceTimeline,
-        }}
-        cycleOverviewProps={{
-          stages: cycleStageItems,
-          onSelectStage: setFocusedStage,
-          stageSummaryText,
-          compoundStatusText: compoundFollowUpStatusText,
-          canApplyFollowUpDraft,
-          onApplyFollowUpDraft: applyFollowUpDraft,
-          autoFollowUpEnabled,
-          canEnableAutoFollowUp,
-          autoFollowUpStopAfterCurrent,
-          onToggleAutoFollowUp,
-          autoFollowUpHintText,
-        }}
-        approvalInboxItems={approvalInboxItems}
-        taskSectionProps={{
-          workTasks,
-          visibleWorkTasks,
-          agentProgressMap,
-          hasMoreWorkTasks,
-          hiddenWorkTaskCount,
-          isTaskListExpanded,
-          isPausePending: pauseTaskMutation.isPending,
-          isResumePending: resumeTaskMutation.isPending,
-          isRetryPending: retryTaskMutation.isPending,
-          isDeletePending: deleteTaskMutation.isPending,
-          onToggleTaskListExpanded: () => setIsTaskListExpanded((previous) => !previous),
-          onPauseTask: (workId) => pauseTaskMutation.mutate(workId),
-          onResumeTask: (workId) => resumeTaskMutation.mutate(workId),
-          onRetryTask: (workId) => retryTaskMutation.mutate(workId),
-          onDeleteTask: (workId) => deleteTaskMutation.mutate(workId),
-        }}
-        advancedControlsProps={{
-          showTerminalButton: Boolean(normalizedWorkdir),
-          onOpenTerminal: openLogTerminal,
-          shouldShowAdvancedRecoveryWarning,
-          isAdvancedOptionLocked,
-          executionSettingsDraft,
-          setExecutionSettingsDraft,
-          onResetExecutionSettings: resetExecutionSettingsDraft,
-          onSaveExecutionSettings: () =>
-            saveExecutionSettingsMutation.mutate(executionSettingsDraft),
-          isSaveExecutionSettingsPending: saveExecutionSettingsMutation.isPending,
-          worktreeRootLabel:
-            runtimeWorktreesQuery.data?.root || `${normalizedWorkdir}/.agentCompany/worktrees`,
-          runtimeWorktreeItems,
-          isRefreshingWorktrees: runtimeWorktreesQuery.isFetching,
-          onRefreshWorktrees: () => {
-            void runtimeWorktreesQuery.refetch();
-          },
-          isDeleteAllWorktreesPending: deleteAllRuntimeWorktreesMutation.isPending,
-          onDeleteAllWorktrees: () => deleteAllRuntimeWorktreesMutation.mutate(),
-          isDeleteWorktreePending: deleteRuntimeWorktreeMutation.isPending,
-          onDeleteWorktree: (key) => deleteRuntimeWorktreeMutation.mutate(key),
-          scalingPolicyDraft,
-          setScalingPolicyDraft,
-          canSaveScalingPolicy: Boolean(normalizedWorkdir),
-          isSaveScalingPolicyPending: saveScalingPolicyMutation.isPending,
-          onSaveScalingPolicy: () => saveScalingPolicyMutation.mutate(scalingPolicyDraft),
-          canReconcileScaling: Boolean(normalizedWorkdir && selectedGroupId),
-          isReconcileScalingPending: reconcileScalingMutation.isPending,
-          onReconcileScaling: () => reconcileScalingMutation.mutate("dashboard-manual"),
-          approvalActor,
-          approvalToken,
-          onApprovalActorChange: setApprovalActor,
-          onApprovalTokenChange: setApprovalToken,
-        }}
-      />
+      <DashboardCommandCenter {...commandCenterProps} />
 
       <DashboardCanvasScene {...canvasSceneProps} />
     </div>
