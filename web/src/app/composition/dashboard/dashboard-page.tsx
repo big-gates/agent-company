@@ -7,16 +7,8 @@ import {
 } from "@/app/composition/dashboard/dashboard-command-center";
 import { getDashboardCommandCenterProps } from "@/app/composition/dashboard/dashboard-command-center-props";
 import { DashboardCanvasScene } from "@/app/composition/dashboard/dashboard-canvas-scene";
-import { DashboardRuntimeOverlays } from "@/app/composition/dashboard/dashboard-runtime-overlays";
-import {
-  toFriendlyActivityHistoryLabel,
-  toFriendlyActivityMemo,
-  toFriendlyOrgLevelLabel,
-  toUiErrorMessage,
-  truncateMessage,
-} from "@/app/composition/dashboard/dashboard-runtime-presentation";
-import { DashboardAgentActivityRail } from "@/app/composition/dashboard/dashboard-agent-activity-rail";
-import { DashboardExecutiveSummaryBar } from "@/app/composition/dashboard/dashboard-executive-summary-bar";
+import { DashboardPageChrome } from "@/app/composition/dashboard/dashboard-page-chrome";
+import { toUiErrorMessage } from "@/app/composition/dashboard/dashboard-runtime-presentation";
 import { useDashboardApprovalFlow } from "@/app/composition/dashboard/use-dashboard-approval-flow";
 import { useDashboardAdvancedControls } from "@/app/composition/dashboard/use-dashboard-advanced-controls";
 import { useDashboardCanvasLayout } from "@/app/composition/dashboard/use-dashboard-canvas-layout";
@@ -222,33 +214,15 @@ export function DashboardPage() {
 
   return (
     <div style={{ position: "relative", width: "100%", height: "100vh", overflow: "hidden" }}>
-      <DashboardRuntimeOverlays
-        isLogTerminalOpen={overlayPanels.isLogTerminalOpen}
-        isReportHubOpen={reportCenter.isReportHubOpen}
-        markReportWorkIdsAsSeen={reportCenter.markReportWorkIdsAsSeen}
-        normalizedWorkdir={normalizedWorkdir}
-        onCloseLogTerminal={overlayPanels.closeLogTerminal}
-        reportHubWorkdir={reportCenter.reportHubWorkdir}
-        reportModalTask={reportCenter.reportModalTask}
-        reportRefetchKey={reportCenter.reportRefetchKey}
-        reportWorkdirOptions={reportCenter.reportWorkdirOptions}
-        setIsReportHubOpen={reportCenter.setIsReportHubOpen}
-        setReportHubWorkdir={reportCenter.setReportHubWorkdir}
-        setReportModalTask={reportCenter.setReportModalTask}
-      />
-      <DashboardExecutiveSummaryBar
-        liveAgentCount={liveAgentCount}
-        totalTasks={summary.goalCount}
-        issueCount={summary.blockedGoalCount}
-      />
-      <DashboardAgentActivityRail
+      <DashboardPageChrome
         agents={agentsQuery.data ?? []}
-        executionStatusCounts={runtimeActivity.executionStatusCounts}
-        snapshots={runtimeActivity.agentExecutionSnapshots}
-        formatOrgLevelLabel={toFriendlyOrgLevelLabel}
-        formatHistoryLabel={toFriendlyActivityHistoryLabel}
-        formatMemo={toFriendlyActivityMemo}
-        truncateMessage={truncateMessage}
+        issueCount={summary.blockedGoalCount}
+        liveAgentCount={liveAgentCount}
+        normalizedWorkdir={normalizedWorkdir}
+        overlayPanels={overlayPanels}
+        reportCenter={reportCenter}
+        runtimeActivity={runtimeActivity}
+        totalTasks={summary.goalCount}
       />
 
       <DashboardCommandCenter {...commandCenterProps} />
