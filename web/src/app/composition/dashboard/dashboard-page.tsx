@@ -39,6 +39,7 @@ import { useDashboardOverlayPanels } from "@/app/composition/dashboard/use-dashb
 import { useDashboardReports } from "@/app/composition/dashboard/use-dashboard-reports";
 import { useDashboardRuntimeActivity } from "@/app/composition/dashboard/use-dashboard-runtime-activity";
 import { useDashboardRuntimeInsights } from "@/app/composition/dashboard/use-dashboard-runtime-insights";
+import { useDashboardRuntimeQueries } from "@/app/composition/dashboard/use-dashboard-runtime-queries";
 import { useDashboardStageCoordination } from "@/app/composition/dashboard/use-dashboard-stage-coordination";
 import { useDashboardRuntimeTaskControls } from "@/app/composition/dashboard/use-dashboard-runtime-task-controls";
 import { useDashboardWorkTasks } from "@/app/composition/dashboard/use-dashboard-work-tasks";
@@ -47,14 +48,6 @@ import {
 } from "@/features/agent-management/api/agents-api";
 import { listCommunicationLogs } from "@/features/communication-log/api/logs-api";
 import { listGoalCards } from "@/features/goal-board/api/goals-api";
-import {
-  getRuntimeOrgChart,
-  getRuntimeSettings,
-  getRuntimeStatus,
-  getRuntimeScalingPolicy,
-  getRuntimeWorktrees,
-} from "@/features/runtime-control/api/runtime-api";
-import type { RuntimeWorktreeItem } from "@/features/runtime-control/model/runtime-types";
 import { queryKeys } from "@/shared/api/query-keys";
 import { useTerminalStore } from "@/shared/state/runtime-shell-store";
 import { useRuntimeControlStore } from "@/shared/state/runtime-workspace-store";
@@ -81,7 +74,6 @@ export function DashboardPage() {
   const summary = useLoaderData() as Awaited<ReturnType<typeof dashboardLoader>>;
   const { workdir, workdirs } = useRuntimeControlStore();
   const normalizedWorkdir = workdir.trim();
-  const [selectedChiefGroupId, setSelectedChiefGroupId] = useState("");
   const [directiveMessage, setDirectiveMessage] = useState("");
   const {
     closeAddPanel,
@@ -130,53 +122,19 @@ export function DashboardPage() {
     agents: agentsQuery.data,
     queryClient,
   });
-
-  const orgChartQuery = useQuery({
-    queryKey: queryKeys.runtime.orgChart(normalizedWorkdir || "none"),
-    queryFn: () => getRuntimeOrgChart(normalizedWorkdir),
-    enabled: !!normalizedWorkdir,
-    staleTime: 10_000,
+  const {
+    hasChiefTarget,
+    orgChartQuery,
+    runtimeSettingsQuery,
+    runtimeStatusQuery,
+    runtimeWorktreeItems,
+    runtimeWorktreesQuery,
+    scalingPolicyQuery,
+    selectedGroupId,
+    setSelectedChiefGroupId,
+  } = useDashboardRuntimeQueries({
+    normalizedWorkdir,
   });
-
-  const runtimeStatusQuery = useQuery({
-    queryKey: queryKeys.runtime.status(normalizedWorkdir || "none"),
-    queryFn: () => getRuntimeStatus(normalizedWorkdir),
-    enabled: !!normalizedWorkdir,
-    staleTime: 2_000,
-    // WebSocket이 실시간으로 캐시를 업데이트하므로 HTTP 폴링 불필요
-    refetchInterval: false,
-  });
-
-  const selectedGroupId =
-    selectedChiefGroupId ||
-    orgChartQuery.data?.groups.find((group) => !!group.chiefAgentId)?.groupId ||
-    orgChartQuery.data?.groups[0]?.groupId ||
-    "";
-  const hasChiefTarget =
-    (orgChartQuery.data?.groups ?? []).some((group) => !!group.chiefAgentId) ||
-    false;
-
-  const scalingPolicyQuery = useQuery({
-    queryKey: queryKeys.runtime.scalingPolicy(normalizedWorkdir || "none"),
-    queryFn: () => getRuntimeScalingPolicy(normalizedWorkdir),
-    enabled: !!normalizedWorkdir,
-    staleTime: 10_000,
-  });
-
-  const runtimeSettingsQuery = useQuery({
-    queryKey: ["runtime", "settings"],
-    queryFn: getRuntimeSettings,
-    staleTime: 10_000,
-    refetchOnWindowFocus: false,
-  });
-
-  const runtimeWorktreesQuery = useQuery({
-    queryKey: ["runtime", "worktrees", normalizedWorkdir || "none"],
-    queryFn: () => getRuntimeWorktrees(normalizedWorkdir),
-    enabled: !!normalizedWorkdir,
-    staleTime: 5_000,
-  });
-  const runtimeWorktreeItems: RuntimeWorktreeItem[] = runtimeWorktreesQuery.data?.items ?? [];
   const {
     agentHeatmap,
     contextWarnings,
@@ -378,7 +336,6 @@ export function DashboardPage() {
 
   useEffect(() => {
     if (!normalizedWorkdir) {
-      setSelectedChiefGroupId("");
       setDirectiveMessage("");
       return;
     }
@@ -386,7 +343,7 @@ export function DashboardPage() {
     if (orgChartQuery.data?.operatingMode) {
       setDirectiveOperatingMode(orgChartQuery.data.operatingMode);
     }
-  }, [normalizedWorkdir, orgChartQuery.data, selectedChiefGroupId]);
+  }, [normalizedWorkdir, orgChartQuery.data, setDirectiveOperatingMode]);
 
   useEffect(() => {
     agentsQuery.data?.forEach((agent) => {
