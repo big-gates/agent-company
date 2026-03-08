@@ -21,7 +21,7 @@
 
 | 레이어 | 위치 | 역할 | 포함 요소 |
 |---|---|---|---|
-| App | `src/app/` | 앱 초기 설정, 진입점 | `main.tsx`, `routes/`, `providers/`, `styles/` |
+| App | `src/app/` | 앱 초기 설정, 진입점, cross-feature 조립 | `main.tsx`, `routes/`, `composition/`, `providers/`, `styles/` |
 | Features | `src/features/` | 도메인별 기능 모듈 | 각 도메인의 `ui/`, `model/`, `api/`, `schema/`, `store/`, `routes/` |
 | Shared | `src/shared/` | 공용 유틸리티 + cross-feature 앱 셸 인프라 | `api/`, `ui/`, `types/`, `utils/`, `state/`, `lib/` |
 
@@ -91,6 +91,8 @@ features/{feature-name}/
 ### 5-3. 라우트 (`routes/`)
 
 `src/app/routes/` 아래에 라우트 진입점 파일을 배치한다. 각 라우트 파일은 `features/{feature-name}/routes/` 페이지 컴포넌트를 import하여 렌더링한다.
+
+cross-feature 조합이 필요한 대시보드처럼 특정 feature로 귀속하기 어려운 화면은 `src/app/composition/` 아래에서 조립하고, `src/app/routes/*.tsx`는 해당 화면을 re-export하거나 얇게 매핑만 한다.
 
 ### 5-4. 스타일 (`styles/`)
 

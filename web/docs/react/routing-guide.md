@@ -91,7 +91,7 @@ export function RootLayout() {
 
 ### 3-2. 페이지 라우트
 
-`src/app/routes/` 파일은 feature 페이지 컴포넌트를 import하여 렌더링한다.
+`src/app/routes/` 파일은 feature 페이지 컴포넌트 또는 app-layer composition 화면을 import하여 렌더링한다.
 
 ```typescript
 // src/app/routes/orders.tsx
@@ -101,6 +101,16 @@ import { OrderListPage } from '@/features/order-management/routes/order-list-pag
 export function OrdersPage() {
   return <OrderListPage />;
 }
+```
+
+cross-feature 조합 화면은 `app/composition/`에서 조립하고 route 파일은 얇게 유지한다.
+
+```typescript
+// src/app/routes/dashboard.tsx
+export {
+  dashboardLoader,
+  DashboardPage,
+} from '@/app/composition/dashboard/dashboard-page';
 ```
 
 ### 3-3. Feature 페이지 컴포넌트
