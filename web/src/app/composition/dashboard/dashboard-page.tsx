@@ -18,6 +18,10 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useLoaderData } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import {
+  DashboardApprovalInbox,
+  type DashboardApprovalInboxItem,
+} from "@/app/composition/dashboard/dashboard-approval-inbox";
 import { DashboardAgentActivityRail } from "@/app/composition/dashboard/dashboard-agent-activity-rail";
 import {
   ACTIVITY_HISTORY_LIMIT,
@@ -3864,6 +3868,47 @@ export function DashboardPage() {
   );
 
   const liveAgentCount = agentsQuery.data?.length ?? summary.agentCount;
+  const approvalInboxItems: DashboardApprovalInboxItem[] = runtimeStageContext.inbox.map((item) => {
+    const transition = resolveInboxTransition(item);
+    const blockedGuide = item.stage === "BLOCKED" ? buildBlockedGuide(item) : null;
+    const templateStage = item.stage === "BLOCKED" ? "REVIEW" : item.stage;
+    const directiveTemplate = blockedGuide
+      ? blockedGuide.directiveTemplate
+      : buildStageDirectiveTemplate(templateStage, {
+          workId: item.workId,
+          title: item.title,
+          status: runtimeStageContext.activeStatus,
+        });
+
+    return {
+      id: item.id,
+      level: item.level,
+      stageLabel:
+        item.stage === "BLOCKED"
+          ? item.fromStage && item.toStage
+            ? `${item.fromStage} → ${item.toStage}`
+            : "승인 대기"
+          : item.stage,
+      updatedAgo: formatRelativeTime(item.updatedAt, activityNowMs),
+      title: truncateMessage(item.title, 60),
+      workId: item.workId,
+      isUserApprovalNeeded: Boolean(item.requiresUserApproval),
+      blockedGuide: blockedGuide
+        ? {
+            ...blockedGuide,
+            reasonSummary: truncateMessage(blockedGuide.reasonSummary, 160),
+          }
+        : null,
+      canApprove: Boolean(transition),
+      isApproving:
+        createApprovalEventMutation.isPending && activeApprovalItemId === item.id,
+      onDraftDirective: () => {
+        setDirectiveInstruction(directiveTemplate);
+        setDirectiveMessage(`${item.workId} 대응 지시 템플릿을 입력했습니다.`);
+      },
+      onApprove: () => createApprovalEventMutation.mutate(item),
+    };
+  });
 
   return (
     <div style={{ position: "relative", width: "100%", height: "100vh", overflow: "hidden" }}>
@@ -5331,93 +5376,7 @@ export function DashboardPage() {
         )}
 
         {/* ── 5. 승인 필요 ── */}
-        {runtimeStageContext.inbox.length > 0 && (
-          <section className="ceo-inbox-section">
-            <header className="ceo-section-header">
-              <span>🔔 승인 필요</span>
-              <span className="ceo-badge ceo-badge-orange">{runtimeStageContext.inbox.length}</span>
-            </header>
-            <div className="ceo-approval-list">
-              {runtimeStageContext.inbox.map((item) => {
-                const transition = resolveInboxTransition(item);
-                const canApprove = !!transition;
-                const isUserApprovalNeeded = item.requiresUserApproval;
-                const templateStage = item.stage === "BLOCKED" ? "REVIEW" : item.stage;
-                const blockedGuide = item.stage === "BLOCKED" ? buildBlockedGuide(item) : null;
-
-                return (
-                  <article key={item.id} className={`ceo-approval-item ceo-approval-level-${item.level}`}>
-                    <div className="ceo-approval-meta">
-                      <span className={`ceo-stage-tag ceo-stage-tag-${item.level}`}>
-                        {item.stage === "BLOCKED"
-                          ? item.fromStage && item.toStage
-                            ? `${item.fromStage} → ${item.toStage}`
-                            : "승인 대기"
-                          : item.stage}
-                      </span>
-                      <span className="ceo-approval-time">{formatRelativeTime(item.updatedAt, activityNowMs)}</span>
-                    </div>
-                    <p className="ceo-approval-title">{truncateMessage(item.title, 60)}</p>
-                    {isUserApprovalNeeded && (
-                      <p className="ceo-approval-user-badge">CEO 최종 승인 필요</p>
-                    )}
-                    {blockedGuide && (
-                      <section className="ceo-blocked-guide" aria-label={`${item.workId} 차단 가이드`}>
-                        <p className="ceo-blocked-guide-title">{blockedGuide.headline}</p>
-                        <p className="ceo-blocked-reason">
-                          유형: <span>{blockedGuide.typeLabel}</span>
-                        </p>
-                        <p className="ceo-blocked-cause">{blockedGuide.businessCause}</p>
-                        <p className="ceo-blocked-reason">
-                          원인 로그: <span>{truncateMessage(blockedGuide.reasonSummary, 160)}</span>
-                        </p>
-                        <p className="ceo-blocked-guide-subtitle">해결 순서</p>
-                        <ol className="ceo-blocked-steps">
-                          {blockedGuide.actions.map((action, index) => (
-                            <li key={`${item.id}-blocked-step-${index}`}>{action}</li>
-                          ))}
-                        </ol>
-                        <p className="ceo-blocked-guide-subtitle">지시 템플릿</p>
-                        <pre className="ceo-blocked-template">{blockedGuide.directiveTemplate}</pre>
-                      </section>
-                    )}
-                    <div className="ceo-approval-actions">
-                      <button
-                        type="button"
-                        className="ceo-btn-ghost"
-                        onClick={() => {
-                          const templateText = blockedGuide
-                            ? blockedGuide.directiveTemplate
-                            : buildStageDirectiveTemplate(templateStage, {
-                                workId: item.workId,
-                                title: item.title,
-                                status: runtimeStageContext.activeStatus,
-                              });
-                          setDirectiveInstruction(
-                            templateText,
-                          );
-                          setDirectiveMessage(`${item.workId} 대응 지시 템플릿을 입력했습니다.`);
-                        }}
-                      >
-                        지시 작성
-                      </button>
-                      <button
-                        type="button"
-                        className="ceo-btn-approve"
-                        onClick={() => createApprovalEventMutation.mutate(item)}
-                        disabled={!canApprove || createApprovalEventMutation.isPending}
-                      >
-                        {createApprovalEventMutation.isPending && activeApprovalItemId === item.id
-                          ? "처리 중..."
-                          : "승인 →"}
-                      </button>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          </section>
-        )}
+        <DashboardApprovalInbox items={approvalInboxItems} />
 
         {/* ── 6. 업무 현황 ── */}
         <DashboardTaskSection
