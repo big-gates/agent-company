@@ -2,10 +2,7 @@ import { useState } from "react";
 import { useLoaderData } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
-import {
-  DashboardCommandCenter,
-} from "@/app/composition/dashboard/dashboard-command-center";
-import { getDashboardCommandCenterProps } from "@/app/composition/dashboard/dashboard-command-center-props";
+import { DashboardCommandCenterPanel } from "@/app/composition/dashboard/dashboard-command-center-panel";
 import { DashboardCanvasScene } from "@/app/composition/dashboard/dashboard-canvas-scene";
 import { DashboardPageChrome } from "@/app/composition/dashboard/dashboard-page-chrome";
 import { toUiErrorMessage } from "@/app/composition/dashboard/dashboard-runtime-presentation";
@@ -183,32 +180,6 @@ export function DashboardPage() {
     runtimeActivity,
     workTasks: workTasksState,
   });
-  const commandCenterProps = getDashboardCommandCenterProps({
-    advancedControls,
-    approvalFlow,
-    directiveFlow,
-    directiveMessage,
-    groupOptions: orgChartQuery.data?.groups ?? [],
-    hasChiefTarget,
-    isRefreshingWorktrees: runtimeWorktreesQuery.isFetching,
-    memberScorePolicy,
-    normalizedWorkdir,
-    onRefreshWorktrees: () => {
-      void runtimeWorktreesQuery.refetch();
-    },
-    openLogTerminal: overlayPanels.openLogTerminal,
-    runtimeActivity,
-    runtimeInsights,
-    runtimeTaskControls,
-    runtimeWorktreeItems,
-    selectedGroupId,
-    setSelectedChiefGroupId,
-    shouldShowAdvancedRecoveryWarning: stageCoordination.shouldShowAdvancedRecoveryWarning,
-    stageCoordination,
-    workTasks: workTasksState,
-    worktreeRootLabel:
-      runtimeWorktreesQuery.data?.root || `${normalizedWorkdir}/.agentCompany/worktrees`,
-  });
 
   const liveAgentCount = agentsQuery.data?.length ?? summary.agentCount;
 
@@ -225,7 +196,33 @@ export function DashboardPage() {
         totalTasks={summary.goalCount}
       />
 
-      <DashboardCommandCenter {...commandCenterProps} />
+      <DashboardCommandCenterPanel
+        advancedControls={advancedControls}
+        approvalFlow={approvalFlow}
+        directiveFlow={directiveFlow}
+        directiveMessage={directiveMessage}
+        groupOptions={orgChartQuery.data?.groups ?? []}
+        hasChiefTarget={hasChiefTarget}
+        isRefreshingWorktrees={runtimeWorktreesQuery.isFetching}
+        memberScorePolicy={memberScorePolicy}
+        normalizedWorkdir={normalizedWorkdir}
+        onRefreshWorktrees={() => {
+          void runtimeWorktreesQuery.refetch();
+        }}
+        openLogTerminal={overlayPanels.openLogTerminal}
+        runtimeActivity={runtimeActivity}
+        runtimeInsights={runtimeInsights}
+        runtimeTaskControls={runtimeTaskControls}
+        runtimeWorktreeItems={runtimeWorktreeItems}
+        selectedGroupId={selectedGroupId}
+        setSelectedChiefGroupId={setSelectedChiefGroupId}
+        shouldShowAdvancedRecoveryWarning={stageCoordination.shouldShowAdvancedRecoveryWarning}
+        stageCoordination={stageCoordination}
+        workTasks={workTasksState}
+        worktreeRootLabel={
+          runtimeWorktreesQuery.data?.root || `${normalizedWorkdir}/.agentCompany/worktrees`
+        }
+      />
 
       <DashboardCanvasScene {...canvasSceneProps} />
     </div>

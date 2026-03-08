@@ -22,7 +22,7 @@ type RuntimeTaskControlsState = ReturnType<typeof useDashboardRuntimeTaskControl
 type StageCoordinationState = ReturnType<typeof useDashboardStageCoordination>;
 type WorkTasksState = ReturnType<typeof useDashboardWorkTasks>;
 
-type UseDashboardCommandCenterPropsParams = {
+export type DashboardCommandCenterPanelProps = {
   advancedControls: Pick<
     AdvancedControlsState,
     | "deleteAllRuntimeWorktreesMutation"
@@ -174,7 +174,7 @@ export function getDashboardCommandCenterProps({
   stageCoordination,
   workTasks,
   worktreeRootLabel,
-}: UseDashboardCommandCenterPropsParams): CommandCenterProps {
+}: DashboardCommandCenterPanelProps): CommandCenterProps {
   return {
     groupOptions,
     selectedGroupId,
