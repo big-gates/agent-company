@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useLoaderData } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -22,6 +22,7 @@ import { useDashboardCanvasLayout } from "@/app/composition/dashboard/use-dashbo
 import { useDashboardDirectiveFlow } from "@/app/composition/dashboard/use-dashboard-directive-flow";
 import { useDashboardMemberScorePolicy } from "@/app/composition/dashboard/use-dashboard-member-score-policy";
 import { useDashboardOverlayPanels } from "@/app/composition/dashboard/use-dashboard-overlay-panels";
+import { useDashboardPageEffects } from "@/app/composition/dashboard/use-dashboard-page-effects";
 import { useDashboardReportCenter } from "@/app/composition/dashboard/use-dashboard-report-center";
 import { useDashboardRuntimeActivity } from "@/app/composition/dashboard/use-dashboard-runtime-activity";
 import { useDashboardRuntimeInsights } from "@/app/composition/dashboard/use-dashboard-runtime-insights";
@@ -37,7 +38,6 @@ import { listGoalCards } from "@/features/goal-board/api/goals-api";
 import { queryKeys } from "@/shared/api/query-keys";
 import { useTerminalStore } from "@/shared/state/runtime-shell-store";
 import { useRuntimeControlStore } from "@/shared/state/runtime-workspace-store";
-import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
 
 export async function dashboardLoader() {
   const [agents, logs, goals] = await Promise.all([
@@ -56,7 +56,6 @@ export async function dashboardLoader() {
 
 export function DashboardPage() {
   const queryClient = useQueryClient();
-  usePageTitle("Spatial Agent Canvas");
   const summary = useLoaderData() as Awaited<ReturnType<typeof dashboardLoader>>;
   const { workdir, workdirs } = useRuntimeControlStore();
   const normalizedWorkdir = workdir.trim();
@@ -213,6 +212,14 @@ export function DashboardPage() {
     setDirectiveMessage,
     toUiErrorMessage,
   });
+  useDashboardPageEffects({
+    agents: agentsQuery.data,
+    normalizedWorkdir,
+    operatingMode: orgChartQuery.data?.operatingMode,
+    registerAgentAliases,
+    setDirectiveMessage,
+    setDirectiveOperatingMode,
+  });
 
   const {
     applyMemberScorePolicyMutation,
@@ -313,28 +320,6 @@ export function DashboardPage() {
     setDirectiveMessage,
     submitDirective: submitDirectiveMutation.mutateAsync,
   });
-
-  useEffect(() => {
-    if (!normalizedWorkdir) {
-      setDirectiveMessage("");
-      return;
-    }
-
-    if (orgChartQuery.data?.operatingMode) {
-      setDirectiveOperatingMode(orgChartQuery.data.operatingMode);
-    }
-  }, [normalizedWorkdir, orgChartQuery.data, setDirectiveOperatingMode]);
-
-  useEffect(() => {
-    agentsQuery.data?.forEach((agent) => {
-      registerAgentAliases(agent.id, [
-        agent.id,
-        agent.roleName,
-        agent.displayName,
-        agent.type,
-      ]);
-    });
-  }, [agentsQuery.data, registerAgentAliases]);
 
   const {
     activeExecutionMessage,
