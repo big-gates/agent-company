@@ -19,6 +19,9 @@ import { useLoaderData } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
+  DashboardAdvancedControls,
+} from "@/app/composition/dashboard/dashboard-advanced-controls";
+import {
   DashboardApprovalInbox,
   type DashboardApprovalInboxItem,
 } from "@/app/composition/dashboard/dashboard-approval-inbox";
@@ -5398,387 +5401,46 @@ export function DashboardPage() {
         />
 
         {/* ── 7. 하단 버튼 + 고급 설정 ── */}
-        <div className="ceo-bottom-row">
-          {normalizedWorkdir && (
-            <button
-              type="button"
-              className="ceo-terminal-btn"
-              onClick={() => setIsLogTerminalOpen(true)}
-            >
-              ❯_ 터미널
-            </button>
-          )}
-          <details className="ceo-advanced-details">
-            <summary className="ceo-advanced-summary">⚙ 고급 옵션 (숙련자 전용)</summary>
-            <div className="ceo-advanced-body">
-              <p className="ceo-adv-hint">
-                자동 실행으로 해결되지 않을 때만 설정을 변경하세요.
-              </p>
-              {shouldShowAdvancedRecoveryWarning && (
-                <p className="ceo-adv-hint">
-                  현재 작업은 자동 복구 중입니다. 즉시 변경보다 원인 확인을 먼저 권장합니다.
-                </p>
-              )}
-              {isAdvancedOptionLocked && (
-                <>
-                  <p className="ceo-adv-hint">
-                    승인 전결 조건이 충족되지 않아 고급 옵션 변경이 잠겨 있습니다.
-                  </p>
-                  <div className="ceo-adv-actions">
-                    <button
-                      type="button"
-                      className="ceo-btn-ghost"
-                      onClick={() => {
-                        document
-                          .querySelector(".ceo-inbox-section")
-                          ?.scrollIntoView({ behavior: "smooth", block: "start" });
-                      }}
-                    >
-                      승인 요청으로 이동
-                    </button>
-                  </div>
-                </>
-              )}
+        <DashboardAdvancedControls
+          showTerminalButton={Boolean(normalizedWorkdir)}
+          onOpenTerminal={() => setIsLogTerminalOpen(true)}
+          shouldShowAdvancedRecoveryWarning={shouldShowAdvancedRecoveryWarning}
+          isAdvancedOptionLocked={isAdvancedOptionLocked}
+          executionSettingsDraft={executionSettingsDraft}
+          setExecutionSettingsDraft={setExecutionSettingsDraft}
+          onResetExecutionSettings={() => {
+            if (!runtimeSettingsQuery.data?.execution) {
+              setExecutionSettingsDraft(DEFAULT_EXECUTION_SETTINGS);
+              return;
+            }
 
-              <fieldset className="ceo-adv-gated-area" disabled={isAdvancedOptionLocked}>
-                {/* 실행 설정 */}
-                <div className="ceo-adv-section">
-                  <p className="ceo-adv-title">실행 설정</p>
-                  <label className="ceo-adv-label">
-                    CLI 타임아웃 (ms)
-                    <input
-                      type="number"
-                      min={1000}
-                      step={1000}
-                      value={executionSettingsDraft.cliTimeoutMs}
-                      onChange={(event) =>
-                        setExecutionSettingsDraft((previous) => ({
-                          ...previous,
-                          cliTimeoutMs: Math.max(1000, Number(event.target.value) || 1000),
-                        }))
-                      }
-                    />
-                  </label>
-                  <label className="ceo-adv-label">
-                    기준 브랜치
-                    <input
-                      type="text"
-                      value={executionSettingsDraft.baseBranch}
-                      onChange={(event) =>
-                        setExecutionSettingsDraft((previous) => ({
-                          ...previous,
-                          baseBranch: event.target.value,
-                        }))
-                      }
-                      placeholder="main 또는 develop"
-                    />
-                  </label>
-                  <label className="ceo-adv-label ceo-adv-toggle">
-                    <input
-                      type="checkbox"
-                      checked={executionSettingsDraft.directiveAutoApprove}
-                      onChange={(event) =>
-                        setExecutionSettingsDraft((previous) => ({
-                          ...previous,
-                          directiveAutoApprove: event.target.checked,
-                        }))
-                      }
-                    />
-                    <span>Directive 자동 승인 ({executionSettingsDraft.directiveAutoApprove ? "켜짐" : "꺼짐"})</span>
-                  </label>
-                  <label className="ceo-adv-label">
-                    Codex 옵션
-                    <input
-                      type="text"
-                      value={executionSettingsDraft.codexExtraArgs}
-                      onChange={(event) =>
-                        setExecutionSettingsDraft((previous) => ({
-                          ...previous,
-                          codexExtraArgs: event.target.value,
-                        }))
-                      }
-                      placeholder="-s danger-full-access"
-                    />
-                  </label>
-                  <label className="ceo-adv-label">
-                    Claude 옵션
-                    <input
-                      type="text"
-                      value={executionSettingsDraft.claudeExtraArgs}
-                      onChange={(event) =>
-                        setExecutionSettingsDraft((previous) => ({
-                          ...previous,
-                          claudeExtraArgs: event.target.value,
-                        }))
-                      }
-                      placeholder="-p --dangerously-skip-permissions"
-                    />
-                  </label>
-                  <label className="ceo-adv-label">
-                    Gemini 옵션
-                    <input
-                      type="text"
-                      value={executionSettingsDraft.geminiExtraArgs}
-                      onChange={(event) =>
-                        setExecutionSettingsDraft((previous) => ({
-                          ...previous,
-                          geminiExtraArgs: event.target.value,
-                        }))
-                      }
-                      placeholder="-y -p"
-                    />
-                  </label>
-                  <p className="ceo-adv-title" style={{ marginTop: "12px" }}>추론 엔진 (Phase R1-R3)</p>
-                  <label className="ceo-adv-label">
-                    추론 프로바이더
-                    <select
-                      value={executionSettingsDraft.reasoningProvider ?? ""}
-                      onChange={(event) =>
-                        setExecutionSettingsDraft((previous) => ({
-                          ...previous,
-                          reasoningProvider: event.target.value || undefined,
-                        }))
-                      }
-                    >
-                      <option value="">자동 (claude)</option>
-                      <option value="claude">Claude</option>
-                      <option value="gemini">Gemini</option>
-                      <option value="codex">Codex</option>
-                    </select>
-                  </label>
-                  <label className="ceo-adv-label">
-                    추론 모델 (API 전용)
-                    <input
-                      type="text"
-                      value={executionSettingsDraft.reasoningModel ?? ""}
-                      onChange={(event) =>
-                        setExecutionSettingsDraft((previous) => ({
-                          ...previous,
-                          reasoningModel: event.target.value || undefined,
-                        }))
-                      }
-                      placeholder="claude-sonnet-4-6"
-                    />
-                  </label>
-                  <label className="ceo-adv-label">
-                    Thinking Budget (API 전용)
-                    <input
-                      type="number"
-                      min={1000}
-                      step={1000}
-                      value={executionSettingsDraft.reasoningThinkingBudget ?? 8000}
-                      onChange={(event) =>
-                        setExecutionSettingsDraft((previous) => ({
-                          ...previous,
-                          reasoningThinkingBudget: Math.max(1000, Number(event.target.value) || 8000),
-                        }))
-                      }
-                    />
-                  </label>
-                  <div className="ceo-adv-actions">
-                    <button
-                      type="button"
-                      className="ceo-btn-ghost"
-                      onClick={() => {
-                        if (!runtimeSettingsQuery.data?.execution) {
-                          setExecutionSettingsDraft(DEFAULT_EXECUTION_SETTINGS);
-                          return;
-                        }
-                        setExecutionSettingsDraft(runtimeSettingsQuery.data.execution);
-                      }}
-                      disabled={saveExecutionSettingsMutation.isPending}
-                    >
-                      되돌리기
-                    </button>
-                    <button
-                      type="button"
-                      className="ceo-btn-primary"
-                      onClick={() => saveExecutionSettingsMutation.mutate(executionSettingsDraft)}
-                      disabled={saveExecutionSettingsMutation.isPending}
-                    >
-                      {saveExecutionSettingsMutation.isPending ? "저장 중..." : "저장"}
-                    </button>
-                  </div>
-                </div>
-
-                {/* 작업 워크트리 */}
-                <div className="ceo-adv-section">
-                  <p className="ceo-adv-title">작업 워크트리</p>
-                  <p className="ceo-adv-hint">
-                    생성 위치: {runtimeWorktreesQuery.data?.root || `${normalizedWorkdir}/.agentCompany/worktrees`}
-                  </p>
-                  <div className="ceo-adv-actions">
-                    <button
-                      type="button"
-                      className="ceo-btn-ghost"
-                      onClick={() => void runtimeWorktreesQuery.refetch()}
-                      disabled={runtimeWorktreesQuery.isFetching}
-                    >
-                      {runtimeWorktreesQuery.isFetching ? "조회 중..." : "목록 새로고침"}
-                    </button>
-                    <button
-                      type="button"
-                      className="ceo-btn-danger"
-                      onClick={() => deleteAllRuntimeWorktreesMutation.mutate()}
-                      disabled={
-                        deleteAllRuntimeWorktreesMutation.isPending ||
-                        runtimeWorktreeItems.length === 0
-                      }
-                    >
-                      {deleteAllRuntimeWorktreesMutation.isPending
-                        ? "정리 중..."
-                        : "전체 삭제"}
-                    </button>
-                  </div>
-
-                  {runtimeWorktreeItems.length === 0 ? (
-                    <p className="ceo-adv-hint">현재 남아있는 작업 워크트리가 없습니다.</p>
-                  ) : (
-                    <div className="ceo-worktree-list">
-                      {runtimeWorktreeItems.map((item) => (
-                        <div key={item.key} className="ceo-worktree-item">
-                          <div className="ceo-worktree-meta">
-                            <code>{item.key}</code>
-                            <span>{item.branch || "-"}</span>
-                            <span>{item.head || "-"}</span>
-                          </div>
-                          <button
-                            type="button"
-                            className="ceo-btn-danger"
-                            onClick={() => deleteRuntimeWorktreeMutation.mutate(item.key)}
-                            disabled={deleteRuntimeWorktreeMutation.isPending}
-                          >
-                            삭제
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* 스케일링 정책 */}
-                <div className="ceo-adv-section">
-                  <p className="ceo-adv-title">스케일링 정책</p>
-                  <div className="ceo-adv-grid">
-                    <label className="ceo-adv-label">
-                      최소 인원
-                      <input
-                        type="number"
-                        min={0}
-                        value={scalingPolicyDraft.minMembers}
-                        onChange={(event) =>
-                          setScalingPolicyDraft((previous) => ({
-                            ...previous,
-                            minMembers: Math.max(0, Number(event.target.value) || 0),
-                          }))
-                        }
-                      />
-                    </label>
-                    <label className="ceo-adv-label">
-                      최대 인원
-                      <input
-                        type="number"
-                        min={scalingPolicyDraft.minMembers}
-                        value={scalingPolicyDraft.maxMembers}
-                        onChange={(event) =>
-                          setScalingPolicyDraft((previous) => ({
-                            ...previous,
-                            maxMembers: Math.max(previous.minMembers, Number(event.target.value) || previous.minMembers),
-                          }))
-                        }
-                      />
-                    </label>
-                    <label className="ceo-adv-label">
-                      처리량/인원
-                      <input
-                        type="number"
-                        min={1}
-                        value={scalingPolicyDraft.targetThroughputPerMember}
-                        onChange={(event) =>
-                          setScalingPolicyDraft((previous) => ({
-                            ...previous,
-                            targetThroughputPerMember: Math.max(1, Number(event.target.value) || 1),
-                          }))
-                        }
-                      />
-                    </label>
-                    <label className="ceo-adv-label">
-                      평가 주기 (초)
-                      <input
-                        type="number"
-                        min={10}
-                        value={scalingPolicyDraft.evaluationIntervalSec}
-                        onChange={(event) =>
-                          setScalingPolicyDraft((previous) => ({
-                            ...previous,
-                            evaluationIntervalSec: Math.max(10, Number(event.target.value) || 10),
-                          }))
-                        }
-                      />
-                    </label>
-                    <label className="ceo-adv-label">
-                      쿨다운 (초)
-                      <input
-                        type="number"
-                        min={60}
-                        value={scalingPolicyDraft.cooldownSec}
-                        onChange={(event) =>
-                          setScalingPolicyDraft((previous) => ({
-                            ...previous,
-                            cooldownSec: Math.max(60, Number(event.target.value) || 60),
-                          }))
-                        }
-                      />
-                    </label>
-                  </div>
-                  <div className="ceo-adv-actions">
-                    <button
-                      type="button"
-                      className="ceo-btn-ghost"
-                      onClick={() => saveScalingPolicyMutation.mutate(scalingPolicyDraft)}
-                      disabled={!normalizedWorkdir || saveScalingPolicyMutation.isPending}
-                    >
-                      {saveScalingPolicyMutation.isPending ? "저장 중..." : "정책 저장"}
-                    </button>
-                    <button
-                      type="button"
-                      className="ceo-btn-primary"
-                      onClick={() => reconcileScalingMutation.mutate("dashboard-manual")}
-                      disabled={!normalizedWorkdir || !selectedGroupId || reconcileScalingMutation.isPending}
-                    >
-                      {reconcileScalingMutation.isPending ? "처리 중..." : "Reconcile"}
-                    </button>
-                  </div>
-                </div>
-
-                {/* CEO 승인 계정 */}
-                <div className="ceo-adv-section">
-                  <p className="ceo-adv-title">CEO 승인 계정</p>
-                  <label className="ceo-adv-label">
-                    User ID
-                    <input
-                      type="text"
-                      value={approvalActor}
-                      onChange={(event) => setApprovalActor(event.target.value)}
-                      placeholder="ceo-user"
-                    />
-                  </label>
-                  <label className="ceo-adv-label">
-                    Token
-                    <input
-                      type="password"
-                      value={approvalToken}
-                      onChange={(event) => setApprovalToken(event.target.value)}
-                      placeholder="AGENT_COMPANY_USER_APPROVAL_TOKEN"
-                    />
-                  </label>
-                  <p className="ceo-adv-hint">토큰 미설정 시 User ID만으로 승인이 진행됩니다.</p>
-                </div>
-              </fieldset>
-
-            </div>
-          </details>
-        </div>
+            setExecutionSettingsDraft(runtimeSettingsQuery.data.execution);
+          }}
+          onSaveExecutionSettings={() => saveExecutionSettingsMutation.mutate(executionSettingsDraft)}
+          isSaveExecutionSettingsPending={saveExecutionSettingsMutation.isPending}
+          worktreeRootLabel={runtimeWorktreesQuery.data?.root || `${normalizedWorkdir}/.agentCompany/worktrees`}
+          runtimeWorktreeItems={runtimeWorktreeItems}
+          isRefreshingWorktrees={runtimeWorktreesQuery.isFetching}
+          onRefreshWorktrees={() => {
+            void runtimeWorktreesQuery.refetch();
+          }}
+          isDeleteAllWorktreesPending={deleteAllRuntimeWorktreesMutation.isPending}
+          onDeleteAllWorktrees={() => deleteAllRuntimeWorktreesMutation.mutate()}
+          isDeleteWorktreePending={deleteRuntimeWorktreeMutation.isPending}
+          onDeleteWorktree={(key) => deleteRuntimeWorktreeMutation.mutate(key)}
+          scalingPolicyDraft={scalingPolicyDraft}
+          setScalingPolicyDraft={setScalingPolicyDraft}
+          canSaveScalingPolicy={Boolean(normalizedWorkdir)}
+          isSaveScalingPolicyPending={saveScalingPolicyMutation.isPending}
+          onSaveScalingPolicy={() => saveScalingPolicyMutation.mutate(scalingPolicyDraft)}
+          canReconcileScaling={Boolean(normalizedWorkdir && selectedGroupId)}
+          isReconcileScalingPending={reconcileScalingMutation.isPending}
+          onReconcileScaling={() => reconcileScalingMutation.mutate("dashboard-manual")}
+          approvalActor={approvalActor}
+          approvalToken={approvalToken}
+          onApprovalActorChange={setApprovalActor}
+          onApprovalTokenChange={setApprovalToken}
+        />
 
       </section>
 
