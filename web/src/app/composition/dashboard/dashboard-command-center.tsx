@@ -1,0 +1,68 @@
+import type { ComponentProps } from "react";
+
+import { DashboardAdvancedControls } from "@/app/composition/dashboard/dashboard-advanced-controls";
+import { DashboardApprovalInbox } from "@/app/composition/dashboard/dashboard-approval-inbox";
+import { DashboardCycleOverview } from "@/app/composition/dashboard/dashboard-cycle-overview";
+import { DashboardDirectiveHero } from "@/app/composition/dashboard/dashboard-directive-hero";
+import { DashboardInsightsPanel } from "@/app/composition/dashboard/dashboard-insights-panel";
+import { DashboardTaskSection } from "@/app/composition/dashboard/dashboard-task-section";
+
+type GroupOption = {
+  groupId: string;
+  groupName: string;
+};
+
+interface DashboardCommandCenterProps {
+  advancedControlsProps: ComponentProps<typeof DashboardAdvancedControls>;
+  approvalInboxItems: ComponentProps<typeof DashboardApprovalInbox>["items"];
+  cycleOverviewProps: ComponentProps<typeof DashboardCycleOverview>;
+  groupOptions: GroupOption[];
+  heroProps: ComponentProps<typeof DashboardDirectiveHero>;
+  insightsProps: ComponentProps<typeof DashboardInsightsPanel>;
+  selectedGroupId: string;
+  taskSectionProps: ComponentProps<typeof DashboardTaskSection>;
+  onSelectedGroupChange: (value: string) => void;
+}
+
+export function DashboardCommandCenter({
+  advancedControlsProps,
+  approvalInboxItems,
+  cycleOverviewProps,
+  groupOptions,
+  heroProps,
+  insightsProps,
+  selectedGroupId,
+  taskSectionProps,
+  onSelectedGroupChange,
+}: DashboardCommandCenterProps) {
+  return (
+    <section className="team-capacity-panel ceo-command-center">
+      <header className="ceo-cc-header">
+        <div>
+          <p className="ceo-cc-eyebrow">CEO Command Center</p>
+          <h3 className="ceo-cc-title">지휘 본부</h3>
+        </div>
+        {groupOptions.length > 1 && (
+          <select
+            className="ceo-cc-group-select"
+            value={selectedGroupId}
+            onChange={(event) => onSelectedGroupChange(event.target.value)}
+          >
+            {groupOptions.map((group) => (
+              <option key={group.groupId} value={group.groupId}>
+                {group.groupName}
+              </option>
+            ))}
+          </select>
+        )}
+      </header>
+
+      <DashboardDirectiveHero {...heroProps} />
+      <DashboardInsightsPanel {...insightsProps} />
+      <DashboardCycleOverview {...cycleOverviewProps} />
+      <DashboardApprovalInbox items={approvalInboxItems} />
+      <DashboardTaskSection {...taskSectionProps} />
+      <DashboardAdvancedControls {...advancedControlsProps} />
+    </section>
+  );
+}

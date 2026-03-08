@@ -3,19 +3,9 @@ import { useLoaderData } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
-  DashboardAdvancedControls,
-} from "@/app/composition/dashboard/dashboard-advanced-controls";
-import {
-  DashboardApprovalInbox,
-} from "@/app/composition/dashboard/dashboard-approval-inbox";
-import {
-  DashboardCycleOverview,
-} from "@/app/composition/dashboard/dashboard-cycle-overview";
-import {
-  DashboardDirectiveHero,
-} from "@/app/composition/dashboard/dashboard-directive-hero";
+  DashboardCommandCenter,
+} from "@/app/composition/dashboard/dashboard-command-center";
 import { DashboardCanvasScene } from "@/app/composition/dashboard/dashboard-canvas-scene";
-import { DashboardInsightsPanel } from "@/app/composition/dashboard/dashboard-insights-panel";
 import { DashboardRuntimeOverlays } from "@/app/composition/dashboard/dashboard-runtime-overlays";
 import {
   toFriendlyActivityHistoryLabel,
@@ -26,7 +16,6 @@ import {
 } from "@/app/composition/dashboard/dashboard-runtime-presentation";
 import { DashboardAgentActivityRail } from "@/app/composition/dashboard/dashboard-agent-activity-rail";
 import { DashboardExecutiveSummaryBar } from "@/app/composition/dashboard/dashboard-executive-summary-bar";
-import { DashboardTaskSection } from "@/app/composition/dashboard/dashboard-task-section";
 import {
   dedupeNonEmptyStrings,
 } from "@/app/composition/dashboard/dashboard-storage";
@@ -407,107 +396,85 @@ export function DashboardPage() {
         truncateMessage={truncateMessage}
       />
 
-      <section className="team-capacity-panel ceo-command-center">
-        {/* ── 헤더 ── */}
-        <header className="ceo-cc-header">
-          <div>
-            <p className="ceo-cc-eyebrow">CEO Command Center</p>
-            <h3 className="ceo-cc-title">지휘 본부</h3>
-          </div>
-          {(orgChartQuery.data?.groups ?? []).length > 1 && (
-            <select
-              className="ceo-cc-group-select"
-              value={selectedGroupId}
-              onChange={(event) => setSelectedChiefGroupId(event.target.value)}
-            >
-              {(orgChartQuery.data?.groups ?? []).map((group) => (
-                <option key={group.groupId} value={group.groupId}>
-                  {group.groupName}
-                </option>
-              ))}
-            </select>
-          )}
-        </header>
-
-        {/* ── 1. CEO 지시 (HERO) ── */}
-        <DashboardDirectiveHero
-          hasChiefTarget={hasChiefTarget}
-          isSimpleDirectiveMode={isSimpleDirectiveMode}
-          directiveInstruction={directiveInstruction}
-          directivePriority={directivePriority}
-          directiveRiskLevel={directiveRiskLevel}
-          nextDirectiveSuggestionText={nextDirectiveSuggestionText}
-          onApplyNextDirectiveSuggestion={() => {
+      <DashboardCommandCenter
+        groupOptions={orgChartQuery.data?.groups ?? []}
+        selectedGroupId={selectedGroupId}
+        onSelectedGroupChange={setSelectedChiefGroupId}
+        heroProps={{
+          hasChiefTarget,
+          isSimpleDirectiveMode,
+          directiveInstruction,
+          directivePriority,
+          directiveRiskLevel,
+          nextDirectiveSuggestionText,
+          onApplyNextDirectiveSuggestion: () => {
             setDirectiveInstruction(nextDirectiveSuggestionText ?? "");
-          }}
-          onSelectSimpleMode={() => handleDirectiveModeChange("simple")}
-          onSelectAdvancedMode={() => handleDirectiveModeChange("advanced")}
-          onDirectiveInstructionChange={handleDirectiveInstructionChange}
-          onDirectivePriorityChange={setDirectivePriority}
-          onDirectiveRiskLevelChange={setDirectiveRiskLevel}
-          onSubmit={handleDirectiveHeroSubmit}
-          simpleDirectiveDraft={simpleDirectiveDraft}
-          simpleDirectiveDraftEdit={simpleDirectiveDraftEdit}
-          simpleDraftChecklist={simpleDraftChecklist}
-          onSimpleDraftGoalChange={handleSimpleDraftGoalChange}
-          onSimpleDraftTargetFilesChange={handleSimpleDraftTargetFilesChange}
-          onSimpleDraftVerificationCommandsChange={handleSimpleDraftVerificationCommandsChange}
-          onSimpleDraftNonGoalsChange={handleSimpleDraftNonGoalsChange}
-          onScopeReviewedChange={handleScopeReviewedChange}
-          onVerificationReviewedChange={handleVerificationReviewedChange}
-          onRegenerateSimpleDraft={handleRegenerateSimpleDraft}
-          canRegenerateSimpleDraft={
-            !draftDirectiveMutation.isPending && Boolean(directiveInstructionTrimmed)
-          }
-          hasSimpleDraftReady={hasSimpleDraftReady}
-          canSubmitSimpleDraft={canSubmitSimpleDraft}
-          isSubmitPending={submitDirectiveMutation.isPending}
-          isDraftPending={draftDirectiveMutation.isPending}
-          submitDisabled={directiveSubmitDisabled}
-          directiveMessage={directiveMessage}
-          directiveComplexityWarning={directiveComplexityWarning}
-          activeExecutionMessage={activeExecutionMessage}
-          showRuntimeControls={Boolean(normalizedWorkdir)}
-          runtimePaused={runtimePaused}
-          isPauseRuntimePending={pauseRuntimeMutation.isPending}
-          isResumeRuntimePending={resumeRuntimeMutation.isPending}
-          onPauseRuntime={() => pauseRuntimeMutation.mutate()}
-          onResumeRuntime={() => resumeRuntimeMutation.mutate()}
-        />
-
-        {/* ── 2. 현황 요약 KPI ── */}
-        <DashboardInsightsPanel
-          inProgressTaskCount={inProgressTaskCount}
-          inboxCount={runtimeStageContext.inbox.length}
-          completedTaskCount={completedTaskCount}
-          stageInputTokenSummaries={stageInputTokenSummaries}
-          stageTokenCalibrationSummaries={stageTokenCalibrationSummaries}
-          contextWarnings={contextWarnings}
-          memberScoreTuning={memberScoreTuning}
-          memberScoreRecommendationDistance={memberScoreRecommendationDistance}
-          canPreviewMemberScorePolicy={Boolean(memberScoreTuning && normalizedWorkdir)}
-          isPreviewMemberScorePolicyPending={previewMemberScorePolicyMutation.isPending}
-          onPreviewMemberScorePolicy={() => {
+          },
+          onSelectSimpleMode: () => handleDirectiveModeChange("simple"),
+          onSelectAdvancedMode: () => handleDirectiveModeChange("advanced"),
+          onDirectiveInstructionChange: handleDirectiveInstructionChange,
+          onDirectivePriorityChange: setDirectivePriority,
+          onDirectiveRiskLevelChange: setDirectiveRiskLevel,
+          onSubmit: handleDirectiveHeroSubmit,
+          simpleDirectiveDraft,
+          simpleDirectiveDraftEdit,
+          simpleDraftChecklist,
+          onSimpleDraftGoalChange: handleSimpleDraftGoalChange,
+          onSimpleDraftTargetFilesChange: handleSimpleDraftTargetFilesChange,
+          onSimpleDraftVerificationCommandsChange: handleSimpleDraftVerificationCommandsChange,
+          onSimpleDraftNonGoalsChange: handleSimpleDraftNonGoalsChange,
+          onScopeReviewedChange: handleScopeReviewedChange,
+          onVerificationReviewedChange: handleVerificationReviewedChange,
+          onRegenerateSimpleDraft: handleRegenerateSimpleDraft,
+          canRegenerateSimpleDraft:
+            !draftDirectiveMutation.isPending && Boolean(directiveInstructionTrimmed),
+          hasSimpleDraftReady,
+          canSubmitSimpleDraft,
+          isSubmitPending: submitDirectiveMutation.isPending,
+          isDraftPending: draftDirectiveMutation.isPending,
+          submitDisabled: directiveSubmitDisabled,
+          directiveMessage,
+          directiveComplexityWarning,
+          activeExecutionMessage,
+          showRuntimeControls: Boolean(normalizedWorkdir),
+          runtimePaused,
+          isPauseRuntimePending: pauseRuntimeMutation.isPending,
+          isResumeRuntimePending: resumeRuntimeMutation.isPending,
+          onPauseRuntime: () => pauseRuntimeMutation.mutate(),
+          onResumeRuntime: () => resumeRuntimeMutation.mutate(),
+        }}
+        insightsProps={{
+          inProgressTaskCount,
+          inboxCount: runtimeStageContext.inbox.length,
+          completedTaskCount,
+          stageInputTokenSummaries,
+          stageTokenCalibrationSummaries,
+          contextWarnings,
+          memberScoreTuning,
+          memberScoreRecommendationDistance,
+          canPreviewMemberScorePolicy: Boolean(memberScoreTuning && normalizedWorkdir),
+          isPreviewMemberScorePolicyPending: previewMemberScorePolicyMutation.isPending,
+          onPreviewMemberScorePolicy: () => {
             if (!memberScoreTuning) {
               return;
             }
             previewMemberScorePolicyMutation.mutate(memberScoreTuning.recommended);
-          }}
-          canApproveMemberScorePolicy={Boolean(memberScoreTuning && normalizedWorkdir)}
-          isApproveMemberScorePolicyPending={approveMemberScorePolicyMutation.isPending}
-          onApproveMemberScorePolicy={() => {
+          },
+          canApproveMemberScorePolicy: Boolean(memberScoreTuning && normalizedWorkdir),
+          isApproveMemberScorePolicyPending: approveMemberScorePolicyMutation.isPending,
+          onApproveMemberScorePolicy: () => {
             if (!memberScoreTuning) {
               return;
             }
             approveMemberScorePolicyMutation.mutate(memberScoreTuning.recommended);
-          }}
-          canApplyMemberScorePolicy={Boolean(
+          },
+          canApplyMemberScorePolicy: Boolean(
             memberScoreTuning &&
             normalizedWorkdir &&
             memberScorePolicyApproveResult?.approvalId,
-          )}
-          isApplyMemberScorePolicyPending={applyMemberScorePolicyMutation.isPending}
-          onApplyMemberScorePolicy={() => {
+          ),
+          isApplyMemberScorePolicyPending: applyMemberScorePolicyMutation.isPending,
+          onApplyMemberScorePolicy: () => {
             if (!memberScoreTuning || !memberScorePolicyApproveResult?.approvalId) {
               return;
             }
@@ -515,96 +482,88 @@ export function DashboardPage() {
               policy: memberScoreTuning.recommended,
               approvalId: memberScorePolicyApproveResult.approvalId,
             });
-          }}
-          canRollbackMemberScorePolicy={Boolean(normalizedWorkdir)}
-          isRollbackMemberScorePolicyPending={rollbackMemberScorePolicyMutation.isPending}
-          onRollbackMemberScorePolicy={() =>
-            rollbackMemberScorePolicyMutation.mutate("dashboard one-click")
-          }
-          memberScorePolicyPreviewResult={memberScorePolicyPreviewResult}
-          memberScorePolicyApproveResult={memberScorePolicyApproveResult}
-          memberScorePolicyApplyResult={memberScorePolicyApplyResult}
-          memberScorePolicyRollbackResult={memberScorePolicyRollbackResult}
-          experienceStats={experienceStats}
-          agentHeatmap={agentHeatmap}
-          cycleCompletion={cycleCompletion}
-          directiveHistory={directiveHistory}
-          experienceTimeline={experienceTimeline}
-        />
-
-        {/* ── 3. 사이클 단계 ── */}
-        <DashboardCycleOverview
-          stages={cycleStageItems}
-          onSelectStage={setFocusedStage}
-          stageSummaryText={stageSummaryText}
-          compoundStatusText={compoundFollowUpStatusText}
-          canApplyFollowUpDraft={canApplyFollowUpDraft}
-          onApplyFollowUpDraft={applyFollowUpDraft}
-          autoFollowUpEnabled={autoFollowUpEnabled}
-          canEnableAutoFollowUp={canEnableAutoFollowUp}
-          autoFollowUpStopAfterCurrent={autoFollowUpStopAfterCurrent}
-          onToggleAutoFollowUp={onToggleAutoFollowUp}
-          autoFollowUpHintText={autoFollowUpHintText}
-        />
-
-        {/* ── 5. 승인 필요 ── */}
-        <DashboardApprovalInbox items={approvalInboxItems} />
-
-        {/* ── 6. 업무 현황 ── */}
-        <DashboardTaskSection
-          workTasks={workTasks}
-          visibleWorkTasks={visibleWorkTasks}
-          agentProgressMap={agentProgressMap}
-          hasMoreWorkTasks={hasMoreWorkTasks}
-          hiddenWorkTaskCount={hiddenWorkTaskCount}
-          isTaskListExpanded={isTaskListExpanded}
-          isPausePending={pauseTaskMutation.isPending}
-          isResumePending={resumeTaskMutation.isPending}
-          isRetryPending={retryTaskMutation.isPending}
-          isDeletePending={deleteTaskMutation.isPending}
-          onToggleTaskListExpanded={() => setIsTaskListExpanded((previous) => !previous)}
-          onPauseTask={(workId) => pauseTaskMutation.mutate(workId)}
-          onResumeTask={(workId) => resumeTaskMutation.mutate(workId)}
-          onRetryTask={(workId) => retryTaskMutation.mutate(workId)}
-          onDeleteTask={(workId) => deleteTaskMutation.mutate(workId)}
-        />
-
-        {/* ── 7. 하단 버튼 + 고급 설정 ── */}
-        <DashboardAdvancedControls
-          showTerminalButton={Boolean(normalizedWorkdir)}
-          onOpenTerminal={openLogTerminal}
-          shouldShowAdvancedRecoveryWarning={shouldShowAdvancedRecoveryWarning}
-          isAdvancedOptionLocked={isAdvancedOptionLocked}
-          executionSettingsDraft={executionSettingsDraft}
-          setExecutionSettingsDraft={setExecutionSettingsDraft}
-          onResetExecutionSettings={resetExecutionSettingsDraft}
-          onSaveExecutionSettings={() => saveExecutionSettingsMutation.mutate(executionSettingsDraft)}
-          isSaveExecutionSettingsPending={saveExecutionSettingsMutation.isPending}
-          worktreeRootLabel={runtimeWorktreesQuery.data?.root || `${normalizedWorkdir}/.agentCompany/worktrees`}
-          runtimeWorktreeItems={runtimeWorktreeItems}
-          isRefreshingWorktrees={runtimeWorktreesQuery.isFetching}
-          onRefreshWorktrees={() => {
+          },
+          canRollbackMemberScorePolicy: Boolean(normalizedWorkdir),
+          isRollbackMemberScorePolicyPending: rollbackMemberScorePolicyMutation.isPending,
+          onRollbackMemberScorePolicy: () =>
+            rollbackMemberScorePolicyMutation.mutate("dashboard one-click"),
+          memberScorePolicyPreviewResult,
+          memberScorePolicyApproveResult,
+          memberScorePolicyApplyResult,
+          memberScorePolicyRollbackResult,
+          experienceStats,
+          agentHeatmap,
+          cycleCompletion,
+          directiveHistory,
+          experienceTimeline,
+        }}
+        cycleOverviewProps={{
+          stages: cycleStageItems,
+          onSelectStage: setFocusedStage,
+          stageSummaryText,
+          compoundStatusText: compoundFollowUpStatusText,
+          canApplyFollowUpDraft,
+          onApplyFollowUpDraft: applyFollowUpDraft,
+          autoFollowUpEnabled,
+          canEnableAutoFollowUp,
+          autoFollowUpStopAfterCurrent,
+          onToggleAutoFollowUp,
+          autoFollowUpHintText,
+        }}
+        approvalInboxItems={approvalInboxItems}
+        taskSectionProps={{
+          workTasks,
+          visibleWorkTasks,
+          agentProgressMap,
+          hasMoreWorkTasks,
+          hiddenWorkTaskCount,
+          isTaskListExpanded,
+          isPausePending: pauseTaskMutation.isPending,
+          isResumePending: resumeTaskMutation.isPending,
+          isRetryPending: retryTaskMutation.isPending,
+          isDeletePending: deleteTaskMutation.isPending,
+          onToggleTaskListExpanded: () => setIsTaskListExpanded((previous) => !previous),
+          onPauseTask: (workId) => pauseTaskMutation.mutate(workId),
+          onResumeTask: (workId) => resumeTaskMutation.mutate(workId),
+          onRetryTask: (workId) => retryTaskMutation.mutate(workId),
+          onDeleteTask: (workId) => deleteTaskMutation.mutate(workId),
+        }}
+        advancedControlsProps={{
+          showTerminalButton: Boolean(normalizedWorkdir),
+          onOpenTerminal: openLogTerminal,
+          shouldShowAdvancedRecoveryWarning,
+          isAdvancedOptionLocked,
+          executionSettingsDraft,
+          setExecutionSettingsDraft,
+          onResetExecutionSettings: resetExecutionSettingsDraft,
+          onSaveExecutionSettings: () =>
+            saveExecutionSettingsMutation.mutate(executionSettingsDraft),
+          isSaveExecutionSettingsPending: saveExecutionSettingsMutation.isPending,
+          worktreeRootLabel:
+            runtimeWorktreesQuery.data?.root || `${normalizedWorkdir}/.agentCompany/worktrees`,
+          runtimeWorktreeItems,
+          isRefreshingWorktrees: runtimeWorktreesQuery.isFetching,
+          onRefreshWorktrees: () => {
             void runtimeWorktreesQuery.refetch();
-          }}
-          isDeleteAllWorktreesPending={deleteAllRuntimeWorktreesMutation.isPending}
-          onDeleteAllWorktrees={() => deleteAllRuntimeWorktreesMutation.mutate()}
-          isDeleteWorktreePending={deleteRuntimeWorktreeMutation.isPending}
-          onDeleteWorktree={(key) => deleteRuntimeWorktreeMutation.mutate(key)}
-          scalingPolicyDraft={scalingPolicyDraft}
-          setScalingPolicyDraft={setScalingPolicyDraft}
-          canSaveScalingPolicy={Boolean(normalizedWorkdir)}
-          isSaveScalingPolicyPending={saveScalingPolicyMutation.isPending}
-          onSaveScalingPolicy={() => saveScalingPolicyMutation.mutate(scalingPolicyDraft)}
-          canReconcileScaling={Boolean(normalizedWorkdir && selectedGroupId)}
-          isReconcileScalingPending={reconcileScalingMutation.isPending}
-          onReconcileScaling={() => reconcileScalingMutation.mutate("dashboard-manual")}
-          approvalActor={approvalActor}
-          approvalToken={approvalToken}
-          onApprovalActorChange={setApprovalActor}
-          onApprovalTokenChange={setApprovalToken}
-        />
-
-      </section>
+          },
+          isDeleteAllWorktreesPending: deleteAllRuntimeWorktreesMutation.isPending,
+          onDeleteAllWorktrees: () => deleteAllRuntimeWorktreesMutation.mutate(),
+          isDeleteWorktreePending: deleteRuntimeWorktreeMutation.isPending,
+          onDeleteWorktree: (key) => deleteRuntimeWorktreeMutation.mutate(key),
+          scalingPolicyDraft,
+          setScalingPolicyDraft,
+          canSaveScalingPolicy: Boolean(normalizedWorkdir),
+          isSaveScalingPolicyPending: saveScalingPolicyMutation.isPending,
+          onSaveScalingPolicy: () => saveScalingPolicyMutation.mutate(scalingPolicyDraft),
+          canReconcileScaling: Boolean(normalizedWorkdir && selectedGroupId),
+          isReconcileScalingPending: reconcileScalingMutation.isPending,
+          onReconcileScaling: () => reconcileScalingMutation.mutate("dashboard-manual"),
+          approvalActor,
+          approvalToken,
+          onApprovalActorChange: setApprovalActor,
+          onApprovalTokenChange: setApprovalToken,
+        }}
+      />
 
       <DashboardCanvasScene
         activeDragId={activeDragId}
