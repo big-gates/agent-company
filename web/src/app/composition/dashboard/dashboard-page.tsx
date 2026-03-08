@@ -67,14 +67,13 @@ import { DashboardTaskSection } from "@/app/composition/dashboard/dashboard-task
 import { memberScorePolicyDistance } from "@/app/composition/dashboard/dashboard-member-score";
 import {
   dedupeNonEmptyStrings,
-  readSeenReportWorkIds,
-  saveSeenReportWorkIds,
 } from "@/app/composition/dashboard/dashboard-storage";
 import { useDashboardApprovalFlow } from "@/app/composition/dashboard/use-dashboard-approval-flow";
 import { useDashboardAdvancedControls } from "@/app/composition/dashboard/use-dashboard-advanced-controls";
 import { useDashboardAutoFollowUp } from "@/app/composition/dashboard/use-dashboard-auto-follow-up";
 import { useDashboardDirectiveFlow } from "@/app/composition/dashboard/use-dashboard-directive-flow";
 import { useDashboardMemberScorePolicy } from "@/app/composition/dashboard/use-dashboard-member-score-policy";
+import { useDashboardReports } from "@/app/composition/dashboard/use-dashboard-reports";
 import { useDashboardRuntimeTaskControls } from "@/app/composition/dashboard/use-dashboard-runtime-task-controls";
 import { useDashboardWorkTasks } from "@/app/composition/dashboard/use-dashboard-work-tasks";
 import {
@@ -298,17 +297,6 @@ export function DashboardPage() {
 
   const [agentActivityMap, setAgentActivityMap] = useState<Record<string, RuntimeEvent>>({});
   const [agentActivityHistoryMap, setAgentActivityHistoryMap] = useState<Record<string, RuntimeEvent[]>>({});
-  const [reportModalTask, setReportModalTask] = useState<{
-    workdir: string;
-    workId: string;
-    title: string;
-  } | null>(null);
-  const [isReportHubOpen, setIsReportHubOpen] = useState(false);
-  const [reportHubWorkdir, setReportHubWorkdir] = useState("");
-  const [seenReportWorkIdsByWorkdir, setSeenReportWorkIdsByWorkdir] = useState<
-    Record<string, string[]>
-  >({});
-  const [reportRefetchKey, setReportRefetchKey] = useState(0);
   const [reportingPulses, setReportingPulses] = useState<Array<{ from: string; to: string; id: string }>>([]);
   const [commandPulses, setCommandPulses] = useState<Array<{ from: string; to: string; id: string }>>([]);
   const [receivingState, setReceivingState] = useState<Record<string, boolean>>({});
@@ -317,27 +305,6 @@ export function DashboardPage() {
   const previousActivityRef = useRef<Record<string, boolean>>({});
   const storedPositionIdsRef = useRef<Set<string>>(new Set());
   const layoutFetchSeqRef = useRef(0);
-
-  const markReportWorkIdsAsSeen = useCallback((workdir: string, workIds: string[]) => {
-    const normalized = workdir.trim();
-    if (!normalized || workIds.length === 0) {
-      return;
-    }
-
-    setSeenReportWorkIdsByWorkdir((previous) => {
-      const existing = previous[normalized] ?? readSeenReportWorkIds(normalized);
-      const merged = dedupeNonEmptyStrings([...existing, ...workIds]);
-      if (merged.length === existing.length && merged.every((value, index) => value === existing[index])) {
-        return previous;
-      }
-
-      saveSeenReportWorkIds(normalized, merged);
-      return {
-        ...previous,
-        [normalized]: merged,
-      };
-    });
-  }, []);
 
   const toggleAddPanel = () => {
     const nextOpen = !isAddPanelOpen;
@@ -573,31 +540,21 @@ export function DashboardPage() {
       ]),
     [normalizedWorkdir, runtimeSettingsQuery.data?.workdirs, workdirs],
   );
-
-  useEffect(() => {
-    if (!normalizedWorkdir) {
-      setReportHubWorkdir("");
-      return;
-    }
-
-    setReportHubWorkdir(normalizedWorkdir);
-    setSeenReportWorkIdsByWorkdir((previous) => {
-      if (previous[normalizedWorkdir]) {
-        return previous;
-      }
-      return {
-        ...previous,
-        [normalizedWorkdir]: readSeenReportWorkIds(normalizedWorkdir),
-      };
-    });
-  }, [normalizedWorkdir]);
-
-  useEffect(() => {
-    if (reportHubWorkdir && reportWorkdirOptions.includes(reportHubWorkdir)) {
-      return;
-    }
-    setReportHubWorkdir(reportWorkdirOptions[0] ?? "");
-  }, [reportHubWorkdir, reportWorkdirOptions]);
+  const {
+    currentSeenReportWorkIds,
+    incrementReportRefetchKey,
+    isReportHubOpen,
+    markReportWorkIdsAsSeen,
+    reportHubWorkdir,
+    reportModalTask,
+    reportRefetchKey,
+    setIsReportHubOpen,
+    setReportHubWorkdir,
+    setReportModalTask,
+  } = useDashboardReports({
+    normalizedWorkdir,
+    reportWorkdirOptions,
+  });
   const nextDirectiveSuggestionText =
     nextDirectiveSuggestion?.hasSuggestion
       ? nextDirectiveSuggestion.suggestedNextDirective ?? null
@@ -1061,7 +1018,7 @@ export function DashboardPage() {
           parsed.payload.workdir === normalizedWorkdir &&
           parsed.payload.line.includes("[cycle-summary] 저장 완료")
         ) {
-          setReportRefetchKey((k) => k + 1);
+          incrementReportRefetchKey();
         }
 
         // Phase 60: WORK 진행률 스트리밍 — stream="progress", line="PROGRESS:{pct}:{desc}"
@@ -1369,7 +1326,6 @@ export function DashboardPage() {
     setDirectiveMessage,
   });
 
-  const currentSeenReportWorkIds = seenReportWorkIdsByWorkdir[normalizedWorkdir] ?? [];
   const {
     activeExecutionMessage,
     completedWorkTasks,
