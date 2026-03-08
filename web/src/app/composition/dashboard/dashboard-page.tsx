@@ -19,6 +19,31 @@ import { useLoaderData } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
+  ACTIVITY_HISTORY_LIMIT,
+  ACTIVITY_RECENT_MS,
+  CENTER_STACK_OFFSET,
+  clampZoom,
+  DEFAULT_AGENT_SIZE,
+  DEFAULT_EXECUTION_SETTINGS,
+  DEFAULT_SCALING_POLICY,
+  SCALING_FEED_LIMIT,
+  TASK_LIST_INITIAL_VISIBLE_COUNT,
+} from "@/app/composition/dashboard/dashboard-defaults";
+import { memberScorePolicyDistance } from "@/app/composition/dashboard/dashboard-member-score";
+import {
+  APPROVAL_USER_ID_KEY,
+  APPROVAL_USER_TOKEN_KEY,
+  dedupeNonEmptyStrings,
+  joinSimpleDraftItems,
+  readAutoFollowUpEnabled,
+  readLocalStorageValue,
+  readSeenReportWorkIds,
+  saveAutoFollowUpEnabled,
+  saveLocalStorageValue,
+  saveSeenReportWorkIds,
+  splitSimpleDraftItems,
+} from "@/app/composition/dashboard/dashboard-storage";
+import {
   getAgentLayout,
   listAgents,
   saveAgentLayout,
@@ -118,37 +143,6 @@ import {
 import { useRuntimeControlStore } from "@/shared/state/runtime-workspace-store";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
 
-const MIN_ZOOM = 0.1;
-const MAX_ZOOM = 3;
-const DEFAULT_AGENT_SIZE: ElementSize = { width: 453, height: 553 };
-const CENTER_STACK_OFFSET = 24;
-const ACTIVITY_RECENT_MS = 45_000;
-const ACTIVITY_HISTORY_LIMIT = 5;
-const SCALING_FEED_LIMIT = 18;
-const TASK_LIST_INITIAL_VISIBLE_COUNT = 5;
-
-const DEFAULT_SCALING_POLICY: RuntimeScalingPolicy = {
-  minMembers: 0,
-  maxMembers: 6,
-  targetThroughputPerMember: 2,
-  evaluationIntervalSec: 60,
-  cooldownSec: 600,
-};
-
-const DEFAULT_EXECUTION_SETTINGS: RuntimeExecutionSettings = {
-  cliTimeoutMs: 3_600_000,
-  baseBranch: "main",
-  directiveAutoApprove: false,
-  codexExtraArgs: "",
-  claudeExtraArgs: "",
-  geminiExtraArgs: "",
-};
-
-const APPROVAL_USER_ID_KEY = "agent-company.approval.user-id";
-const APPROVAL_USER_TOKEN_KEY = "agent-company.approval.user-token";
-const AUTO_FOLLOW_UP_ENABLED_KEY_PREFIX = "agent-company.auto-follow-up.enabled.";
-const REPORT_SEEN_WORK_IDS_KEY_PREFIX = "agent-company.report-seen.work-ids.";
-
 const AgentCreateFormLazy = lazy(async () => {
   const module = await import("@/features/agent-management/ui/agent-create-form");
   return { default: module.AgentCreateForm };
@@ -158,157 +152,6 @@ const OrganizationPageLazy = lazy(async () => {
   const module = await import("@/features/organization/routes/organization-page");
   return { default: module.OrganizationPage };
 });
-
-function clampZoom(value: number) {
-  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, value));
-}
-
-function readLocalStorageValue(key: string, fallback: string) {
-  if (typeof window === "undefined") {
-    return fallback;
-  }
-
-  const loaded = window.localStorage.getItem(key);
-  if (!loaded) {
-    return fallback;
-  }
-
-  const normalized = loaded.trim();
-  return normalized || fallback;
-}
-
-function saveLocalStorageValue(key: string, value: string) {
-  if (typeof window === "undefined") {
-    return;
-  }
-
-  const normalized = value.trim();
-  if (!normalized) {
-    window.localStorage.removeItem(key);
-    return;
-  }
-
-  window.localStorage.setItem(key, normalized);
-}
-
-function buildAutoFollowUpEnabledStorageKey(workdir: string) {
-  return `${AUTO_FOLLOW_UP_ENABLED_KEY_PREFIX}${workdir}`;
-}
-
-function readAutoFollowUpEnabled(workdir: string): boolean {
-  const normalizedWorkdir = workdir.trim();
-  if (!normalizedWorkdir) {
-    return false;
-  }
-
-  return (
-    readLocalStorageValue(
-      buildAutoFollowUpEnabledStorageKey(normalizedWorkdir),
-      "false",
-    ) === "true"
-  );
-}
-
-function saveAutoFollowUpEnabled(workdir: string, enabled: boolean) {
-  const normalizedWorkdir = workdir.trim();
-  if (!normalizedWorkdir) {
-    return;
-  }
-
-  saveLocalStorageValue(
-    buildAutoFollowUpEnabledStorageKey(normalizedWorkdir),
-    enabled ? "true" : "",
-  );
-}
-
-function buildReportSeenWorkIdsStorageKey(workdir: string) {
-  return `${REPORT_SEEN_WORK_IDS_KEY_PREFIX}${workdir}`;
-}
-
-function dedupeNonEmptyStrings(values: string[]) {
-  return Array.from(
-    new Set(
-      values
-        .map((value) => value.trim())
-        .filter((value) => value.length > 0),
-    ),
-  );
-}
-
-function splitSimpleDraftItems(raw: string, maxItems = 12) {
-  const normalized = raw.trim();
-  if (!normalized) {
-    return [];
-  }
-  const tokens = normalized.includes("\n")
-    ? normalized.split("\n")
-    : normalized.split(/[,;]+/);
-  return dedupeNonEmptyStrings(tokens).slice(0, maxItems);
-}
-
-function joinSimpleDraftItems(values: string[]) {
-  return dedupeNonEmptyStrings(values).join("\n");
-}
-
-function memberScorePolicyDistance(a: RuntimeMemberScorePolicy, b: RuntimeMemberScorePolicy) {
-  return (
-    Math.abs(a.baseImplementationProfileBonus - b.baseImplementationProfileBonus) +
-    Math.abs(a.backendMatchBonus - b.backendMatchBonus) +
-    Math.abs(a.backendFallbackBonus - b.backendFallbackBonus) +
-    Math.abs(a.ragMatchBonus - b.ragMatchBonus) +
-    Math.abs(a.ragFallbackBonus - b.ragFallbackBonus) +
-    Math.abs(a.frontendMatchBonus - b.frontendMatchBonus) +
-    Math.abs(a.frontendFallbackBonus - b.frontendFallbackBonus) +
-    Math.abs(a.qualityMatchBonus - b.qualityMatchBonus) +
-    Math.abs(a.qualityFallbackBonus - b.qualityFallbackBonus) +
-    Math.abs(a.highRiskBonus - b.highRiskBonus)
-  );
-}
-
-function readSeenReportWorkIds(workdir: string): string[] {
-  const normalizedWorkdir = workdir.trim();
-  if (!normalizedWorkdir) {
-    return [];
-  }
-
-  const raw = readLocalStorageValue(
-    buildReportSeenWorkIdsStorageKey(normalizedWorkdir),
-    "",
-  );
-  if (!raw) {
-    return [];
-  }
-
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-    return dedupeNonEmptyStrings(
-      parsed.filter((item): item is string => typeof item === "string"),
-    );
-  } catch {
-    return [];
-  }
-}
-
-function saveSeenReportWorkIds(workdir: string, workIds: string[]) {
-  const normalizedWorkdir = workdir.trim();
-  if (!normalizedWorkdir) {
-    return;
-  }
-
-  const deduped = dedupeNonEmptyStrings(workIds);
-  if (deduped.length === 0) {
-    saveLocalStorageValue(buildReportSeenWorkIdsStorageKey(normalizedWorkdir), "");
-    return;
-  }
-
-  saveLocalStorageValue(
-    buildReportSeenWorkIdsStorageKey(normalizedWorkdir),
-    JSON.stringify(deduped),
-  );
-}
 
 function isRuntimeSocketMessage(value: unknown): value is RuntimeSocketMessage {
   if (!value || typeof value !== "object") {
