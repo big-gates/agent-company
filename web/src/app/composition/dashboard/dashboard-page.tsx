@@ -25,6 +25,10 @@ import {
   DashboardApprovalInbox,
   type DashboardApprovalInboxItem,
 } from "@/app/composition/dashboard/dashboard-approval-inbox";
+import {
+  DashboardCycleOverview,
+  type DashboardCycleStageItem,
+} from "@/app/composition/dashboard/dashboard-cycle-overview";
 import { DashboardAgentActivityRail } from "@/app/composition/dashboard/dashboard-agent-activity-rail";
 import {
   ACTIVITY_HISTORY_LIMIT,
@@ -3871,6 +3875,20 @@ export function DashboardPage() {
   );
 
   const liveAgentCount = agentsQuery.data?.length ?? summary.agentCount;
+  const cycleStageItems: DashboardCycleStageItem[] = EXECUTION_STAGES.map((stage) => ({
+    stage,
+    label: STAGE_GUIDES[stage].label,
+    progress: runtimeStageContext.stageProgress[stage],
+    ceoAction: STAGE_GUIDES[stage].ceoAction,
+  }));
+  const stageSummaryText = runtimeStageContext.stageSummary
+    ? truncateMessage(runtimeStageContext.stageSummary, 100)
+    : null;
+  const autoFollowUpHintText = autoFollowUpEnabled
+    ? autoFollowUpStopAfterCurrentRef.current
+      ? "자동 연쇄 실행 OFF 예약: 현재 실행 중인 1건 완료 후 중지합니다."
+      : "자동 연쇄 실행 ON: 중간에 OFF로 바꾸기 전까지, 후속 제안이 감지되면 자동으로 실행합니다."
+    : null;
   const approvalInboxItems: DashboardApprovalInboxItem[] = runtimeStageContext.inbox.map((item) => {
     const transition = resolveInboxTransition(item);
     const blockedGuide = item.stage === "BLOCKED" ? buildBlockedGuide(item) : null;
@@ -5285,98 +5303,52 @@ export function DashboardPage() {
         </section>
 
         {/* ── 3. 사이클 단계 ── */}
-        <div className="ceo-cycle-bar">
-          {EXECUTION_STAGES.map((stage, index) => {
-            const progress = runtimeStageContext.stageProgress[stage];
-            return (
-              <div key={stage} className="ceo-cycle-step-wrapper">
-                <button
-                  type="button"
-                  className={`ceo-cycle-step ceo-cycle-${progress}`}
-                  onClick={() => setFocusedStage(stage)}
-                  title={STAGE_GUIDES[stage].ceoAction}
-                >
-                  <span className="ceo-cycle-dot">
-                    {progress === "done" ? "✓" : progress === "current" ? "●" : String(index + 1)}
-                  </span>
-                  <span className="ceo-cycle-label">{STAGE_GUIDES[stage].label}</span>
-                </button>
-                {index < EXECUTION_STAGES.length - 1 && (
-                  <span className={`ceo-cycle-connector${progress === "done" ? " ceo-cycle-connector-done" : ""}`} />
-                )}
-              </div>
-            );
-          })}
-        </div>
-        {runtimeStageContext.stageSummary && (
-          <p className="ceo-stage-summary-text">
-            {truncateMessage(runtimeStageContext.stageSummary, 100)}
-          </p>
-        )}
+        <DashboardCycleOverview
+          stages={cycleStageItems}
+          onSelectStage={setFocusedStage}
+          stageSummaryText={stageSummaryText}
+          compoundStatusText={compoundFollowUpStatusText}
+          canApplyFollowUpDraft={canApplyFollowUpDraft}
+          onApplyFollowUpDraft={() => {
+            if (!compoundFollowUpSuggestion?.directiveDraft) {
+              setDirectiveMessage("반영할 후속 directive 초안이 아직 없습니다.");
+              return;
+            }
 
-        {/* ── 4. COMPOUND 후속 제안 ── */}
-        <div className="ceo-compound-suggest">
-          <p className="ceo-compound-suggest-text">{compoundFollowUpStatusText}</p>
-          <div className="ceo-compound-suggest-actions">
-            <button
-              type="button"
-              className="ceo-compound-suggest-btn"
-              disabled={!canApplyFollowUpDraft}
-              onClick={() => {
-                if (!compoundFollowUpSuggestion?.directiveDraft) {
-                  setDirectiveMessage("반영할 후속 directive 초안이 아직 없습니다.");
-                  return;
-                }
-                setDirectiveInstruction(compoundFollowUpSuggestion.directiveDraft);
-                setDirectiveMessage("COMPOUND 후속 제안을 지시 입력창에 반영했습니다.");
-              }}
-            >
-              ↑ 지시로 반영
-            </button>
-            <button
-              type="button"
-              className={`ceo-compound-suggest-btn${autoFollowUpEnabled ? " ceo-compound-suggest-btn-active" : ""}`}
-              disabled={!autoFollowUpEnabled && !canEnableAutoFollowUp}
-              aria-pressed={autoFollowUpEnabled}
-              onClick={() => {
-                if (autoFollowUpEnabled) {
-                  if (submitDirectiveMutation.isPending || autoFollowUpSubmittingRef.current) {
-                    autoFollowUpStopAfterCurrentRef.current = true;
-                    setDirectiveMessage("현재 진행 중인 후속 실행이 끝나면 자동 연쇄 실행을 중지합니다.");
-                    return;
-                  }
-                  autoFollowUpStopAfterCurrentRef.current = false;
-                  autoFollowUpRetryAfterMsRef.current = 0;
-                  setAutoFollowUpEnabledForCurrentWorkdir(false);
-                  setDirectiveMessage("후속 자동 연쇄 실행을 중지했습니다.");
-                  return;
-                }
-                if (!hasChiefTarget) {
-                  setDirectiveMessage("자동 후속 실행 전 orchestrator 에이전트를 최소 1명 생성해 주세요.");
-                  return;
-                }
-                autoFollowUpSubmittedKeysRef.current.clear();
-                autoFollowUpStopAfterCurrentRef.current = false;
-                autoFollowUpRetryAfterMsRef.current = 0;
-                setAutoFollowUpEnabledForCurrentWorkdir(true);
-                setDirectiveMessage("자동 연쇄 실행을 ON으로 전환했습니다. 후속 제안이 나오면 계속 자동 실행합니다.");
-              }}
-            >
-              {autoFollowUpEnabled
-                ? autoFollowUpStopAfterCurrentRef.current
-                  ? "↻ 자동 연쇄 실행 ON (중지 예약)"
-                  : "↻ 자동 연쇄 실행 ON"
-                : "↻ 자동 연쇄 실행 OFF"}
-            </button>
-          </div>
-        </div>
-        {autoFollowUpEnabled && (
-          <p className="ceo-feedback-meta">
-            {autoFollowUpStopAfterCurrentRef.current
-              ? "자동 연쇄 실행 OFF 예약: 현재 실행 중인 1건 완료 후 중지합니다."
-              : "자동 연쇄 실행 ON: 중간에 OFF로 바꾸기 전까지, 후속 제안이 감지되면 자동으로 실행합니다."}
-          </p>
-        )}
+            setDirectiveInstruction(compoundFollowUpSuggestion.directiveDraft);
+            setDirectiveMessage("COMPOUND 후속 제안을 지시 입력창에 반영했습니다.");
+          }}
+          autoFollowUpEnabled={autoFollowUpEnabled}
+          canEnableAutoFollowUp={canEnableAutoFollowUp}
+          autoFollowUpStopAfterCurrent={autoFollowUpStopAfterCurrentRef.current}
+          onToggleAutoFollowUp={() => {
+            if (autoFollowUpEnabled) {
+              if (submitDirectiveMutation.isPending || autoFollowUpSubmittingRef.current) {
+                autoFollowUpStopAfterCurrentRef.current = true;
+                setDirectiveMessage("현재 진행 중인 후속 실행이 끝나면 자동 연쇄 실행을 중지합니다.");
+                return;
+              }
+
+              autoFollowUpStopAfterCurrentRef.current = false;
+              autoFollowUpRetryAfterMsRef.current = 0;
+              setAutoFollowUpEnabledForCurrentWorkdir(false);
+              setDirectiveMessage("후속 자동 연쇄 실행을 중지했습니다.");
+              return;
+            }
+
+            if (!hasChiefTarget) {
+              setDirectiveMessage("자동 후속 실행 전 orchestrator 에이전트를 최소 1명 생성해 주세요.");
+              return;
+            }
+
+            autoFollowUpSubmittedKeysRef.current.clear();
+            autoFollowUpStopAfterCurrentRef.current = false;
+            autoFollowUpRetryAfterMsRef.current = 0;
+            setAutoFollowUpEnabledForCurrentWorkdir(true);
+            setDirectiveMessage("자동 연쇄 실행을 ON으로 전환했습니다. 후속 제안이 나오면 계속 자동 실행합니다.");
+          }}
+          autoFollowUpHintText={autoFollowUpHintText}
+        />
 
         {/* ── 5. 승인 필요 ── */}
         <DashboardApprovalInbox items={approvalInboxItems} />
