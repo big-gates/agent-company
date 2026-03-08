@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import type { Agent } from "@/features/agent-management/model/types";
-import type { WindowPosition, ElementSize } from "@/features/agent-management/store/terminal-store";
+import type { ElementSize, WindowPosition } from "@/shared/state/runtime-shell-store";
 
 type AgentConnectionMapProps = {
   agents: Agent[];

@@ -4,8 +4,8 @@ import { listAgents } from "@/features/agent-management/api/agents-api";
 import { useAgentEditorStore } from "@/features/agent-management/store/agent-editor-store";
 import { AgentCreateForm } from "@/features/agent-management/ui/agent-create-form";
 import { AgentCharacterCard } from "@/features/agent-management/ui/agent-character-card";
-import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
 import { queryKeys } from "@/shared/api/query-keys";
+import { useRuntimeControlStore } from "@/shared/state/runtime-workspace-store";
 import { PageShell } from "@/shared/ui/components/page-shell";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
 

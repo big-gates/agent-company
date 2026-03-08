@@ -17,8 +17,8 @@ import type {
   RuntimeSnapshot,
   RuntimeSocketMessage,
 } from "@/features/runtime-control/model/runtime-types";
-import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
 import { queryKeys } from "@/shared/api/query-keys";
+import { useRuntimeControlStore } from "@/shared/state/runtime-workspace-store";
 import { cn } from "@/shared/utils/cn";
 import { TeamTemplateGallery } from "@/features/runtime-control/ui/team-template-gallery";
 

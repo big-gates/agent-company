@@ -2,16 +2,16 @@ import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
-  getRuntimeOrgChart,
-  validateRuntimeApproval,
-} from "@/features/runtime-control/api/runtime-api";
-import { updateAgent } from "@/features/agent-management/api/agents-api";
-import type { Agent } from "@/features/agent-management/model/types";
+  getOrganizationChart,
+  updateOrganizationAgent,
+  validateOrganizationApproval,
+} from "@/features/organization/api/organization-api";
 import type {
-  RuntimeApprovalValidateResult,
-} from "@/features/runtime-control/model/runtime-types";
-import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
+  OrganizationAgentUpdate,
+  OrganizationApprovalValidateResult,
+} from "@/features/organization/model/organization-types";
 import { queryKeys } from "@/shared/api/query-keys";
+import { useRuntimeControlStore } from "@/shared/state/runtime-workspace-store";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
 import { cn } from "@/shared/utils/cn";
 
@@ -44,11 +44,11 @@ export function OrganizationPage() {
     "low" | "high" | "unknown"
   >("unknown");
   const [validationResult, setValidationResult] =
-    useState<RuntimeApprovalValidateResult | null>(null);
+    useState<OrganizationApprovalValidateResult | null>(null);
 
   const orgChartQuery = useQuery({
     queryKey: queryKeys.runtime.orgChart(normalizedWorkdir || "none"),
-    queryFn: () => getRuntimeOrgChart(normalizedWorkdir),
+    queryFn: () => getOrganizationChart(normalizedWorkdir),
     enabled: !!normalizedWorkdir,
     staleTime: 30_000,
     refetchOnWindowFocus: false,
@@ -117,7 +117,7 @@ export function OrganizationPage() {
   }, [nodes, selectedApproverAgentId, selectedRule]);
 
   const validateMutation = useMutation({
-    mutationFn: validateRuntimeApproval,
+    mutationFn: validateOrganizationApproval,
     onSuccess: (response) => {
       setValidationResult(response);
     },
@@ -125,8 +125,8 @@ export function OrganizationPage() {
 
   const queryClient = useQueryClient();
   const updateMutation = useMutation({
-    mutationFn: (args: { agentId: string; updates: Partial<Agent> }) => 
-      updateAgent(normalizedWorkdir, args.agentId, args.updates),
+    mutationFn: (args: { agentId: string; updates: OrganizationAgentUpdate }) =>
+      updateOrganizationAgent(normalizedWorkdir, args.agentId, args.updates),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.runtime.orgChart(normalizedWorkdir) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.agents.list(normalizedWorkdir) });

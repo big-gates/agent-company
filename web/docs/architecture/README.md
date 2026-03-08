@@ -23,7 +23,7 @@
 |---|---|---|---|
 | App | `src/app/` | 앱 초기 설정, 진입점 | `main.tsx`, `routes/`, `providers/`, `styles/` |
 | Features | `src/features/` | 도메인별 기능 모듈 | 각 도메인의 `ui/`, `model/`, `api/`, `schema/`, `store/`, `routes/` |
-| Shared | `src/shared/` | 공용 유틸리티 (도메인 비종속) | `api/`, `ui/`, `types/`, `utils/`, `state/`, `lib/` |
+| Shared | `src/shared/` | 공용 유틸리티 + cross-feature 앱 셸 인프라 | `api/`, `ui/`, `types/`, `utils/`, `state/`, `lib/` |
 
 ### 의존 방향
 
@@ -104,13 +104,15 @@ features/{feature-name}/
 
 | 경로 | 역할 |
 |---|---|
-| `api/http-client.ts` | HTTP 클라이언트 설정 (base URL, 인터셉터) |
+| `api/http-client.ts` | 공통 HTTP 클라이언트 유틸리티 |
+| `api/runtime-client.ts` | 런타임 API base URL, JSON/text 요청, WebSocket URL 해석 |
+| `api/runtime-workspace-api.ts` | 워킹 디렉터리/설정 파일처럼 여러 feature가 공유하는 워크스페이스 설정 API |
 | `api/query-keys.ts` | TanStack Query 키 팩토리 |
 | `ui/components/` | 공통 UI 컴포넌트 (PageShell 등) |
 | `ui/hooks/` | 공용 커스텀 훅 |
 | `types/` | 공용 타입 선언 (환경변수 등) |
 | `utils/` | 유틸리티 함수 |
-| `state/` | Zustand 스토어 팩토리 함수 |
+| `state/` | Zustand 스토어 팩토리 + 여러 feature가 함께 쓰는 앱 셸/워크스페이스 스토어 |
 | `lib/` | 서드파티 라이브러리 래퍼 (telemetry, sentry, zod error-map 등) |
 
 ---

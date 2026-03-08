@@ -7,7 +7,7 @@
 | 상태 유형 | 도구 | 위치 | 용도 |
 |---|---|---|---|
 | 서버 상태 | TanStack Query | `features/*/api/` | API 데이터 캐싱, 동기화, 재시도 |
-| 클라이언트 전역 상태 | Zustand | `features/*/store/` | UI 전역 상태, WebSocket 상태 |
+| 클라이언트 전역 상태 | Zustand | `features/*/store/`, `shared/state/` | UI 전역 상태, WebSocket 상태, cross-feature 워크스페이스 상태 |
 | 로컬 UI 상태 | `useState` / `useReducer` | 컴포넌트 내부 | 토글, 폼 입력, 모달 열기/닫기 |
 | URL 상태 | React Router `searchParams` | `features/*/routes/` | 필터, 페이지네이션, 탭 선택 |
 | 폼 상태 | React Hook Form | `features/*/ui/` | 폼 입력값, 유효성 검증 상태 |
@@ -92,8 +92,12 @@ export function useOrders(categoryId: string) {
 
 ```
 features/{feature-name}/store/{feature-name}-store.ts
-shared/state/create-store.ts  (팩토리 함수)
+shared/state/create-store.ts                 # 스토어 팩토리
+shared/state/runtime-*-store.ts             # 여러 feature가 함께 쓰는 앱 셸/워크스페이스 스토어
 ```
+
+- 특정 feature 안에서만 쓰는 상태는 계속 `features/*/store/`에 둔다.
+- 워킹 디렉터리 선택, 공용 터미널/캔버스 상태처럼 여러 feature가 직접 의존하는 상태만 `shared/state/`로 올린다.
 
 ### 4-3. 스토어 생성 패턴
 

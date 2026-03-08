@@ -27,11 +27,6 @@ import {
 import { AgentCharacterCard } from "@/features/agent-management/ui/agent-character-card";
 import { AgentConnectionMap } from "@/features/agent-management/ui/agent-connection-map";
 import { AgentWindow } from "@/features/agent-management/ui/agent-window";
-import {
-  type ElementSize,
-  type WindowPosition,
-  useTerminalStore,
-} from "@/features/agent-management/store/terminal-store";
 import { listCommunicationLogs } from "@/features/communication-log/api/logs-api";
 import { listGoalCards } from "@/features/goal-board/api/goals-api";
 import {
@@ -114,8 +109,13 @@ import {
 import { RuntimeLogTerminal } from "@/features/runtime-control/ui/runtime-log-terminal";
 import { ReportsHubModal } from "@/features/runtime-control/ui/reports-hub-modal";
 import { WorkReportModal } from "@/features/runtime-control/ui/work-report-modal";
-import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
 import { queryKeys } from "@/shared/api/query-keys";
+import {
+  type ElementSize,
+  type WindowPosition,
+  useTerminalStore,
+} from "@/shared/state/runtime-shell-store";
+import { useRuntimeControlStore } from "@/shared/state/runtime-workspace-store";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
 
 const MIN_ZOOM = 0.1;

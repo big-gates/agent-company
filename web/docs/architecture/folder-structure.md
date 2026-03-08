@@ -21,11 +21,11 @@ src/
 │   ├── {feature-b}/                  # 기능 모듈 B
 │   └── ...
 └── shared/                           # 공유 유틸리티 (도메인 비종속)
-    ├── api/                          # HTTP 클라이언트, 쿼리 키
+    ├── api/                          # HTTP 클라이언트, 쿼리 키, cross-feature 런타임 인프라 API
     ├── ui/                           # 공용 컴포넌트, 훅
     ├── types/                        # 공용 타입 선언
     ├── utils/                        # 유틸리티 함수
-    ├── state/                        # 스토어 팩토리
+    ├── state/                        # 스토어 팩토리 + cross-feature 전역 스토어
     └── lib/                          # 서드파티 라이브러리 래퍼
 ```
 
@@ -172,7 +172,7 @@ import { OrderListPanel } from '@/features/order-management';
 ### 새 공유 모듈 추가 시
 
 - [ ] `src/shared/` 하위 적절한 디렉토리에 배치
-- [ ] 도메인 비종속성 확인 (특정 feature에 의존하지 않는지)
+- [ ] 도메인 비종속성 확인 또는 cross-feature 앱 셸 인프라인지 확인
 - [ ] 필요 시 barrel 파일(`index.ts`) 갱신
 
 ### 새 라이브러리 래퍼 추가 시

@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
-import { useTerminalStore } from "@/features/agent-management/store/terminal-store";
-import { getRuntimeWebSocketUrl } from "@/features/runtime-control/api/runtime-api";
 import { RuntimeControlPanel } from "@/features/runtime-control/ui/runtime-control-panel";
-import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
+import { getRuntimeWebSocketUrl } from "@/shared/api/runtime-client";
+import { useTerminalStore } from "@/shared/state/runtime-shell-store";
+import { useRuntimeControlStore } from "@/shared/state/runtime-workspace-store";
 import { cn } from "@/shared/utils/cn";
 
 function extractWorkdirLabel(path: string) {

@@ -8,6 +8,7 @@
 |---|---|
 | 스토어 팩토리 | `src/shared/state/create-store.ts` |
 | Feature 스토어 | `src/features/*/store/*-store.ts` |
+| Cross-feature 전역 스토어 | `src/shared/state/*-store.ts` |
 | 스토어 프로바이더 (필요 시) | `src/app/providers/store-provider.tsx` |
 
 ### 사용 범위
@@ -17,6 +18,7 @@
 | UI 전역 상태 (사이드바, 선택 상태) | O |
 | WebSocket 연결 및 메시지 상태 | O |
 | 에디터/터미널 상태 | O |
+| 여러 feature가 공유하는 워크스페이스/앱 셸 상태 | O (`shared/state/`) |
 | 서버 데이터 캐시 | X (TanStack Query 사용) |
 | 폼 입력 상태 | X (React Hook Form 사용) |
 | 로컬 컴포넌트 상태 | X (useState 사용) |

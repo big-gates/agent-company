@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { useTerminalStore } from "@/features/agent-management/store/terminal-store";
+import { useTerminalStore } from "@/shared/state/runtime-shell-store";
 
 export function AgentTerminal() {
   const { openWindows, closeWindow } = useTerminalStore();

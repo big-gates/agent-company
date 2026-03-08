@@ -3,20 +3,20 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
 import { useForm } from "react-hook-form";
 
+import {
+  getAgentGuidelines,
+  getAgentProviders,
+} from "@/features/agent-management/api/agent-runtime-api";
+import type { AgentGuidelineRole } from "@/features/agent-management/model/agent-runtime";
 import { createAgent } from "@/features/agent-management/api/agents-api";
 import type { AgentType, OrgLevel } from "@/features/agent-management/model/types";
 import {
   type AgentFormValues,
   agentFormSchema,
 } from "@/features/agent-management/schema/agent-form-schema";
-import {
-  getRuntimeAgentGuidelines,
-  getRuntimeProviders,
-} from "@/features/runtime-control/api/runtime-api";
-import type { RuntimeAgentGuidelineRole } from "@/features/runtime-control/model/runtime-types";
-import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
 import { queryKeys } from "@/shared/api/query-keys";
 import { getFieldErrorMessage } from "@/shared/lib/zod/error-map";
+import { useRuntimeControlStore } from "@/shared/state/runtime-workspace-store";
 
 type AgentCreateFormProps = {
   onSuccess: () => void;
@@ -63,7 +63,7 @@ function resolveRecommendedProvider(
   );
 }
 
-const fallbackGuidelineRoles: RuntimeAgentGuidelineRole[] = [
+const fallbackGuidelineRoles: AgentGuidelineRole[] = [
   {
     roleName: "strategy-orchestrator",
     orgLevel: "orchestrator",
@@ -93,14 +93,14 @@ export function AgentCreateForm({ onSuccess }: AgentCreateFormProps) {
 
   const providersQuery = useQuery({
     queryKey: queryKeys.runtime.providers(),
-    queryFn: getRuntimeProviders,
+    queryFn: getAgentProviders,
     staleTime: 30_000,
     refetchOnWindowFocus: false,
   });
 
   const guidelineQuery = useQuery({
     queryKey: queryKeys.runtime.agentGuidelines(normalizedWorkdir || "none"),
-    queryFn: () => getRuntimeAgentGuidelines(normalizedWorkdir),
+    queryFn: () => getAgentGuidelines(normalizedWorkdir),
     enabled: !!normalizedWorkdir,
     staleTime: 60_000,
     refetchOnWindowFocus: false,

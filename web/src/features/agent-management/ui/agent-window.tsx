@@ -1,12 +1,12 @@
 import { useState, useRef, useEffect } from "react";
 import { useMutation } from "@tanstack/react-query";
-import type { Agent } from "@/features/agent-management/model/types";
-import { useTerminalStore } from "@/features/agent-management/store/terminal-store";
 import {
-  cancelRuntimeCommand,
-  sendRuntimeCommand,
-} from "@/features/runtime-control/api/runtime-api";
-import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
+  cancelAgentCommand,
+  sendAgentCommand,
+} from "@/features/agent-management/api/agent-runtime-api";
+import type { Agent } from "@/features/agent-management/model/types";
+import { useTerminalStore } from "@/shared/state/runtime-shell-store";
+import { useRuntimeControlStore } from "@/shared/state/runtime-workspace-store";
 import { cn } from "@/shared/utils/cn";
 
 type AgentWindowProps = {
@@ -99,7 +99,7 @@ export function AgentWindow({ agent, logs, embedded = false }: AgentWindowProps)
 
   const commandMutation = useMutation({
     mutationFn: (command: string) =>
-      sendRuntimeCommand(workdir, agent.id, agent.type, command),
+      sendAgentCommand(workdir, agent.id, agent.type, command),
     onSuccess: (response) => {
       setAgentBusy(agent.id, response.requestId);
       appendLog(agent.id, `[system] command accepted (${response.requestId})`);
@@ -113,7 +113,7 @@ export function AgentWindow({ agent, logs, embedded = false }: AgentWindowProps)
   });
   const cancelMutation = useMutation({
     mutationFn: (requestId: string) =>
-      cancelRuntimeCommand(workdir, agent.id, requestId),
+      cancelAgentCommand(workdir, agent.id, requestId),
     onSuccess: (response) => {
       appendLog(agent.id, `[system] 취소 요청 전송 (${response.requestId})`);
     },

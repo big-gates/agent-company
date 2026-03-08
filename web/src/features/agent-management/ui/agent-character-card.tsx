@@ -8,15 +8,20 @@ import {
   updateAgent,
 } from "@/features/agent-management/api/agents-api";
 import type { Agent, AgentType } from "@/features/agent-management/model/types";
-import { useTerminalStore } from "@/features/agent-management/store/terminal-store";
-import type { RuntimeEvent } from "@/features/runtime-control/model/runtime-types";
-import { useRuntimeControlStore } from "@/features/runtime-control/store/runtime-control-store";
 import { queryKeys } from "@/shared/api/query-keys";
+import { useTerminalStore } from "@/shared/state/runtime-shell-store";
+import { useRuntimeControlStore } from "@/shared/state/runtime-workspace-store";
 import { cn } from "@/shared/utils/cn";
+
+type AgentActivityEvent = {
+  stage?: string;
+  title?: string;
+  workId?: string;
+};
 
 type AgentCharacterCardProps = {
   agent: Agent;
-  latestEvent?: RuntimeEvent;
+  latestEvent?: AgentActivityEvent;
   activitySummary?: {
     status?: "busy" | "active" | "warning" | "idle";
     statusLabel: string;
@@ -63,7 +68,7 @@ function AgentStatusPanel({
   activitySummary,
   themeColor,
 }: {
-  latestEvent?: RuntimeEvent;
+  latestEvent?: AgentActivityEvent;
   activitySummary?: {
     status?: "busy" | "active" | "warning" | "idle";
     statusLabel: string;

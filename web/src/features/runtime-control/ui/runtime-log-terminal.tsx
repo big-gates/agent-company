@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { useTerminalStore } from "@/features/agent-management/store/terminal-store";
 import { getLatestLogs } from "@/features/runtime-control/api/runtime-api";
+import { useTerminalStore } from "@/shared/state/runtime-shell-store";
 
 type Props = {
   workdir: string;
