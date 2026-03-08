@@ -2,7 +2,7 @@ import {
   DndContext,
   DragOverlay,
 } from "@dnd-kit/core";
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import { useLoaderData } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -33,8 +33,6 @@ import {
   buildStageSummaryText,
 } from "@/app/composition/dashboard/dashboard-stage-presentation";
 import {
-  STAGE_GUIDES,
-  buildStageDirectiveTemplate,
   isApprovalGateBlockedItem,
 } from "@/app/composition/dashboard/dashboard-stage-workflow";
 import { DashboardAgentActivityRail } from "@/app/composition/dashboard/dashboard-agent-activity-rail";
@@ -51,6 +49,7 @@ import { useDashboardAutoFollowUp } from "@/app/composition/dashboard/use-dashbo
 import { useDashboardCanvasLayout } from "@/app/composition/dashboard/use-dashboard-canvas-layout";
 import { useDashboardDirectiveFlow } from "@/app/composition/dashboard/use-dashboard-directive-flow";
 import { useDashboardMemberScorePolicy } from "@/app/composition/dashboard/use-dashboard-member-score-policy";
+import { useDashboardOverlayPanels } from "@/app/composition/dashboard/use-dashboard-overlay-panels";
 import { useDashboardReports } from "@/app/composition/dashboard/use-dashboard-reports";
 import { useDashboardRuntimeActivity } from "@/app/composition/dashboard/use-dashboard-runtime-activity";
 import { useDashboardRuntimeTaskControls } from "@/app/composition/dashboard/use-dashboard-runtime-task-controls";
@@ -70,13 +69,11 @@ import {
   getExperienceStats,
   getExperienceTimeline,
   getNextDirectiveSuggestion,
-  getRuntimeAgentGuidelines,
   getRuntimeOrgChart,
   getRuntimeSettings,
   getRuntimeStatus,
   getRuntimeMetrics,
   getRuntimeScalingPolicy,
-  getRuntimeScalingStatus,
   getRuntimeWorktrees,
 } from "@/features/runtime-control/api/runtime-api";
 import type {
@@ -86,8 +83,6 @@ import type {
   ExperienceStats,
   ExperienceTimeline,
   NextDirectiveSuggestion,
-  RuntimeMemberScorePolicy,
-  RuntimeScalingStatus,
   RuntimeSnapshot,
   RuntimeWorktreeItem,
 } from "@/features/runtime-control/model/runtime-types";
@@ -131,26 +126,25 @@ export function DashboardPage() {
   const queryClient = useQueryClient();
   usePageTitle("Spatial Agent Canvas");
   const summary = useLoaderData() as Awaited<ReturnType<typeof dashboardLoader>>;
-  const [isAddPanelOpen, setAddPanelOpen] = useState(false);
-  const [isOrgPanelOpen, setOrgPanelOpen] = useState(false);
-  const [isLogTerminalOpen, setIsLogTerminalOpen] = useState(false);
   const { workdir, workdirs } = useRuntimeControlStore();
   const normalizedWorkdir = workdir.trim();
   const [selectedChiefGroupId, setSelectedChiefGroupId] = useState("");
   const [directiveMessage, setDirectiveMessage] = useState("");
   const [focusedStage, setFocusedStage] = useState<ExecutionStage>("PLAN");
-
-  const toggleAddPanel = () => {
-    const nextOpen = !isAddPanelOpen;
-    if (nextOpen && normalizedWorkdir) {
-      void queryClient.fetchQuery({
-        queryKey: queryKeys.runtime.agentGuidelines(normalizedWorkdir),
-        queryFn: () => getRuntimeAgentGuidelines(normalizedWorkdir),
-        staleTime: 0,
-      }).catch(() => undefined);
-    }
-    setAddPanelOpen(nextOpen);
-  };
+  const {
+    closeAddPanel,
+    closeLogTerminal,
+    closeOrganization,
+    isAddPanelOpen,
+    isLogTerminalOpen,
+    isOrgPanelOpen,
+    openLogTerminal,
+    toggleAddPanel,
+    toggleOrganization,
+  } = useDashboardOverlayPanels({
+    normalizedWorkdir,
+    queryClient,
+  });
 
   // Spatial State
   const {
@@ -215,16 +209,6 @@ export function DashboardPage() {
     queryFn: () => getRuntimeScalingPolicy(normalizedWorkdir),
     enabled: !!normalizedWorkdir,
     staleTime: 10_000,
-  });
-
-  const scalingStatusQuery = useQuery({
-    queryKey: queryKeys.runtime.scalingStatus(
-      normalizedWorkdir || "none",
-      selectedGroupId || "none",
-    ),
-    queryFn: () => getRuntimeScalingStatus(normalizedWorkdir, selectedGroupId),
-    enabled: !!normalizedWorkdir && !!selectedGroupId,
-    staleTime: 5_000,
   });
 
   const runtimeSettingsQuery = useQuery({
@@ -499,20 +483,6 @@ export function DashboardPage() {
     });
   }, [agentsQuery.data, registerAgentAliases]);
 
-  const selectedGroup = useMemo(
-    () =>
-      orgChartQuery.data?.groups.find((group) => group.groupId === selectedGroupId) ?? null,
-    [orgChartQuery.data, selectedGroupId],
-  );
-
-  const currentScalingStatus =
-    scalingStatusQuery.data ??
-    (selectedGroupId
-      ? (queryClient.getQueryData(
-          queryKeys.runtime.scalingStatus(normalizedWorkdir, selectedGroupId),
-        ) as RuntimeScalingStatus | undefined)
-      : undefined);
-
   const runtimeSnapshot =
     runtimeStatusQuery.data ??
     (normalizedWorkdir
@@ -582,22 +552,6 @@ export function DashboardPage() {
     }
   }, [runtimeStageContext.currentStage]);
 
-  const focusedStageGuide = STAGE_GUIDES[focusedStage];
-  const focusedStageTemplate = useMemo(
-    () =>
-      buildStageDirectiveTemplate(focusedStage, {
-        workId: runtimeStageContext.activeWorkId,
-        title: runtimeStageContext.activeTitle,
-        status: runtimeStageContext.activeStatus,
-      }),
-    [
-      focusedStage,
-      runtimeStageContext.activeStatus,
-      runtimeStageContext.activeTitle,
-      runtimeStageContext.activeWorkId,
-    ],
-  );
-
   const liveAgentCount = agentsQuery.data?.length ?? summary.agentCount;
   const cycleStageItems = useMemo(
     () => buildDashboardCycleStageItems(runtimeStageContext),
@@ -666,7 +620,7 @@ export function DashboardPage() {
       {isLogTerminalOpen && normalizedWorkdir && (
         <RuntimeLogTerminal
           workdir={normalizedWorkdir}
-          onClose={() => setIsLogTerminalOpen(false)}
+          onClose={closeLogTerminal}
         />
       )}
       <DashboardExecutiveSummaryBar
@@ -857,7 +811,7 @@ export function DashboardPage() {
         {/* ── 7. 하단 버튼 + 고급 설정 ── */}
         <DashboardAdvancedControls
           showTerminalButton={Boolean(normalizedWorkdir)}
-          onOpenTerminal={() => setIsLogTerminalOpen(true)}
+          onOpenTerminal={openLogTerminal}
           shouldShowAdvancedRecoveryWarning={shouldShowAdvancedRecoveryWarning}
           isAdvancedOptionLocked={isAdvancedOptionLocked}
           executionSettingsDraft={executionSettingsDraft}
@@ -961,7 +915,7 @@ export function DashboardPage() {
             setReportHubWorkdir(nextWorkdir);
             setIsReportHubOpen(true);
           }}
-          onToggleOrganization={() => setOrgPanelOpen(!isOrgPanelOpen)}
+          onToggleOrganization={toggleOrganization}
           onToggleAddPanel={toggleAddPanel}
           addAgentPopover={
             isAddPanelOpen ? (
@@ -982,7 +936,7 @@ export function DashboardPage() {
                   <button
                     type="button"
                     className="add-agent-popover-close"
-                    onClick={() => setAddPanelOpen(false)}
+                    onClick={closeAddPanel}
                   >
                     ×
                   </button>
@@ -994,7 +948,7 @@ export function DashboardPage() {
                     </p>
                   }
                 >
-                  <AgentCreateFormLazy onSuccess={() => setAddPanelOpen(false)} />
+                  <AgentCreateFormLazy onSuccess={closeAddPanel} />
                 </Suspense>
               </section>
             ) : null
@@ -1032,7 +986,7 @@ export function DashboardPage() {
                   <button
                     type="button"
                     className="add-agent-popover-close"
-                    onClick={() => setOrgPanelOpen(false)}
+                    onClick={closeOrganization}
                   >
                     ×
                   </button>
