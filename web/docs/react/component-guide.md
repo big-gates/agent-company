@@ -217,6 +217,12 @@ export function PageShell({ title, children, actions }: PageShellProps) {
 | 도메인 용어가 컴포넌트명에 포함 | `features/`에 유지 (예: `OrderCard`) |
 | 범용 UI 요소 (Button, Modal 등) | `shared/ui/components/`에 배치 |
 
+### 4-3. App Composition 컴포넌트
+
+- 여러 feature를 조합하지만 어느 한 feature에도 속하지 않는 화면 조립 컴포넌트는 `app/composition/{screen-name}/`에 둔다.
+- 예: 앱 레이아웃, 대시보드 조립 화면, route-level orchestration 컴포넌트
+- 이 경우에도 파일명은 `kebab-case.tsx`, export는 named export를 유지한다.
+
 ---
 
 ## 5. Props 타이핑 규칙

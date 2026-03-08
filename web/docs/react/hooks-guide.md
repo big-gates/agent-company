@@ -15,6 +15,7 @@
 |---|---|---|
 | Feature 전용 스토어 훅 | `features/{feature-name}/store/` | `features/order-management/store/order-filter-store.ts` |
 | Feature 전용 UI 훅 | `features/{feature-name}/ui/` (컴포넌트와 같은 디렉토리) | 해당 컴포넌트에서만 사용하는 로직 분리 |
+| App composition 전용 훅 | `app/composition/{screen-name}/` | route/layout 조립 화면에서만 사용하는 WebSocket, UI 오케스트레이션 훅 |
 | 공유 훅 | `shared/ui/hooks/` | `shared/ui/hooks/use-page-title.ts` |
 | TanStack Query 훅 | `features/{feature-name}/api/` (API 함수와 함께) | API 함수 파일 내 커스텀 query 훅 |
 

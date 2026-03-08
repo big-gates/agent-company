@@ -7,6 +7,7 @@ src/
 ├── app/                              # 앱 계층: 진입점, 라우트, 프로바이더
 │   ├── main.tsx                      # React 앱 진입점
 │   ├── composition/                  # cross-feature 페이지/화면 조립
+│   │   └── {screen-name}/            # 조립 화면과 로컬 보조 컴포넌트/훅
 │   ├── providers/                    # 전역 프로바이더 설정
 │   │   ├── query-client.tsx          # TanStack Query 클라이언트
 │   │   ├── router.tsx                # React Router 라우터
@@ -180,6 +181,7 @@ import { OrderListPanel } from '@/features/order-management';
 
 - [ ] 여러 feature를 동시에 조합하지만 어느 한 feature에도 속하지 않는지 확인
 - [ ] `src/app/composition/{screen-name}/` 아래에 화면 조립 로직 배치
+- [ ] composition 전용 보조 컴포넌트/훅도 같은 디렉토리에 함께 배치
 - [ ] `src/app/routes/*.tsx`는 import/re-export만 담당하도록 유지
 
 ### 새 라이브러리 래퍼 추가 시
