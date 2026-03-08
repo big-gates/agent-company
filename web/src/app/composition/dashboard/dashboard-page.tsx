@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useLoaderData } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -16,16 +16,13 @@ import {
 } from "@/app/composition/dashboard/dashboard-runtime-presentation";
 import { DashboardAgentActivityRail } from "@/app/composition/dashboard/dashboard-agent-activity-rail";
 import { DashboardExecutiveSummaryBar } from "@/app/composition/dashboard/dashboard-executive-summary-bar";
-import {
-  dedupeNonEmptyStrings,
-} from "@/app/composition/dashboard/dashboard-storage";
 import { useDashboardApprovalFlow } from "@/app/composition/dashboard/use-dashboard-approval-flow";
 import { useDashboardAdvancedControls } from "@/app/composition/dashboard/use-dashboard-advanced-controls";
 import { useDashboardCanvasLayout } from "@/app/composition/dashboard/use-dashboard-canvas-layout";
 import { useDashboardDirectiveFlow } from "@/app/composition/dashboard/use-dashboard-directive-flow";
 import { useDashboardMemberScorePolicy } from "@/app/composition/dashboard/use-dashboard-member-score-policy";
 import { useDashboardOverlayPanels } from "@/app/composition/dashboard/use-dashboard-overlay-panels";
-import { useDashboardReports } from "@/app/composition/dashboard/use-dashboard-reports";
+import { useDashboardReportCenter } from "@/app/composition/dashboard/use-dashboard-report-center";
 import { useDashboardRuntimeActivity } from "@/app/composition/dashboard/use-dashboard-runtime-activity";
 import { useDashboardRuntimeInsights } from "@/app/composition/dashboard/use-dashboard-runtime-insights";
 import { useDashboardRuntimeQueries } from "@/app/composition/dashboard/use-dashboard-runtime-queries";
@@ -125,6 +122,25 @@ export function DashboardPage() {
     normalizedWorkdir,
   });
   const {
+    currentSeenReportWorkIds,
+    incrementReportRefetchKey,
+    isReportHubOpen,
+    markReportWorkIdsAsSeen,
+    openReports,
+    reportHubWorkdir,
+    reportModalTask,
+    reportRefetchKey,
+    reportWorkdirOptions,
+    setIsReportHubOpen,
+    setReportHubWorkdir,
+    setReportModalTask,
+  } = useDashboardReportCenter({
+    normalizedWorkdir,
+    runtimeSettingWorkdirs: runtimeSettingsQuery.data?.workdirs,
+    setDirectiveMessage,
+    workdirs,
+  });
+  const {
     agentHeatmap,
     contextWarnings,
     cycleCompletion,
@@ -138,31 +154,6 @@ export function DashboardPage() {
     stageTokenCalibrationSummaries,
   } = useDashboardRuntimeInsights({
     normalizedWorkdir,
-  });
-
-  const reportWorkdirOptions = useMemo(
-    () =>
-      dedupeNonEmptyStrings([
-        normalizedWorkdir,
-        ...(runtimeSettingsQuery.data?.workdirs ?? []),
-        ...workdirs,
-      ]),
-    [normalizedWorkdir, runtimeSettingsQuery.data?.workdirs, workdirs],
-  );
-  const {
-    currentSeenReportWorkIds,
-    incrementReportRefetchKey,
-    isReportHubOpen,
-    markReportWorkIdsAsSeen,
-    reportHubWorkdir,
-    reportModalTask,
-    reportRefetchKey,
-    setIsReportHubOpen,
-    setReportHubWorkdir,
-    setReportModalTask,
-  } = useDashboardReports({
-    normalizedWorkdir,
-    reportWorkdirOptions,
   });
   const {
     activityNowMs,
@@ -586,19 +577,7 @@ export function DashboardPage() {
         isOrgPanelOpen={isOrgPanelOpen}
         onCloseAddPanel={closeAddPanel}
         onCloseOrganization={closeOrganization}
-        onOpenReports={() => {
-          const nextWorkdir = normalizedWorkdir || reportWorkdirOptions[0] || "";
-          if (!nextWorkdir) {
-            setDirectiveMessage("먼저 워킹디렉토리를 선택해 주세요.");
-            return;
-          }
-          markReportWorkIdsAsSeen(
-            normalizedWorkdir,
-            completedWorkTasks.map((task) => task.workId),
-          );
-          setReportHubWorkdir(nextWorkdir);
-          setIsReportHubOpen(true);
-        }}
+        onOpenReports={() => openReports(completedWorkTasks.map((task) => task.workId))}
         onToggleAddPanel={toggleAddPanel}
         onToggleOrganization={toggleOrganization}
         openWindows={openWindows}
