@@ -4,7 +4,7 @@ import {
 } from "@dnd-kit/core";
 import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import { useLoaderData } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
   DashboardAdvancedControls,
@@ -26,15 +26,6 @@ import {
   toUiErrorMessage,
   truncateMessage,
 } from "@/app/composition/dashboard/dashboard-runtime-presentation";
-import { buildDashboardStageContext } from "@/app/composition/dashboard/dashboard-runtime-stage-context";
-import {
-  buildDashboardApprovalInboxItems,
-  buildDashboardCycleStageItems,
-  buildStageSummaryText,
-} from "@/app/composition/dashboard/dashboard-stage-presentation";
-import {
-  isApprovalGateBlockedItem,
-} from "@/app/composition/dashboard/dashboard-stage-workflow";
 import { DashboardAgentActivityRail } from "@/app/composition/dashboard/dashboard-agent-activity-rail";
 import { DashboardExecutiveSummaryBar } from "@/app/composition/dashboard/dashboard-executive-summary-bar";
 import { DashboardFloatingActions } from "@/app/composition/dashboard/dashboard-floating-actions";
@@ -45,13 +36,13 @@ import {
 } from "@/app/composition/dashboard/dashboard-storage";
 import { useDashboardApprovalFlow } from "@/app/composition/dashboard/use-dashboard-approval-flow";
 import { useDashboardAdvancedControls } from "@/app/composition/dashboard/use-dashboard-advanced-controls";
-import { useDashboardAutoFollowUp } from "@/app/composition/dashboard/use-dashboard-auto-follow-up";
 import { useDashboardCanvasLayout } from "@/app/composition/dashboard/use-dashboard-canvas-layout";
 import { useDashboardDirectiveFlow } from "@/app/composition/dashboard/use-dashboard-directive-flow";
 import { useDashboardMemberScorePolicy } from "@/app/composition/dashboard/use-dashboard-member-score-policy";
 import { useDashboardOverlayPanels } from "@/app/composition/dashboard/use-dashboard-overlay-panels";
 import { useDashboardReports } from "@/app/composition/dashboard/use-dashboard-reports";
 import { useDashboardRuntimeActivity } from "@/app/composition/dashboard/use-dashboard-runtime-activity";
+import { useDashboardStageCoordination } from "@/app/composition/dashboard/use-dashboard-stage-coordination";
 import { useDashboardRuntimeTaskControls } from "@/app/composition/dashboard/use-dashboard-runtime-task-controls";
 import { useDashboardWorkTasks } from "@/app/composition/dashboard/use-dashboard-work-tasks";
 import {
@@ -83,10 +74,8 @@ import type {
   ExperienceStats,
   ExperienceTimeline,
   NextDirectiveSuggestion,
-  RuntimeSnapshot,
   RuntimeWorktreeItem,
 } from "@/features/runtime-control/model/runtime-types";
-import { type ExecutionStage } from "@/features/runtime-control/model/runtime-stage";
 import { RuntimeLogTerminal } from "@/features/runtime-control/ui/runtime-log-terminal";
 import { ReportsHubModal } from "@/features/runtime-control/ui/reports-hub-modal";
 import { WorkReportModal } from "@/features/runtime-control/ui/work-report-modal";
@@ -130,7 +119,6 @@ export function DashboardPage() {
   const normalizedWorkdir = workdir.trim();
   const [selectedChiefGroupId, setSelectedChiefGroupId] = useState("");
   const [directiveMessage, setDirectiveMessage] = useState("");
-  const [focusedStage, setFocusedStage] = useState<ExecutionStage>("PLAN");
   const {
     closeAddPanel,
     closeLogTerminal,
@@ -458,7 +446,37 @@ export function DashboardPage() {
     setDirectiveMessage,
     toUiErrorMessage,
   });
-
+  const {
+    approvalInboxItems,
+    applyFollowUpDraft,
+    autoFollowUpEnabled,
+    autoFollowUpHintText,
+    autoFollowUpStopAfterCurrent,
+    canApplyFollowUpDraft,
+    canEnableAutoFollowUp,
+    compoundFollowUpStatusText,
+    cycleStageItems,
+    isAdvancedOptionLocked,
+    onToggleAutoFollowUp,
+    runtimeSnapshot,
+    runtimeStageContext,
+    setFocusedStage,
+    shouldShowAdvancedRecoveryWarning,
+    stageSummaryText,
+  } = useDashboardStageCoordination({
+    activeApprovalItemId,
+    activityNowMs,
+    approveInboxItem: (item) => createApprovalEventMutation.mutate(item),
+    hasChiefTarget,
+    isApproving: createApprovalEventMutation.isPending,
+    isSubmitDirectivePending: submitDirectiveMutation.isPending,
+    normalizedWorkdir,
+    queryClient,
+    runtimeStatus: runtimeStatusQuery.data,
+    setDirectiveInstruction,
+    setDirectiveMessage,
+    submitDirective: submitDirectiveMutation.mutateAsync,
+  });
 
   useEffect(() => {
     if (!normalizedWorkdir) {
@@ -483,51 +501,6 @@ export function DashboardPage() {
     });
   }, [agentsQuery.data, registerAgentAliases]);
 
-  const runtimeSnapshot =
-    runtimeStatusQuery.data ??
-    (normalizedWorkdir
-      ? (queryClient.getQueryData(
-          queryKeys.runtime.status(normalizedWorkdir),
-        ) as RuntimeSnapshot | undefined)
-      : undefined);
-
-  const runtimeStageContext = useMemo(
-    () => buildDashboardStageContext(runtimeSnapshot),
-    [runtimeSnapshot],
-  );
-  const shouldShowAdvancedRecoveryWarning =
-    runtimeStageContext.currentStage === "WORK" &&
-    !runtimeStageContext.isCycleCompleted;
-  const activeWorkIdForLock = runtimeStageContext.activeWorkId?.trim();
-  const isAdvancedOptionLocked = runtimeStageContext.inbox.some((item) => {
-    if (!isApprovalGateBlockedItem(item)) {
-      return false;
-    }
-    if (!activeWorkIdForLock) {
-      return true;
-    }
-    return item.workId.trim() === activeWorkIdForLock;
-  });
-
-  const {
-    autoFollowUpEnabled,
-    autoFollowUpHintText,
-    autoFollowUpStopAfterCurrent,
-    canApplyFollowUpDraft,
-    canEnableAutoFollowUp,
-    compoundFollowUpStatusText,
-    compoundFollowUpSuggestion,
-    onToggleAutoFollowUp,
-  } = useDashboardAutoFollowUp({
-    normalizedWorkdir,
-    hasChiefTarget,
-    runtimeSnapshot,
-    runtimeStageContext,
-    isSubmitDirectivePending: submitDirectiveMutation.isPending,
-    submitDirective: submitDirectiveMutation.mutateAsync,
-    setDirectiveMessage,
-  });
-
   const {
     activeExecutionMessage,
     completedWorkTasks,
@@ -546,40 +519,7 @@ export function DashboardPage() {
     currentSeenReportWorkIds,
   });
 
-  useEffect(() => {
-    if (runtimeStageContext.currentStage) {
-      setFocusedStage(runtimeStageContext.currentStage);
-    }
-  }, [runtimeStageContext.currentStage]);
-
   const liveAgentCount = agentsQuery.data?.length ?? summary.agentCount;
-  const cycleStageItems = useMemo(
-    () => buildDashboardCycleStageItems(runtimeStageContext),
-    [runtimeStageContext],
-  );
-  const stageSummaryText = buildStageSummaryText(runtimeStageContext.stageSummary);
-  const approvalInboxItems = useMemo(
-    () =>
-      buildDashboardApprovalInboxItems({
-        inbox: runtimeStageContext.inbox,
-        activeStatus: runtimeStageContext.activeStatus,
-        activityNowMs,
-        activeApprovalItemId,
-        isApproving: createApprovalEventMutation.isPending,
-        onDraftDirective: (directiveTemplate, item) => {
-          setDirectiveInstruction(directiveTemplate);
-          setDirectiveMessage(`${item.workId} 대응 지시 템플릿을 입력했습니다.`);
-        },
-        onApprove: (item) => createApprovalEventMutation.mutate(item),
-      }),
-    [
-      runtimeStageContext.inbox,
-      runtimeStageContext.activeStatus,
-      activityNowMs,
-      activeApprovalItemId,
-      createApprovalEventMutation,
-    ],
-  );
 
   return (
     <div style={{ position: "relative", width: "100%", height: "100vh", overflow: "hidden" }}>
@@ -770,15 +710,7 @@ export function DashboardPage() {
           stageSummaryText={stageSummaryText}
           compoundStatusText={compoundFollowUpStatusText}
           canApplyFollowUpDraft={canApplyFollowUpDraft}
-          onApplyFollowUpDraft={() => {
-            if (!compoundFollowUpSuggestion?.directiveDraft) {
-              setDirectiveMessage("반영할 후속 directive 초안이 아직 없습니다.");
-              return;
-            }
-
-            setDirectiveInstruction(compoundFollowUpSuggestion.directiveDraft);
-            setDirectiveMessage("COMPOUND 후속 제안을 지시 입력창에 반영했습니다.");
-          }}
+          onApplyFollowUpDraft={applyFollowUpDraft}
           autoFollowUpEnabled={autoFollowUpEnabled}
           canEnableAutoFollowUp={canEnableAutoFollowUp}
           autoFollowUpStopAfterCurrent={autoFollowUpStopAfterCurrent}
