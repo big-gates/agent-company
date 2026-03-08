@@ -20,11 +20,8 @@ import {
 } from "@/app/composition/dashboard/dashboard-directive-hero";
 import { DashboardInsightsPanel } from "@/app/composition/dashboard/dashboard-insights-panel";
 import {
-  formatRelativeTime,
-  formatScalingDecision,
   toFriendlyActivityHistoryLabel,
   toFriendlyActivityMemo,
-  toFriendlyActivityStageLabel,
   toFriendlyOrgLevelLabel,
   toUiErrorMessage,
   truncateMessage,
@@ -41,14 +38,6 @@ import {
   isApprovalGateBlockedItem,
 } from "@/app/composition/dashboard/dashboard-stage-workflow";
 import { DashboardAgentActivityRail } from "@/app/composition/dashboard/dashboard-agent-activity-rail";
-import {
-  ACTIVITY_HISTORY_LIMIT,
-  ACTIVITY_RECENT_MS,
-  CENTER_STACK_OFFSET,
-  clampZoom,
-  DEFAULT_AGENT_SIZE,
-  SCALING_FEED_LIMIT,
-} from "@/app/composition/dashboard/dashboard-defaults";
 import { DashboardExecutiveSummaryBar } from "@/app/composition/dashboard/dashboard-executive-summary-bar";
 import { DashboardFloatingActions } from "@/app/composition/dashboard/dashboard-floating-actions";
 import { DashboardTaskSection } from "@/app/composition/dashboard/dashboard-task-section";
@@ -63,6 +52,7 @@ import { useDashboardCanvasLayout } from "@/app/composition/dashboard/use-dashbo
 import { useDashboardDirectiveFlow } from "@/app/composition/dashboard/use-dashboard-directive-flow";
 import { useDashboardMemberScorePolicy } from "@/app/composition/dashboard/use-dashboard-member-score-policy";
 import { useDashboardReports } from "@/app/composition/dashboard/use-dashboard-reports";
+import { useDashboardRuntimeActivity } from "@/app/composition/dashboard/use-dashboard-runtime-activity";
 import { useDashboardRuntimeTaskControls } from "@/app/composition/dashboard/use-dashboard-runtime-task-controls";
 import { useDashboardWorkTasks } from "@/app/composition/dashboard/use-dashboard-work-tasks";
 import {
@@ -88,7 +78,6 @@ import {
   getRuntimeScalingPolicy,
   getRuntimeScalingStatus,
   getRuntimeWorktrees,
-  getRuntimeWebSocketUrl,
 } from "@/features/runtime-control/api/runtime-api";
 import type {
   AgentHeatmap,
@@ -97,11 +86,9 @@ import type {
   ExperienceStats,
   ExperienceTimeline,
   NextDirectiveSuggestion,
-  RuntimeEvent,
   RuntimeMemberScorePolicy,
   RuntimeScalingStatus,
   RuntimeSnapshot,
-  RuntimeSocketMessage,
   RuntimeWorktreeItem,
 } from "@/features/runtime-control/model/runtime-types";
 import { type ExecutionStage } from "@/features/runtime-control/model/runtime-stage";
@@ -122,62 +109,6 @@ const OrganizationPageLazy = lazy(async () => {
   const module = await import("@/features/organization/routes/organization-page");
   return { default: module.OrganizationPage };
 });
-
-function isRuntimeSocketMessage(value: unknown): value is RuntimeSocketMessage {
-  if (!value || typeof value !== "object") {
-    return false;
-  }
-
-  return "type" in value && typeof value.type === "string";
-}
-
-function toAgentActivityEvent(message: Extract<RuntimeSocketMessage, { type: "runtime:agent_stream" }>): RuntimeEvent {
-  const stream = message.payload.stream;
-  const level =
-    stream === "stderr"
-      ? "warning"
-      : stream === "system"
-        ? "info"
-        : "info";
-
-  return {
-    timestamp: message.payload.timestamp,
-    level,
-    stage: stream.toUpperCase(),
-    agent: message.payload.agent,
-    workdir: message.payload.workdir,
-    workId: message.payload.requestId,
-    operatingMode: "adaptive",
-    riskLevel: stream === "stderr" ? "high" : "unknown",
-    policyHash: "unknown",
-    message: message.payload.content,
-    source: "runtime:agent_stream",
-  };
-}
-
-type AgentExecutionStatus = "busy" | "active" | "idle";
-
-type AgentExecutionSnapshot = {
-  agentId: string;
-  status: AgentExecutionStatus;
-  statusLabel: string;
-  statusColor: string;
-  headline: string;
-  detail: string;
-  updatedAgo: string;
-  workRef: string;
-  history: RuntimeEvent[];
-};
-
-type ScalingFeedItem = {
-  id: string;
-  timestamp: string;
-  eventType: string;
-  state: string;
-  chiefGroupId: string;
-  reason: string;
-  decisions: string[];
-};
 
 
 
@@ -205,20 +136,9 @@ export function DashboardPage() {
   const [isLogTerminalOpen, setIsLogTerminalOpen] = useState(false);
   const { workdir, workdirs } = useRuntimeControlStore();
   const normalizedWorkdir = workdir.trim();
-  const [activityNowMs, setActivityNowMs] = useState(() => Date.now());
   const [selectedChiefGroupId, setSelectedChiefGroupId] = useState("");
   const [directiveMessage, setDirectiveMessage] = useState("");
   const [focusedStage, setFocusedStage] = useState<ExecutionStage>("PLAN");
-  const [scalingFeed, setScalingFeed] = useState<ScalingFeedItem[]>([]);
-
-  const [agentActivityMap, setAgentActivityMap] = useState<Record<string, RuntimeEvent>>({});
-  const [agentActivityHistoryMap, setAgentActivityHistoryMap] = useState<Record<string, RuntimeEvent[]>>({});
-  const [reportingPulses, setReportingPulses] = useState<Array<{ from: string; to: string; id: string }>>([]);
-  const [commandPulses, setCommandPulses] = useState<Array<{ from: string; to: string; id: string }>>([]);
-  const [receivingState, setReceivingState] = useState<Record<string, boolean>>({});
-  // Phase 60: per-agent progress percent from WORK stdout (workId -> pct)
-  const [agentProgressMap, setAgentProgressMap] = useState<Record<string, number>>({});
-  const previousActivityRef = useRef<Record<string, boolean>>({});
 
   const toggleAddPanel = () => {
     const nextOpen = !isAddPanelOpen;
@@ -237,16 +157,6 @@ export function DashboardPage() {
     registerAgentAliases,
     agentBusy,
   } = useTerminalStore();
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setActivityNowMs(Date.now());
-    }, 15_000);
-
-    return () => {
-      window.clearInterval(timer);
-    };
-  }, []);
 
   const agentsQuery = useQuery({
     queryKey: queryKeys.agents.list(normalizedWorkdir || "none"),
@@ -433,6 +343,26 @@ export function DashboardPage() {
     normalizedWorkdir,
     reportWorkdirOptions,
   });
+  const {
+    activityNowMs,
+    agentEventsMap,
+    agentExecutionSnapshots,
+    agentExecutionSummaryMap,
+    agentProgressMap,
+    branchColorMap,
+    commandPulses,
+    executionStatusCounts,
+    receivingState,
+    reportingPulses,
+  } = useDashboardRuntimeActivity({
+    normalizedWorkdir,
+    agents: agentsQuery.data,
+    agentBusy,
+    queryClient,
+    incrementReportRefetchKey,
+    setDirectiveMessage,
+    setSelectedChiefGroupId,
+  });
   const nextDirectiveSuggestionText =
     nextDirectiveSuggestion?.hasSuggestion
       ? nextDirectiveSuggestion.suggestedNextDirective ?? null
@@ -549,7 +479,6 @@ export function DashboardPage() {
   useEffect(() => {
     if (!normalizedWorkdir) {
       setSelectedChiefGroupId("");
-      setScalingFeed([]);
       setDirectiveMessage("");
       return;
     }
@@ -569,375 +498,6 @@ export function DashboardPage() {
       ]);
     });
   }, [agentsQuery.data, registerAgentAliases]);
-
-  useEffect(() => {
-    // workdir 변경(또는 초기화) 시 에이전트 활동 기록 초기화
-    setAgentActivityMap({});
-    setAgentActivityHistoryMap({});
-    setScalingFeed([]);
-
-    if (!normalizedWorkdir) {
-      return;
-    }
-
-    const socket = new WebSocket(getRuntimeWebSocketUrl());
-
-    socket.onopen = () => {
-      socket.send(
-        JSON.stringify({
-          type: "runtime:subscribe",
-          workdir: normalizedWorkdir,
-        }),
-      );
-    };
-
-    socket.onmessage = (event) => {
-      try {
-        const parsed = JSON.parse(String(event.data)) as unknown;
-        if (!isRuntimeSocketMessage(parsed)) {
-          return;
-        }
-
-        if (parsed.type === "runtime:snapshot" && parsed.payload.workdir) {
-          // Dashboard에서도 스냅샷 캐시를 갱신해야 Stage UI가 즉시 반영된다.
-          queryClient.setQueryData(
-            queryKeys.runtime.status(parsed.payload.workdir),
-            parsed.payload,
-          );
-          return;
-        }
-
-        if (parsed.type === "runtime:org_chart") {
-          queryClient.setQueryData(
-            queryKeys.runtime.orgChart(parsed.payload.workdir),
-            parsed.payload,
-          );
-          setSelectedChiefGroupId((previous) => {
-            if (!parsed.payload.groups.length) {
-              return "";
-            }
-            if (
-              previous &&
-              parsed.payload.groups.some((group) => group.groupId === previous)
-            ) {
-              return previous;
-            }
-            return (
-              parsed.payload.groups.find((group) => !!group.chiefAgentId)?.groupId ||
-              parsed.payload.groups[0]?.groupId ||
-              ""
-            );
-          });
-          void queryClient.invalidateQueries({
-            queryKey: ["runtime", "scaling-status", parsed.payload.workdir],
-          });
-          // 에이전트 목록도 갱신한다 (스케일링으로 인한 lead/member 추가/제거 반영)
-          void queryClient.invalidateQueries({
-            queryKey: queryKeys.agents.list(parsed.payload.workdir),
-          });
-          return;
-        }
-
-        if (parsed.type === "runtime:agent_stream") {
-          // Server-side websocket subscription already filters by workdir.
-          const activityEvent = toAgentActivityEvent(parsed);
-          setAgentActivityMap((previous) => ({
-            ...previous,
-            [parsed.payload.agent]: activityEvent,
-          }));
-          setAgentActivityHistoryMap((previous) => {
-            const history = previous[parsed.payload.agent] ?? [];
-            return {
-              ...previous,
-              [parsed.payload.agent]: [activityEvent, ...history].slice(
-                0,
-                ACTIVITY_HISTORY_LIMIT,
-              ),
-            };
-          });
-          return;
-        }
-
-        if (
-          parsed.type === "runtime:scaling" &&
-          parsed.payload.workdir === normalizedWorkdir
-        ) {
-          queryClient.setQueryData(
-            queryKeys.runtime.scalingStatus(
-              normalizedWorkdir,
-              parsed.payload.chiefGroupId,
-            ),
-            parsed.payload.status,
-          );
-          setScalingFeed((previous) => {
-            const next: ScalingFeedItem = {
-              id: `${parsed.payload.timestamp}-${parsed.payload.chiefGroupId}-${parsed.payload.eventType}`,
-              timestamp: parsed.payload.timestamp,
-              eventType: parsed.payload.eventType,
-              state: parsed.payload.state,
-              chiefGroupId: parsed.payload.chiefGroupId,
-              reason: parsed.payload.reason,
-              decisions: parsed.payload.decisions.map((decision) =>
-                formatScalingDecision(decision),
-              ),
-            };
-            return [next, ...previous].slice(0, SCALING_FEED_LIMIT);
-          });
-          // 에이전트가 추가/제거됐을 수 있으므로 목록과 org_chart를 갱신한다
-          void queryClient.invalidateQueries({
-            queryKey: queryKeys.agents.list(normalizedWorkdir),
-          });
-          void queryClient.invalidateQueries({
-            queryKey: queryKeys.runtime.orgChart(normalizedWorkdir),
-          });
-          return;
-        }
-
-        if (
-          parsed.type === "runtime:directive" &&
-          parsed.payload.workdir === normalizedWorkdir
-        ) {
-          setDirectiveMessage(
-            `[${parsed.payload.status}] ${parsed.payload.message}`,
-          );
-        }
-
-        // cycle-summary 파일 저장 완료 신호 → 모달 내용 즉시 갱신
-        if (
-          parsed.type === "runtime:log" &&
-          parsed.payload.workdir === normalizedWorkdir &&
-          parsed.payload.line.includes("[cycle-summary] 저장 완료")
-        ) {
-          incrementReportRefetchKey();
-        }
-
-        // Phase 60: WORK 진행률 스트리밍 — stream="progress", line="PROGRESS:{pct}:{desc}"
-        if (
-          parsed.type === "runtime:log" &&
-          parsed.payload.workdir === normalizedWorkdir &&
-          parsed.payload.stream === "progress" &&
-          parsed.payload.line.startsWith("PROGRESS:")
-        ) {
-          const parts = parsed.payload.line.split(":");
-          // format: PROGRESS:{pct}:{desc}
-          const pct = parts[1] ? parseInt(parts[1], 10) : NaN;
-          const workId = parsed.payload.workId ?? "";
-          if (!isNaN(pct) && pct >= 0 && pct <= 100 && workId) {
-            setAgentProgressMap((prev) => ({ ...prev, [workId]: pct }));
-          }
-        }
-      } catch {
-        // no-op
-      }
-    };
-
-    return () => {
-      socket.close();
-    };
-  }, [normalizedWorkdir, queryClient]);
-
-  const agentEventsMap = useMemo(() => agentActivityMap, [agentActivityMap]);
-
-  const agentExecutionSnapshots = useMemo<AgentExecutionSnapshot[]>(() => {
-    const agents = agentsQuery.data ?? [];
-
-    const statusPriority: Record<AgentExecutionStatus, number> = {
-      busy: 0,
-      active: 1,
-      idle: 2,
-    };
-
-    return agents
-      .map((agent) => {
-        const latestEvent = agentEventsMap[agent.id] ?? agentEventsMap[agent.roleName];
-        const historyFromId = agentActivityHistoryMap[agent.id] ?? [];
-        const historyFromRole = agentActivityHistoryMap[agent.roleName] ?? [];
-        const mergedHistory = [...historyFromId, ...historyFromRole]
-          .sort(
-            (a, b) =>
-              Date.parse(b.timestamp || "1970-01-01T00:00:00Z") -
-              Date.parse(a.timestamp || "1970-01-01T00:00:00Z"),
-          )
-          .filter((event, index, array) => {
-            if (index === 0) {
-              return true;
-            }
-
-            const previous = array[index - 1];
-            return !(
-              previous.timestamp === event.timestamp &&
-              previous.message === event.message
-            );
-          })
-          .slice(0, ACTIVITY_HISTORY_LIMIT);
-
-        const busyRequestId = agentBusy[agent.id];
-        const eventTimestampMs = latestEvent
-          ? Date.parse(latestEvent.timestamp)
-          : Number.NaN;
-        const isRecentEvent =
-          Number.isFinite(eventTimestampMs) &&
-          activityNowMs - eventTimestampMs <= ACTIVITY_RECENT_MS;
-
-        let status: AgentExecutionStatus = "idle";
-        if (busyRequestId) {
-          status = "busy";
-        } else if (isRecentEvent) {
-          status = "active";
-        }
-
-        const statusLabelMap: Record<AgentExecutionStatus, string> = {
-          busy: "진행 중",
-          active: "업데이트 중",
-          idle: "대기 중",
-        };
-
-        const statusColorMap: Record<AgentExecutionStatus, string> = {
-          busy: "#38bdf8",
-          active: "#4ade80",
-          idle: "#94a3b8",
-        };
-
-        const stageLabel = toFriendlyActivityStageLabel(latestEvent?.stage);
-        const shortMessage = latestEvent
-          ? truncateMessage(toFriendlyActivityMemo(latestEvent), 58)
-          : "";
-        const headline = busyRequestId
-          ? "지시를 받아 업무를 진행하고 있어요."
-          : latestEvent
-            ? `${stageLabel} 단계를 진행하고 있어요.`
-            : "새로운 지시를 기다리고 있어요.";
-        const workRef = latestEvent?.workId || busyRequestId || "";
-        const detailParts: string[] = [];
-        if (workRef) {
-          detailParts.push(`업무 번호: ${workRef}`);
-        }
-        if (shortMessage) {
-          detailParts.push(`진행 메모: ${shortMessage}`);
-        }
-        const detail =
-          detailParts.length > 0
-            ? detailParts.join(" · ")
-            : "지금은 다음 지시를 기다리고 있어요.";
-        const updatedAgo = latestEvent
-          ? formatRelativeTime(latestEvent.timestamp, activityNowMs)
-          : "업데이트 없음";
-
-        return {
-          agentId: agent.id,
-          status,
-          statusLabel: statusLabelMap[status],
-          statusColor: statusColorMap[status],
-          headline,
-          detail,
-          updatedAgo,
-          workRef,
-          history: mergedHistory,
-        };
-      })
-      .sort((a, b) => {
-        const priorityDiff = statusPriority[a.status] - statusPriority[b.status];
-        if (priorityDiff !== 0) {
-          return priorityDiff;
-        }
-
-        return a.agentId.localeCompare(b.agentId);
-      });
-  }, [
-    agentsQuery.data,
-    agentActivityHistoryMap,
-    agentBusy,
-    agentEventsMap,
-    activityNowMs,
-  ]);
-
-  const agentExecutionSummaryMap = useMemo(
-    () =>
-      Object.fromEntries(
-        agentExecutionSnapshots.map((snapshot) => [snapshot.agentId, snapshot]),
-      ),
-    [agentExecutionSnapshots],
-  );
-
-  const executionStatusCounts = useMemo(
-    () =>
-      agentExecutionSnapshots.reduce(
-        (acc, snapshot) => {
-          acc.total += 1;
-          acc[snapshot.status] += 1;
-          return acc;
-        },
-        { total: 0, busy: 0, active: 0, idle: 0 },
-      ),
-    [agentExecutionSnapshots],
-  );
-
-  // 보고 애니메이션 트리거 (활동 종료 감지)
-  useEffect(() => {
-    const agents = agentsQuery.data ?? [];
-    const currentActivity: Record<string, boolean> = {};
-    
-    agents.forEach(agent => {
-      currentActivity[agent.id] = !!agentEventsMap[agent.id] || !!agentEventsMap[agent.roleName];
-    });
-
-    // 상태 변화 감지 및 애니메이션 트리거
-    agents.forEach(agent => {
-      const wasActive = previousActivityRef.current[agent.id];
-      const isActive = currentActivity[agent.id];
-
-      // A. 보고 애니메이션 (활동 종료: Active -> Inactive)
-      if (wasActive && !isActive && agent.reportsTo) {
-        const pulseId = `${agent.id}-report-${Date.now()}`;
-        const targetId = agent.reportsTo!;
-        setReportingPulses(prev => [...prev, { from: agent.id, to: targetId, id: pulseId }]);
-        
-        setTimeout(() => {
-          setReceivingState(prev => ({ ...prev, [targetId]: true }));
-          setTimeout(() => setReceivingState(prev => ({ ...prev, [targetId]: false })), 400);
-        }, 1500);
-
-        setTimeout(() => setReportingPulses(prev => prev.filter(p => p.id !== pulseId)), 1500);
-      }
-
-      // B. 지시 애니메이션 (활동 시작: Inactive -> Active)
-      if (!wasActive && isActive) {
-        // 이 에이전트가 관리하는 모든 하급자들 찾기
-        const reports = agents.filter(a => a.reportsTo === agent.id);
-        
-        reports.forEach(report => {
-          const pulseId = `${agent.id}-cmd-${report.id}-${Date.now()}`;
-          setCommandPulses(prev => [...prev, { from: agent.id, to: report.id, id: pulseId }]);
-          
-          // 하급자가 지시를 받았을 때의 반응 (수신 효과)
-          setTimeout(() => {
-            setReceivingState(prev => ({ ...prev, [report.id]: true }));
-            setTimeout(() => setReceivingState(prev => ({ ...prev, [report.id]: false })), 400);
-          }, 1000); // 지시 패킷은 더 빠름 (1초)
-
-          setTimeout(() => setCommandPulses(prev => prev.filter(p => p.id !== pulseId)), 1000);
-        });
-      }
-    });
-
-    previousActivityRef.current = currentActivity;
-  }, [agentEventsMap, agentsQuery.data]);
-
-  // 브랜치 컬러 매핑 계산 (groupId별 색상)
-  const branchColorMap = useMemo(() => {
-    const agents = agentsQuery.data ?? [];
-    const groupIds = Array.from(new Set(agents.map(a => a.groupId).filter(Boolean)));
-    const colorMap: Record<string, string> = {};
-    const BRANCH_COLORS = ["#818cf8", "#34d399", "#fbbf24", "#f87171", "#60a5fa", "#a78bfa"];
-    
-    groupIds.forEach((groupId, index) => {
-      const color = BRANCH_COLORS[index % BRANCH_COLORS.length];
-      agents.filter(a => a.groupId === groupId).forEach(agent => {
-        colorMap[agent.id] = color;
-      });
-    });
-    return colorMap;
-  }, [agentsQuery.data]);
 
   const selectedGroup = useMemo(
     () =>
