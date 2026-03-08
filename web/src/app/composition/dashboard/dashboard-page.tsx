@@ -29,6 +29,13 @@ import {
   DashboardCycleOverview,
   type DashboardCycleStageItem,
 } from "@/app/composition/dashboard/dashboard-cycle-overview";
+import {
+  DashboardDirectiveHero,
+  EMPTY_SIMPLE_DRAFT_CHECKLIST,
+  type DashboardDirectiveInputMode,
+  type SimpleDirectiveDraftEditable,
+  type SimpleDraftChecklist,
+} from "@/app/composition/dashboard/dashboard-directive-hero";
 import { DashboardAgentActivityRail } from "@/app/composition/dashboard/dashboard-agent-activity-rail";
 import {
   ACTIVITY_HISTORY_LIMIT,
@@ -221,23 +228,6 @@ type ScalingFeedItem = {
   chiefGroupId: string;
   reason: string;
   decisions: string[];
-};
-
-type SimpleDirectiveDraftEditable = {
-  goal: string;
-  targetFilesText: string;
-  verificationCommandsText: string;
-  nonGoalsText: string;
-};
-
-type SimpleDraftChecklist = {
-  scopeReviewed: boolean;
-  verificationReviewed: boolean;
-};
-
-const EMPTY_SIMPLE_DRAFT_CHECKLIST: SimpleDraftChecklist = {
-  scopeReviewed: false,
-  verificationReviewed: false,
 };
 
 type StageInboxLevel = "critical" | "attention" | "info";
@@ -1792,7 +1782,8 @@ export function DashboardPage() {
   const [activityNowMs, setActivityNowMs] = useState(() => Date.now());
   const [selectedChiefGroupId, setSelectedChiefGroupId] = useState("");
   const [directiveInstruction, setDirectiveInstruction] = useState("");
-  const [directiveInputMode, setDirectiveInputMode] = useState<"simple" | "advanced">("simple");
+  const [directiveInputMode, setDirectiveInputMode] =
+    useState<DashboardDirectiveInputMode>("simple");
   const [simpleDirectiveDraft, setSimpleDirectiveDraft] =
     useState<RuntimeDirectiveDraftResponse | null>(null);
   const [simpleDirectiveDraftEdit, setSimpleDirectiveDraftEdit] =
@@ -2216,6 +2207,92 @@ export function DashboardPage() {
     hasSimpleDraftReady &&
     simpleDraftChecklist.scopeReviewed &&
     simpleDraftChecklist.verificationReviewed;
+  const nextDirectiveSuggestionText =
+    nextDirectiveSuggestion?.hasSuggestion
+      ? nextDirectiveSuggestion.suggestedNextDirective ?? null
+      : null;
+
+  const resetSimpleDirectiveDraftState = () => {
+    setSimpleDirectiveDraft(null);
+    setSimpleDirectiveDraftEdit(null);
+    setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
+  };
+
+  const handleDirectiveHeroSubmit = () => {
+    const trimmed = directiveInstructionTrimmed;
+    if (!trimmed || !normalizedWorkdir) {
+      return;
+    }
+
+    if (!hasChiefTarget) {
+      setDirectiveMessage("Directive 실행 전 orchestrator 에이전트를 최소 1명 생성해 주세요.");
+      return;
+    }
+
+    if (isSimpleDirectiveMode) {
+      if (!hasSimpleDraftReady || !simpleDirectiveDraft || !simpleDirectiveDraftEdit) {
+        draftDirectiveMutation.mutate(trimmed);
+        return;
+      }
+
+      if (!canSubmitSimpleDraft) {
+        setDirectiveMessage("간단 모드 실행 전 초안 확인 체크를 완료해 주세요.");
+        return;
+      }
+
+      const finalInstruction = buildDirectiveInstructionFromSimpleDraft(
+        simpleDirectiveDraft.sourceInstruction,
+        simpleDirectiveDraftEdit,
+      );
+      submitDirectiveMutation.mutate(finalInstruction);
+      return;
+    }
+
+    submitDirectiveMutation.mutate(trimmed);
+  };
+
+  const handleDirectiveInstructionChange = (nextInstruction: string) => {
+    setDirectiveInstruction(nextInstruction);
+    if (
+      simpleDirectiveDraft &&
+      simpleDirectiveDraft.sourceInstruction.trim() !== nextInstruction.trim()
+    ) {
+      resetSimpleDirectiveDraftState();
+    }
+  };
+
+  const handleDirectiveModeChange = (mode: DashboardDirectiveInputMode) => {
+    setDirectiveInputMode(mode);
+    resetSimpleDirectiveDraftState();
+  };
+
+  const handleSimpleDraftGoalChange = (value: string) => {
+    setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
+    setSimpleDirectiveDraftEdit((previous) =>
+      previous ? { ...previous, goal: value } : previous,
+    );
+  };
+
+  const handleSimpleDraftTargetFilesChange = (value: string) => {
+    setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
+    setSimpleDirectiveDraftEdit((previous) =>
+      previous ? { ...previous, targetFilesText: value } : previous,
+    );
+  };
+
+  const handleSimpleDraftVerificationCommandsChange = (value: string) => {
+    setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
+    setSimpleDirectiveDraftEdit((previous) =>
+      previous ? { ...previous, verificationCommandsText: value } : previous,
+    );
+  };
+
+  const handleSimpleDraftNonGoalsChange = (value: string) => {
+    setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
+    setSimpleDirectiveDraftEdit((previous) =>
+      previous ? { ...previous, nonGoalsText: value } : previous,
+    );
+  };
 
   const saveScalingPolicyMutation = useMutation({
     mutationFn: (policy: RuntimeScalingPolicy) =>
@@ -2410,6 +2487,13 @@ export function DashboardPage() {
       );
     },
   });
+
+  const directiveSubmitDisabled =
+    submitDirectiveMutation.isPending ||
+    draftDirectiveMutation.isPending ||
+    !normalizedWorkdir ||
+    !hasChiefTarget ||
+    (isSimpleDirectiveMode && hasSimpleDraftReady && !canSubmitSimpleDraft);
 
   const saveExecutionSettingsMutation = useMutation({
     mutationFn: (execution: RuntimeExecutionSettings) => {
@@ -4011,427 +4095,67 @@ export function DashboardPage() {
         </header>
 
         {/* ── 1. CEO 지시 (HERO) ── */}
-        <form
-          className="ceo-directive-hero"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const trimmed = directiveInstructionTrimmed;
-            if (!trimmed || !normalizedWorkdir) return;
-            if (!hasChiefTarget) {
-              setDirectiveMessage("Directive 실행 전 orchestrator 에이전트를 최소 1명 생성해 주세요.");
-              return;
-            }
-            if (isSimpleDirectiveMode) {
-              if (!hasSimpleDraftReady || !simpleDirectiveDraft || !simpleDirectiveDraftEdit) {
-                draftDirectiveMutation.mutate(trimmed);
-                return;
-              }
-              if (!canSubmitSimpleDraft) {
-                setDirectiveMessage("간단 모드 실행 전 초안 확인 체크를 완료해 주세요.");
-                return;
-              }
-              const finalInstruction = buildDirectiveInstructionFromSimpleDraft(
-                simpleDirectiveDraft.sourceInstruction,
-                simpleDirectiveDraftEdit,
-              );
-              submitDirectiveMutation.mutate(finalInstruction);
-              return;
-            }
-            submitDirectiveMutation.mutate(trimmed);
+        <DashboardDirectiveHero
+          hasChiefTarget={hasChiefTarget}
+          isSimpleDirectiveMode={isSimpleDirectiveMode}
+          directiveInstruction={directiveInstruction}
+          directivePriority={directivePriority}
+          directiveRiskLevel={directiveRiskLevel}
+          nextDirectiveSuggestionText={nextDirectiveSuggestionText}
+          onApplyNextDirectiveSuggestion={() => {
+            setDirectiveInstruction(nextDirectiveSuggestionText ?? "");
           }}
-        >
-          <div className="ceo-directive-mode-row">
-            <button
-              type="button"
-              className={`ceo-directive-mode-button${isSimpleDirectiveMode ? " is-active" : ""}`}
-              onClick={() => {
-                setDirectiveInputMode("simple");
-                setSimpleDirectiveDraft(null);
-                setSimpleDirectiveDraftEdit(null);
-                setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
-              }}
-            >
-              간단 모드
-            </button>
-            <button
-              type="button"
-              className={`ceo-directive-mode-button${!isSimpleDirectiveMode ? " is-active" : ""}`}
-              onClick={() => {
-                setDirectiveInputMode("advanced");
-                setSimpleDirectiveDraft(null);
-                setSimpleDirectiveDraftEdit(null);
-                setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
-              }}
-            >
-              고급 모드
-            </button>
-          </div>
-          {/* Phase 25: Next Directive Suggestion — 최근 실패 에피소드 기반 제안 */}
-          {nextDirectiveSuggestion?.hasSuggestion && (
-            <div
-              style={{
-                borderRadius: "8px",
-                border: "1px solid rgba(251, 191, 36, 0.35)",
-                background: "rgba(251, 191, 36, 0.07)",
-                padding: "7px 10px",
-                marginBottom: "8px",
-                display: "flex",
-                alignItems: "flex-start",
-                gap: "7px",
-              }}
-            >
-              <span style={{ fontSize: "13px", flexShrink: 0 }}>💡</span>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div
-                  style={{
-                    fontSize: "10px",
-                    color: "#fbbf24",
-                    marginBottom: "2px",
-                    fontWeight: 600,
-                  }}
-                >
-                  AI 제안 (이전 실패 기반)
-                </div>
-                <div
-                  style={{
-                    fontSize: "11px",
-                    color: "#e2e8f0",
-                    wordBreak: "break-word",
-                    lineHeight: 1.4,
-                  }}
-                >
-                  {nextDirectiveSuggestion.suggestedNextDirective}
-                </div>
-                {nextDirectiveSuggestion.suggestedNextDirective && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDirectiveInstruction(
-                        nextDirectiveSuggestion.suggestedNextDirective ?? "",
-                      );
-                    }}
-                    style={{
-                      marginTop: "5px",
-                      fontSize: "10px",
-                      padding: "2px 8px",
-                      borderRadius: "4px",
-                      border: "1px solid rgba(251, 191, 36, 0.4)",
-                      background: "transparent",
-                      color: "#fbbf24",
-                      cursor: "pointer",
-                    }}
-                  >
-                    지시창에 적용
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-          <label htmlFor="ceo-directive-input" className="ceo-directive-label">
-            {isSimpleDirectiveMode ? "지시 내리기 (자연어)" : "지시 내리기 (고급)"}
-          </label>
-          <textarea
-            id="ceo-directive-input"
-            className="ceo-directive-textarea"
-            value={directiveInstruction}
-            onChange={(event) => {
-              const nextInstruction = event.target.value;
-              setDirectiveInstruction(nextInstruction);
-              if (
-                simpleDirectiveDraft &&
-                simpleDirectiveDraft.sourceInstruction.trim() !== nextInstruction.trim()
-              ) {
-                setSimpleDirectiveDraft(null);
-                setSimpleDirectiveDraftEdit(null);
-                setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
-              }
-            }}
-            placeholder={isSimpleDirectiveMode
-              ? `예시) 결제 이탈률을 낮추기 위해 대시보드/백엔드 결제 흐름을 개선해줘.
-핵심 목표만 자연어로 작성하면 서버가 scope/검증 명령 초안을 자동 생성합니다.`
-              : `[WORK] 결제 이탈률 개선
-- workId: new-work
-- 수정 대상 파일 경로(필수): web/src/..., mcp-server/src/...
-- 테스트/검증 명령(필수): npm -C web run -s typecheck, cargo test -q -p mcp-server
-- 목표/DoD: 전환율 +20%, 회귀 0건`}
-            rows={3}
-          />
-          <div className="ceo-directive-row">
-            <select
-              className="ceo-pill-select"
-              value={directivePriority}
-              onChange={(event) => setDirectivePriority(event.target.value as "low" | "medium" | "high")}
-            >
-              <option value="high">🔴 긴급</option>
-              <option value="medium">🟡 보통</option>
-              <option value="low">🟢 일반</option>
-            </select>
-            <select
-              className="ceo-pill-select"
-              value={directiveRiskLevel}
-              onChange={(event) => setDirectiveRiskLevel(event.target.value as RuntimeRiskLevel)}
-            >
-              <option value="low">위험 낮음</option>
-              <option value="unknown">위험 미확인</option>
-              <option value="high">위험 높음</option>
-            </select>
-            <button
-              type="submit"
-              className="ceo-directive-submit"
-              disabled={
-                submitDirectiveMutation.isPending ||
-                draftDirectiveMutation.isPending ||
-                !normalizedWorkdir ||
-                !hasChiefTarget ||
-                (isSimpleDirectiveMode && hasSimpleDraftReady && !canSubmitSimpleDraft)
-              }
-            >
-              {submitDirectiveMutation.isPending
-                ? "실행 중..."
-                : draftDirectiveMutation.isPending
-                  ? "초안 생성 중..."
-                  : isSimpleDirectiveMode
-                    ? hasSimpleDraftReady
-                      ? "▶ 초안 확인 후 실행"
-                      : "초안 생성"
-                    : "▶ 지시 실행"}
-            </button>
-          </div>
-          {isSimpleDirectiveMode && simpleDirectiveDraft && simpleDirectiveDraftEdit && (
-            <section className="ceo-simple-draft-preview">
-              <p className="ceo-feedback-meta">자동 생성 초안 (수정 가능)</p>
-              <label className="ceo-simple-draft-label" htmlFor="ceo-simple-goal">
-                Goal
-              </label>
-              <input
-                id="ceo-simple-goal"
-                className="ceo-simple-draft-input"
-                value={simpleDirectiveDraftEdit.goal}
-                onChange={(event) =>
-                  {
-                    setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
-                    setSimpleDirectiveDraftEdit((previous) =>
-                      previous
-                        ? { ...previous, goal: event.target.value }
-                        : previous,
-                    );
-                  }
-                }
-                placeholder="이번 지시의 핵심 목표"
-              />
-              <label className="ceo-simple-draft-label" htmlFor="ceo-simple-scope">
-                Scope (한 줄 1개)
-              </label>
-              <textarea
-                id="ceo-simple-scope"
-                className="ceo-simple-draft-textarea"
-                rows={3}
-                value={simpleDirectiveDraftEdit.targetFilesText}
-                onChange={(event) =>
-                  {
-                    setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
-                    setSimpleDirectiveDraftEdit((previous) =>
-                      previous
-                        ? { ...previous, targetFilesText: event.target.value }
-                        : previous,
-                    );
-                  }
-                }
-              />
-              <label className="ceo-simple-draft-label" htmlFor="ceo-simple-verify">
-                Verification Commands (한 줄 1개)
-              </label>
-              <textarea
-                id="ceo-simple-verify"
-                className="ceo-simple-draft-textarea"
-                rows={3}
-                value={simpleDirectiveDraftEdit.verificationCommandsText}
-                onChange={(event) =>
-                  {
-                    setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
-                    setSimpleDirectiveDraftEdit((previous) =>
-                      previous
-                        ? { ...previous, verificationCommandsText: event.target.value }
-                        : previous,
-                    );
-                  }
-                }
-              />
-              <label className="ceo-simple-draft-label" htmlFor="ceo-simple-non-goals">
-                Non-Goals (한 줄 1개)
-              </label>
-              <textarea
-                id="ceo-simple-non-goals"
-                className="ceo-simple-draft-textarea"
-                rows={3}
-                value={simpleDirectiveDraftEdit.nonGoalsText}
-                onChange={(event) =>
-                  {
-                    setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
-                    setSimpleDirectiveDraftEdit((previous) =>
-                      previous
-                        ? { ...previous, nonGoalsText: event.target.value }
-                        : previous,
-                    );
-                  }
-                }
-              />
-              <p className="ceo-feedback-meta">
-                {simpleDirectiveDraft.previewSummary ??
-                  `예상 소요 ${simpleDirectiveDraft.estimatedMinutes ?? "-"}분 · 수정 범위 ${simpleDirectiveDraft.targetFiles.length}개 · 검증 명령 ${simpleDirectiveDraft.verificationCommands.length}개`}
-              </p>
-              {/* Phase 18: Directive Complexity Estimate */}
-              {simpleDirectiveDraft.estimatedCycles != null && (
-                <div
-                  style={{
-                    display: "flex",
-                    gap: "8px",
-                    alignItems: "center",
-                    padding: "5px 8px",
-                    borderRadius: "6px",
-                    background: "#0f172a",
-                    fontSize: "11px",
-                    color: "#94a3b8",
-                  }}
-                >
-                  <span>🔍 유사 사례 {simpleDirectiveDraft.similarEpisodesCount}건</span>
-                  <span style={{ color: "#64748b" }}>·</span>
-                  <span>
-                    예상 사이클{" "}
-                    <span
-                      style={{
-                        fontWeight: 700,
-                        color:
-                          (simpleDirectiveDraft.estimatedCycles ?? 1) <= 1
-                            ? "#34d399"
-                            : (simpleDirectiveDraft.estimatedCycles ?? 1) <= 2
-                            ? "#fbbf24"
-                            : "#f87171",
-                      }}
-                    >
-                      {simpleDirectiveDraft.estimatedCycles}회
-                    </span>
-                  </span>
-                  {simpleDirectiveDraft.similarFailureRate != null && (
-                    <>
-                      <span style={{ color: "#64748b" }}>·</span>
-                      <span>
-                        유사 사례 실패율{" "}
-                        <span
-                          style={{
-                            fontWeight: 600,
-                            color:
-                              simpleDirectiveDraft.similarFailureRate > 0.5
-                                ? "#f87171"
-                                : simpleDirectiveDraft.similarFailureRate > 0.2
-                                ? "#fbbf24"
-                                : "#34d399",
-                          }}
-                        >
-                          {(simpleDirectiveDraft.similarFailureRate * 100).toFixed(0)}%
-                        </span>
-                      </span>
-                    </>
-                  )}
-                </div>
-              )}
-              <label
-                className="ceo-simple-draft-label"
-                style={{ display: "flex", gap: "8px", alignItems: "center" }}
-              >
-                <input
-                  type="checkbox"
-                  checked={simpleDraftChecklist.scopeReviewed}
-                  onChange={(event) =>
-                    setSimpleDraftChecklist((previous) => ({
-                      ...previous,
-                      scopeReviewed: event.target.checked,
-                    }))
-                  }
-                />
-                {(simpleDirectiveDraft.checklistItems && simpleDirectiveDraft.checklistItems[0]) ||
-                  "Scope(targetFiles) 경로를 확인했습니다."}
-              </label>
-              <label
-                className="ceo-simple-draft-label"
-                style={{ display: "flex", gap: "8px", alignItems: "center" }}
-              >
-                <input
-                  type="checkbox"
-                  checked={simpleDraftChecklist.verificationReviewed}
-                  onChange={(event) =>
-                    setSimpleDraftChecklist((previous) => ({
-                      ...previous,
-                      verificationReviewed: event.target.checked,
-                    }))
-                  }
-                />
-                {(simpleDirectiveDraft.checklistItems && simpleDirectiveDraft.checklistItems[1]) ||
-                  "Verification commands를 실행 가능한 명령으로 확인했습니다."}
-              </label>
-              {simpleDirectiveDraft.notices && simpleDirectiveDraft.notices.length > 0 && (
-                <p className="ceo-feedback-meta">
-                  자동 보강: {simpleDirectiveDraft.notices.join(" / ")}
-                </p>
-              )}
-              <div className="ceo-simple-draft-actions">
-                <button
-                  type="button"
-                  className="ceo-simple-draft-regen"
-                  onClick={() => {
-                    if (!directiveInstructionTrimmed) {
-                      return;
-                    }
-                    setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
-                    draftDirectiveMutation.mutate(directiveInstructionTrimmed);
-                  }}
-                  disabled={draftDirectiveMutation.isPending || !directiveInstructionTrimmed}
-                >
-                  초안 다시 생성
-                </button>
-              </div>
-            </section>
-          )}
-          {directiveMessage && <p className="ceo-feedback-msg">{directiveMessage}</p>}
-          {/* Phase 54: Complexity warning shown as amber alert */}
-          {directiveComplexityWarning && (
-            <p className="ceo-feedback-warn">[복잡도 경고] {directiveComplexityWarning}</p>
-          )}
-          {activeExecutionMessage && <p className="ceo-feedback-meta">{activeExecutionMessage}</p>}
-          {/* Phase 57: Runtime-level Pause / Resume */}
-          {normalizedWorkdir && (
-            <div className="ceo-runtime-pause-row" style={{ display: "flex", gap: "8px", marginTop: "6px" }}>
-              <button
-                type="button"
-                className="ceo-action-btn"
-                disabled={runtimePaused || pauseRuntimeMutation.isPending || !normalizedWorkdir}
-                onClick={() => pauseRuntimeMutation.mutate()}
-                title="런타임 루프를 일시정지합니다 (진행 중인 CLI 실행은 완료됩니다)"
-              >
-                ⏸ 일시정지
-              </button>
-              <button
-                type="button"
-                className="ceo-action-btn"
-                disabled={!runtimePaused || resumeRuntimeMutation.isPending || !normalizedWorkdir}
-                onClick={() => resumeRuntimeMutation.mutate()}
-                title="일시정지된 런타임 루프를 재개합니다"
-              >
-                ▶ 재개
-              </button>
-              {runtimePaused && (
-                <span style={{ color: "#f59e0b", fontSize: "12px", alignSelf: "center" }}>
-                  ⏸ 런타임 일시정지 중
-                </span>
-              )}
-            </div>
-          )}
-          {!hasChiefTarget && (
-            <p className="ceo-feedback-warn">
-              orchestrator 에이전트가 없습니다. 사이드바에서 에이전트를 먼저 생성해 주세요.
-            </p>
-          )}
-        </form>
+          onSelectSimpleMode={() => handleDirectiveModeChange("simple")}
+          onSelectAdvancedMode={() => handleDirectiveModeChange("advanced")}
+          onDirectiveInstructionChange={handleDirectiveInstructionChange}
+          onDirectivePriorityChange={setDirectivePriority}
+          onDirectiveRiskLevelChange={setDirectiveRiskLevel}
+          onSubmit={handleDirectiveHeroSubmit}
+          simpleDirectiveDraft={simpleDirectiveDraft}
+          simpleDirectiveDraftEdit={simpleDirectiveDraftEdit}
+          simpleDraftChecklist={simpleDraftChecklist}
+          onSimpleDraftGoalChange={handleSimpleDraftGoalChange}
+          onSimpleDraftTargetFilesChange={handleSimpleDraftTargetFilesChange}
+          onSimpleDraftVerificationCommandsChange={handleSimpleDraftVerificationCommandsChange}
+          onSimpleDraftNonGoalsChange={handleSimpleDraftNonGoalsChange}
+          onScopeReviewedChange={(checked) =>
+            setSimpleDraftChecklist((previous) => ({
+              ...previous,
+              scopeReviewed: checked,
+            }))
+          }
+          onVerificationReviewedChange={(checked) =>
+            setSimpleDraftChecklist((previous) => ({
+              ...previous,
+              verificationReviewed: checked,
+            }))
+          }
+          onRegenerateSimpleDraft={() => {
+            if (!directiveInstructionTrimmed) {
+              return;
+            }
+
+            setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
+            draftDirectiveMutation.mutate(directiveInstructionTrimmed);
+          }}
+          canRegenerateSimpleDraft={
+            !draftDirectiveMutation.isPending && Boolean(directiveInstructionTrimmed)
+          }
+          hasSimpleDraftReady={hasSimpleDraftReady}
+          canSubmitSimpleDraft={canSubmitSimpleDraft}
+          isSubmitPending={submitDirectiveMutation.isPending}
+          isDraftPending={draftDirectiveMutation.isPending}
+          submitDisabled={directiveSubmitDisabled}
+          directiveMessage={directiveMessage}
+          directiveComplexityWarning={directiveComplexityWarning}
+          activeExecutionMessage={activeExecutionMessage}
+          showRuntimeControls={Boolean(normalizedWorkdir)}
+          runtimePaused={runtimePaused}
+          isPauseRuntimePending={pauseRuntimeMutation.isPending}
+          isResumeRuntimePending={resumeRuntimeMutation.isPending}
+          onPauseRuntime={() => pauseRuntimeMutation.mutate()}
+          onResumeRuntime={() => resumeRuntimeMutation.mutate()}
+        />
 
         {/* ── 2. 현황 요약 KPI ── */}
         <div className="ceo-kpi-row">
