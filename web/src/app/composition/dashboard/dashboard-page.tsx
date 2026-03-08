@@ -30,7 +30,6 @@ import { DashboardAgentActivityRail } from "@/app/composition/dashboard/dashboar
 import { DashboardExecutiveSummaryBar } from "@/app/composition/dashboard/dashboard-executive-summary-bar";
 import { DashboardFloatingActions } from "@/app/composition/dashboard/dashboard-floating-actions";
 import { DashboardTaskSection } from "@/app/composition/dashboard/dashboard-task-section";
-import { memberScorePolicyDistance } from "@/app/composition/dashboard/dashboard-member-score";
 import {
   dedupeNonEmptyStrings,
 } from "@/app/composition/dashboard/dashboard-storage";
@@ -42,6 +41,7 @@ import { useDashboardMemberScorePolicy } from "@/app/composition/dashboard/use-d
 import { useDashboardOverlayPanels } from "@/app/composition/dashboard/use-dashboard-overlay-panels";
 import { useDashboardReports } from "@/app/composition/dashboard/use-dashboard-reports";
 import { useDashboardRuntimeActivity } from "@/app/composition/dashboard/use-dashboard-runtime-activity";
+import { useDashboardRuntimeInsights } from "@/app/composition/dashboard/use-dashboard-runtime-insights";
 import { useDashboardStageCoordination } from "@/app/composition/dashboard/use-dashboard-stage-coordination";
 import { useDashboardRuntimeTaskControls } from "@/app/composition/dashboard/use-dashboard-runtime-task-controls";
 import { useDashboardWorkTasks } from "@/app/composition/dashboard/use-dashboard-work-tasks";
@@ -54,28 +54,13 @@ import { AgentWindow } from "@/features/agent-management/ui/agent-window";
 import { listCommunicationLogs } from "@/features/communication-log/api/logs-api";
 import { listGoalCards } from "@/features/goal-board/api/goals-api";
 import {
-  getAgentHeatmap,
-  getCycleCompletion,
-  getDirectiveHistory,
-  getExperienceStats,
-  getExperienceTimeline,
-  getNextDirectiveSuggestion,
   getRuntimeOrgChart,
   getRuntimeSettings,
   getRuntimeStatus,
-  getRuntimeMetrics,
   getRuntimeScalingPolicy,
   getRuntimeWorktrees,
 } from "@/features/runtime-control/api/runtime-api";
-import type {
-  AgentHeatmap,
-  CycleCompletion,
-  DirectiveHistory,
-  ExperienceStats,
-  ExperienceTimeline,
-  NextDirectiveSuggestion,
-  RuntimeWorktreeItem,
-} from "@/features/runtime-control/model/runtime-types";
+import type { RuntimeWorktreeItem } from "@/features/runtime-control/model/runtime-types";
 import { RuntimeLogTerminal } from "@/features/runtime-control/ui/runtime-log-terminal";
 import { ReportsHubModal } from "@/features/runtime-control/ui/reports-hub-modal";
 import { WorkReportModal } from "@/features/runtime-control/ui/work-report-modal";
@@ -213,83 +198,21 @@ export function DashboardPage() {
     staleTime: 5_000,
   });
   const runtimeWorktreeItems: RuntimeWorktreeItem[] = runtimeWorktreesQuery.data?.items ?? [];
-
-  const runtimeMetricsQuery = useQuery({
-    queryKey: queryKeys.runtime.metrics(normalizedWorkdir || "none", 1200),
-    queryFn: () => getRuntimeMetrics(normalizedWorkdir, { limit: 1200 }),
-    enabled: !!normalizedWorkdir,
-    staleTime: 5_000,
-    refetchInterval: 30_000,
+  const {
+    agentHeatmap,
+    contextWarnings,
+    cycleCompletion,
+    directiveHistory,
+    experienceStats,
+    experienceTimeline,
+    memberScoreRecommendationDistance,
+    memberScoreTuning,
+    nextDirectiveSuggestionText,
+    stageInputTokenSummaries,
+    stageTokenCalibrationSummaries,
+  } = useDashboardRuntimeInsights({
+    normalizedWorkdir,
   });
-  const experienceStatsQuery = useQuery({
-    queryKey: ["runtime", "experience-stats", normalizedWorkdir || "none"],
-    queryFn: () => getExperienceStats(normalizedWorkdir!),
-    enabled: !!normalizedWorkdir,
-    staleTime: 30_000,
-    refetchInterval: 60_000,
-  });
-  const experienceStats: ExperienceStats | undefined = experienceStatsQuery.data;
-  const experienceTimelineQuery = useQuery({
-    queryKey: ["runtime", "experience-timeline", normalizedWorkdir || "none"],
-    queryFn: () => getExperienceTimeline(normalizedWorkdir!, 30),
-    enabled: !!normalizedWorkdir,
-    staleTime: 30_000,
-    refetchInterval: 60_000,
-  });
-  const experienceTimeline: ExperienceTimeline | undefined =
-    experienceTimelineQuery.data;
-  const nextDirectiveSuggestionQuery = useQuery({
-    queryKey: [
-      "runtime",
-      "next-directive-suggestion",
-      normalizedWorkdir || "none",
-    ],
-    queryFn: () => getNextDirectiveSuggestion(normalizedWorkdir!),
-    enabled: !!normalizedWorkdir,
-    staleTime: 30_000,
-    refetchInterval: 60_000,
-  });
-  const nextDirectiveSuggestion: NextDirectiveSuggestion | undefined =
-    nextDirectiveSuggestionQuery.data;
-
-  // Phase 33: Agent Heatmap
-  const agentHeatmapQuery = useQuery({
-    queryKey: ["runtime", "agent-heatmap", normalizedWorkdir || "none"],
-    queryFn: () => getAgentHeatmap(normalizedWorkdir!),
-    enabled: !!normalizedWorkdir,
-    staleTime: 60_000,
-    refetchInterval: 120_000,
-  });
-  const agentHeatmap: AgentHeatmap | undefined = agentHeatmapQuery.data;
-
-  // Phase 42: 사이클 완료율
-  const cycleCompletionQuery = useQuery({
-    queryKey: ["runtime", "cycle-completion", normalizedWorkdir || "none"],
-    queryFn: () => getCycleCompletion(normalizedWorkdir!),
-    enabled: !!normalizedWorkdir,
-    staleTime: 30_000,
-    refetchInterval: 30_000,
-  });
-  const cycleCompletion: CycleCompletion | undefined = cycleCompletionQuery.data;
-
-  // Phase 49: CEO 지시 이력
-  const directiveHistoryQuery = useQuery({
-    queryKey: ["runtime", "directive-history", normalizedWorkdir || "none"],
-    queryFn: () => getDirectiveHistory(normalizedWorkdir!),
-    enabled: !!normalizedWorkdir,
-    staleTime: 60_000,
-    refetchInterval: 60_000,
-  });
-  const directiveHistory: DirectiveHistory | undefined = directiveHistoryQuery.data;
-
-  const stageInputTokenSummaries = runtimeMetricsQuery.data?.stageInputTokens ?? [];
-  const stageTokenCalibrationSummaries =
-    runtimeMetricsQuery.data?.stageTokenCalibration ?? [];
-  const contextWarnings = runtimeMetricsQuery.data?.contextWarnings ?? [];
-  const memberScoreTuning = runtimeMetricsQuery.data?.memberScoreTuning;
-  const memberScoreRecommendationDistance = memberScoreTuning
-    ? memberScorePolicyDistance(memberScoreTuning.current, memberScoreTuning.recommended)
-    : null;
 
   const reportWorkdirOptions = useMemo(
     () =>
@@ -335,10 +258,6 @@ export function DashboardPage() {
     setDirectiveMessage,
     setSelectedChiefGroupId,
   });
-  const nextDirectiveSuggestionText =
-    nextDirectiveSuggestion?.hasSuggestion
-      ? nextDirectiveSuggestion.suggestedNextDirective ?? null
-      : null;
 
   const {
     canSubmitSimpleDraft,
