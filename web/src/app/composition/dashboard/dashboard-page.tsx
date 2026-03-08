@@ -1,8 +1,4 @@
-import {
-  DndContext,
-  DragOverlay,
-} from "@dnd-kit/core";
-import { Suspense, lazy, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useLoaderData } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -18,6 +14,7 @@ import {
 import {
   DashboardDirectiveHero,
 } from "@/app/composition/dashboard/dashboard-directive-hero";
+import { DashboardCanvasScene } from "@/app/composition/dashboard/dashboard-canvas-scene";
 import { DashboardInsightsPanel } from "@/app/composition/dashboard/dashboard-insights-panel";
 import { DashboardRuntimeOverlays } from "@/app/composition/dashboard/dashboard-runtime-overlays";
 import {
@@ -29,7 +26,6 @@ import {
 } from "@/app/composition/dashboard/dashboard-runtime-presentation";
 import { DashboardAgentActivityRail } from "@/app/composition/dashboard/dashboard-agent-activity-rail";
 import { DashboardExecutiveSummaryBar } from "@/app/composition/dashboard/dashboard-executive-summary-bar";
-import { DashboardFloatingActions } from "@/app/composition/dashboard/dashboard-floating-actions";
 import { DashboardTaskSection } from "@/app/composition/dashboard/dashboard-task-section";
 import {
   dedupeNonEmptyStrings,
@@ -49,9 +45,6 @@ import { useDashboardWorkTasks } from "@/app/composition/dashboard/use-dashboard
 import {
   listAgents,
 } from "@/features/agent-management/api/agents-api";
-import { AgentCharacterCard } from "@/features/agent-management/ui/agent-character-card";
-import { AgentConnectionMap } from "@/features/agent-management/ui/agent-connection-map";
-import { AgentWindow } from "@/features/agent-management/ui/agent-window";
 import { listCommunicationLogs } from "@/features/communication-log/api/logs-api";
 import { listGoalCards } from "@/features/goal-board/api/goals-api";
 import {
@@ -66,18 +59,6 @@ import { queryKeys } from "@/shared/api/query-keys";
 import { useTerminalStore } from "@/shared/state/runtime-shell-store";
 import { useRuntimeControlStore } from "@/shared/state/runtime-workspace-store";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
-
-const AgentCreateFormLazy = lazy(async () => {
-  const module = await import("@/features/agent-management/ui/agent-create-form");
-  return { default: module.AgentCreateForm };
-});
-
-const OrganizationPageLazy = lazy(async () => {
-  const module = await import("@/features/organization/routes/organization-page");
-  return { default: module.OrganizationPage };
-});
-
-
 
 export async function dashboardLoader() {
   const [agents, logs, goals] = await Promise.all([
@@ -668,197 +649,52 @@ export function DashboardPage() {
 
       </section>
 
-        <div 
-        className="canvas-container" 
-        ref={setCanvasContainerRef}
-        onMouseDown={handleCanvasMouseDown}
-        style={{ width: "100%", height: "100%", position: "absolute", top: 0, left: 0 }}
-      >
-                        <DndContext 
-                          sensors={sensors} 
-                          collisionDetection={collisionDetection}
-                          onDragStart={handleDragStart}
-                          onDragEnd={handleDragEnd}
-                        >
-                          <div 
-            className="canvas-content"
-            style={{ 
-              transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-            }}
-          >
-            {/* 에이전트 간 지휘 계통 연결선 */}
-            <AgentConnectionMap 
-              agents={agentsQuery.data ?? []} 
-              positions={agentPositions} 
-              sizes={agentSizes} 
-              reportingPulses={reportingPulses}
-              commandPulses={commandPulses}
-            />
-
-            {/* 에이전트 캐릭터 목록 (자유 드래그 가능) */}
-            <div style={{ pointerEvents: "auto", position: "relative", padding: "40px" }}>
-              {agentsQuery.data?.map((agent) => (
-                <AgentCharacterCard
-                  key={agent.id}
-                  agent={agent}
-                  latestEvent={agentEventsMap[agent.id] ?? agentEventsMap[agent.roleName]}
-                  activitySummary={agentExecutionSummaryMap[agent.id]}
-                  branchColor={branchColorMap[agent.id]}
-                  isReceivingReport={receivingState[agent.id]}
-                />
-              ))}
-            </div>
-
-            {/* 열려있는 터미널 윈도우들 */}
-            {agentsQuery.data?.map((agent) => (
-              <AgentWindow 
-                key={`window-${agent.id}`} 
-                agent={agent} 
-                logs={openWindows[agent.id]?.logs ?? []}
-              />
-            ))}
-
-          </div>
-        </DndContext>
-
-        <DashboardFloatingActions
-          completedTaskCount={completedTaskCount}
-          hasUnreadReports={hasUnreadReports}
-          unreadReportCount={unreadReportCount}
-          onOpenReports={() => {
-            const nextWorkdir = normalizedWorkdir || reportWorkdirOptions[0] || "";
-            if (!nextWorkdir) {
-              setDirectiveMessage("먼저 워킹디렉토리를 선택해 주세요.");
-              return;
-            }
-            markReportWorkIdsAsSeen(
-              normalizedWorkdir,
-              completedWorkTasks.map((task) => task.workId),
-            );
-            setReportHubWorkdir(nextWorkdir);
-            setIsReportHubOpen(true);
-          }}
-          onToggleOrganization={toggleOrganization}
-          onToggleAddPanel={toggleAddPanel}
-          addAgentPopover={
-            isAddPanelOpen ? (
-              <section
-                className="section-card add-agent-popover"
-                style={{
-                  position: "absolute",
-                  top: "60px",
-                  right: "0",
-                  zIndex: 370,
-                  width: "400px",
-                  maxWidth: "calc(100vw - 48px)",
-                  animation: "fadeIn 0.2s ease-out",
-                }}
-              >
-                <div className="add-agent-popover-header">
-                  <h3>새 에이전트 생성</h3>
-                  <button
-                    type="button"
-                    className="add-agent-popover-close"
-                    onClick={closeAddPanel}
-                  >
-                    ×
-                  </button>
-                </div>
-                <Suspense
-                  fallback={
-                    <p className="ceo-feedback-meta" style={{ margin: "8px 0 0" }}>
-                      생성 폼 로딩 중...
-                    </p>
-                  }
-                >
-                  <AgentCreateFormLazy onSuccess={closeAddPanel} />
-                </Suspense>
-              </section>
-            ) : null
+      <DashboardCanvasScene
+        activeDragId={activeDragId}
+        agentEventsMap={agentEventsMap}
+        agentExecutionSummaryMap={agentExecutionSummaryMap}
+        agentPositions={agentPositions}
+        agentSizes={agentSizes}
+        agents={agentsQuery.data ?? []}
+        branchColorMap={branchColorMap}
+        collisionDetection={collisionDetection}
+        commandPulses={commandPulses}
+        completedTaskCount={completedTaskCount}
+        decreaseZoom={decreaseZoom}
+        handleCanvasMouseDown={handleCanvasMouseDown}
+        handleDragEnd={handleDragEnd}
+        handleDragStart={handleDragStart}
+        hasUnreadReports={hasUnreadReports}
+        increaseZoom={increaseZoom}
+        isAddPanelOpen={isAddPanelOpen}
+        isOrgPanelOpen={isOrgPanelOpen}
+        onCloseAddPanel={closeAddPanel}
+        onCloseOrganization={closeOrganization}
+        onOpenReports={() => {
+          const nextWorkdir = normalizedWorkdir || reportWorkdirOptions[0] || "";
+          if (!nextWorkdir) {
+            setDirectiveMessage("먼저 워킹디렉토리를 선택해 주세요.");
+            return;
           }
-          organizationPopover={
-            isOrgPanelOpen ? (
-              <section
-                className="section-card"
-                style={{
-                  position: "absolute",
-                  top: "60px",
-                  right: "0",
-                  width: "min(1200px, 95vw)",
-                  maxHeight: "calc(100vh - 100px)",
-                  overflowY: "auto",
-                  overscrollBehavior: "contain",
-                  zIndex: 380,
-                  padding: 0,
-                  animation: "fadeIn 0.2s ease-out",
-                  boxShadow: "0 20px 60px rgba(0, 0, 0, 0.6)",
-                  border: "1px solid rgba(255, 255, 255, 0.1)",
-                }}
-              >
-                <div
-                  style={{
-                    position: "sticky",
-                    top: 0,
-                    right: 0,
-                    zIndex: 310,
-                    display: "flex",
-                    justifyContent: "flex-end",
-                    padding: "16px 20px 0 0",
-                  }}
-                >
-                  <button
-                    type="button"
-                    className="add-agent-popover-close"
-                    onClick={closeOrganization}
-                  >
-                    ×
-                  </button>
-                </div>
-                <div style={{ marginTop: "-40px" }}>
-                  <Suspense
-                    fallback={
-                      <div style={{ padding: "24px", color: "#cbd5f5" }}>
-                        조직도를 불러오는 중...
-                      </div>
-                    }
-                  >
-                    <OrganizationPageLazy />
-                  </Suspense>
-                </div>
-              </section>
-            ) : null
-          }
-        />
-
-        {/* 캔버스 컨트롤 UI (화면 고정) */}
-        <div className="canvas-controls">
-          <div className="zoom-indicator">{Math.round(zoom * 100)}%</div>
-          <button className="button secondary" style={{ padding: "4px 8px" }} onClick={increaseZoom}>+</button>
-          <button className="button secondary" style={{ padding: "4px 8px" }} onClick={decreaseZoom}>-</button>
-          <button className="button secondary" style={{ padding: "4px 8px" }} onClick={resetCanvasView}>초기화</button>
-        </div>
-
-        {/* 최상위 드래그 오버레이 (캔버스 밖) */}
-        <DragOverlay zIndex={9999}>
-          {activeDragId ? (
-            <div style={{ 
-              width: "80px", 
-              height: "80px", 
-              borderRadius: "20px", 
-              background: "rgba(129, 140, 248, 0.5)",
-              border: "2px solid #818cf8",
-              boxShadow: "0 0 40px rgba(129, 140, 248, 0.8)",
-              display: "flex", 
-              alignItems: "center", 
-              justifyContent: "center",
-              backdropFilter: "blur(12px)",
-              cursor: "grabbing"
-            }}>
-              <span style={{ fontSize: "40px" }}>👤</span>
-            </div>
-          ) : null}
-        </DragOverlay>
-      </div>
+          markReportWorkIdsAsSeen(
+            normalizedWorkdir,
+            completedWorkTasks.map((task) => task.workId),
+          );
+          setReportHubWorkdir(nextWorkdir);
+          setIsReportHubOpen(true);
+        }}
+        onToggleAddPanel={toggleAddPanel}
+        onToggleOrganization={toggleOrganization}
+        openWindows={openWindows}
+        pan={pan}
+        receivingState={receivingState}
+        reportingPulses={reportingPulses}
+        resetCanvasView={resetCanvasView}
+        sensors={sensors}
+        setCanvasContainerRef={setCanvasContainerRef}
+        unreadReportCount={unreadReportCount}
+        zoom={zoom}
+      />
     </div>
   );
 }
