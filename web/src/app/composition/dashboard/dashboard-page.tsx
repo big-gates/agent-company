@@ -19,6 +19,7 @@ import {
   DashboardDirectiveHero,
 } from "@/app/composition/dashboard/dashboard-directive-hero";
 import { DashboardInsightsPanel } from "@/app/composition/dashboard/dashboard-insights-panel";
+import { DashboardRuntimeOverlays } from "@/app/composition/dashboard/dashboard-runtime-overlays";
 import {
   toFriendlyActivityHistoryLabel,
   toFriendlyActivityMemo,
@@ -61,9 +62,6 @@ import {
   getRuntimeWorktrees,
 } from "@/features/runtime-control/api/runtime-api";
 import type { RuntimeWorktreeItem } from "@/features/runtime-control/model/runtime-types";
-import { RuntimeLogTerminal } from "@/features/runtime-control/ui/runtime-log-terminal";
-import { ReportsHubModal } from "@/features/runtime-control/ui/reports-hub-modal";
-import { WorkReportModal } from "@/features/runtime-control/ui/work-report-modal";
 import { queryKeys } from "@/shared/api/query-keys";
 import { useTerminalStore } from "@/shared/state/runtime-shell-store";
 import { useRuntimeControlStore } from "@/shared/state/runtime-workspace-store";
@@ -442,46 +440,20 @@ export function DashboardPage() {
 
   return (
     <div style={{ position: "relative", width: "100%", height: "100vh", overflow: "hidden" }}>
-      {/* 보고서 허브 모달 */}
-      {isReportHubOpen && reportHubWorkdir && (
-        <ReportsHubModal
-          workdirs={reportWorkdirOptions}
-          initialWorkdir={reportHubWorkdir}
-          onClose={() => setIsReportHubOpen(false)}
-          onWorkdirViewed={markReportWorkIdsAsSeen}
-          onOpenReport={({ workdir: targetWorkdir, workId, title }) => {
-            markReportWorkIdsAsSeen(targetWorkdir, [workId]);
-            setIsReportHubOpen(false);
-            setReportModalTask({
-              workdir: targetWorkdir,
-              workId,
-              title,
-            });
-          }}
-        />
-      )}
-      {/* 작업 완료 보고서 모달 */}
-      {reportModalTask && (
-        <WorkReportModal
-          workId={reportModalTask.workId}
-          workdir={reportModalTask.workdir}
-          taskTitle={reportModalTask.title}
-          refetchKey={reportRefetchKey}
-          onClose={() => {
-            const targetWorkdir = reportModalTask.workdir;
-            setReportModalTask(null);
-            setReportHubWorkdir(targetWorkdir);
-            setIsReportHubOpen(true);
-          }}
-        />
-      )}
-      {/* 터미널 로그 모달 */}
-      {isLogTerminalOpen && normalizedWorkdir && (
-        <RuntimeLogTerminal
-          workdir={normalizedWorkdir}
-          onClose={closeLogTerminal}
-        />
-      )}
+      <DashboardRuntimeOverlays
+        isLogTerminalOpen={isLogTerminalOpen}
+        isReportHubOpen={isReportHubOpen}
+        markReportWorkIdsAsSeen={markReportWorkIdsAsSeen}
+        normalizedWorkdir={normalizedWorkdir}
+        onCloseLogTerminal={closeLogTerminal}
+        reportHubWorkdir={reportHubWorkdir}
+        reportModalTask={reportModalTask}
+        reportRefetchKey={reportRefetchKey}
+        reportWorkdirOptions={reportWorkdirOptions}
+        setIsReportHubOpen={setIsReportHubOpen}
+        setReportHubWorkdir={setReportHubWorkdir}
+        setReportModalTask={setReportModalTask}
+      />
       <DashboardExecutiveSummaryBar
         liveAgentCount={liveAgentCount}
         totalTasks={summary.goalCount}
