@@ -18,6 +18,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useLoaderData } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { DashboardAgentActivityRail } from "@/app/composition/dashboard/dashboard-agent-activity-rail";
 import {
   ACTIVITY_HISTORY_LIMIT,
   ACTIVITY_RECENT_MS,
@@ -29,6 +30,8 @@ import {
   SCALING_FEED_LIMIT,
   TASK_LIST_INITIAL_VISIBLE_COUNT,
 } from "@/app/composition/dashboard/dashboard-defaults";
+import { DashboardExecutiveSummaryBar } from "@/app/composition/dashboard/dashboard-executive-summary-bar";
+import { DashboardFloatingActions } from "@/app/composition/dashboard/dashboard-floating-actions";
 import { memberScorePolicyDistance } from "@/app/composition/dashboard/dashboard-member-score";
 import {
   APPROVAL_USER_ID_KEY,
@@ -4000,111 +4003,20 @@ export function DashboardPage() {
           onClose={() => setIsLogTerminalOpen(false)}
         />
       )}
-      {/* Executive Summary Bar (상단 고정) */}
-      <div
-        style={{
-          position: "fixed",
-          top: "20px",
-          left: "50%",
-          transform: "translateX(-50%)", // 가로 중앙 정렬
-          zIndex: 250,
-          display: "flex",
-          gap: "16px",
-          padding: "12px 24px",
-          background: "rgba(15, 23, 42, 0.85)",
-          backdropFilter: "blur(20px)",
-          borderRadius: "16px",
-          border: "1px solid rgba(255, 255, 255, 0.08)",
-          boxShadow: "0 10px 40px rgba(0, 0, 0, 0.3)",
-        }}
-      >
-        <div style={{ display: "flex", flexDirection: "column" }}>
-          <span style={{ fontSize: "10px", color: "var(--ac-ref-color-slate400)", textTransform: "uppercase", letterSpacing: "1px" }}>Active Agents</span>
-          <span style={{ fontSize: "20px", fontWeight: "800", color: "var(--ac-ref-color-slate100)" }}>{liveAgentCount}</span>
-        </div>
-        <div style={{ width: "1px", background: "rgba(255, 255, 255, 0.1)", margin: "4px 0" }} />
-        <div style={{ display: "flex", flexDirection: "column" }}>
-          <span style={{ fontSize: "10px", color: "var(--ac-ref-color-slate400)", textTransform: "uppercase", letterSpacing: "1px" }}>Total Tasks</span>
-          <span style={{ fontSize: "20px", fontWeight: "800", color: "var(--ac-ref-color-slate100)" }}>{summary.goalCount}</span>
-        </div>
-        <div style={{ width: "1px", background: "rgba(255, 255, 255, 0.1)", margin: "4px 0" }} />
-        <div style={{ display: "flex", flexDirection: "column" }}>
-          <span style={{ fontSize: "10px", color: "var(--ac-ref-color-slate400)", textTransform: "uppercase", letterSpacing: "1px" }}>Issues</span>
-          <span style={{ fontSize: "20px", fontWeight: "800", color: "var(--ac-ref-color-red500)" }}>{summary.blockedGoalCount}</span>
-        </div>
-      </div>
-      <section className="agent-activity-rail">
-        <header className="agent-activity-rail-header">
-          <div>
-            <p>실시간 팀 브리핑</p>
-            <h3>누가 지금 무엇을 하는지</h3>
-          </div>
-          <span>총 {executionStatusCounts.total}명</span>
-        </header>
-        <div className="agent-activity-rail-stats">
-          <div>
-            <span>진행 중</span>
-            <strong>{executionStatusCounts.busy}</strong>
-          </div>
-          <div>
-            <span>업데이트 중</span>
-            <strong>{executionStatusCounts.active}</strong>
-          </div>
-          <div>
-            <span>대기 중</span>
-            <strong>{executionStatusCounts.idle}</strong>
-          </div>
-        </div>
-
-        <div className="agent-activity-rail-list">
-          {agentExecutionSnapshots.length === 0 ? (
-            <p className="agent-activity-empty">에이전트가 시작되면 진행 상황이 여기에 표시됩니다.</p>
-          ) : (
-            agentExecutionSnapshots.map((snapshot) => {
-              const agent = agentsQuery.data?.find((item) => item.id === snapshot.agentId);
-              if (!agent) {
-                return null;
-              }
-
-              return (
-                <article key={`activity-${agent.id}`} className="agent-activity-card">
-                  <div className="agent-activity-card-head">
-                    <div>
-                      <strong>{agent.displayName}</strong>
-                      <span>{toFriendlyOrgLevelLabel(agent.orgLevel)} · {agent.roleName}</span>
-                    </div>
-                    <span
-                      className="agent-activity-status"
-                      style={{
-                        borderColor: `${snapshot.statusColor}55`,
-                        color: snapshot.statusColor,
-                        background: `${snapshot.statusColor}1a`,
-                      }}
-                    >
-                      {snapshot.statusLabel}
-                    </span>
-                  </div>
-                  <p className="agent-activity-headline">{snapshot.headline}</p>
-                  <p className="agent-activity-detail">{snapshot.detail}</p>
-                  <p className="agent-activity-meta">
-                    최근 업데이트: {snapshot.updatedAgo}
-                  </p>
-                  {snapshot.history.length > 0 ? (
-                    <ul className="agent-activity-history">
-                      {snapshot.history.slice(0, 3).map((event, index) => (
-                        <li key={`${agent.id}-${event.timestamp}-${index}`}>
-                          <span>{toFriendlyActivityHistoryLabel(event)}</span>
-                          <p>{truncateMessage(toFriendlyActivityMemo(event), 68)}</p>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
-                </article>
-              );
-            })
-          )}
-        </div>
-      </section>
+      <DashboardExecutiveSummaryBar
+        liveAgentCount={liveAgentCount}
+        totalTasks={summary.goalCount}
+        issueCount={summary.blockedGoalCount}
+      />
+      <DashboardAgentActivityRail
+        agents={agentsQuery.data ?? []}
+        executionStatusCounts={executionStatusCounts}
+        snapshots={agentExecutionSnapshots}
+        formatOrgLevelLabel={toFriendlyOrgLevelLabel}
+        formatHistoryLabel={toFriendlyActivityHistoryLabel}
+        formatMemo={toFriendlyActivityMemo}
+        truncateMessage={truncateMessage}
+      />
 
       <section className="team-capacity-panel ceo-command-center">
         {/* ── 헤더 ── */}
@@ -6347,150 +6259,114 @@ export function DashboardPage() {
           </div>
         </DndContext>
 
-        {/* Action Button Group (우상단 고정) */}
-        <div
-          style={{
-            position: "fixed",
-            top: "20px",
-            right: "20px",
-            zIndex: 360,
-            display: "flex",
-            gap: "12px",
-            alignItems: "flex-start",
-            flexWrap: "wrap",
-            justifyContent: "flex-end",
+        <DashboardFloatingActions
+          completedTaskCount={completedTaskCount}
+          hasUnreadReports={hasUnreadReports}
+          unreadReportCount={unreadReportCount}
+          onOpenReports={() => {
+            const nextWorkdir = normalizedWorkdir || reportWorkdirOptions[0] || "";
+            if (!nextWorkdir) {
+              setDirectiveMessage("먼저 워킹디렉토리를 선택해 주세요.");
+              return;
+            }
+            markReportWorkIdsAsSeen(
+              normalizedWorkdir,
+              completedWorkTasks.map((task) => task.workId),
+            );
+            setReportHubWorkdir(nextWorkdir);
+            setIsReportHubOpen(true);
           }}
-        >
-          <button
-            type="button"
-            className={`button dashboard-report-launcher${hasUnreadReports ? " dashboard-report-launcher-alert" : ""}`}
-            style={{ fontWeight: "700", padding: "12px 16px" }}
-            onClick={() => {
-              const nextWorkdir = normalizedWorkdir || reportWorkdirOptions[0] || "";
-              if (!nextWorkdir) {
-                setDirectiveMessage("먼저 워킹디렉토리를 선택해 주세요.");
-                return;
-              }
-              markReportWorkIdsAsSeen(
-                normalizedWorkdir,
-                completedWorkTasks.map((task) => task.workId),
-              );
-              setReportHubWorkdir(nextWorkdir);
-              setIsReportHubOpen(true);
-            }}
-          >
-            <span className="dashboard-report-launcher-icon">📋</span>
-            <span className="dashboard-report-launcher-label">보고서</span>
-            <span className="dashboard-report-launcher-total">{completedTaskCount}</span>
-            {hasUnreadReports && (
-              <span className="dashboard-report-launcher-unread">NEW {unreadReportCount}</span>
-            )}
-          </button>
-
-          <button
-            className="button"
-            style={{ fontWeight: "700", padding: "12px 20px" }}
-            onClick={() => setOrgPanelOpen(!isOrgPanelOpen)}
-          >
-            📊 조직도
-          </button>
-          
-          <button
-            className="button"
-            style={{ fontWeight: "700", padding: "12px 20px" }}
-            onClick={toggleAddPanel}
-          >
-            ＋ 추가
-          </button>
-
-          {/* 에이전트 추가 팝업 */}
-          {isAddPanelOpen && (
-            <section 
-              className="section-card add-agent-popover" 
-              style={{ 
-                position: "absolute",
-                top: "60px",
-                right: "0",
-                zIndex: 370,
-                width: "400px", 
-                maxWidth: "calc(100vw - 48px)",
-                animation: "fadeIn 0.2s ease-out"
-              }}
-            >
-              <div className="add-agent-popover-header">
-                <h3>새 에이전트 생성</h3>
-                <button
-                  type="button"
-                  className="add-agent-popover-close"
-                  onClick={() => setAddPanelOpen(false)}
-                >
-                  ×
-                </button>
-              </div>
-              <Suspense
-                fallback={
-                  <p className="ceo-feedback-meta" style={{ margin: "8px 0 0" }}>
-                    생성 폼 로딩 중...
-                  </p>
-                }
-              >
-                <AgentCreateFormLazy onSuccess={() => setAddPanelOpen(false)} />
-              </Suspense>
-            </section>
-          )}
-
-          {/* 조직도 오버레이 */}
-          {isOrgPanelOpen && (
-            <section 
-              className="section-card" 
-              style={{ 
-                position: "absolute",
-                top: "60px",
-                right: "0",
-                width: "min(1200px, 95vw)",
-                maxHeight: "calc(100vh - 100px)",
-                overflowY: "auto",
-                overscrollBehavior: "contain", // 스크롤 전파 방지
-                zIndex: 380,
-                padding: 0,
-                animation: "fadeIn 0.2s ease-out",
-                boxShadow: "0 20px 60px rgba(0, 0, 0, 0.6)",
-                border: "1px solid rgba(255, 255, 255, 0.1)",
-              }}
-            >
-              <div 
-                style={{ 
-                  position: "sticky", 
-                  top: 0, 
-                  right: 0, 
-                  zIndex: 310, 
-                  display: "flex", 
-                  justifyContent: "flex-end",
-                  padding: "16px 20px 0 0"
+          onToggleOrganization={() => setOrgPanelOpen(!isOrgPanelOpen)}
+          onToggleAddPanel={toggleAddPanel}
+          addAgentPopover={
+            isAddPanelOpen ? (
+              <section
+                className="section-card add-agent-popover"
+                style={{
+                  position: "absolute",
+                  top: "60px",
+                  right: "0",
+                  zIndex: 370,
+                  width: "400px",
+                  maxWidth: "calc(100vw - 48px)",
+                  animation: "fadeIn 0.2s ease-out",
                 }}
               >
-                <button
-                  type="button"
-                  className="add-agent-popover-close"
-                  onClick={() => setOrgPanelOpen(false)}
-                >
-                  ×
-                </button>
-              </div>
-              <div style={{ marginTop: "-40px" }}>
+                <div className="add-agent-popover-header">
+                  <h3>새 에이전트 생성</h3>
+                  <button
+                    type="button"
+                    className="add-agent-popover-close"
+                    onClick={() => setAddPanelOpen(false)}
+                  >
+                    ×
+                  </button>
+                </div>
                 <Suspense
                   fallback={
-                    <div style={{ padding: "24px", color: "#cbd5f5" }}>
-                      조직도를 불러오는 중...
-                    </div>
+                    <p className="ceo-feedback-meta" style={{ margin: "8px 0 0" }}>
+                      생성 폼 로딩 중...
+                    </p>
                   }
                 >
-                  <OrganizationPageLazy />
+                  <AgentCreateFormLazy onSuccess={() => setAddPanelOpen(false)} />
                 </Suspense>
-              </div>
-            </section>
-          )}
-        </div>
+              </section>
+            ) : null
+          }
+          organizationPopover={
+            isOrgPanelOpen ? (
+              <section
+                className="section-card"
+                style={{
+                  position: "absolute",
+                  top: "60px",
+                  right: "0",
+                  width: "min(1200px, 95vw)",
+                  maxHeight: "calc(100vh - 100px)",
+                  overflowY: "auto",
+                  overscrollBehavior: "contain",
+                  zIndex: 380,
+                  padding: 0,
+                  animation: "fadeIn 0.2s ease-out",
+                  boxShadow: "0 20px 60px rgba(0, 0, 0, 0.6)",
+                  border: "1px solid rgba(255, 255, 255, 0.1)",
+                }}
+              >
+                <div
+                  style={{
+                    position: "sticky",
+                    top: 0,
+                    right: 0,
+                    zIndex: 310,
+                    display: "flex",
+                    justifyContent: "flex-end",
+                    padding: "16px 20px 0 0",
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="add-agent-popover-close"
+                    onClick={() => setOrgPanelOpen(false)}
+                  >
+                    ×
+                  </button>
+                </div>
+                <div style={{ marginTop: "-40px" }}>
+                  <Suspense
+                    fallback={
+                      <div style={{ padding: "24px", color: "#cbd5f5" }}>
+                        조직도를 불러오는 중...
+                      </div>
+                    }
+                  >
+                    <OrganizationPageLazy />
+                  </Suspense>
+                </div>
+              </section>
+            ) : null
+          }
+        />
 
         {/* 캔버스 컨트롤 UI (화면 고정) */}
         <div className="canvas-controls">
