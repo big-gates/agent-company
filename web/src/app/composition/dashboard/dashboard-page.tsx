@@ -29,17 +29,11 @@ import {
 } from "@/app/composition/dashboard/dashboard-cycle-overview";
 import {
   DashboardDirectiveHero,
-  EMPTY_SIMPLE_DRAFT_CHECKLIST,
-  type DashboardDirectiveInputMode,
-  type SimpleDirectiveDraftEditable,
-  type SimpleDraftChecklist,
 } from "@/app/composition/dashboard/dashboard-directive-hero";
 import { DashboardInsightsPanel } from "@/app/composition/dashboard/dashboard-insights-panel";
 import {
-  buildDirectiveInstructionFromSimpleDraft,
   formatRelativeTime,
   formatScalingDecision,
-  toDirectiveDueBy,
   toFriendlyActivityHistoryLabel,
   toFriendlyActivityMemo,
   toFriendlyActivityStageLabel,
@@ -75,12 +69,12 @@ import { DashboardTaskSection } from "@/app/composition/dashboard/dashboard-task
 import { memberScorePolicyDistance } from "@/app/composition/dashboard/dashboard-member-score";
 import {
   dedupeNonEmptyStrings,
-  joinSimpleDraftItems,
   readSeenReportWorkIds,
   saveSeenReportWorkIds,
 } from "@/app/composition/dashboard/dashboard-storage";
 import { useDashboardApprovalFlow } from "@/app/composition/dashboard/use-dashboard-approval-flow";
 import { useDashboardAutoFollowUp } from "@/app/composition/dashboard/use-dashboard-auto-follow-up";
+import { useDashboardDirectiveFlow } from "@/app/composition/dashboard/use-dashboard-directive-flow";
 import { useDashboardMemberScorePolicy } from "@/app/composition/dashboard/use-dashboard-member-score-policy";
 import { useDashboardRuntimeTaskControls } from "@/app/composition/dashboard/use-dashboard-runtime-task-controls";
 import { useDashboardWorkTasks } from "@/app/composition/dashboard/use-dashboard-work-tasks";
@@ -114,8 +108,6 @@ import {
   deleteRuntimeWorktree,
   saveRuntimeSettings,
   saveRuntimeScalingPolicy,
-  draftRuntimeDirective,
-  submitRuntimeDirective,
   getRuntimeWebSocketUrl,
 } from "@/features/runtime-control/api/runtime-api";
 import type {
@@ -127,10 +119,7 @@ import type {
   NextDirectiveSuggestion,
   RuntimeEvent,
   RuntimeExecutionSettings,
-  RuntimeDirectiveDraftResponse,
   RuntimeMemberScorePolicy,
-  RuntimeOperatingMode,
-  RuntimeRiskLevel,
   RuntimeScalingPolicy,
   RuntimeScalingStatus,
   RuntimeSnapshot,
@@ -246,22 +235,7 @@ export function DashboardPage() {
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
   const [activityNowMs, setActivityNowMs] = useState(() => Date.now());
   const [selectedChiefGroupId, setSelectedChiefGroupId] = useState("");
-  const [directiveInstruction, setDirectiveInstruction] = useState("");
-  const [directiveInputMode, setDirectiveInputMode] =
-    useState<DashboardDirectiveInputMode>("simple");
-  const [simpleDirectiveDraft, setSimpleDirectiveDraft] =
-    useState<RuntimeDirectiveDraftResponse | null>(null);
-  const [simpleDirectiveDraftEdit, setSimpleDirectiveDraftEdit] =
-    useState<SimpleDirectiveDraftEditable | null>(null);
-  const [simpleDraftChecklist, setSimpleDraftChecklist] = useState<SimpleDraftChecklist>(
-    EMPTY_SIMPLE_DRAFT_CHECKLIST,
-  );
-  const [directivePriority, setDirectivePriority] = useState<"low" | "medium" | "high">("high");
-  const [directiveRiskLevel, setDirectiveRiskLevel] = useState<RuntimeRiskLevel>("low");
-  const [directiveOperatingMode, setDirectiveOperatingMode] =
-    useState<RuntimeOperatingMode>("adaptive");
   const [directiveMessage, setDirectiveMessage] = useState("");
-  const [directiveComplexityWarning, setDirectiveComplexityWarning] = useState<string | null>(null);
   const [focusedStage, setFocusedStage] = useState<ExecutionStage>("PLAN");
   const [scalingFeed, setScalingFeed] = useState<ScalingFeedItem[]>([]);
   const [scalingPolicyDraft, setScalingPolicyDraft] =
@@ -635,104 +609,48 @@ export function DashboardPage() {
     }
     setReportHubWorkdir(reportWorkdirOptions[0] ?? "");
   }, [reportHubWorkdir, reportWorkdirOptions]);
-
-  const isSimpleDirectiveMode = directiveInputMode === "simple";
-  const directiveInstructionTrimmed = directiveInstruction.trim();
-  const hasSimpleDraftReady =
-    isSimpleDirectiveMode &&
-    !!simpleDirectiveDraft &&
-    !!simpleDirectiveDraftEdit &&
-    simpleDirectiveDraft.sourceInstruction.trim() === directiveInstructionTrimmed;
-  const canSubmitSimpleDraft =
-    hasSimpleDraftReady &&
-    simpleDraftChecklist.scopeReviewed &&
-    simpleDraftChecklist.verificationReviewed;
   const nextDirectiveSuggestionText =
     nextDirectiveSuggestion?.hasSuggestion
       ? nextDirectiveSuggestion.suggestedNextDirective ?? null
       : null;
 
-  const resetSimpleDirectiveDraftState = () => {
-    setSimpleDirectiveDraft(null);
-    setSimpleDirectiveDraftEdit(null);
-    setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
-  };
-
-  const handleDirectiveHeroSubmit = () => {
-    const trimmed = directiveInstructionTrimmed;
-    if (!trimmed || !normalizedWorkdir) {
-      return;
-    }
-
-    if (!hasChiefTarget) {
-      setDirectiveMessage("Directive 실행 전 orchestrator 에이전트를 최소 1명 생성해 주세요.");
-      return;
-    }
-
-    if (isSimpleDirectiveMode) {
-      if (!hasSimpleDraftReady || !simpleDirectiveDraft || !simpleDirectiveDraftEdit) {
-        draftDirectiveMutation.mutate(trimmed);
-        return;
-      }
-
-      if (!canSubmitSimpleDraft) {
-        setDirectiveMessage("간단 모드 실행 전 초안 확인 체크를 완료해 주세요.");
-        return;
-      }
-
-      const finalInstruction = buildDirectiveInstructionFromSimpleDraft(
-        simpleDirectiveDraft.sourceInstruction,
-        simpleDirectiveDraftEdit,
-      );
-      submitDirectiveMutation.mutate(finalInstruction);
-      return;
-    }
-
-    submitDirectiveMutation.mutate(trimmed);
-  };
-
-  const handleDirectiveInstructionChange = (nextInstruction: string) => {
-    setDirectiveInstruction(nextInstruction);
-    if (
-      simpleDirectiveDraft &&
-      simpleDirectiveDraft.sourceInstruction.trim() !== nextInstruction.trim()
-    ) {
-      resetSimpleDirectiveDraftState();
-    }
-  };
-
-  const handleDirectiveModeChange = (mode: DashboardDirectiveInputMode) => {
-    setDirectiveInputMode(mode);
-    resetSimpleDirectiveDraftState();
-  };
-
-  const handleSimpleDraftGoalChange = (value: string) => {
-    setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
-    setSimpleDirectiveDraftEdit((previous) =>
-      previous ? { ...previous, goal: value } : previous,
-    );
-  };
-
-  const handleSimpleDraftTargetFilesChange = (value: string) => {
-    setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
-    setSimpleDirectiveDraftEdit((previous) =>
-      previous ? { ...previous, targetFilesText: value } : previous,
-    );
-  };
-
-  const handleSimpleDraftVerificationCommandsChange = (value: string) => {
-    setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
-    setSimpleDirectiveDraftEdit((previous) =>
-      previous ? { ...previous, verificationCommandsText: value } : previous,
-    );
-  };
-
-  const handleSimpleDraftNonGoalsChange = (value: string) => {
-    setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
-    setSimpleDirectiveDraftEdit((previous) =>
-      previous ? { ...previous, nonGoalsText: value } : previous,
-    );
-  };
+  const {
+    canSubmitSimpleDraft,
+    directiveComplexityWarning,
+    directiveInstruction,
+    directiveInstructionTrimmed,
+    directivePriority,
+    directiveRiskLevel,
+    directiveSubmitDisabled,
+    draftDirectiveMutation,
+    handleDirectiveHeroSubmit,
+    handleDirectiveInstructionChange,
+    handleDirectiveModeChange,
+    handleRegenerateSimpleDraft,
+    handleScopeReviewedChange,
+    handleSimpleDraftGoalChange,
+    handleSimpleDraftNonGoalsChange,
+    handleSimpleDraftTargetFilesChange,
+    handleSimpleDraftVerificationCommandsChange,
+    handleVerificationReviewedChange,
+    hasSimpleDraftReady,
+    isSimpleDirectiveMode,
+    setDirectiveInstruction,
+    setDirectiveOperatingMode,
+    setDirectivePriority,
+    setDirectiveRiskLevel,
+    simpleDirectiveDraft,
+    simpleDirectiveDraftEdit,
+    simpleDraftChecklist,
+    submitDirectiveMutation,
+  } = useDashboardDirectiveFlow({
+    normalizedWorkdir,
+    hasChiefTarget,
+    queryClient,
+    selectedGroupId,
+    setDirectiveMessage,
+    toUiErrorMessage,
+  });
 
   const saveScalingPolicyMutation = useMutation({
     mutationFn: (policy: RuntimeScalingPolicy) =>
@@ -798,75 +716,6 @@ export function DashboardPage() {
       );
     },
   });
-
-  const draftDirectiveMutation = useMutation({
-    mutationFn: (instruction: string) =>
-      draftRuntimeDirective({
-        workdir: normalizedWorkdir,
-        instruction,
-        operatingMode: directiveOperatingMode,
-        riskLevel: directiveRiskLevel,
-      }),
-    onSuccess: (response) => {
-      setSimpleDirectiveDraft(response);
-      setSimpleDirectiveDraftEdit({
-        goal: response.goal?.trim() || "",
-        targetFilesText: joinSimpleDraftItems(response.targetFiles ?? []),
-        verificationCommandsText: joinSimpleDraftItems(
-          response.verificationCommands ?? [],
-        ),
-        nonGoalsText: joinSimpleDraftItems(response.nonGoals ?? []),
-      });
-      setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
-      setDirectiveMessage("간단 모드 초안을 생성했습니다. scope/검증을 확인한 뒤 실행해 주세요.");
-    },
-    onError: (error) => {
-      setDirectiveMessage(
-        `초안 생성 실패: ${toUiErrorMessage(error, "directive 초안 생성 중 오류가 발생했습니다.")}`,
-      );
-    },
-  });
-
-  const submitDirectiveMutation = useMutation({
-    mutationFn: (instruction: string) =>
-      submitRuntimeDirective({
-        workdir: normalizedWorkdir,
-        instruction,
-        priority: directivePriority,
-        operatingMode: directiveOperatingMode,
-        riskLevel: directiveRiskLevel,
-        // backend가 지시문 의미를 기반으로 orchestrator를 자동 라우팅하도록 기본값을 사용한다.
-        dueBy: toDirectiveDueBy(24),
-      }),
-    onSuccess: (response) => {
-      setDirectiveInstruction("");
-      setSimpleDirectiveDraft(null);
-      setSimpleDirectiveDraftEdit(null);
-      setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
-      setDirectiveMessage(`Directive 등록 완료: ${response.directiveId}`);
-      // Phase 54: Show complexity warning as amber alert if present
-      setDirectiveComplexityWarning(response.complexityWarning ?? null);
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.runtime.status(normalizedWorkdir),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.runtime.scalingStatus(normalizedWorkdir, selectedGroupId || "none"),
-      });
-    },
-    onError: (error) => {
-      setDirectiveComplexityWarning(null);
-      setDirectiveMessage(
-        `Directive 실행 실패: ${toUiErrorMessage(error, "directive 실행 중 오류가 발생했습니다.")}`,
-      );
-    },
-  });
-
-  const directiveSubmitDisabled =
-    submitDirectiveMutation.isPending ||
-    draftDirectiveMutation.isPending ||
-    !normalizedWorkdir ||
-    !hasChiefTarget ||
-    (isSimpleDirectiveMode && hasSimpleDraftReady && !canSubmitSimpleDraft);
 
   const saveExecutionSettingsMutation = useMutation({
     mutationFn: (execution: RuntimeExecutionSettings) => {
@@ -1827,26 +1676,9 @@ export function DashboardPage() {
           onSimpleDraftTargetFilesChange={handleSimpleDraftTargetFilesChange}
           onSimpleDraftVerificationCommandsChange={handleSimpleDraftVerificationCommandsChange}
           onSimpleDraftNonGoalsChange={handleSimpleDraftNonGoalsChange}
-          onScopeReviewedChange={(checked) =>
-            setSimpleDraftChecklist((previous) => ({
-              ...previous,
-              scopeReviewed: checked,
-            }))
-          }
-          onVerificationReviewedChange={(checked) =>
-            setSimpleDraftChecklist((previous) => ({
-              ...previous,
-              verificationReviewed: checked,
-            }))
-          }
-          onRegenerateSimpleDraft={() => {
-            if (!directiveInstructionTrimmed) {
-              return;
-            }
-
-            setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
-            draftDirectiveMutation.mutate(directiveInstructionTrimmed);
-          }}
+          onScopeReviewedChange={handleScopeReviewedChange}
+          onVerificationReviewedChange={handleVerificationReviewedChange}
+          onRegenerateSimpleDraft={handleRegenerateSimpleDraft}
           canRegenerateSimpleDraft={
             !draftDirectiveMutation.isPending && Boolean(directiveInstructionTrimmed)
           }
