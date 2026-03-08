@@ -82,6 +82,7 @@ import {
 import { useDashboardApprovalFlow } from "@/app/composition/dashboard/use-dashboard-approval-flow";
 import { useDashboardAutoFollowUp } from "@/app/composition/dashboard/use-dashboard-auto-follow-up";
 import { useDashboardMemberScorePolicy } from "@/app/composition/dashboard/use-dashboard-member-score-policy";
+import { useDashboardRuntimeTaskControls } from "@/app/composition/dashboard/use-dashboard-runtime-task-controls";
 import { useDashboardWorkTasks } from "@/app/composition/dashboard/use-dashboard-work-tasks";
 import {
   getAgentLayout,
@@ -116,12 +117,6 @@ import {
   draftRuntimeDirective,
   submitRuntimeDirective,
   getRuntimeWebSocketUrl,
-  pauseTask,
-  resumeTask,
-  retryTask,
-  deleteTask,
-  pauseRuntime,
-  resumeRuntime,
 } from "@/features/runtime-control/api/runtime-api";
 import type {
   AgentHeatmap,
@@ -354,8 +349,6 @@ export function DashboardPage() {
   const [reportingPulses, setReportingPulses] = useState<Array<{ from: string; to: string; id: string }>>([]);
   const [commandPulses, setCommandPulses] = useState<Array<{ from: string; to: string; id: string }>>([]);
   const [receivingState, setReceivingState] = useState<Record<string, boolean>>({});
-  // Phase 57: runtime-level pause state
-  const [runtimePaused, setRuntimePaused] = useState(false);
   // Phase 60: per-agent progress percent from WORK stdout (workId -> pct)
   const [agentProgressMap, setAgentProgressMap] = useState<Record<string, number>>({});
   const previousActivityRef = useRef<Record<string, boolean>>({});
@@ -972,67 +965,19 @@ export function DashboardPage() {
     toUiErrorMessage,
   });
 
-  // Phase 57: runtime-level pause/resume mutations
-  const pauseRuntimeMutation = useMutation({
-    mutationFn: () => pauseRuntime(normalizedWorkdir),
-    onSuccess: () => setRuntimePaused(true),
-  });
-
-  const resumeRuntimeMutation = useMutation({
-    mutationFn: () => resumeRuntime(normalizedWorkdir),
-    onSuccess: () => setRuntimePaused(false),
-  });
-
-  const pauseTaskMutation = useMutation({
-    mutationFn: (workId: string) => pauseTask(normalizedWorkdir, workId),
-    onSuccess: (snapshot) => {
-      queryClient.setQueryData(
-        queryKeys.runtime.status(normalizedWorkdir || "none"),
-        snapshot,
-      );
-    },
-  });
-
-  const resumeTaskMutation = useMutation({
-    mutationFn: (workId: string) => resumeTask(normalizedWorkdir, workId),
-    onSuccess: (snapshot) => {
-      queryClient.setQueryData(
-        queryKeys.runtime.status(normalizedWorkdir || "none"),
-        snapshot,
-      );
-    },
-  });
-
-  const retryTaskMutation = useMutation({
-    mutationFn: (workId: string) => retryTask(normalizedWorkdir, workId),
-    onSuccess: (snapshot, workId) => {
-      queryClient.setQueryData(
-        queryKeys.runtime.status(normalizedWorkdir || "none"),
-        snapshot,
-      );
-      setDirectiveMessage(`blocked 재시도 요청 완료: ${workId}`);
-    },
-    onError: (error) => {
-      setDirectiveMessage(
-        `blocked 재시도 실패: ${toUiErrorMessage(error, "blocked 재시도 중 오류가 발생했습니다.")}`,
-      );
-    },
-  });
-
-  const deleteTaskMutation = useMutation({
-    mutationFn: (workId: string) => deleteTask(normalizedWorkdir, workId),
-    onSuccess: (snapshot, workId) => {
-      queryClient.setQueryData(
-        queryKeys.runtime.status(normalizedWorkdir || "none"),
-        snapshot,
-      );
-      setDirectiveMessage(`task 삭제 완료: ${workId}`);
-    },
-    onError: (error) => {
-      setDirectiveMessage(
-        `task 삭제 실패: ${toUiErrorMessage(error, "task 삭제 중 오류가 발생했습니다.")}`,
-      );
-    },
+  const {
+    deleteTaskMutation,
+    pauseRuntimeMutation,
+    pauseTaskMutation,
+    resumeRuntimeMutation,
+    resumeTaskMutation,
+    retryTaskMutation,
+    runtimePaused,
+  } = useDashboardRuntimeTaskControls({
+    normalizedWorkdir,
+    queryClient,
+    setDirectiveMessage,
+    toUiErrorMessage,
   });
 
 
