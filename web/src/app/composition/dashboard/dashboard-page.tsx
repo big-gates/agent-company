@@ -23,11 +23,9 @@ import {
 } from "@/app/composition/dashboard/dashboard-advanced-controls";
 import {
   DashboardApprovalInbox,
-  type DashboardApprovalInboxItem,
 } from "@/app/composition/dashboard/dashboard-approval-inbox";
 import {
   DashboardCycleOverview,
-  type DashboardCycleStageItem,
 } from "@/app/composition/dashboard/dashboard-cycle-overview";
 import {
   DashboardDirectiveHero,
@@ -54,8 +52,13 @@ import {
 } from "@/app/composition/dashboard/dashboard-runtime-presentation";
 import { buildDashboardStageContext } from "@/app/composition/dashboard/dashboard-runtime-stage-context";
 import {
+  buildAutoFollowUpHintText,
+  buildDashboardApprovalInboxItems,
+  buildDashboardCycleStageItems,
+  buildStageSummaryText,
+} from "@/app/composition/dashboard/dashboard-stage-presentation";
+import {
   STAGE_GUIDES,
-  buildBlockedGuide,
   buildStageDirectiveTemplate,
   isApprovalGateBlockedItem,
   resolveInboxTransition,
@@ -161,7 +164,6 @@ import type {
   WorkTask,
 } from "@/features/runtime-control/model/runtime-types";
 import {
-  EXECUTION_STAGES,
   type ExecutionStage,
   isCompletedTaskStatus,
 } from "@/features/runtime-control/model/runtime-stage";
@@ -2194,61 +2196,37 @@ export function DashboardPage() {
   );
 
   const liveAgentCount = agentsQuery.data?.length ?? summary.agentCount;
-  const cycleStageItems: DashboardCycleStageItem[] = EXECUTION_STAGES.map((stage) => ({
-    stage,
-    label: STAGE_GUIDES[stage].label,
-    progress: runtimeStageContext.stageProgress[stage],
-    ceoAction: STAGE_GUIDES[stage].ceoAction,
-  }));
-  const stageSummaryText = runtimeStageContext.stageSummary
-    ? truncateMessage(runtimeStageContext.stageSummary, 100)
-    : null;
-  const autoFollowUpHintText = autoFollowUpEnabled
-    ? autoFollowUpStopAfterCurrentRef.current
-      ? "자동 연쇄 실행 OFF 예약: 현재 실행 중인 1건 완료 후 중지합니다."
-      : "자동 연쇄 실행 ON: 중간에 OFF로 바꾸기 전까지, 후속 제안이 감지되면 자동으로 실행합니다."
-    : null;
-  const approvalInboxItems: DashboardApprovalInboxItem[] = runtimeStageContext.inbox.map((item) => {
-    const transition = resolveInboxTransition(item);
-    const blockedGuide = item.stage === "BLOCKED" ? buildBlockedGuide(item) : null;
-    const templateStage = item.stage === "BLOCKED" ? "REVIEW" : item.stage;
-    const directiveTemplate = blockedGuide
-      ? blockedGuide.directiveTemplate
-      : buildStageDirectiveTemplate(templateStage, {
-          workId: item.workId,
-          title: item.title,
-          status: runtimeStageContext.activeStatus,
-        });
-
-    return {
-      id: item.id,
-      level: item.level,
-      stageLabel:
-        item.stage === "BLOCKED"
-          ? item.fromStage && item.toStage
-            ? `${item.fromStage} → ${item.toStage}`
-            : "승인 대기"
-          : item.stage,
-      updatedAgo: formatRelativeTime(item.updatedAt, activityNowMs),
-      title: truncateMessage(item.title, 60),
-      workId: item.workId,
-      isUserApprovalNeeded: Boolean(item.requiresUserApproval),
-      blockedGuide: blockedGuide
-        ? {
-            ...blockedGuide,
-            reasonSummary: truncateMessage(blockedGuide.reasonSummary, 160),
-          }
-        : null,
-      canApprove: Boolean(transition),
-      isApproving:
-        createApprovalEventMutation.isPending && activeApprovalItemId === item.id,
-      onDraftDirective: () => {
-        setDirectiveInstruction(directiveTemplate);
-        setDirectiveMessage(`${item.workId} 대응 지시 템플릿을 입력했습니다.`);
-      },
-      onApprove: () => createApprovalEventMutation.mutate(item),
-    };
-  });
+  const cycleStageItems = useMemo(
+    () => buildDashboardCycleStageItems(runtimeStageContext),
+    [runtimeStageContext],
+  );
+  const stageSummaryText = buildStageSummaryText(runtimeStageContext.stageSummary);
+  const autoFollowUpHintText = buildAutoFollowUpHintText(
+    autoFollowUpEnabled,
+    autoFollowUpStopAfterCurrentRef.current,
+  );
+  const approvalInboxItems = useMemo(
+    () =>
+      buildDashboardApprovalInboxItems({
+        inbox: runtimeStageContext.inbox,
+        activeStatus: runtimeStageContext.activeStatus,
+        activityNowMs,
+        activeApprovalItemId,
+        isApproving: createApprovalEventMutation.isPending,
+        onDraftDirective: (directiveTemplate, item) => {
+          setDirectiveInstruction(directiveTemplate);
+          setDirectiveMessage(`${item.workId} 대응 지시 템플릿을 입력했습니다.`);
+        },
+        onApprove: (item) => createApprovalEventMutation.mutate(item),
+      }),
+    [
+      runtimeStageContext.inbox,
+      runtimeStageContext.activeStatus,
+      activityNowMs,
+      activeApprovalItemId,
+      createApprovalEventMutation,
+    ],
+  );
 
   return (
     <div style={{ position: "relative", width: "100%", height: "100vh", overflow: "hidden" }}>
