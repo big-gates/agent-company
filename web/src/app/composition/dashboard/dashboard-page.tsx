@@ -59,8 +59,6 @@ import {
   CENTER_STACK_OFFSET,
   clampZoom,
   DEFAULT_AGENT_SIZE,
-  DEFAULT_EXECUTION_SETTINGS,
-  DEFAULT_SCALING_POLICY,
   SCALING_FEED_LIMIT,
 } from "@/app/composition/dashboard/dashboard-defaults";
 import { DashboardExecutiveSummaryBar } from "@/app/composition/dashboard/dashboard-executive-summary-bar";
@@ -73,6 +71,7 @@ import {
   saveSeenReportWorkIds,
 } from "@/app/composition/dashboard/dashboard-storage";
 import { useDashboardApprovalFlow } from "@/app/composition/dashboard/use-dashboard-approval-flow";
+import { useDashboardAdvancedControls } from "@/app/composition/dashboard/use-dashboard-advanced-controls";
 import { useDashboardAutoFollowUp } from "@/app/composition/dashboard/use-dashboard-auto-follow-up";
 import { useDashboardDirectiveFlow } from "@/app/composition/dashboard/use-dashboard-directive-flow";
 import { useDashboardMemberScorePolicy } from "@/app/composition/dashboard/use-dashboard-member-score-policy";
@@ -104,10 +103,6 @@ import {
   getRuntimeScalingPolicy,
   getRuntimeScalingStatus,
   getRuntimeWorktrees,
-  reconcileRuntimeScaling,
-  deleteRuntimeWorktree,
-  saveRuntimeSettings,
-  saveRuntimeScalingPolicy,
   getRuntimeWebSocketUrl,
 } from "@/features/runtime-control/api/runtime-api";
 import type {
@@ -118,9 +113,7 @@ import type {
   ExperienceTimeline,
   NextDirectiveSuggestion,
   RuntimeEvent,
-  RuntimeExecutionSettings,
   RuntimeMemberScorePolicy,
-  RuntimeScalingPolicy,
   RuntimeScalingStatus,
   RuntimeSnapshot,
   RuntimeSocketMessage,
@@ -238,10 +231,6 @@ export function DashboardPage() {
   const [directiveMessage, setDirectiveMessage] = useState("");
   const [focusedStage, setFocusedStage] = useState<ExecutionStage>("PLAN");
   const [scalingFeed, setScalingFeed] = useState<ScalingFeedItem[]>([]);
-  const [scalingPolicyDraft, setScalingPolicyDraft] =
-    useState<RuntimeScalingPolicy>(DEFAULT_SCALING_POLICY);
-  const [executionSettingsDraft, setExecutionSettingsDraft] =
-    useState<RuntimeExecutionSettings>(DEFAULT_EXECUTION_SETTINGS);
   
   const sensors = useSensors(
     useSensor(MouseSensor, {
@@ -652,28 +641,6 @@ export function DashboardPage() {
     toUiErrorMessage,
   });
 
-  const saveScalingPolicyMutation = useMutation({
-    mutationFn: (policy: RuntimeScalingPolicy) =>
-      saveRuntimeScalingPolicy({
-        workdir: normalizedWorkdir,
-        ...policy,
-      }),
-    onSuccess: () => {
-      setDirectiveMessage("Capacity 정책을 저장했습니다.");
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.runtime.scalingPolicy(normalizedWorkdir),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.runtime.scalingStatus(normalizedWorkdir, selectedGroupId || "none"),
-      });
-    },
-    onError: (error) => {
-      setDirectiveMessage(
-        `Capacity 정책 저장 실패: ${toUiErrorMessage(error, "정책 저장 중 오류가 발생했습니다.")}`,
-      );
-    },
-  });
-
   const {
     applyMemberScorePolicyMutation,
     approveMemberScorePolicyMutation,
@@ -690,112 +657,26 @@ export function DashboardPage() {
     toUiErrorMessage,
   });
 
-  const reconcileScalingMutation = useMutation({
-    mutationFn: (reason: string) =>
-      reconcileRuntimeScaling({
-        workdir: normalizedWorkdir,
-        chiefGroupId: selectedGroupId || undefined,
-        reason,
-      }),
-    onSuccess: (result) => {
-      setDirectiveMessage(`Capacity reconcile 완료: ${result.state}`);
-      queryClient.setQueryData(
-        queryKeys.runtime.scalingStatus(normalizedWorkdir, result.status.chiefGroupId),
-        result.status,
-      );
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.runtime.orgChart(normalizedWorkdir),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.agents.list(normalizedWorkdir),
-      });
-    },
-    onError: (error) => {
-      setDirectiveMessage(
-        `Capacity reconcile 실패: ${toUiErrorMessage(error, "reconcile 중 오류가 발생했습니다.")}`,
-      );
-    },
-  });
-
-  const saveExecutionSettingsMutation = useMutation({
-    mutationFn: (execution: RuntimeExecutionSettings) => {
-      const mergedWorkdirs = Array.from(
-        new Set(
-          [
-            ...(runtimeSettingsQuery.data?.workdirs ?? []),
-            ...workdirs,
-            normalizedWorkdir,
-          ]
-            .map((value) => value.trim())
-            .filter((value) => value.length > 0),
-        ),
-      );
-      const workdirToSave =
-        runtimeSettingsQuery.data?.workdir?.trim() ||
-        normalizedWorkdir ||
-        mergedWorkdirs[0] ||
-        null;
-
-      return saveRuntimeSettings({
-        workdir: workdirToSave,
-        workdirs: mergedWorkdirs,
-        execution,
-      });
-    },
-    onSuccess: (saved) => {
-      queryClient.setQueryData(["runtime", "settings"], saved);
-      setExecutionSettingsDraft(saved.execution);
-      setDirectiveMessage("실행 권한/타임아웃 설정을 저장했습니다.");
-    },
-    onError: (error) => {
-      setDirectiveMessage(
-        `실행 설정 저장 실패: ${toUiErrorMessage(error, "실행 설정 저장 중 오류가 발생했습니다.")}`,
-      );
-    },
-  });
-
-  const deleteRuntimeWorktreeMutation = useMutation({
-    mutationFn: (key: string) =>
-      deleteRuntimeWorktree({
-        workdir: normalizedWorkdir,
-        key,
-      }),
-    onSuccess: (response) => {
-      setDirectiveMessage(response.message);
-      void queryClient.invalidateQueries({
-        queryKey: ["runtime", "worktrees", normalizedWorkdir || "none"],
-      });
-    },
-    onError: (error) => {
-      setDirectiveMessage(
-        `작업 워크트리 삭제 실패: ${toUiErrorMessage(
-          error,
-          "작업 워크트리 삭제 중 오류가 발생했습니다.",
-        )}`,
-      );
-    },
-  });
-
-  const deleteAllRuntimeWorktreesMutation = useMutation({
-    mutationFn: () =>
-      deleteRuntimeWorktree({
-        workdir: normalizedWorkdir,
-        all: true,
-      }),
-    onSuccess: (response) => {
-      setDirectiveMessage(response.message);
-      void queryClient.invalidateQueries({
-        queryKey: ["runtime", "worktrees", normalizedWorkdir || "none"],
-      });
-    },
-    onError: (error) => {
-      setDirectiveMessage(
-        `작업 워크트리 전체 삭제 실패: ${toUiErrorMessage(
-          error,
-          "작업 워크트리 전체 삭제 중 오류가 발생했습니다.",
-        )}`,
-      );
-    },
+  const {
+    deleteAllRuntimeWorktreesMutation,
+    deleteRuntimeWorktreeMutation,
+    executionSettingsDraft,
+    reconcileScalingMutation,
+    resetExecutionSettingsDraft,
+    saveExecutionSettingsMutation,
+    saveScalingPolicyMutation,
+    scalingPolicyDraft,
+    setExecutionSettingsDraft,
+    setScalingPolicyDraft,
+  } = useDashboardAdvancedControls({
+    normalizedWorkdir,
+    queryClient,
+    runtimeSettings: runtimeSettingsQuery.data,
+    scalingPolicyResponse: scalingPolicyQuery.data,
+    selectedGroupId,
+    workdirs,
+    setDirectiveMessage,
+    toUiErrorMessage,
   });
 
   const {
@@ -842,21 +723,6 @@ export function DashboardPage() {
       setDirectiveOperatingMode(orgChartQuery.data.operatingMode);
     }
   }, [normalizedWorkdir, orgChartQuery.data, selectedChiefGroupId]);
-
-  useEffect(() => {
-    if (!scalingPolicyQuery.data?.policy) {
-      return;
-    }
-
-    setScalingPolicyDraft(scalingPolicyQuery.data.policy);
-  }, [scalingPolicyQuery.data]);
-
-  useEffect(() => {
-    if (!runtimeSettingsQuery.data?.execution) {
-      return;
-    }
-    setExecutionSettingsDraft(runtimeSettingsQuery.data.execution);
-  }, [runtimeSettingsQuery.data]);
 
   useEffect(() => {
     agentsQuery.data?.forEach((agent) => {
@@ -1808,14 +1674,7 @@ export function DashboardPage() {
           isAdvancedOptionLocked={isAdvancedOptionLocked}
           executionSettingsDraft={executionSettingsDraft}
           setExecutionSettingsDraft={setExecutionSettingsDraft}
-          onResetExecutionSettings={() => {
-            if (!runtimeSettingsQuery.data?.execution) {
-              setExecutionSettingsDraft(DEFAULT_EXECUTION_SETTINGS);
-              return;
-            }
-
-            setExecutionSettingsDraft(runtimeSettingsQuery.data.execution);
-          }}
+          onResetExecutionSettings={resetExecutionSettingsDraft}
           onSaveExecutionSettings={() => saveExecutionSettingsMutation.mutate(executionSettingsDraft)}
           isSaveExecutionSettingsPending={saveExecutionSettingsMutation.isPending}
           worktreeRootLabel={runtimeWorktreesQuery.data?.root || `${normalizedWorkdir}/.agentCompany/worktrees`}
