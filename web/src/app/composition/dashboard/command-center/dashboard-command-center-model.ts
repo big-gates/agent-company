@@ -1,14 +1,14 @@
 import type { ComponentProps, Dispatch, SetStateAction } from "react";
 
 import { DashboardAdvancedControls } from "@/app/composition/dashboard/advanced-controls/dashboard-advanced-controls";
-import { DashboardApprovalInbox } from "@/app/composition/dashboard/dashboard-approval-inbox";
+import { DashboardApprovalInbox } from "@/app/composition/dashboard/approval/dashboard-approval-inbox";
 import { DashboardCommandCenter } from "@/app/composition/dashboard/command-center/dashboard-command-center";
-import { DashboardCycleOverview } from "@/app/composition/dashboard/dashboard-cycle-overview";
+import { DashboardCycleOverview } from "@/app/composition/dashboard/stage/dashboard-cycle-overview";
 import type { DashboardDirectiveHeroProps } from "@/app/composition/dashboard/directive/dashboard-directive-hero-props";
 import type { DashboardDirectiveInputMode } from "@/app/composition/dashboard/directive/dashboard-directive-hero-types";
 import { DashboardInsightsPanel } from "@/app/composition/dashboard/insights/dashboard-insights-panel";
-import type { DashboardRuntimeStageContext } from "@/app/composition/dashboard/dashboard-runtime-stage-context";
-import { DashboardTaskSection } from "@/app/composition/dashboard/dashboard-task-section";
+import type { DashboardRuntimeStageContext } from "@/app/composition/dashboard/runtime/dashboard-runtime-stage-context";
+import { DashboardTaskSection } from "@/app/composition/dashboard/tasks/dashboard-task-section";
 import type { RuntimeMemberScorePolicy } from "@/features/runtime-control/model/runtime-types";
 
 type CommandCenterProps = ComponentProps<typeof DashboardCommandCenter>;

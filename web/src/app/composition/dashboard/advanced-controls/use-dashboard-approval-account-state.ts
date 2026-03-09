@@ -5,7 +5,7 @@ import {
   APPROVAL_USER_TOKEN_KEY,
   readLocalStorageValue,
   saveLocalStorageValue,
-} from "@/app/composition/dashboard/dashboard-storage";
+} from "@/app/composition/dashboard/runtime/dashboard-storage";
 
 export function useDashboardApprovalAccountState() {
   const [approvalActor, setApprovalActor] = useState(() =>

@@ -1,7 +1,7 @@
 import type { ComponentProps } from "react";
 
-import { DashboardCycleOverview } from "@/app/composition/dashboard/dashboard-cycle-overview";
-import { DashboardTaskSection } from "@/app/composition/dashboard/dashboard-task-section";
+import { DashboardCycleOverview } from "@/app/composition/dashboard/stage/dashboard-cycle-overview";
+import { DashboardTaskSection } from "@/app/composition/dashboard/tasks/dashboard-task-section";
 import type { DashboardCommandCenterPanelProps } from "@/app/composition/dashboard/command-center/dashboard-command-center-model";
 
 type CycleOverviewProps = ComponentProps<typeof DashboardCycleOverview>;

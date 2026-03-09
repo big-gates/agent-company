@@ -5,7 +5,7 @@ import {
   toFriendlyActivityMemo,
   toFriendlyOrgLevelLabel,
   truncateMessage,
-} from "@/app/composition/dashboard/dashboard-runtime-presentation";
+} from "@/app/composition/dashboard/runtime/dashboard-runtime-presentation";
 import { DashboardAgentActivityRail } from "@/app/composition/dashboard/page/dashboard-agent-activity-rail";
 import { DashboardExecutiveSummaryBar } from "@/app/composition/dashboard/page/dashboard-executive-summary-bar";
 

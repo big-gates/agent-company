@@ -2,7 +2,7 @@ import {
   dedupeNonEmptyStrings,
   readSeenReportWorkIds,
   saveSeenReportWorkIds,
-} from "@/app/composition/dashboard/dashboard-storage";
+} from "@/app/composition/dashboard/runtime/dashboard-storage";
 
 export function resolveDashboardSeenReportWorkIdsUpdate({
   previous,

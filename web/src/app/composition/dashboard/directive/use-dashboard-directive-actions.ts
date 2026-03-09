@@ -7,7 +7,7 @@ import {
 } from "@/app/composition/dashboard/directive/dashboard-directive-hero-types";
 import {
   buildDirectiveInstructionFromSimpleDraft,
-} from "@/app/composition/dashboard/dashboard-runtime-presentation";
+} from "@/app/composition/dashboard/runtime/dashboard-runtime-presentation";
 import type { DirectivePriority } from "@/app/composition/dashboard/directive/dashboard-directive-flow-types";
 import type {
   RuntimeDirectiveDraftResponse,

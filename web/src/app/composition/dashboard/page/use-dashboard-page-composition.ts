@@ -2,17 +2,17 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { getDashboardCommandCenterProps } from "@/app/composition/dashboard/command-center/dashboard-command-center-props";
-import { toUiErrorMessage } from "@/app/composition/dashboard/dashboard-runtime-presentation";
-import { useDashboardApprovalFlow } from "@/app/composition/dashboard/use-dashboard-approval-flow";
+import { toUiErrorMessage } from "@/app/composition/dashboard/runtime/dashboard-runtime-presentation";
+import { useDashboardApprovalFlow } from "@/app/composition/dashboard/approval/use-dashboard-approval-flow";
 import { useDashboardAdvancedControls } from "@/app/composition/dashboard/advanced-controls/use-dashboard-advanced-controls";
 import { useDashboardCanvasSceneProps } from "@/app/composition/dashboard/canvas/use-dashboard-canvas-scene-props";
 import { useDashboardDirectiveFlow } from "@/app/composition/dashboard/directive/use-dashboard-directive-flow";
 import { useDashboardMemberScorePolicy } from "@/app/composition/dashboard/insights/use-dashboard-member-score-policy";
 import { useDashboardPageEffects } from "@/app/composition/dashboard/page/use-dashboard-page-effects";
 import { useDashboardPageRuntimeContext } from "@/app/composition/dashboard/page/use-dashboard-page-runtime-context";
-import { useDashboardRuntimeTaskControls } from "@/app/composition/dashboard/use-dashboard-runtime-task-controls";
-import { useDashboardStageCoordination } from "@/app/composition/dashboard/use-dashboard-stage-coordination";
-import { useDashboardWorkTasks } from "@/app/composition/dashboard/use-dashboard-work-tasks";
+import { useDashboardRuntimeTaskControls } from "@/app/composition/dashboard/tasks/use-dashboard-runtime-task-controls";
+import { useDashboardStageCoordination } from "@/app/composition/dashboard/stage/use-dashboard-stage-coordination";
+import { useDashboardWorkTasks } from "@/app/composition/dashboard/tasks/use-dashboard-work-tasks";
 import { useRuntimeControlStore } from "@/shared/state/runtime-workspace-store";
 
 export function useDashboardPageComposition() {

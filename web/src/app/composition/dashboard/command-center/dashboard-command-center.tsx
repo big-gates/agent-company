@@ -1,11 +1,11 @@
 import type { ComponentProps } from "react";
 
 import { DashboardAdvancedControls } from "@/app/composition/dashboard/advanced-controls/dashboard-advanced-controls";
-import { DashboardApprovalInbox } from "@/app/composition/dashboard/dashboard-approval-inbox";
-import { DashboardCycleOverview } from "@/app/composition/dashboard/dashboard-cycle-overview";
+import { DashboardApprovalInbox } from "@/app/composition/dashboard/approval/dashboard-approval-inbox";
+import { DashboardCycleOverview } from "@/app/composition/dashboard/stage/dashboard-cycle-overview";
 import { DashboardDirectiveHero } from "@/app/composition/dashboard/directive/dashboard-directive-hero";
 import { DashboardInsightsPanel } from "@/app/composition/dashboard/insights/dashboard-insights-panel";
-import { DashboardTaskSection } from "@/app/composition/dashboard/dashboard-task-section";
+import { DashboardTaskSection } from "@/app/composition/dashboard/tasks/dashboard-task-section";
 
 type GroupOption = {
   groupId: string;

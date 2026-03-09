@@ -6,8 +6,8 @@ import {
   type SimpleDirectiveDraftEditable,
   type SimpleDraftChecklist,
 } from "@/app/composition/dashboard/directive/dashboard-directive-hero-types";
-import { toDirectiveDueBy } from "@/app/composition/dashboard/dashboard-runtime-presentation";
-import { joinSimpleDraftItems } from "@/app/composition/dashboard/dashboard-storage";
+import { toDirectiveDueBy } from "@/app/composition/dashboard/runtime/dashboard-runtime-presentation";
+import { joinSimpleDraftItems } from "@/app/composition/dashboard/runtime/dashboard-storage";
 import type { DirectivePriority } from "@/app/composition/dashboard/directive/dashboard-directive-flow-types";
 import {
   draftRuntimeDirective,

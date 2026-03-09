@@ -1,4 +1,4 @@
-import { dedupeNonEmptyStrings } from "@/app/composition/dashboard/dashboard-storage";
+import { dedupeNonEmptyStrings } from "@/app/composition/dashboard/runtime/dashboard-storage";
 
 export function buildDashboardReportWorkdirOptions({
   normalizedWorkdir,
