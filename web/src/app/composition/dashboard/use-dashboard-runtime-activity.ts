@@ -1,17 +1,11 @@
 import { type QueryClient } from "@tanstack/react-query";
-import { type Dispatch, type SetStateAction, useEffect, useMemo, useRef, useState } from "react";
+import { type Dispatch, type SetStateAction } from "react";
 
-import {
-  buildAgentExecutionSnapshots,
-  buildBranchColorMap,
-  buildExecutionStatusCounts,
-  type AgentExecutionSnapshot,
-} from "@/app/composition/dashboard/dashboard-runtime-activity-helpers";
-import type { Pulse } from "@/app/composition/dashboard/dashboard-runtime-activity-types";
+import { useDashboardRuntimeActivityDerivations } from "@/app/composition/dashboard/use-dashboard-runtime-activity-derivations";
+import { useDashboardRuntimeActivityState } from "@/app/composition/dashboard/use-dashboard-runtime-activity-state";
 import { useDashboardRuntimePulses } from "@/app/composition/dashboard/use-dashboard-runtime-pulses";
 import { useDashboardRuntimeStream } from "@/app/composition/dashboard/use-dashboard-runtime-stream";
 import type { Agent } from "@/features/agent-management/model/types";
-import type { RuntimeEvent } from "@/features/runtime-control/model/runtime-types";
 
 type UseDashboardRuntimeActivityParams = {
   normalizedWorkdir: string;
@@ -32,96 +26,52 @@ export function useDashboardRuntimeActivity({
   setDirectiveMessage,
   setSelectedChiefGroupId,
 }: UseDashboardRuntimeActivityParams) {
-  const [activityNowMs, setActivityNowMs] = useState(() => Date.now());
-  const [agentActivityMap, setAgentActivityMap] = useState<Record<string, RuntimeEvent>>({});
-  const [agentActivityHistoryMap, setAgentActivityHistoryMap] = useState<
-    Record<string, RuntimeEvent[]>
-  >({});
-  const [reportingPulses, setReportingPulses] = useState<Pulse[]>([]);
-  const [commandPulses, setCommandPulses] = useState<Pulse[]>([]);
-  const [receivingState, setReceivingState] = useState<Record<string, boolean>>({});
-  const [agentProgressMap, setAgentProgressMap] = useState<Record<string, number>>({});
-  const previousActivityRef = useRef<Record<string, boolean>>({});
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setActivityNowMs(Date.now());
-    }, 15_000);
-
-    return () => {
-      window.clearInterval(timer);
-    };
-  }, []);
+  const runtimeActivityState = useDashboardRuntimeActivityState();
 
   useDashboardRuntimeStream({
     incrementReportRefetchKey,
     normalizedWorkdir,
     queryClient,
     resetPreviousActivity: () => {
-      previousActivityRef.current = {};
+      runtimeActivityState.previousActivityRef.current = {};
     },
-    setAgentActivityHistoryMap,
-    setAgentActivityMap,
-    setAgentProgressMap,
-    setCommandPulses,
+    setAgentActivityHistoryMap: runtimeActivityState.setAgentActivityHistoryMap,
+    setAgentActivityMap: runtimeActivityState.setAgentActivityMap,
+    setAgentProgressMap: runtimeActivityState.setAgentProgressMap,
+    setCommandPulses: runtimeActivityState.setCommandPulses,
     setDirectiveMessage,
-    setReceivingState,
-    setReportingPulses,
+    setReceivingState: runtimeActivityState.setReceivingState,
+    setReportingPulses: runtimeActivityState.setReportingPulses,
     setSelectedChiefGroupId,
   });
 
-  const agentEventsMap = useMemo(() => agentActivityMap, [agentActivityMap]);
-
-  const agentExecutionSnapshots = useMemo<AgentExecutionSnapshot[]>(() => {
-    return buildAgentExecutionSnapshots({
-      activityNowMs,
-      agentActivityHistoryMap,
-      agentBusy,
-      agentEventsMap,
-      agents,
-    });
-  }, [
-    activityNowMs,
-    agentActivityHistoryMap,
+  const runtimeActivityDerivations = useDashboardRuntimeActivityDerivations({
+    activityNowMs: runtimeActivityState.activityNowMs,
+    agentActivityHistoryMap: runtimeActivityState.agentActivityHistoryMap,
+    agentActivityMap: runtimeActivityState.agentActivityMap,
     agentBusy,
-    agentEventsMap,
     agents,
-  ]);
-
-  const agentExecutionSummaryMap = useMemo(
-    () =>
-      Object.fromEntries(
-        agentExecutionSnapshots.map((snapshot) => [snapshot.agentId, snapshot]),
-      ),
-    [agentExecutionSnapshots],
-  );
-
-  const executionStatusCounts = useMemo(
-    () => buildExecutionStatusCounts(agentExecutionSnapshots),
-    [agentExecutionSnapshots],
-  );
-
-  useDashboardRuntimePulses({
-    agentEventsMap,
-    agents,
-    previousActivityRef,
-    setCommandPulses,
-    setReceivingState,
-    setReportingPulses,
   });
 
-  const branchColorMap = useMemo(() => buildBranchColorMap(agents), [agents]);
+  useDashboardRuntimePulses({
+    agentEventsMap: runtimeActivityDerivations.agentEventsMap,
+    agents,
+    previousActivityRef: runtimeActivityState.previousActivityRef,
+    setCommandPulses: runtimeActivityState.setCommandPulses,
+    setReceivingState: runtimeActivityState.setReceivingState,
+    setReportingPulses: runtimeActivityState.setReportingPulses,
+  });
 
   return {
-    activityNowMs,
-    agentEventsMap,
-    agentExecutionSnapshots,
-    agentExecutionSummaryMap,
-    agentProgressMap,
-    branchColorMap,
-    commandPulses,
-    executionStatusCounts,
-    receivingState,
-    reportingPulses,
+    activityNowMs: runtimeActivityState.activityNowMs,
+    agentEventsMap: runtimeActivityDerivations.agentEventsMap,
+    agentExecutionSnapshots: runtimeActivityDerivations.agentExecutionSnapshots,
+    agentExecutionSummaryMap: runtimeActivityDerivations.agentExecutionSummaryMap,
+    agentProgressMap: runtimeActivityState.agentProgressMap,
+    branchColorMap: runtimeActivityDerivations.branchColorMap,
+    commandPulses: runtimeActivityState.commandPulses,
+    executionStatusCounts: runtimeActivityDerivations.executionStatusCounts,
+    receivingState: runtimeActivityState.receivingState,
+    reportingPulses: runtimeActivityState.reportingPulses,
   };
 }
