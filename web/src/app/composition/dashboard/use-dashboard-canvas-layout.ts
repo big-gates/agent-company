@@ -12,14 +12,15 @@ import { useMutation, type QueryClient } from "@tanstack/react-query";
 import { type MouseEventHandler, useCallback, useEffect, useRef, useState } from "react";
 
 import {
-  clampZoom,
-} from "@/app/composition/dashboard/dashboard-defaults";
-import {
   buildMissingAgentPositions,
   buildPersistedCanvasLayout,
   resolveCanvasWorldCenter,
   shouldIgnoreCanvasWheelTarget,
 } from "@/app/composition/dashboard/dashboard-canvas-layout-helpers";
+import {
+  resolveCanvasDragMutationArgs,
+  resolveCanvasWheelInteraction,
+} from "@/app/composition/dashboard/dashboard-canvas-interaction-helpers";
 import {
   getAgentLayout,
   saveAgentLayout,
@@ -141,27 +142,9 @@ export function useDashboardCanvasLayout({
   const handleDragEnd = useCallback(
     (event: DragEndEvent) => {
       setActiveDragId(null);
-      const { active, over } = event;
-
-      if (!over || !active.data.current || active.data.current.type !== "org-reorder") {
-        return;
-      }
-
-      const sourceAgentId = active.data.current.agentId;
-      const targetId = over.id as string;
-
-      if (targetId === "canvas-background") {
-        updateMutation.mutate({ agentId: sourceAgentId, reportsTo: null });
-        return;
-      }
-
-      if (sourceAgentId !== targetId) {
-        const sourceAgent = agents?.find((agent) => agent.id === sourceAgentId);
-        if (sourceAgent?.reportsTo === targetId) {
-          return;
-        }
-
-        updateMutation.mutate({ agentId: sourceAgentId, reportsTo: targetId });
+      const mutationArgs = resolveCanvasDragMutationArgs(event, agents);
+      if (mutationArgs) {
+        updateMutation.mutate(mutationArgs);
       }
     },
     [agents, updateMutation],
@@ -317,29 +300,28 @@ export function useDashboardCanvasLayout({
         return;
       }
 
-      if (event.ctrlKey || event.metaKey) {
-        event.preventDefault();
-        const rect = canvas.getBoundingClientRect();
-        const pointerX = event.clientX - rect.left;
-        const pointerY = event.clientY - rect.top;
-        const previousZoom = zoom;
-        const nextZoom = clampZoom(previousZoom + -event.deltaY * 0.005);
-
-        if (nextZoom === previousZoom) {
-          return;
-        }
-
-        const worldX = (pointerX - pan.x) / previousZoom;
-        const worldY = (pointerY - pan.y) / previousZoom;
-        setZoom(nextZoom);
-        setPan({
-          x: pointerX - worldX * nextZoom,
-          y: pointerY - worldY * nextZoom,
-        });
+      const rect = canvas.getBoundingClientRect();
+      const interaction = resolveCanvasWheelInteraction({
+        ctrlKey: event.ctrlKey,
+        deltaX: event.deltaX,
+        deltaY: event.deltaY,
+        metaKey: event.metaKey,
+        pan,
+        pointerX: event.clientX - rect.left,
+        pointerY: event.clientY - rect.top,
+        previousZoom: zoom,
+      });
+      if (!interaction) {
         return;
       }
 
-      setPan({ x: pan.x - event.deltaX, y: pan.y - event.deltaY });
+      if (interaction.shouldPreventDefault) {
+        event.preventDefault();
+      }
+      if (interaction.nextZoom !== zoom) {
+        setZoom(interaction.nextZoom);
+      }
+      setPan(interaction.nextPan);
     };
 
     canvas.addEventListener("wheel", handleWheel, { passive: false });
