@@ -12,23 +12,17 @@ import { useMutation, type QueryClient } from "@tanstack/react-query";
 import { type MouseEventHandler, useCallback, useEffect, useRef, useState } from "react";
 
 import {
-  buildMissingAgentPositions,
-  buildPersistedCanvasLayout,
-  resolveCanvasWorldCenter,
   shouldIgnoreCanvasWheelTarget,
 } from "@/app/composition/dashboard/dashboard-canvas-layout-helpers";
 import {
   resolveCanvasDragMutationArgs,
   resolveCanvasWheelInteraction,
 } from "@/app/composition/dashboard/dashboard-canvas-interaction-helpers";
-import {
-  getAgentLayout,
-  saveAgentLayout,
-  updateAgent,
-} from "@/features/agent-management/api/agents-api";
+import { updateAgent } from "@/features/agent-management/api/agents-api";
 import type { Agent } from "@/features/agent-management/model/types";
 import { queryKeys } from "@/shared/api/query-keys";
 import { useTerminalStore } from "@/shared/state/runtime-shell-store";
+import { useDashboardCanvasPersistence } from "./use-dashboard-canvas-persistence";
 
 type UseDashboardCanvasLayoutParams = {
   normalizedWorkdir: string;
@@ -158,119 +152,22 @@ export function useDashboardCanvasLayout({
     [setCanvasDroppableRef],
   );
 
-  useEffect(() => {
-    if (!normalizedWorkdir) {
-      setLoadedLayoutWorkdir("");
-      storedPositionIdsRef.current = new Set();
-      setZoom(1);
-      return;
-    }
-
-    const requestSeq = layoutFetchSeqRef.current + 1;
-    layoutFetchSeqRef.current = requestSeq;
-    setLoadedLayoutWorkdir("");
-    setZoom(1);
-
-    void getAgentLayout(normalizedWorkdir)
-      .then((layout) => {
-        if (layoutFetchSeqRef.current !== requestSeq) {
-          return;
-        }
-
-        storedPositionIdsRef.current = new Set(Object.keys(layout.positions));
-        if (typeof layout.zoom === "number" && Number.isFinite(layout.zoom)) {
-          setZoom(layout.zoom);
-        }
-        Object.entries(layout.positions).forEach(([agentId, position]) => {
-          updateAgentPosition(agentId, position);
-        });
-        Object.entries(layout.sizes).forEach(([agentId, size]) => {
-          updateAgentSize(agentId, size);
-        });
-      })
-      .catch(() => {
-        if (layoutFetchSeqRef.current !== requestSeq) {
-          return;
-        }
-
-        storedPositionIdsRef.current = new Set();
-      })
-      .finally(() => {
-        if (layoutFetchSeqRef.current !== requestSeq) {
-          return;
-        }
-
-        setLoadedLayoutWorkdir(normalizedWorkdir);
-      });
-  }, [normalizedWorkdir, setZoom, updateAgentPosition, updateAgentSize]);
-
-  useEffect(() => {
-    if (!normalizedWorkdir || loadedLayoutWorkdir !== normalizedWorkdir) {
-      return;
-    }
-
-    if (!agents?.length) {
-      return;
-    }
-
-    const { worldCenterX, worldCenterY } = resolveCanvasWorldCenter({
-      canvasRect: canvasRef.current?.getBoundingClientRect(),
-      pan,
-      zoom,
-    });
-    const missingAgentPositions = buildMissingAgentPositions({
-      agentPositions,
-      agentSizes,
-      agents,
-      storedPositionIds: storedPositionIdsRef.current,
-      worldCenterX,
-      worldCenterY,
-    });
-
-    missingAgentPositions.forEach(({ agentId, position }) => {
-      updateAgentPosition(agentId, position);
-    });
-  }, [
+  useDashboardCanvasPersistence({
     agentPositions,
     agentSizes,
     agents,
+    canvasRef,
+    layoutFetchSeqRef,
     loadedLayoutWorkdir,
     normalizedWorkdir,
-    pan.x,
-    pan.y,
-    zoom,
+    pan,
+    setLoadedLayoutWorkdir,
+    setZoom,
+    storedPositionIdsRef,
     updateAgentPosition,
-  ]);
-
-  useEffect(() => {
-    if (!normalizedWorkdir || loadedLayoutWorkdir !== normalizedWorkdir || !agents?.length) {
-      return;
-    }
-
-    const nextLayout = buildPersistedCanvasLayout({
-      agentPositions,
-      agentSizes,
-      agents,
-      zoom,
-    });
-
-    const timeout = window.setTimeout(() => {
-      void saveAgentLayout(normalizedWorkdir, nextLayout).catch(() => {
-        // no-op
-      });
-    }, 150);
-
-    return () => {
-      window.clearTimeout(timeout);
-    };
-  }, [
-    normalizedWorkdir,
-    loadedLayoutWorkdir,
-    agents,
-    agentPositions,
-    agentSizes,
+    updateAgentSize,
     zoom,
-  ]);
+  });
 
   useEffect(() => {
     const prevBodyOverflow = document.body.style.overflow;
