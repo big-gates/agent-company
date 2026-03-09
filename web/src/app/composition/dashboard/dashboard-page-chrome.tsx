@@ -1,4 +1,5 @@
 import { DashboardRuntimeOverlays } from "@/app/composition/dashboard/dashboard-runtime-overlays";
+import type { DashboardPageChromeProps } from "@/app/composition/dashboard/dashboard-page-chrome-model";
 import {
   toFriendlyActivityHistoryLabel,
   toFriendlyActivityMemo,
@@ -7,39 +8,6 @@ import {
 } from "@/app/composition/dashboard/dashboard-runtime-presentation";
 import { DashboardAgentActivityRail } from "@/app/composition/dashboard/dashboard-agent-activity-rail";
 import { DashboardExecutiveSummaryBar } from "@/app/composition/dashboard/dashboard-executive-summary-bar";
-import type { useDashboardOverlayPanels } from "@/app/composition/dashboard/use-dashboard-overlay-panels";
-import type { useDashboardReportCenter } from "@/app/composition/dashboard/use-dashboard-report-center";
-import type { useDashboardRuntimeActivity } from "@/app/composition/dashboard/use-dashboard-runtime-activity";
-import type { Agent } from "@/features/agent-management/model/types";
-
-type OverlayPanelsState = ReturnType<typeof useDashboardOverlayPanels>;
-type ReportCenterState = ReturnType<typeof useDashboardReportCenter>;
-type RuntimeActivityState = ReturnType<typeof useDashboardRuntimeActivity>;
-
-interface DashboardPageChromeProps {
-  agents: Agent[];
-  issueCount: number;
-  liveAgentCount: number;
-  normalizedWorkdir: string;
-  overlayPanels: Pick<OverlayPanelsState, "closeLogTerminal" | "isLogTerminalOpen">;
-  reportCenter: Pick<
-    ReportCenterState,
-    | "isReportHubOpen"
-    | "markReportWorkIdsAsSeen"
-    | "reportHubWorkdir"
-    | "reportModalTask"
-    | "reportRefetchKey"
-    | "reportWorkdirOptions"
-    | "setIsReportHubOpen"
-    | "setReportHubWorkdir"
-    | "setReportModalTask"
-  >;
-  runtimeActivity: Pick<
-    RuntimeActivityState,
-    "agentExecutionSnapshots" | "executionStatusCounts"
-  >;
-  totalTasks: number;
-}
 
 export function DashboardPageChrome({
   agents,

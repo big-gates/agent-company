@@ -1,66 +1,9 @@
-import { useCallback, type ComponentProps } from "react";
+import { useCallback } from "react";
 
-import { DashboardCanvasScene } from "@/app/composition/dashboard/dashboard-canvas-scene";
-import type { useDashboardCanvasLayout } from "@/app/composition/dashboard/use-dashboard-canvas-layout";
-import type { useDashboardOverlayPanels } from "@/app/composition/dashboard/use-dashboard-overlay-panels";
-import type { useDashboardReportCenter } from "@/app/composition/dashboard/use-dashboard-report-center";
-import type { useDashboardRuntimeActivity } from "@/app/composition/dashboard/use-dashboard-runtime-activity";
-import type { useDashboardWorkTasks } from "@/app/composition/dashboard/use-dashboard-work-tasks";
-
-type CanvasSceneProps = ComponentProps<typeof DashboardCanvasScene>;
-type CanvasLayoutState = ReturnType<typeof useDashboardCanvasLayout>;
-type OverlayPanelsState = ReturnType<typeof useDashboardOverlayPanels>;
-type ReportCenterState = ReturnType<typeof useDashboardReportCenter>;
-type RuntimeActivityState = ReturnType<typeof useDashboardRuntimeActivity>;
-type WorkTasksState = ReturnType<typeof useDashboardWorkTasks>;
-
-type UseDashboardCanvasScenePropsParams = {
-  agents: CanvasSceneProps["agents"];
-  canvasLayout: Pick<
-    CanvasLayoutState,
-    | "activeDragId"
-    | "agentPositions"
-    | "agentSizes"
-    | "collisionDetection"
-    | "decreaseZoom"
-    | "handleCanvasMouseDown"
-    | "handleDragEnd"
-    | "handleDragStart"
-    | "increaseZoom"
-    | "openWindows"
-    | "pan"
-    | "resetCanvasView"
-    | "sensors"
-    | "setCanvasContainerRef"
-    | "zoom"
-  >;
-  overlayPanels: Pick<
-    OverlayPanelsState,
-    | "closeAddPanel"
-    | "closeOrganization"
-    | "isAddPanelOpen"
-    | "isOrgPanelOpen"
-    | "toggleAddPanel"
-    | "toggleOrganization"
-  >;
-  reportCenter: Pick<ReportCenterState, "openReports">;
-  runtimeActivity: Pick<
-    RuntimeActivityState,
-    | "agentEventsMap"
-    | "agentExecutionSummaryMap"
-    | "branchColorMap"
-    | "commandPulses"
-    | "receivingState"
-    | "reportingPulses"
-  >;
-  workTasks: Pick<
-    WorkTasksState,
-    | "completedTaskCount"
-    | "completedWorkTasks"
-    | "hasUnreadReports"
-    | "unreadReportCount"
-  >;
-};
+import type {
+  DashboardCanvasSceneProps,
+  UseDashboardCanvasScenePropsParams,
+} from "@/app/composition/dashboard/dashboard-canvas-scene-model";
 
 export function useDashboardCanvasSceneProps({
   agents,
@@ -69,7 +12,7 @@ export function useDashboardCanvasSceneProps({
   reportCenter,
   runtimeActivity,
   workTasks,
-}: UseDashboardCanvasScenePropsParams): CanvasSceneProps {
+}: UseDashboardCanvasScenePropsParams): DashboardCanvasSceneProps {
   const onOpenReports = useCallback(
     () => reportCenter.openReports(workTasks.completedWorkTasks.map((task) => task.workId)),
     [reportCenter, workTasks.completedWorkTasks],
