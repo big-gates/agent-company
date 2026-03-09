@@ -2,13 +2,13 @@ import { useEffect } from "react";
 
 import type { DashboardAutoFollowUpLifecycleControlParams } from "@/app/composition/dashboard/stage/dashboard-auto-follow-up-lifecycle-model";
 import {
-  shouldFinalizeStopAfterCurrent,
-  stopAutoFollowUp,
-} from "@/app/composition/dashboard/stage/dashboard-auto-follow-up-lifecycle-helpers";
-import {
-  resolveAutoFollowUpSubmissionAttempt,
   submitAutoFollowUpDirective,
 } from "@/app/composition/dashboard/stage/dashboard-auto-follow-up-submission-helpers";
+import {
+  finalizeAutoFollowUpStopAfterCurrent,
+  handleMissingAutoFollowUpWorkdir,
+  resolveAutoFollowUpSubmissionAttemptForEffect,
+} from "@/app/composition/dashboard/stage/dashboard-auto-follow-up-submission-effect-helpers";
 
 export function useDashboardAutoFollowUpSubmissionEffect({
   autoFollowUpEnabled,
@@ -27,47 +27,32 @@ export function useDashboardAutoFollowUpSubmissionEffect({
     if (!autoFollowUpEnabled) {
       return;
     }
-    if (!normalizedWorkdir) {
-      setAutoFollowUpEnabledForCurrentWorkdir(false);
+    if (
+      handleMissingAutoFollowUpWorkdir({
+        normalizedWorkdir,
+        setAutoFollowUpEnabledForCurrentWorkdir,
+      })
+    ) {
       return;
     }
-    if (runtimeRefs.autoFollowUpStopAfterCurrentRef.current) {
-      if (
-        shouldFinalizeStopAfterCurrent({
-          autoFollowUpStopAfterCurrentRef: runtimeRefs.autoFollowUpStopAfterCurrentRef,
-          autoFollowUpSubmittingRef: runtimeRefs.autoFollowUpSubmittingRef,
-          isSubmitDirectivePending,
-        })
-      ) {
-        stopAutoFollowUp({
-          autoFollowUpRetryAfterMsRef: runtimeRefs.autoFollowUpRetryAfterMsRef,
-          autoFollowUpStopAfterCurrentRef: runtimeRefs.autoFollowUpStopAfterCurrentRef,
-          message: "현재 진행 중인 후속 실행 완료 후 자동 연쇄 실행을 중지했습니다.",
-          setAutoFollowUpEnabledForCurrentWorkdir,
-          setDirectiveMessage,
-        });
-      }
-      return;
-    }
-    if (!hasChiefTarget) {
-      return;
-    }
-
-    const submissionAttempt = resolveAutoFollowUpSubmissionAttempt(
-      {
-        compoundFollowUpQueryIsFetching,
-        compoundFollowUpSuggestion,
-        followUpTargetWorkId,
-        hasChiefTarget,
+    if (
+      finalizeAutoFollowUpStopAfterCurrent({
+        runtimeRefs,
         isSubmitDirectivePending,
-        nowMs: Date.now(),
-      },
-      {
-        autoFollowUpRetryAfterMsRef: runtimeRefs.autoFollowUpRetryAfterMsRef,
-        autoFollowUpSubmittedKeysRef: runtimeRefs.autoFollowUpSubmittedKeysRef,
-        autoFollowUpSubmittingRef: runtimeRefs.autoFollowUpSubmittingRef,
-      },
-    );
+        setAutoFollowUpEnabledForCurrentWorkdir,
+        setDirectiveMessage,
+      })
+    ) {
+      return;
+    }
+    const submissionAttempt = resolveAutoFollowUpSubmissionAttemptForEffect({
+      compoundFollowUpQueryIsFetching,
+      compoundFollowUpSuggestion,
+      followUpTargetWorkId,
+      hasChiefTarget,
+      isSubmitDirectivePending,
+      runtimeRefs,
+    });
     if (!submissionAttempt) {
       return;
     }
