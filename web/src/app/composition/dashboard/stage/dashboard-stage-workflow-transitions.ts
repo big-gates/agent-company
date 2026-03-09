@@ -11,13 +11,13 @@ import {
 import type { StageInboxItem } from "./dashboard-stage-workflow-types";
 import {
   inferBlockedTransitionFromSource,
-  isUserApprovalBlockedSource,
   normalizeBlockedEventSource,
-  parseApprovalFlag,
-  readRequiresUserApprovalRaw,
 } from "./dashboard-stage-workflow-transition-helpers";
-
-export { normalizeBlockedEventSource } from "./dashboard-stage-workflow-transition-helpers";
+export {
+  isApprovalGateBlockedItem,
+  normalizeBlockedEventSource,
+  resolveBlockedRequiresUserApproval,
+} from "./dashboard-stage-workflow-transition-helpers";
 
 export function resolveInboxTransition(item: StageInboxItem): StageTransition | null {
   const structuredTransition = resolveTransitionFromEventFields(item);
@@ -63,43 +63,4 @@ export function resolveBlockedTransition(event: RuntimeEvent): StageTransition |
   }
 
   return null;
-}
-
-export function resolveBlockedRequiresUserApproval(
-  event: RuntimeEvent,
-  blockedTransition: StageTransition | null,
-): boolean {
-  const explicitFlag = parseApprovalFlag(readRequiresUserApprovalRaw(event));
-  if (explicitFlag !== null) {
-    return explicitFlag;
-  }
-  if (blockedTransition?.transitionKey === "COMPOUND->CYCLE_END") {
-    return true;
-  }
-  if (isUserApprovalBlockedSource(event.source)) {
-    return true;
-  }
-  const normalizedMessage = event.message.toLowerCase();
-  return (
-    normalizedMessage.includes("user final approval") ||
-    normalizedMessage.includes("사용자 최종 승인")
-  );
-}
-
-export function isApprovalGateBlockedItem(item: StageInboxItem): boolean {
-  if (item.stage !== "BLOCKED") {
-    return false;
-  }
-  if (item.requiresUserApproval === false) {
-    return !!(item.transitionKey || (item.fromStage && item.toStage));
-  }
-  if (item.requiresUserApproval) {
-    return true;
-  }
-  if (item.transitionKey || (item.fromStage && item.toStage)) {
-    return true;
-  }
-
-  const normalizedReason = item.reason.trim().toLowerCase();
-  return normalizedReason.includes("approval") || normalizedReason.includes("승인");
 }
