@@ -94,6 +94,8 @@ features/{feature-name}/
 
 cross-feature 조합이 필요한 대시보드처럼 특정 feature로 귀속하기 어려운 화면은 `src/app/composition/` 아래에서 조립하고, `src/app/routes/*.tsx`는 해당 화면을 re-export하거나 얇게 매핑만 한다.
 
+`src/app/composition/{screen-name}/` 내부에서는 화면 진입 컴포넌트를 얇게 유지하고, 순수 계산은 `*-helpers.ts`, 상태 조립은 `use-*.ts`, 큰 렌더 블록은 `*-sections.tsx` 또는 `*-panel.tsx`로 분리한다. 이 범위에서는 로컬 배럴 파일로 stable import 경로를 유지할 수 있다.
+
 ### 5-4. 스타일 (`styles/`)
 
 | 파일 | 역할 |
