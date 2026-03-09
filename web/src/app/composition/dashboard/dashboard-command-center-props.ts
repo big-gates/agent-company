@@ -1,5 +1,5 @@
-import type { DashboardCommandCenterPropsModel } from "@/app/composition/dashboard/dashboard-command-center-panel-types";
-import type { DashboardCommandCenterPanelProps } from "@/app/composition/dashboard/dashboard-command-center-panel-types";
+import type { DashboardCommandCenterPropsModel } from "@/app/composition/dashboard/dashboard-command-center-model";
+import type { DashboardCommandCenterPanelProps } from "@/app/composition/dashboard/dashboard-command-center-model";
 import {
   buildDashboardAdvancedControlsProps,
   buildDashboardCycleOverviewProps,
@@ -8,7 +8,7 @@ import {
   buildDashboardTaskSectionProps,
 } from "@/app/composition/dashboard/dashboard-command-center-section-builders";
 
-export type { DashboardCommandCenterPanelProps } from "@/app/composition/dashboard/dashboard-command-center-panel-types";
+export type { DashboardCommandCenterPanelProps } from "@/app/composition/dashboard/dashboard-command-center-model";
 
 export function getDashboardCommandCenterProps(
   props: DashboardCommandCenterPanelProps,

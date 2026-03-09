@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
+import { getDashboardCommandCenterProps } from "@/app/composition/dashboard/dashboard-command-center-props";
 import { toUiErrorMessage } from "@/app/composition/dashboard/dashboard-runtime-presentation";
 import { useDashboardApprovalFlow } from "@/app/composition/dashboard/use-dashboard-approval-flow";
 import { useDashboardAdvancedControls } from "@/app/composition/dashboard/use-dashboard-advanced-controls";
@@ -116,12 +117,9 @@ export function useDashboardPageComposition() {
     runtimeActivity,
     workTasks,
   });
-
-  return {
+  const commandCenterProps = getDashboardCommandCenterProps({
     advancedControls,
-    agents: agentsQuery.data,
     approvalFlow,
-    canvasSceneProps,
     directiveFlow,
     directiveMessage,
     groupOptions: orgChartQuery.data?.groups ?? [],
@@ -132,8 +130,7 @@ export function useDashboardPageComposition() {
     onRefreshWorktrees: () => {
       void runtimeWorktreesQuery.refetch();
     },
-    overlayPanels,
-    reportCenter,
+    openLogTerminal: overlayPanels.openLogTerminal,
     runtimeActivity,
     runtimeInsights,
     runtimeTaskControls,
@@ -145,5 +142,15 @@ export function useDashboardPageComposition() {
     workTasks,
     worktreeRootLabel:
       runtimeWorktreesQuery.data?.root || `${normalizedWorkdir}/.agentCompany/worktrees`,
+  });
+
+  return {
+    agents: agentsQuery.data,
+    canvasSceneProps,
+    commandCenterProps,
+    normalizedWorkdir,
+    overlayPanels,
+    reportCenter,
+    runtimeActivity,
   };
 }

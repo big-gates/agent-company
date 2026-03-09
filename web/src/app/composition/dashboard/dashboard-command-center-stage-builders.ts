@@ -2,7 +2,7 @@ import type { ComponentProps } from "react";
 
 import { DashboardCycleOverview } from "@/app/composition/dashboard/dashboard-cycle-overview";
 import { DashboardTaskSection } from "@/app/composition/dashboard/dashboard-task-section";
-import type { DashboardCommandCenterPanelProps } from "@/app/composition/dashboard/dashboard-command-center-panel-types";
+import type { DashboardCommandCenterPanelProps } from "@/app/composition/dashboard/dashboard-command-center-model";
 
 type CycleOverviewProps = ComponentProps<typeof DashboardCycleOverview>;
 type TaskSectionProps = ComponentProps<typeof DashboardTaskSection>;

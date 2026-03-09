@@ -2,7 +2,7 @@ import type { ComponentProps } from "react";
 
 import { DashboardDirectiveHero } from "@/app/composition/dashboard/dashboard-directive-hero";
 import { DashboardInsightsPanel } from "@/app/composition/dashboard/dashboard-insights-panel";
-import type { DashboardCommandCenterPanelProps } from "@/app/composition/dashboard/dashboard-command-center-panel-types";
+import type { DashboardCommandCenterPanelProps } from "@/app/composition/dashboard/dashboard-command-center-model";
 
 type HeroProps = ComponentProps<typeof DashboardDirectiveHero>;
 type InsightsProps = ComponentProps<typeof DashboardInsightsPanel>;

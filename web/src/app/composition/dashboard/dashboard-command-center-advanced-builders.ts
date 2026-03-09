@@ -1,7 +1,7 @@
 import type { ComponentProps } from "react";
 
 import { DashboardAdvancedControls } from "@/app/composition/dashboard/dashboard-advanced-controls";
-import type { DashboardCommandCenterPanelProps } from "@/app/composition/dashboard/dashboard-command-center-panel-types";
+import type { DashboardCommandCenterPanelProps } from "@/app/composition/dashboard/dashboard-command-center-model";
 
 type AdvancedControlsProps = ComponentProps<typeof DashboardAdvancedControls>;
 
