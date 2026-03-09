@@ -1,22 +1,12 @@
 import type { RuntimeEvent } from "@/features/runtime-control/model/runtime-types";
-import { normalizeExecutionStage } from "@/features/runtime-control/model/runtime-stage";
-
-function toFriendlyActivityMemoFallback(stage?: string | null) {
-  const normalized = normalizeExecutionStage(stage);
-  if (normalized === "PLAN") {
-    return "목표와 실행 계획을 정리하고 있어요.";
-  }
-  if (normalized === "WORK") {
-    return "실제 작업을 진행하고 있어요.";
-  }
-  if (normalized === "REVIEW") {
-    return "작업 결과를 점검하고 있어요.";
-  }
-  if (normalized === "COMPOUND") {
-    return "결과를 모아 다음 실행을 준비하고 있어요.";
-  }
-  return "진행 내용을 정리 중이에요.";
-}
+import {
+  isTechnicalActivityMemo,
+  sanitizeFriendlyActivityMemo,
+} from "@/app/composition/dashboard/runtime/dashboard-runtime-activity-memo-cleanup-helpers";
+import {
+  resolvePresetFriendlyActivityMemo,
+  toFriendlyActivityMemoFallback,
+} from "@/app/composition/dashboard/runtime/dashboard-runtime-activity-memo-classification-helpers";
 
 export function toFriendlyActivityMemo(event?: RuntimeEvent | null) {
   if (!event) {
@@ -28,114 +18,18 @@ export function toFriendlyActivityMemo(event?: RuntimeEvent | null) {
     return toFriendlyActivityMemoFallback(event.stage);
   }
 
-  const lower = raw.toLowerCase();
-  const hasToken = (...tokens: string[]) => tokens.some((token) => lower.includes(token));
-
-  if (
-    event.level === "warning" ||
-    event.riskLevel === "high" ||
-    hasToken(
-      "stderr",
-      "error",
-      "failed",
-      "failure",
-      "timeout",
-      "실패",
-      "오류",
-      "예외",
-      "반려",
-      "blocked",
-      "차단",
-      "kill 실패",
-    )
-  ) {
-    return "확인이 필요한 항목이 있어 점검하고 있어요.";
+  const presetMessage = resolvePresetFriendlyActivityMemo(event, raw.toLowerCase());
+  if (presetMessage) {
+    return presetMessage;
   }
 
-  if (
-    hasToken(
-      "approval",
-      "승인",
-      "requiresuserapproval",
-      "user-confirmed",
-      "pending",
-      "대기",
-    )
-  ) {
-    return "다음 단계 진행을 위해 승인 상태를 확인하고 있어요.";
-  }
-
-  if (
-    hasToken(
-      "자동 실행 준비",
-      "실행 시작",
-      "프로세스 시작",
-      "착수",
-      "run start",
-      "start:",
-    )
-  ) {
-    return "요청을 받아 작업을 시작했어요.";
-  }
-
-  if (
-    hasToken(
-      "후처리 시작",
-      "후처리 완료",
-      "stream-reader",
-      "정리 중",
-      "정리 완료",
-    )
-  ) {
-    return "작업 결과를 안전하게 정리하고 있어요.";
-  }
-
-  if (
-    hasToken(
-      "실행 결과 요약",
-      "자동 실행 완료",
-      "status=success",
-      "outcome=success",
-      "실행 종료",
-      "완료:",
-    )
-  ) {
-    return "작업을 마무리하고 결과를 정리하고 있어요.";
-  }
-
-  if (hasToken("work 소스 변경 확인", "output artifact", "변경 확인", "변경 감지")) {
-    return "변경 내용을 확인하고 다음 단계를 준비하고 있어요.";
-  }
-
-  if (hasToken("ingest", "reindex", "rag", "report", "보고서", "output.md")) {
-    return "보고서와 지식 기록을 반영하고 있어요.";
-  }
-
-  if (hasToken("directive", "지시", "routed to orchestrator", "orchestrator")) {
-    return "새 지시를 팀에 전달하고 담당을 배정하고 있어요.";
-  }
-
-  const cleaned = raw
-    .replace(/\[(stdout|stderr|system|agent-company|rag-reindex)[^\]]*\]/gi, " ")
-    .replace(
-      /\b(?:requestId|workId|pid|durationMs|timeoutMs|startedAt|endedAt|label|outputDir|provider|stage|agent|status|detail|enforceWorkChange)=[^\s,)]+/g,
-      " ",
-    )
-    .replace(/[`"'\\|<>]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  const cleaned = sanitizeFriendlyActivityMemo(raw);
 
   if (!cleaned) {
     return toFriendlyActivityMemoFallback(event.stage);
   }
 
-  const looksTechnical =
-    cleaned.includes("/") ||
-    cleaned.includes("--") ||
-    /\.(ts|tsx|js|jsx|rs|md|json|yaml|yml|toml)\b/i.test(cleaned) ||
-    /\b(uv|npm|pnpm|cargo|python|node|pid|requestid|timeoutms|durationms)\b/i.test(cleaned);
-
-  if (looksTechnical) {
+  if (isTechnicalActivityMemo(cleaned)) {
     return toFriendlyActivityMemoFallback(event.stage);
   }
 
