@@ -1025,6 +1025,114 @@ pub(super) fn estimate_draft_minutes(
     estimate.clamp(20, 240)
 }
 
+pub(super) fn looks_like_analysis_only_simple_mode_request(instruction: &str) -> bool {
+    let normalized = instruction.to_lowercase();
+    let analysis_tokens = [
+        "분석",
+        "조사",
+        "원인",
+        "확인",
+        "검토",
+        "진단",
+        "파악",
+        "리뷰",
+        "설명",
+        "analysis",
+        "analyze",
+        "investigate",
+        "inspect",
+        "audit",
+        "review",
+        "explain",
+    ];
+
+    contains_any_token(&normalized, &analysis_tokens)
+        && !contains_any_hint(&normalized, &CODE_CHANGE_ACTION_HINTS)
+}
+
+fn build_simple_mode_goal_from_instruction(instruction: &str, title: &str) -> String {
+    let normalized = instruction.to_lowercase();
+    let bug_tokens = [
+        "bug", "fix", "오류", "버그", "에러", "error", "crash", "실패", "broken",
+    ];
+    let feature_tokens = [
+        "feature",
+        "add",
+        "implement",
+        "추가",
+        "기능",
+        "구현",
+        "신규",
+        "new",
+        "homepage",
+        "website",
+        "landing",
+        "builder",
+        "editor",
+        "drag",
+        "drop",
+        "dnd",
+        "사용자",
+        "사용성",
+        "ux",
+        "ui",
+        "쉽게",
+        "간단",
+        "설정",
+        "구성",
+        "만들",
+        "경험",
+    ];
+    let refactor_tokens = [
+        "refactor",
+        "cleanup",
+        "리팩토링",
+        "정리",
+        "개선",
+        "optimize",
+        "최적화",
+    ];
+
+    if contains_any_token(&normalized, &bug_tokens) {
+        format!(
+            "{} — 버그 재현 및 근본 원인 수정 후 테스트 통과까지 완료한다.",
+            title
+        )
+    } else if contains_any_token(&normalized, &feature_tokens) {
+        format!("{} — 기능 구현 후 빌드·타입체크 통과까지 완료한다.", title)
+    } else if contains_any_token(&normalized, &refactor_tokens) {
+        format!(
+            "{} — 리팩토링 후 기존 테스트 통과 및 동작 보존까지 완료한다.",
+            title
+        )
+    } else {
+        "요청한 기능/버그 수정을 코드 변경과 검증으로 완료한다.".to_string()
+    }
+}
+
+fn should_generate_simple_mode_goal(
+    fields: &DirectiveStructuredFields,
+    instruction: &str,
+    title: &str,
+) -> bool {
+    let Some(goal) = fields
+        .goal
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return true;
+    };
+
+    if goal != title.trim() {
+        return false;
+    }
+
+    let normalized_goal = goal.to_lowercase();
+    !contains_any_hint(&normalized_goal, &CODE_CHANGE_ACTION_HINTS)
+        && !looks_like_analysis_only_simple_mode_request(instruction)
+}
+
 pub(super) fn build_simple_mode_structured_fields(
     mut fields: DirectiveStructuredFields,
     instruction: &str,
@@ -1033,61 +1141,10 @@ pub(super) fn build_simple_mode_structured_fields(
     project_context: Option<&ProjectContext>,
 ) -> (DirectiveStructuredFields, Vec<String>) {
     let mut notices = Vec::<String>::new();
+    let title = build_task_title_from_instruction(instruction);
 
-    if fields
-        .goal
-        .as_deref()
-        .map(|value| value.trim().is_empty())
-        .unwrap_or(true)
-    {
-        let title = build_task_title_from_instruction(instruction);
-        let normalized = instruction.to_lowercase();
-        let bug_tokens = [
-            "bug", "fix", "오류", "버그", "에러", "error", "crash", "실패", "broken",
-        ];
-        let feature_tokens = [
-            "feature",
-            "add",
-            "implement",
-            "추가",
-            "기능",
-            "구현",
-            "신규",
-            "new",
-            "homepage",
-            "website",
-            "landing",
-            "builder",
-            "editor",
-            "drag",
-            "drop",
-            "dnd",
-        ];
-        let refactor_tokens = [
-            "refactor",
-            "cleanup",
-            "리팩토링",
-            "정리",
-            "개선",
-            "optimize",
-            "최적화",
-        ];
-        let generated_goal = if contains_any_token(&normalized, &bug_tokens) {
-            format!(
-                "{} — 버그 재현 및 근본 원인 수정 후 테스트 통과까지 완료한다.",
-                title
-            )
-        } else if contains_any_token(&normalized, &feature_tokens) {
-            format!("{} — 기능 구현 후 빌드·타입체크 통과까지 완료한다.", title)
-        } else if contains_any_token(&normalized, &refactor_tokens) {
-            format!(
-                "{} — 리팩토링 후 기존 테스트 통과 및 동작 보존까지 완료한다.",
-                title
-            )
-        } else {
-            "요청한 기능/버그 수정을 코드 변경과 검증으로 완료한다.".to_string()
-        };
-        fields.goal = Some(generated_goal);
+    if should_generate_simple_mode_goal(&fields, instruction, &title) {
+        fields.goal = Some(build_simple_mode_goal_from_instruction(instruction, &title));
         notices.push("goal 초안을 자동 생성했습니다.".to_string());
     }
 

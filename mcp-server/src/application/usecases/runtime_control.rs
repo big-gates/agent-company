@@ -364,6 +364,10 @@ fn prepare_directive_instruction_from_fields(
     force_feature_conversion: bool,
 ) -> Result<PreparedDirectiveInstruction, ApplicationError> {
     let had_missing_required_fields = validate_required_structured_fields(&parsed_fields).is_err();
+    if had_missing_required_fields && looks_like_analysis_only_simple_mode_request(raw_instruction)
+    {
+        validate_code_change_only_directive(raw_instruction)?;
+    }
     let (mut structured_fields, notices) = if had_missing_required_fields {
         build_simple_mode_structured_fields(
             parsed_fields,
@@ -8200,8 +8204,7 @@ mod tests {
         let file_candidates = vec![
             "web/src/app/composition/dashboard/directive/use-dashboard-directive-actions.ts"
                 .to_string(),
-            "web/src/app/composition/dashboard/directive/dashboard-directive-hero.tsx"
-                .to_string(),
+            "web/src/app/composition/dashboard/directive/dashboard-directive-hero.tsx".to_string(),
         ];
 
         let prepared = super::prepare_directive_instruction_from_fields(
@@ -8215,7 +8218,11 @@ mod tests {
         .expect("direct submit requests should be enriched");
 
         assert!(prepared.normalized_instruction.contains("targetFiles:"));
-        assert!(prepared.normalized_instruction.contains("verificationCommands:"));
+        assert!(
+            prepared
+                .normalized_instruction
+                .contains("verificationCommands:")
+        );
         assert!(prepared.normalized_instruction.contains("nonGoals:"));
         assert_eq!(
             prepared.structured_fields.target_files,
@@ -8227,6 +8234,100 @@ mod tests {
                 .verification_commands
                 .iter()
                 .any(|item| item == "npm -C web run typecheck")
+        );
+    }
+
+    #[test]
+    fn prepare_directive_instruction_from_fields_auto_enriches_generic_usability_requests() {
+        let parsed_fields = DirectiveStructuredFields {
+            goal: None,
+            target_files: vec![],
+            verification_commands: vec![],
+            non_goals: vec![],
+            work_execution_mode: None,
+        };
+        let project_context = ProjectContext {
+            node: vec![NodePackage {
+                path: "web".to_string(),
+                name: "web".to_string(),
+                scripts: [("typecheck".to_string(), "tsc --noEmit".to_string())]
+                    .into_iter()
+                    .collect(),
+                framework: Some("React+Vite".to_string()),
+            }],
+            rust: Some(RustContext {
+                is_workspace: true,
+                members: vec![CargoPackage {
+                    name: "mcp-server".to_string(),
+                    path: "mcp-server".to_string(),
+                    has_tests: true,
+                }],
+            }),
+            ..ProjectContext::default()
+        };
+        let file_candidates = vec![
+            "web/src/app/composition/dashboard/directive/dashboard-directive-hero.tsx".to_string(),
+            "mcp-server/src/application/usecases/runtime_control.rs".to_string(),
+        ];
+
+        let prepared = super::prepare_directive_instruction_from_fields(
+            "사용자가 복잡한 설정 없이 그냥 사용할 수 있도록 개선해줘",
+            "low",
+            parsed_fields,
+            &file_candidates,
+            Some(&project_context),
+            false,
+        )
+        .expect("generic usability requests should be enriched");
+
+        assert!(prepared.normalized_instruction.contains("goal:"));
+        assert!(
+            prepared
+                .normalized_instruction
+                .contains("기능 구현 후 빌드·타입체크 통과까지 완료한다.")
+                || prepared
+                    .normalized_instruction
+                    .contains("코드 변경과 검증으로 완료한다.")
+        );
+        assert!(!prepared.structured_fields.target_files.is_empty());
+        assert!(!prepared.structured_fields.verification_commands.is_empty());
+    }
+
+    #[test]
+    fn prepare_directive_instruction_from_fields_still_rejects_analysis_only_requests() {
+        let parsed_fields = DirectiveStructuredFields {
+            goal: None,
+            target_files: vec![],
+            verification_commands: vec![],
+            non_goals: vec![],
+            work_execution_mode: None,
+        };
+        let project_context = ProjectContext {
+            rust: Some(RustContext {
+                is_workspace: true,
+                members: vec![CargoPackage {
+                    name: "mcp-server".to_string(),
+                    path: "mcp-server".to_string(),
+                    has_tests: true,
+                }],
+            }),
+            ..ProjectContext::default()
+        };
+        let file_candidates =
+            vec!["mcp-server/src/application/usecases/runtime_control.rs".to_string()];
+
+        let result = super::prepare_directive_instruction_from_fields(
+            "백엔드 API 버그 원인을 분석해 주세요.",
+            "low",
+            parsed_fields,
+            &file_candidates,
+            Some(&project_context),
+            false,
+        );
+
+        assert!(
+            result.is_err(),
+            "analysis-only requests must remain blocked"
         );
     }
 
