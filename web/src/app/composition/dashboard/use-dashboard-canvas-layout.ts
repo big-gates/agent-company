@@ -12,10 +12,14 @@ import { useMutation, type QueryClient } from "@tanstack/react-query";
 import { type MouseEventHandler, useCallback, useEffect, useRef, useState } from "react";
 
 import {
-  CENTER_STACK_OFFSET,
   clampZoom,
-  DEFAULT_AGENT_SIZE,
 } from "@/app/composition/dashboard/dashboard-defaults";
+import {
+  buildMissingAgentPositions,
+  buildPersistedCanvasLayout,
+  resolveCanvasWorldCenter,
+  shouldIgnoreCanvasWheelTarget,
+} from "@/app/composition/dashboard/dashboard-canvas-layout-helpers";
 import {
   getAgentLayout,
   saveAgentLayout,
@@ -226,25 +230,22 @@ export function useDashboardCanvasLayout({
       return;
     }
 
-    const rect = canvasRef.current?.getBoundingClientRect();
-    const viewportCenterX = rect ? rect.width / 2 : window.innerWidth / 2;
-    const viewportCenterY = rect ? rect.height / 2 : window.innerHeight / 2;
-    const worldCenterX = (viewportCenterX - pan.x) / zoom;
-    const worldCenterY = (viewportCenterY - pan.y) / zoom;
+    const { worldCenterX, worldCenterY } = resolveCanvasWorldCenter({
+      canvasRect: canvasRef.current?.getBoundingClientRect(),
+      pan,
+      zoom,
+    });
+    const missingAgentPositions = buildMissingAgentPositions({
+      agentPositions,
+      agentSizes,
+      agents,
+      storedPositionIds: storedPositionIdsRef.current,
+      worldCenterX,
+      worldCenterY,
+    });
 
-    let missingIndex = 0;
-    agents.forEach((agent) => {
-      if (storedPositionIdsRef.current.has(agent.id) || agentPositions[agent.id]) {
-        return;
-      }
-
-      const size = agentSizes[agent.id] ?? DEFAULT_AGENT_SIZE;
-      const offset = missingIndex * CENTER_STACK_OFFSET;
-      updateAgentPosition(agent.id, {
-        x: worldCenterX - size.width / 2 + offset,
-        y: worldCenterY - size.height / 2 + offset,
-      });
-      missingIndex += 1;
+    missingAgentPositions.forEach(({ agentId, position }) => {
+      updateAgentPosition(agentId, position);
     });
   }, [
     agentPositions,
@@ -263,25 +264,15 @@ export function useDashboardCanvasLayout({
       return;
     }
 
-    const positions: Record<string, { x: number; y: number }> = {};
-    const sizes: Record<string, { width: number; height: number }> = {};
-
-    agents.forEach((agent) => {
-      if (agentPositions[agent.id]) {
-        positions[agent.id] = agentPositions[agent.id];
-      }
-
-      if (agentSizes[agent.id]) {
-        sizes[agent.id] = agentSizes[agent.id];
-      }
+    const nextLayout = buildPersistedCanvasLayout({
+      agentPositions,
+      agentSizes,
+      agents,
+      zoom,
     });
 
     const timeout = window.setTimeout(() => {
-      void saveAgentLayout(normalizedWorkdir, {
-        positions,
-        sizes,
-        zoom,
-      }).catch(() => {
+      void saveAgentLayout(normalizedWorkdir, nextLayout).catch(() => {
         // no-op
       });
     }, 150);
@@ -322,7 +313,7 @@ export function useDashboardCanvasLayout({
 
     const handleWheel = (event: WheelEvent) => {
       const target = event.target as HTMLElement;
-      if (target.closest(".section-card") || target.closest(".add-agent-popover")) {
+      if (shouldIgnoreCanvasWheelTarget(target)) {
         return;
       }
 
