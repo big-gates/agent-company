@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use super::project_analyzer::ProjectContext;
 use super::text_parsing::{
     build_task_title_from_instruction, contains_any_token, contains_compact_hint,
     contains_policy_only_hint, extract_related_work_id_from_instruction,
@@ -8,15 +9,15 @@ use super::text_parsing::{
     strip_unordered_list_prefix, tokenize_alnum, translate_korean_keywords,
 };
 use super::{
-    contains_any_hint, is_active_directive_status_for_follow_up, DirectiveRecord,
-    CODE_CHANGE_ACTIONABLE_SCOPE_HINTS, CODE_CHANGE_ACTION_HINTS, CODE_CHANGE_CONTEXT_HINTS,
-    CODE_CHANGE_NEGATION_HINTS, CODE_CHANGE_SCOPE_HINTS, CODE_CHANGE_STRONG_SCOPE_HINTS,
-    ARTIFACT_FOCUSED_HINTS, ARTIFACT_ONLY_OVERRIDE_HINTS,
+    ARTIFACT_FOCUSED_HINTS, ARTIFACT_ONLY_OVERRIDE_HINTS, CODE_CHANGE_ACTION_HINTS,
+    CODE_CHANGE_ACTIONABLE_SCOPE_HINTS, CODE_CHANGE_CONTEXT_HINTS, CODE_CHANGE_NEGATION_HINTS,
+    CODE_CHANGE_SCOPE_HINTS, CODE_CHANGE_STRONG_SCOPE_HINTS, DirectiveRecord, contains_any_hint,
+    is_active_directive_status_for_follow_up,
 };
 use crate::application::errors::ApplicationError;
 use crate::domain::runtime::rag_context_policy::truncate_with_ellipsis;
 
-use super::policy::{RISK_LEVEL_HIGH};
+use super::policy::RISK_LEVEL_HIGH;
 
 use serde::{Deserialize, Serialize};
 
@@ -466,7 +467,11 @@ pub(super) fn parse_directive_structured_fields(
 
 // ── Simple mode inference ────────────────────────────────────────────────
 
-pub(super) fn infer_simple_mode_target_files(instruction: &str, file_candidates: &[String]) -> Vec<String> {
+pub(super) fn infer_simple_mode_target_files(
+    instruction: &str,
+    file_candidates: &[String],
+    project_context: Option<&ProjectContext>,
+) -> Vec<String> {
     // P3: 한글 키워드를 영어로 변환한 뒤 토큰 추출 (한글은 파일 경로 contains 매칭 실패)
     let translated = translate_korean_keywords(instruction);
     let normalized = translated.to_lowercase();
@@ -521,12 +526,29 @@ pub(super) fn infer_simple_mode_target_files(instruction: &str, file_candidates:
         }
     }
 
+    let inferred_from_project =
+        infer_target_files_from_project_context(&normalized, file_candidates, project_context);
+    if !inferred_from_project.is_empty() {
+        return inferred_from_project;
+    }
+
     // Fallback: glob patterns based on keyword detection
     let frontend_tokens = [
         "frontend",
         "ui",
         "ux",
         "dashboard",
+        "homepage",
+        "website",
+        "landing",
+        "builder",
+        "editor",
+        "drag",
+        "drop",
+        "dnd",
+        "block",
+        "section",
+        "template",
         "component",
         "react",
         "web/",
@@ -577,7 +599,261 @@ pub(super) fn infer_simple_mode_target_files(instruction: &str, file_candidates:
     targets
 }
 
-pub(super) fn infer_simple_mode_verification_commands(target_files: &[String]) -> Vec<String> {
+fn infer_target_files_from_project_context(
+    normalized: &str,
+    file_candidates: &[String],
+    project_context: Option<&ProjectContext>,
+) -> Vec<String> {
+    let Some(project_context) = project_context else {
+        return Vec::new();
+    };
+
+    let frontend_tokens = [
+        "frontend",
+        "ui",
+        "ux",
+        "homepage",
+        "website",
+        "landing",
+        "page",
+        "builder",
+        "editor",
+        "drag",
+        "drop",
+        "dnd",
+        "block",
+        "section",
+        "template",
+        "component",
+        "design",
+        "screen",
+        "react",
+        "vite",
+    ];
+    let backend_tokens = [
+        "backend", "api", "server", "runtime", "mcp", "rust", "handler", "endpoint",
+    ];
+    let rag_tokens = [
+        "rag",
+        "retrieval",
+        "embedding",
+        "search",
+        "knowledge",
+        "index",
+    ];
+    let design_system_tokens = [
+        "designsystem",
+        "design system",
+        "token",
+        "theme",
+        "typography",
+    ];
+
+    let frontend_requested = contains_any_token(normalized, &frontend_tokens);
+    let backend_requested = contains_any_token(normalized, &backend_tokens);
+    let rag_requested = contains_any_token(normalized, &rag_tokens);
+    let design_system_requested = contains_any_token(normalized, &design_system_tokens);
+
+    let mut targets = Vec::<String>::new();
+
+    if frontend_requested {
+        push_node_source_roots(
+            &mut targets,
+            project_context,
+            file_candidates,
+            NodePackageKind::FrontendApp,
+        );
+    }
+    if design_system_requested {
+        push_node_source_roots(
+            &mut targets,
+            project_context,
+            file_candidates,
+            NodePackageKind::DesignSystem,
+        );
+    }
+    if backend_requested {
+        push_rust_source_roots(&mut targets, project_context, file_candidates);
+    }
+    if rag_requested {
+        push_python_source_roots(&mut targets, project_context);
+    }
+
+    if targets.is_empty()
+        && project_context.node.len() == 1
+        && project_context.rust.is_none()
+        && project_context.python.is_empty()
+    {
+        if has_frontend_app_package(project_context) {
+            push_node_source_roots(
+                &mut targets,
+                project_context,
+                file_candidates,
+                NodePackageKind::FrontendApp,
+            );
+        }
+    } else if targets.is_empty()
+        && project_context.node.is_empty()
+        && project_context.rust.is_some()
+        && project_context.python.is_empty()
+    {
+        push_rust_source_roots(&mut targets, project_context, file_candidates);
+    } else if targets.is_empty()
+        && project_context.node.is_empty()
+        && project_context.rust.is_none()
+        && !project_context.python.is_empty()
+    {
+        push_python_source_roots(&mut targets, project_context);
+    }
+
+    targets.truncate(8);
+    targets
+}
+
+#[derive(Clone, Copy)]
+enum NodePackageKind {
+    FrontendApp,
+    DesignSystem,
+}
+
+fn has_frontend_app_package(project_context: &ProjectContext) -> bool {
+    project_context
+        .node
+        .iter()
+        .any(|pkg| is_frontend_app_package(&pkg.path, &pkg.name, pkg.framework.as_deref()))
+}
+
+fn is_frontend_app_package(path: &str, name: &str, framework: Option<&str>) -> bool {
+    let normalized_path = path.to_lowercase();
+    let normalized_name = name.to_lowercase();
+    let is_design_system = normalized_path.contains("design")
+        || normalized_name.contains("design")
+        || normalized_name.contains("token");
+
+    !is_design_system
+        && (framework.is_some()
+            || normalized_path.contains("web")
+            || normalized_name.contains("web")
+            || normalized_name.contains("app"))
+}
+
+fn is_design_system_package(path: &str, name: &str) -> bool {
+    let normalized_path = path.to_lowercase();
+    let normalized_name = name.to_lowercase();
+    normalized_path.contains("design")
+        || normalized_name.contains("design")
+        || normalized_name.contains("token")
+}
+
+fn push_node_source_roots(
+    targets: &mut Vec<String>,
+    project_context: &ProjectContext,
+    file_candidates: &[String],
+    kind: NodePackageKind,
+) {
+    for pkg in &project_context.node {
+        let matches_kind = match kind {
+            NodePackageKind::FrontendApp => {
+                is_frontend_app_package(&pkg.path, &pkg.name, pkg.framework.as_deref())
+            }
+            NodePackageKind::DesignSystem => is_design_system_package(&pkg.path, &pkg.name),
+        };
+        if !matches_kind {
+            continue;
+        }
+
+        let preferred_dirs: &[&str] = if pkg
+            .framework
+            .as_deref()
+            .is_some_and(|framework| framework.contains("Next"))
+        {
+            &["app", "src", "components"]
+        } else {
+            &["src", "app", "components"]
+        };
+        if let Some(pattern) = resolve_source_pattern(&pkg.path, preferred_dirs, file_candidates) {
+            push_unique_target(targets, pattern);
+        }
+    }
+}
+
+fn push_rust_source_roots(
+    targets: &mut Vec<String>,
+    project_context: &ProjectContext,
+    file_candidates: &[String],
+) {
+    let Some(rust) = &project_context.rust else {
+        return;
+    };
+
+    for member in &rust.members {
+        if let Some(pattern) = resolve_source_pattern(&member.path, &["src"], file_candidates) {
+            push_unique_target(targets, pattern);
+        }
+    }
+}
+
+fn push_python_source_roots(targets: &mut Vec<String>, project_context: &ProjectContext) {
+    for pkg in &project_context.python {
+        let pattern = if pkg.path.is_empty() {
+            "**/*.py".to_string()
+        } else {
+            format!("{}/**/*.py", pkg.path)
+        };
+        push_unique_target(targets, pattern);
+    }
+}
+
+fn resolve_source_pattern(
+    base_path: &str,
+    preferred_dirs: &[&str],
+    file_candidates: &[String],
+) -> Option<String> {
+    let normalized_base = base_path.trim_matches('/');
+    let mut patterns = Vec::<String>::new();
+
+    for dir in preferred_dirs {
+        let pattern = if normalized_base.is_empty() {
+            format!("{dir}/**")
+        } else {
+            format!("{normalized_base}/{dir}/**")
+        };
+        patterns.push(pattern);
+    }
+
+    if !normalized_base.is_empty() {
+        patterns.push(format!("{normalized_base}/**"));
+    }
+
+    for pattern in &patterns {
+        let prefix = pattern.trim_end_matches("**");
+        if file_candidates
+            .iter()
+            .any(|candidate| candidate.starts_with(prefix))
+        {
+            return Some(pattern.clone());
+        }
+    }
+
+    patterns.into_iter().next()
+}
+
+fn push_unique_target(targets: &mut Vec<String>, candidate: String) {
+    if !candidate.is_empty() && !targets.contains(&candidate) {
+        targets.push(candidate);
+    }
+}
+
+pub(super) fn infer_simple_mode_verification_commands(
+    target_files: &[String],
+    project_context: Option<&ProjectContext>,
+) -> Vec<String> {
+    let inferred_from_context =
+        infer_verification_commands_from_project_context(target_files, project_context);
+    if !inferred_from_context.is_empty() {
+        return inferred_from_context;
+    }
+
     let normalized_paths = target_files
         .iter()
         .map(|path| path.to_lowercase())
@@ -611,6 +887,110 @@ pub(super) fn infer_simple_mode_verification_commands(target_files: &[String]) -
     if commands.is_empty() {
         commands.push("cargo test --no-fail-fast -p mcp-server".to_string());
         commands.push("npm -C web run -s typecheck".to_string());
+    }
+
+    commands
+}
+
+fn infer_verification_commands_from_project_context(
+    target_files: &[String],
+    project_context: Option<&ProjectContext>,
+) -> Vec<String> {
+    let Some(project_context) = project_context else {
+        return Vec::new();
+    };
+
+    let mut commands = Vec::<String>::new();
+    let mut seen = HashSet::<String>::new();
+    let normalized_paths = target_files
+        .iter()
+        .map(|path| path.to_lowercase())
+        .collect::<Vec<_>>();
+
+    if normalized_paths.is_empty() {
+        return commands;
+    }
+
+    if let Some(rust) = &project_context.rust {
+        let mut matched_members = Vec::<String>::new();
+        for member in &rust.members {
+            let member_prefix = if member.path == "." {
+                "src/".to_string()
+            } else {
+                format!("{}/", member.path.trim_matches('/'))
+            };
+            if normalized_paths.iter().any(|path| {
+                path.starts_with(&member_prefix)
+                    || path.starts_with(&format!("{member_prefix}src/"))
+                    || path.ends_with(".rs")
+            }) {
+                matched_members.push(member.name.clone());
+            }
+        }
+
+        let cargo_command = match matched_members.len() {
+            0 => None,
+            1 => Some(format!("cargo test --quiet -p {}", matched_members[0])),
+            _ => Some("cargo test --quiet --workspace".to_string()),
+        };
+        if let Some(command) = cargo_command
+            && seen.insert(command.clone())
+        {
+            commands.push(command);
+        }
+    }
+
+    let mut node_packages = project_context.node.clone();
+    node_packages.sort_by(|a, b| b.path.len().cmp(&a.path.len()));
+    const NODE_SCRIPT_PRIORITY: &[&str] = &["typecheck", "type-check", "tsc", "check", "test"];
+
+    for pkg in &node_packages {
+        let normalized_pkg_path = pkg.path.to_lowercase();
+        if !normalized_paths.iter().any(|path| {
+            normalized_pkg_path.is_empty()
+                || path.starts_with(&format!("{normalized_pkg_path}/"))
+                || path == &normalized_pkg_path
+        }) {
+            continue;
+        }
+
+        for &script_name in NODE_SCRIPT_PRIORITY {
+            if !pkg.scripts.contains_key(script_name) {
+                continue;
+            }
+            let command = if pkg.path.is_empty() {
+                format!("npm run {script_name}")
+            } else {
+                format!("npm -C {} run {script_name}", pkg.path)
+            };
+            if seen.insert(command.clone()) {
+                commands.push(command);
+            }
+            break;
+        }
+    }
+
+    for pkg in &project_context.python {
+        let normalized_pkg_path = pkg.path.to_lowercase();
+        if !pkg.has_pytest {
+            continue;
+        }
+        if !normalized_paths.iter().any(|path| {
+            normalized_pkg_path.is_empty()
+                || path.starts_with(&format!("{normalized_pkg_path}/"))
+                || path.ends_with(".py")
+        }) {
+            continue;
+        }
+
+        let command = if pkg.path.is_empty() {
+            "python -m pytest --tb=short -q".to_string()
+        } else {
+            format!("python -m pytest {} --tb=short -q", pkg.path)
+        };
+        if seen.insert(command.clone()) {
+            commands.push(command);
+        }
     }
 
     commands
@@ -650,6 +1030,7 @@ pub(super) fn build_simple_mode_structured_fields(
     instruction: &str,
     risk_level: &str,
     file_candidates: &[String],
+    project_context: Option<&ProjectContext>,
 ) -> (DirectiveStructuredFields, Vec<String>) {
     let mut notices = Vec::<String>::new();
 
@@ -673,6 +1054,14 @@ pub(super) fn build_simple_mode_structured_fields(
             "구현",
             "신규",
             "new",
+            "homepage",
+            "website",
+            "landing",
+            "builder",
+            "editor",
+            "drag",
+            "drop",
+            "dnd",
         ];
         let refactor_tokens = [
             "refactor",
@@ -703,14 +1092,14 @@ pub(super) fn build_simple_mode_structured_fields(
     }
 
     if fields.target_files.is_empty() {
-        for item in infer_simple_mode_target_files(instruction, file_candidates) {
+        for item in infer_simple_mode_target_files(instruction, file_candidates, project_context) {
             push_unique_structured_value(&mut fields.target_files, &item, 8, 160);
         }
         notices.push("scope(targetFiles) 초안을 자동 생성했습니다.".to_string());
     }
 
     if fields.verification_commands.is_empty() {
-        for item in infer_simple_mode_verification_commands(&fields.target_files) {
+        for item in infer_simple_mode_verification_commands(&fields.target_files, project_context) {
             push_unique_structured_value(&mut fields.verification_commands, &item, 8, 180);
         }
         notices.push("verificationCommands 초안을 자동 생성했습니다.".to_string());
@@ -933,7 +1322,9 @@ fn code_change_validation_source_text(instruction: &str) -> String {
     }
 }
 
-pub(super) fn validate_code_change_only_directive(instruction: &str) -> Result<(), ApplicationError> {
+pub(super) fn validate_code_change_only_directive(
+    instruction: &str,
+) -> Result<(), ApplicationError> {
     let validation_source = code_change_validation_source_text(instruction);
     let normalized = validation_source.trim().to_lowercase();
     if normalized.is_empty() {

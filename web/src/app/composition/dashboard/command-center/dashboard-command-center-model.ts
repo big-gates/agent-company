@@ -5,7 +5,6 @@ import { DashboardApprovalInbox } from "@/app/composition/dashboard/approval/das
 import { DashboardCommandCenter } from "@/app/composition/dashboard/command-center/dashboard-command-center";
 import { DashboardCycleOverview } from "@/app/composition/dashboard/stage/dashboard-cycle-overview";
 import type { DashboardDirectiveHeroProps } from "@/app/composition/dashboard/directive/dashboard-directive-hero-props";
-import type { DashboardDirectiveInputMode } from "@/app/composition/dashboard/directive/dashboard-directive-hero-types";
 import { DashboardInsightsPanel } from "@/app/composition/dashboard/insights/dashboard-insights-panel";
 import type { DashboardRuntimeStageContext } from "@/app/composition/dashboard/runtime/dashboard-runtime-stage-context";
 import { DashboardTaskSection } from "@/app/composition/dashboard/tasks/dashboard-task-section";
@@ -55,34 +54,13 @@ export interface DashboardApprovalFlowState {
 }
 
 export interface DashboardDirectiveFlowState {
-  canSubmitSimpleDraft: DashboardDirectiveHeroProps["canSubmitSimpleDraft"];
   directiveComplexityWarning: DashboardDirectiveHeroProps["directiveComplexityWarning"];
   directiveInstruction: DashboardDirectiveHeroProps["directiveInstruction"];
   directiveInstructionTrimmed: string;
-  directivePriority: DashboardDirectiveHeroProps["directivePriority"];
-  directiveRiskLevel: DashboardDirectiveHeroProps["directiveRiskLevel"];
   directiveSubmitDisabled: DashboardDirectiveHeroProps["submitDisabled"];
-  draftDirectiveMutation: PendingMutationWithArg<string>;
   handleDirectiveHeroSubmit: DashboardDirectiveHeroProps["onSubmit"];
   handleDirectiveInstructionChange: DashboardDirectiveHeroProps["onDirectiveInstructionChange"];
-  handleDirectiveModeChange: (mode: DashboardDirectiveInputMode) => void;
-  handleRegenerateSimpleDraft: DashboardDirectiveHeroProps["onRegenerateSimpleDraft"];
-  handleScopeReviewedChange: DashboardDirectiveHeroProps["onScopeReviewedChange"];
-  handleSimpleDraftGoalChange: DashboardDirectiveHeroProps["onSimpleDraftGoalChange"];
-  handleSimpleDraftNonGoalsChange: DashboardDirectiveHeroProps["onSimpleDraftNonGoalsChange"];
-  handleSimpleDraftTargetFilesChange: DashboardDirectiveHeroProps["onSimpleDraftTargetFilesChange"];
-  handleSimpleDraftVerificationCommandsChange:
-    DashboardDirectiveHeroProps["onSimpleDraftVerificationCommandsChange"];
-  handleVerificationReviewedChange:
-    DashboardDirectiveHeroProps["onVerificationReviewedChange"];
-  hasSimpleDraftReady: DashboardDirectiveHeroProps["hasSimpleDraftReady"];
-  isSimpleDirectiveMode: DashboardDirectiveHeroProps["isSimpleDirectiveMode"];
   setDirectiveInstruction: DashboardDirectiveHeroProps["onDirectiveInstructionChange"];
-  setDirectivePriority: DashboardDirectiveHeroProps["onDirectivePriorityChange"];
-  setDirectiveRiskLevel: DashboardDirectiveHeroProps["onDirectiveRiskLevelChange"];
-  simpleDirectiveDraft: DashboardDirectiveHeroProps["simpleDirectiveDraft"];
-  simpleDirectiveDraftEdit: DashboardDirectiveHeroProps["simpleDirectiveDraftEdit"];
-  simpleDraftChecklist: DashboardDirectiveHeroProps["simpleDraftChecklist"];
   submitDirectiveMutation: PendingMutationWithArg<string>;
 }
 

@@ -1,103 +1,50 @@
 import { useMutation, type QueryClient } from "@tanstack/react-query";
 
-import { buildSimpleDirectiveDraftEdit } from "@/app/composition/dashboard/directive/dashboard-directive-flow-helpers";
-import {
-  EMPTY_SIMPLE_DRAFT_CHECKLIST,
-  type SimpleDirectiveDraftEditable,
-  type SimpleDraftChecklist,
-} from "@/app/composition/dashboard/directive/dashboard-directive-hero-types";
 import { toDirectiveDueBy } from "@/app/composition/dashboard/runtime/dashboard-runtime-presentation";
-import { joinSimpleDraftItems } from "@/app/composition/dashboard/runtime/dashboard-storage";
-import type { DirectivePriority } from "@/app/composition/dashboard/directive/dashboard-directive-flow-types";
-import {
-  draftRuntimeDirective,
-  submitRuntimeDirective,
-} from "@/features/runtime-control/api/runtime-api";
+import { submitRuntimeDirective } from "@/features/runtime-control/api/runtime-api";
 import type {
-  RuntimeDirectiveDraftResponse,
   RuntimeDirectiveResponse,
   RuntimeOperatingMode,
-  RuntimeRiskLevel,
 } from "@/features/runtime-control/model/runtime-types";
 import { queryKeys } from "@/shared/api/query-keys";
 
+const DEFAULT_DIRECTIVE_PRIORITY = "medium" as const;
+const DEFAULT_DIRECTIVE_RISK_LEVEL = "unknown" as const;
+
 type UseDashboardDirectiveMutationsParams = {
   directiveOperatingMode: RuntimeOperatingMode;
-  directivePriority: DirectivePriority;
-  directiveRiskLevel: RuntimeRiskLevel;
   normalizedWorkdir: string;
   queryClient: QueryClient;
   selectedGroupId: string;
   setDirectiveComplexityWarning: (warning: string | null) => void;
   setDirectiveInstruction: (instruction: string) => void;
   setDirectiveMessage: (message: string) => void;
-  setSimpleDirectiveDraft: (draft: RuntimeDirectiveDraftResponse | null) => void;
-  setSimpleDirectiveDraftEdit: (draft: SimpleDirectiveDraftEditable | null) => void;
-  setSimpleDraftChecklist: (checklist: SimpleDraftChecklist) => void;
   toUiErrorMessage: (error: unknown, fallback: string) => string;
 };
 
 export function useDashboardDirectiveMutations({
   directiveOperatingMode,
-  directivePriority,
-  directiveRiskLevel,
   normalizedWorkdir,
   queryClient,
   selectedGroupId,
   setDirectiveComplexityWarning,
   setDirectiveInstruction,
   setDirectiveMessage,
-  setSimpleDirectiveDraft,
-  setSimpleDirectiveDraftEdit,
-  setSimpleDraftChecklist,
   toUiErrorMessage,
 }: UseDashboardDirectiveMutationsParams) {
-  const resetSimpleDirectiveDraftState = () => {
-    setSimpleDirectiveDraft(null);
-    setSimpleDirectiveDraftEdit(null);
-    setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
-  };
-
-  const draftDirectiveMutation = useMutation({
-    mutationFn: (instruction: string) =>
-      draftRuntimeDirective({
-        workdir: normalizedWorkdir,
-        instruction,
-        operatingMode: directiveOperatingMode,
-        riskLevel: directiveRiskLevel,
-      }),
-    onSuccess: (response) => {
-      setSimpleDirectiveDraft(response);
-      setSimpleDirectiveDraftEdit(
-        buildSimpleDirectiveDraftEdit({
-          joinSimpleDraftItems,
-          response,
-        }),
-      );
-      setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
-      setDirectiveMessage("간단 모드 초안을 생성했습니다. scope/검증을 확인한 뒤 실행해 주세요.");
-    },
-    onError: (error) => {
-      setDirectiveMessage(
-        `초안 생성 실패: ${toUiErrorMessage(error, "directive 초안 생성 중 오류가 발생했습니다.")}`,
-      );
-    },
-  });
-
   const submitDirectiveMutation = useMutation({
     mutationFn: (instruction: string) =>
       submitRuntimeDirective({
         workdir: normalizedWorkdir,
         instruction,
-        priority: directivePriority,
+        priority: DEFAULT_DIRECTIVE_PRIORITY,
         operatingMode: directiveOperatingMode,
-        riskLevel: directiveRiskLevel,
+        riskLevel: DEFAULT_DIRECTIVE_RISK_LEVEL,
         // backend가 지시문 의미를 기반으로 orchestrator를 자동 라우팅하도록 기본값을 사용한다.
         dueBy: toDirectiveDueBy(24),
       }),
     onSuccess: (response: RuntimeDirectiveResponse) => {
       setDirectiveInstruction("");
-      resetSimpleDirectiveDraftState();
       setDirectiveMessage(`Directive 등록 완료: ${response.directiveId}`);
       setDirectiveComplexityWarning(response.complexityWarning ?? null);
       void queryClient.invalidateQueries({
@@ -116,7 +63,6 @@ export function useDashboardDirectiveMutations({
   });
 
   return {
-    draftDirectiveMutation,
     submitDirectiveMutation,
   };
 }

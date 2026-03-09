@@ -1,6 +1,6 @@
 use crate::domain::runtime::rag_context_policy::truncate_with_ellipsis;
 
-use super::{contains_any_hint, CODE_CHANGE_POLICY_ONLY_HINTS};
+use super::{CODE_CHANGE_POLICY_ONLY_HINTS, contains_any_hint};
 
 // ---------------------------------------------------------------------------
 // AlnumTokenSpan
@@ -214,7 +214,10 @@ pub(super) fn parse_code_change_field_line(line: &str) -> Option<(String, String
             continue;
         };
         let key = stripped[..index].trim().to_lowercase();
-        if !matches!(key.as_str(), "instruction" | "title" | "scope") {
+        if !matches!(
+            key.as_str(),
+            "instruction" | "title" | "scope" | "goal" | "targetfiles" | "verificationcommands"
+        ) {
             continue;
         }
 
@@ -484,6 +487,17 @@ pub(super) fn translate_korean_keywords(text: &str) -> String {
         ("인덱스", "index"),
         ("지식베이스", "knowledge"),
         ("사용자", "user"),
+        ("홈페이지", "homepage website landing page"),
+        ("웹사이트", "website site"),
+        ("랜딩페이지", "landing page"),
+        ("드래그앤드랍", "drag and drop dnd builder"),
+        ("드래그앤드롭", "drag and drop dnd builder"),
+        ("에디터", "editor builder"),
+        ("빌더", "builder editor"),
+        ("블록", "block section component"),
+        ("섹션", "section block"),
+        ("템플릿", "template block"),
+        ("디자인", "design ui ux"),
         ("화면", "ui screen"),
         ("버튼", "button"),
         ("모달", "modal"),
@@ -498,6 +512,8 @@ pub(super) fn translate_korean_keywords(text: &str) -> String {
         ("버그", "bug"),
         ("개선", "improve"),
         ("추가", "add"),
+        ("구성", "implement build compose"),
+        ("만들", "build create implement"),
         ("수정", "fix update"),
         ("삭제", "delete remove"),
     ];

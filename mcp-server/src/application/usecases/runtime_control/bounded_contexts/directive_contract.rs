@@ -88,7 +88,7 @@ pub(in crate::application::usecases::runtime_control) fn validate_required_struc
     }
 
     Err(ApplicationError::Validation(format!(
-        "지시 실행 차단: 구조화 필수 필드가 누락되었습니다. missing={} (간단 모드에서 초안 생성 후 확인해 주세요.)",
+        "지시 실행 차단: 구조화 필수 필드가 누락되었습니다. missing={} (워크디렉터리 분석으로도 보강할 수 없었습니다. instruction에 코드 변경 범위와 검증 조건을 더 구체적으로 적어 주세요.)",
         missing.join(", ")
     )))
 }

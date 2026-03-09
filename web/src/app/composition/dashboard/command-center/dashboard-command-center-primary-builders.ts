@@ -18,38 +18,14 @@ export function buildDashboardHeroProps({
 }: DashboardCommandCenterPanelProps): HeroProps {
   return {
     hasChiefTarget,
-    isSimpleDirectiveMode: directiveFlow.isSimpleDirectiveMode,
     directiveInstruction: directiveFlow.directiveInstruction,
-    directivePriority: directiveFlow.directivePriority,
-    directiveRiskLevel: directiveFlow.directiveRiskLevel,
     nextDirectiveSuggestionText: runtimeInsights.nextDirectiveSuggestionText,
     onApplyNextDirectiveSuggestion: () => {
       directiveFlow.setDirectiveInstruction(runtimeInsights.nextDirectiveSuggestionText ?? "");
     },
-    onSelectSimpleMode: () => directiveFlow.handleDirectiveModeChange("simple"),
-    onSelectAdvancedMode: () => directiveFlow.handleDirectiveModeChange("advanced"),
     onDirectiveInstructionChange: directiveFlow.handleDirectiveInstructionChange,
-    onDirectivePriorityChange: directiveFlow.setDirectivePriority,
-    onDirectiveRiskLevelChange: directiveFlow.setDirectiveRiskLevel,
     onSubmit: directiveFlow.handleDirectiveHeroSubmit,
-    simpleDirectiveDraft: directiveFlow.simpleDirectiveDraft,
-    simpleDirectiveDraftEdit: directiveFlow.simpleDirectiveDraftEdit,
-    simpleDraftChecklist: directiveFlow.simpleDraftChecklist,
-    onSimpleDraftGoalChange: directiveFlow.handleSimpleDraftGoalChange,
-    onSimpleDraftTargetFilesChange: directiveFlow.handleSimpleDraftTargetFilesChange,
-    onSimpleDraftVerificationCommandsChange:
-      directiveFlow.handleSimpleDraftVerificationCommandsChange,
-    onSimpleDraftNonGoalsChange: directiveFlow.handleSimpleDraftNonGoalsChange,
-    onScopeReviewedChange: directiveFlow.handleScopeReviewedChange,
-    onVerificationReviewedChange: directiveFlow.handleVerificationReviewedChange,
-    onRegenerateSimpleDraft: directiveFlow.handleRegenerateSimpleDraft,
-    canRegenerateSimpleDraft:
-      !directiveFlow.draftDirectiveMutation.isPending &&
-      Boolean(directiveFlow.directiveInstructionTrimmed),
-    hasSimpleDraftReady: directiveFlow.hasSimpleDraftReady,
-    canSubmitSimpleDraft: directiveFlow.canSubmitSimpleDraft,
     isSubmitPending: directiveFlow.submitDirectiveMutation.isPending,
-    isDraftPending: directiveFlow.draftDirectiveMutation.isPending,
     submitDisabled: directiveFlow.directiveSubmitDisabled,
     directiveMessage,
     directiveComplexityWarning: directiveFlow.directiveComplexityWarning,

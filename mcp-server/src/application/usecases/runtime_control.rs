@@ -22,46 +22,39 @@ mod approval;
 mod archive;
 mod auto_stage_executor;
 mod bounded_contexts;
+mod cli_resolution;
 mod command_execution;
+mod cycle_reporting;
 mod directive_parser;
 mod directive_routing;
 mod experience_store;
 mod failure_detection;
 mod follow_up;
+mod git_worktree;
 mod knowledge_manifest;
 mod member_score_policy;
+mod normalization;
 mod organization_routing;
+mod plan_context;
 mod policy;
+mod progress_tracking;
 mod project_analyzer;
+mod quality_scoring;
 mod rag_context;
 mod reasoning_engine;
 mod reflection_engine;
 mod reporting;
 mod runtime_environment;
+mod runtime_loop;
+mod scaling_management;
 mod stage_prompting;
 pub(crate) mod team_templates;
-mod normalization;
-mod quality_scoring;
 mod text_parsing;
 mod verification_inference;
-mod workstream_agent;
-mod scaling_management;
-mod cli_resolution;
-mod cycle_reporting;
-mod git_worktree;
 mod work_classification;
-mod progress_tracking;
-mod plan_context;
-mod runtime_loop;
+mod workstream_agent;
 
-use self::runtime_loop::*;
-use self::progress_tracking::*;
-use self::plan_context::*;
 use self::cli_resolution::*;
-use self::failure_detection::*;
-use self::git_worktree::*;
-use self::verification_inference::*;
-use self::work_classification::*;
 use self::cycle_reporting::{
     CycleSummaryArgs, HistoryReindexDispatchArgs, RagReindexDispatchArgs,
     clear_cycle_report_progress, dispatch_history_reindex, dispatch_rag_reindex,
@@ -69,10 +62,17 @@ use self::cycle_reporting::{
     read_cycle_report_progress,
 };
 use self::directive_parser::*;
+use self::failure_detection::*;
+use self::git_worktree::*;
 use self::normalization::*;
+use self::plan_context::*;
+use self::progress_tracking::*;
 use self::quality_scoring::*;
+use self::runtime_loop::*;
 use self::scaling_management::*;
 use self::text_parsing::*;
+use self::verification_inference::*;
+use self::work_classification::*;
 
 use self::agent_docs::sync_agent_knowledge_docs;
 #[cfg(test)]
@@ -107,14 +107,12 @@ use self::member_score_policy::{
 };
 use self::organization_routing::{
     WorkMemberScoringPolicy, WorkRoutingPolicy, build_effective_reports_to_map,
-    build_org_chart_groups, build_work_execution_plan,
-    infer_org_level_from_role_name, org_level_priority, resolve_group_root_id,
-    resolve_stage_executors, resolve_team_lead_id, sorted_agent_refs,
-    summarize_work_execution_plan,
+    build_org_chart_groups, build_work_execution_plan, infer_org_level_from_role_name,
+    org_level_priority, resolve_group_root_id, resolve_stage_executors, resolve_team_lead_id,
+    sorted_agent_refs, summarize_work_execution_plan,
 };
 use self::policy::{
-    ApprovalRuleDef, OPERATING_MODE_ADAPTIVE,
-    ORG_LEVELS, RISK_LEVEL_HIGH, RISK_LEVEL_UNKNOWN,
+    ApprovalRuleDef, OPERATING_MODE_ADAPTIVE, ORG_LEVELS, RISK_LEVEL_HIGH, RISK_LEVEL_UNKNOWN,
     TRANSITION_COMPOUND_TO_CYCLE_END, allowed_command_org_levels, build_transition_key,
     has_approved_transition, has_user_approved_transition, load_approval_rules,
     normalize_operating_mode, normalize_risk_level, normalize_stage_name, normalize_transition_key,
@@ -145,18 +143,17 @@ use crate::{
                 RuntimeApprovalValidateApprover, RuntimeApprovalValidateResponse,
                 RuntimeCommandResponse, RuntimeDirectiveDraftResponse, RuntimeDirectiveResponse,
                 RuntimeDirectiveStatusResponse, RuntimeErrorPayload,
-                RuntimeExecutionSettingsRequest,
-                RuntimeLogPayload, RuntimeMemberScorePolicyApplyResponse,
-                RuntimeMemberScorePolicyApproveResponse, RuntimeMemberScorePolicyItem,
-                RuntimeMemberScorePolicyPreviewResponse, RuntimeMemberScorePolicyRollbackResponse,
-                RuntimeMetricsResponse, RuntimeMigrateAgentsResponse, RuntimeMigrateDetail,
-                RuntimeOperatingModeResponse, RuntimeOrgChartNodeItem,
-                RuntimeOrgChartResponse, RuntimeProvidersResponse, RuntimeScalingDecisionItem,
-                RuntimeScalingLeadStatus, RuntimeScalingMembersStatus, RuntimeScalingPolicyItem,
-                RuntimeScalingPolicyResponse, RuntimeScalingPolicySaveResponse,
-                RuntimeScalingReconcileResponse, RuntimeScalingSocketPayload,
-                RuntimeScalingStatusResponse, RuntimeSettingsResponse, RuntimeSnapshot,
-                RuntimeUserApprovalResponse, RuntimeWorktreeDeleteResponse,
+                RuntimeExecutionSettingsRequest, RuntimeLogPayload,
+                RuntimeMemberScorePolicyApplyResponse, RuntimeMemberScorePolicyApproveResponse,
+                RuntimeMemberScorePolicyItem, RuntimeMemberScorePolicyPreviewResponse,
+                RuntimeMemberScorePolicyRollbackResponse, RuntimeMetricsResponse,
+                RuntimeMigrateAgentsResponse, RuntimeMigrateDetail, RuntimeOperatingModeResponse,
+                RuntimeOrgChartNodeItem, RuntimeOrgChartResponse, RuntimeProvidersResponse,
+                RuntimeScalingDecisionItem, RuntimeScalingLeadStatus, RuntimeScalingMembersStatus,
+                RuntimeScalingPolicyItem, RuntimeScalingPolicyResponse,
+                RuntimeScalingPolicySaveResponse, RuntimeScalingReconcileResponse,
+                RuntimeScalingSocketPayload, RuntimeScalingStatusResponse, RuntimeSettingsResponse,
+                RuntimeSnapshot, RuntimeUserApprovalResponse, RuntimeWorktreeDeleteResponse,
                 RuntimeWorktreeItemResponse, RuntimeWorktreesResponse,
             },
         },
@@ -167,10 +164,10 @@ use crate::{
         },
     },
     domain::runtime::{
-        InstructionPolicyContext, LiveStateFile, ROLE_PROMPT_VERSION, RuntimeEvent,
-        ExecutionMode, RuntimeStateFile, STAGES, WorkTask, build_agent_instruction,
-        default_stage_message, determine_execution_mode, role_prompt, stage_level, stage_prompt,
-        stages_for_mode, transition_task_status, truncate_stream_payload, truncate_with_ellipsis,
+        ExecutionMode, InstructionPolicyContext, LiveStateFile, ROLE_PROMPT_VERSION, RuntimeEvent,
+        RuntimeStateFile, STAGES, WorkTask, build_agent_instruction, default_stage_message,
+        determine_execution_mode, role_prompt, stage_level, stage_prompt, stages_for_mode,
+        transition_task_status, truncate_stream_payload, truncate_with_ellipsis,
         validate_optional_language,
     },
 };
@@ -350,6 +347,56 @@ impl Default for RuntimeConfig {
             .unwrap_or(0.5),
         }
     }
+}
+
+struct PreparedDirectiveInstruction {
+    normalized_instruction: String,
+    structured_fields: DirectiveStructuredFields,
+    notices: Vec<String>,
+}
+
+fn prepare_directive_instruction_from_fields(
+    raw_instruction: &str,
+    risk_level: &str,
+    parsed_fields: DirectiveStructuredFields,
+    file_candidates: &[String],
+    project_context: Option<&project_analyzer::ProjectContext>,
+    force_feature_conversion: bool,
+) -> Result<PreparedDirectiveInstruction, ApplicationError> {
+    let had_missing_required_fields = validate_required_structured_fields(&parsed_fields).is_err();
+    let (mut structured_fields, notices) = if had_missing_required_fields {
+        build_simple_mode_structured_fields(
+            parsed_fields,
+            raw_instruction,
+            risk_level,
+            file_candidates,
+            project_context,
+        )
+    } else {
+        (parsed_fields, Vec::new())
+    };
+
+    if force_feature_conversion {
+        structured_fields = enforce_feature_development_structured_fields(structured_fields);
+    }
+
+    validate_required_structured_fields(&structured_fields)?;
+
+    let normalized_instruction = if force_feature_conversion {
+        merge_instruction_with_forced_feature_conversion(raw_instruction, &structured_fields)
+    } else if had_missing_required_fields {
+        merge_instruction_with_structured_fields(raw_instruction, &structured_fields)
+    } else {
+        raw_instruction.trim().to_string()
+    };
+
+    validate_code_change_only_directive(&normalized_instruction)?;
+
+    Ok(PreparedDirectiveInstruction {
+        normalized_instruction,
+        structured_fields,
+        notices,
+    })
 }
 
 #[derive(Debug, Default)]
@@ -1922,7 +1969,10 @@ impl RuntimeControlService {
         let bucket = settings.workdirs.entry(key.clone()).or_default();
         let mut next_bucket = bucket.clone();
         next_bucket.retain(|item| item.id != agent.id);
-        if agent.org_level != "orchestrator" && agent.org_level != "chief" && agent.reports_to.is_none() {
+        if agent.org_level != "orchestrator"
+            && agent.org_level != "chief"
+            && agent.reports_to.is_none()
+        {
             agent.reports_to =
                 default_parent_for_org_level(&next_bucket, &agent.id, &agent.org_level);
             if agent.reports_to.is_none() {
@@ -1997,7 +2047,8 @@ impl RuntimeControlService {
         }
         if let Some(value) = org_level {
             let next_level = normalize_org_level(&value)?;
-            let is_orch = bucket[index].org_level == "orchestrator" || bucket[index].org_level == "chief";
+            let is_orch =
+                bucket[index].org_level == "orchestrator" || bucket[index].org_level == "chief";
             let next_is_orch = next_level == "orchestrator" || next_level == "chief";
             if is_orch && !next_is_orch {
                 let orch_count = bucket
@@ -2050,7 +2101,8 @@ impl RuntimeControlService {
                 Some(value)
             };
         }
-        let is_orch_level = bucket[index].org_level == "orchestrator" || bucket[index].org_level == "chief";
+        let is_orch_level =
+            bucket[index].org_level == "orchestrator" || bucket[index].org_level == "chief";
         if is_orch_level {
             bucket[index].reports_to = None;
         } else if bucket[index].reports_to.is_none() {
@@ -2104,7 +2156,8 @@ impl RuntimeControlService {
                 normalized_id
             )));
         };
-        let is_orch = bucket[index].org_level == "orchestrator" || bucket[index].org_level == "chief";
+        let is_orch =
+            bucket[index].org_level == "orchestrator" || bucket[index].org_level == "chief";
         if is_orch {
             let orch_count = bucket
                 .iter()
@@ -2112,7 +2165,8 @@ impl RuntimeControlService {
                 .count();
             if orch_count <= 1 {
                 return Err(ApplicationError::Validation(
-                    "최소 1명의 orchestrator는 고정 운영되어야 하므로 삭제할 수 없습니다.".to_string(),
+                    "최소 1명의 orchestrator는 고정 운영되어야 하므로 삭제할 수 없습니다."
+                        .to_string(),
                 ));
             }
         }
@@ -2139,7 +2193,9 @@ impl RuntimeControlService {
             });
             let fallback_parent = match child.org_level.as_str() {
                 "orchestrator" | "chief" => None,
-                _ => fallback_orchestrator_parent.clone().filter(|id| id != &child.id),
+                _ => fallback_orchestrator_parent
+                    .clone()
+                    .filter(|id| id != &child.id),
             };
             child.reports_to = inherited_parent.or(fallback_parent);
         }
@@ -2158,6 +2214,23 @@ impl RuntimeControlService {
         self.repository.write_user_agents(&settings).await?;
         self.broadcast_org_chart_message(&key).await;
         Ok(())
+    }
+
+    async fn load_directive_preparation_context(
+        &self,
+        normalized: &Path,
+    ) -> (Vec<String>, Option<project_analyzer::ProjectContext>) {
+        let file_candidates = scan_workdir_file_candidates(normalized).await;
+        let project_context = match project_analyzer::load_project_context(normalized).await {
+            Some(context) => Some(context),
+            None => {
+                let analyzed = project_analyzer::analyze_project(normalized).await;
+                let _ = project_analyzer::save_project_context(normalized, &analyzed).await;
+                Some(analyzed)
+            }
+        };
+
+        (file_candidates, project_context)
     }
 
     pub async fn draft_directive(
@@ -2191,28 +2264,32 @@ impl RuntimeControlService {
         }
 
         let normalized_risk_level = normalize_risk_level(risk_level)?;
-        let file_candidates = scan_workdir_file_candidates(&normalized).await;
-        let structured = parse_directive_structured_fields(&raw_instruction, &task_title);
-        let (draft_fields, notices) = build_simple_mode_structured_fields(
-            structured,
+        let parsed_fields = parse_directive_structured_fields(&raw_instruction, &task_title);
+        let needs_auto_fill = validate_required_structured_fields(&parsed_fields).is_err();
+        let (file_candidates, project_context) = if needs_auto_fill {
+            self.load_directive_preparation_context(&normalized).await
+        } else {
+            (Vec::new(), None)
+        };
+        let prepared = prepare_directive_instruction_from_fields(
             &raw_instruction,
             &normalized_risk_level,
+            parsed_fields,
             &file_candidates,
-        );
+            project_context.as_ref(),
+            false,
+        )?;
         let estimated_minutes = estimate_draft_minutes(
             &normalized_risk_level,
-            &draft_fields.target_files,
-            &draft_fields.verification_commands,
+            &prepared.structured_fields.target_files,
+            &prepared.structured_fields.verification_commands,
         );
         let preview_summary = Some(format!(
             "예상 소요 {}분 · 수정 범위 {}개 · 검증 명령 {}개",
             estimated_minutes,
-            draft_fields.target_files.len(),
-            draft_fields.verification_commands.len()
+            prepared.structured_fields.target_files.len(),
+            prepared.structured_fields.verification_commands.len()
         ));
-        let draft_instruction =
-            merge_instruction_with_structured_fields(&raw_instruction, &draft_fields);
-        validate_code_change_only_directive(&draft_instruction)?;
 
         // Phase 18: 과거 유사 에피소드 기반 복잡도 추정
         let workdir_path_for_est = std::path::Path::new(&normalized);
@@ -2233,18 +2310,18 @@ impl RuntimeControlService {
         Ok(RuntimeDirectiveDraftResponse {
             ok: true,
             source_instruction: raw_instruction,
-            draft_instruction,
-            goal: draft_fields.goal,
-            target_files: draft_fields.target_files,
-            verification_commands: draft_fields.verification_commands,
-            non_goals: draft_fields.non_goals,
+            draft_instruction: prepared.normalized_instruction,
+            goal: prepared.structured_fields.goal,
+            target_files: prepared.structured_fields.target_files,
+            verification_commands: prepared.structured_fields.verification_commands,
+            non_goals: prepared.structured_fields.non_goals,
             preview_summary,
             estimated_minutes: Some(estimated_minutes),
             checklist_items: vec![
                 "Scope(targetFiles) 경로를 확인했습니다.".to_string(),
                 "Verification commands를 실행 가능한 명령으로 확인했습니다.".to_string(),
             ],
-            notices,
+            notices: prepared.notices,
             estimated_cycles,
             similar_episodes_count,
             similar_failure_rate,
@@ -2291,18 +2368,25 @@ impl RuntimeControlService {
         }
 
         let follow_up_policy_repeat = is_policy_repetition_follow_up_instruction(&raw_instruction);
-        let mut structured_fields =
+        let parsed_fields =
             parse_directive_structured_fields(&raw_instruction, &initial_task_title);
-        if follow_up_policy_repeat {
-            structured_fields = enforce_feature_development_structured_fields(structured_fields);
-        }
-        let normalized_instruction = if follow_up_policy_repeat {
-            merge_instruction_with_forced_feature_conversion(&raw_instruction, &structured_fields)
+        let normalized_risk_level = normalize_risk_level(Some(risk_level))?;
+        let needs_auto_fill = validate_required_structured_fields(&parsed_fields).is_err();
+        let (file_candidates, project_context) = if needs_auto_fill {
+            self.load_directive_preparation_context(&normalized).await
         } else {
-            raw_instruction.clone()
+            (Vec::new(), None)
         };
-        validate_required_structured_fields(&structured_fields)?;
-        validate_code_change_only_directive(&normalized_instruction)?;
+        let prepared = prepare_directive_instruction_from_fields(
+            &raw_instruction,
+            &normalized_risk_level,
+            parsed_fields,
+            &file_candidates,
+            project_context.as_ref(),
+            follow_up_policy_repeat,
+        )?;
+        let normalized_instruction = prepared.normalized_instruction;
+        let structured_fields = prepared.structured_fields;
         let task_title = if follow_up_policy_repeat {
             truncate_with_ellipsis(&format!("기능개발 전환: {}", initial_task_title), 120)
         } else {
@@ -2312,7 +2396,6 @@ impl RuntimeControlService {
         let structured_fields_for_record =
             (!structured_fields.is_empty()).then_some(structured_fields.clone());
         let normalized_priority = normalize_priority(&priority)?;
-        let normalized_risk_level = normalize_risk_level(Some(risk_level))?;
         let normalized_issued_by = normalize_agent_field(&issued_by, "issuedBy")?;
         let operating_mode_from_runtime = read_operating_mode_from_config(&paths).await?;
         if let Some(requested_mode) = operating_mode {
@@ -2449,7 +2532,9 @@ impl RuntimeControlService {
                 let evo_work_id = work_id.clone();
                 let evo_self = self.clone();
                 tokio::spawn(async move {
-                    let _ = evo_self.select_prompt_genome(&evo_workdir, &evo_work_id).await;
+                    let _ = evo_self
+                        .select_prompt_genome(&evo_workdir, &evo_work_id)
+                        .await;
                 });
             }
 
@@ -3058,13 +3143,17 @@ impl RuntimeControlService {
         self.repository
             .init_workspace(normalized.clone(), reset)
             .await?;
-        self.ensure_fixed_orchestrator_agent(&normalized_key).await?;
+        self.ensure_fixed_orchestrator_agent(&normalized_key)
+            .await?;
         self.trigger_project_context_analysis(normalized.clone());
         self.trigger_rag_reindex_on_init(normalized.clone());
         self.start(normalized_key).await
     }
 
-    async fn ensure_fixed_orchestrator_agent(&self, workdir_key: &str) -> Result<(), ApplicationError> {
+    async fn ensure_fixed_orchestrator_agent(
+        &self,
+        workdir_key: &str,
+    ) -> Result<(), ApplicationError> {
         let mut settings = self.repository.read_user_agents().await?;
         let bucket = settings
             .workdirs
@@ -3123,7 +3212,10 @@ impl RuntimeControlService {
         };
 
         // Ensure all workers report to orchestrator
-        for worker in bucket.iter_mut().filter(|agent| agent.org_level == "worker") {
+        for worker in bucket
+            .iter_mut()
+            .filter(|agent| agent.org_level == "worker")
+        {
             if worker.reports_to.as_deref() != Some(orchestrator_id.as_str()) {
                 worker.reports_to = Some(orchestrator_id.clone());
                 changed = true;
@@ -3150,10 +3242,7 @@ impl RuntimeControlService {
         let normalized = normalize_workdir(&workdir)?;
         let normalized_key = runtime_workdir_key(&normalized);
         let mut settings = self.repository.read_user_agents().await?;
-        let bucket = settings
-            .workdirs
-            .entry(normalized_key.clone())
-            .or_default();
+        let bucket = settings.workdirs.entry(normalized_key.clone()).or_default();
 
         let mut details: Vec<RuntimeMigrateDetail> = Vec::new();
 
@@ -3255,11 +3344,12 @@ impl RuntimeControlService {
         workdir: String,
     ) -> Result<team_templates::TeamRecommendationResponse, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
-        let ctx_path = normalized.join(".agentCompany").join("project-context.json");
+        let ctx_path = normalized
+            .join(".agentCompany")
+            .join("project-context.json");
         let ctx = if ctx_path.exists() {
             let content = fs::read_to_string(&ctx_path).await.unwrap_or_default();
-            serde_json::from_str::<project_analyzer::ProjectContext>(&content)
-                .unwrap_or_default()
+            serde_json::from_str::<project_analyzer::ProjectContext>(&content).unwrap_or_default()
         } else {
             // Analyze on the fly if not yet cached
             project_analyzer::analyze_project(&normalized).await
@@ -3295,17 +3385,12 @@ impl RuntimeControlService {
         let normalized_key = runtime_workdir_key(&normalized);
 
         let template = team_templates::find_template(&template_id).ok_or_else(|| {
-            ApplicationError::NotFound(format!(
-                "팀 템플릿 '{template_id}'을 찾을 수 없습니다."
-            ))
+            ApplicationError::NotFound(format!("팀 템플릿 '{template_id}'을 찾을 수 없습니다."))
         })?;
 
         let new_agents = team_templates::instantiate_template_agents(&template);
         let mut settings = self.repository.read_user_agents().await?;
-        let bucket = settings
-            .workdirs
-            .entry(normalized_key.clone())
-            .or_default();
+        let bucket = settings.workdirs.entry(normalized_key.clone()).or_default();
 
         if replace_existing {
             bucket.clear();
@@ -3356,11 +3441,12 @@ impl RuntimeControlService {
         let normalized = normalize_workdir(&workdir)?;
 
         // Load or analyze project context
-        let ctx_path = normalized.join(".agentCompany").join("project-context.json");
+        let ctx_path = normalized
+            .join(".agentCompany")
+            .join("project-context.json");
         let ctx = if ctx_path.exists() {
             let content = fs::read_to_string(&ctx_path).await.unwrap_or_default();
-            serde_json::from_str::<project_analyzer::ProjectContext>(&content)
-                .unwrap_or_default()
+            serde_json::from_str::<project_analyzer::ProjectContext>(&content).unwrap_or_default()
         } else {
             let c = project_analyzer::analyze_project(&normalized).await;
             let _ = project_analyzer::save_project_context(&normalized, &c).await;
@@ -3385,10 +3471,7 @@ impl RuntimeControlService {
         let normalized_key = runtime_workdir_key(&normalized);
         let new_agents = team_templates::instantiate_composed_agents(&preview.agents);
         let mut settings = self.repository.read_user_agents().await?;
-        let bucket = settings
-            .workdirs
-            .entry(normalized_key.clone())
-            .or_default();
+        let bucket = settings.workdirs.entry(normalized_key.clone()).or_default();
 
         if replace_existing {
             bucket.clear();
@@ -3454,10 +3537,7 @@ impl RuntimeControlService {
         let normalized_key = runtime_workdir_key(&normalized);
 
         let mut settings = self.repository.read_user_agents().await?;
-        let bucket = settings
-            .workdirs
-            .entry(normalized_key.clone())
-            .or_default();
+        let bucket = settings.workdirs.entry(normalized_key.clone()).or_default();
 
         if replace_existing {
             bucket.clear();
@@ -4282,7 +4362,9 @@ impl RuntimeControlService {
         let calibration = reasoning_engine::compute_calibration_factor(&episodes);
         let avg_calibration_factor = if calibration == 1.0 {
             // 데이터 부족 (< 3 episodes with pre/post) → None
-            let has_data = episodes.iter().any(|ep| ep.pre_confidence.is_some() && ep.post_confidence.is_some());
+            let has_data = episodes
+                .iter()
+                .any(|ep| ep.pre_confidence.is_some() && ep.post_confidence.is_some());
             if has_data { Some(calibration) } else { None }
         } else {
             Some(calibration)
@@ -4322,9 +4404,7 @@ impl RuntimeControlService {
         };
 
         let Some(uv_bin) = resolve_uv_binary_runtime() else {
-            return Err(ApplicationError::Runtime(
-                "uv binary not found".to_string(),
-            ));
+            return Err(ApplicationError::Runtime("uv binary not found".to_string()));
         };
 
         let project_arg = learning_root.to_string_lossy().to_string();
@@ -4375,11 +4455,13 @@ impl RuntimeControlService {
             None
         };
 
-        Ok(crate::application::dto::runtime::RuntimeLearningExtractResponse {
-            success: true,
-            message: stdout_str.trim().to_string(),
-            summary,
-        })
+        Ok(
+            crate::application::dto::runtime::RuntimeLearningExtractResponse {
+                success: true,
+                message: stdout_str.trim().to_string(),
+                summary,
+            },
+        )
     }
 
     /// Learning Engine: 학습 데이터 통계를 반환한다.
@@ -4425,13 +4507,15 @@ impl RuntimeControlService {
 
         let has_learning_engine = discover_learning_engine_root().is_some();
 
-        Ok(crate::application::dto::runtime::RuntimeLearningStatsResponse {
-            has_learning_engine,
-            has_data: summary.is_some(),
-            summary,
-            features_size_bytes,
-            rewards_size_bytes,
-        })
+        Ok(
+            crate::application::dto::runtime::RuntimeLearningStatsResponse {
+                has_learning_engine,
+                has_data: summary.is_some(),
+                summary,
+                features_size_bytes,
+                rewards_size_bytes,
+            },
+        )
     }
 
     /// Learning Engine RL: PPO 학습을 트리거한다.
@@ -4492,16 +4576,23 @@ impl RuntimeControlService {
             .join("models")
             .join("orchestrator");
         let model_path = if model_dir.join("ppo_orchestrator.zip").exists() {
-            Some(model_dir.join("ppo_orchestrator.zip").to_string_lossy().to_string())
+            Some(
+                model_dir
+                    .join("ppo_orchestrator.zip")
+                    .to_string_lossy()
+                    .to_string(),
+            )
         } else {
             None
         };
 
-        Ok(crate::application::dto::runtime::RuntimeLearningTrainResponse {
-            success: true,
-            message: stdout_str.trim().to_string(),
-            model_path,
-        })
+        Ok(
+            crate::application::dto::runtime::RuntimeLearningTrainResponse {
+                success: true,
+                message: stdout_str.trim().to_string(),
+                model_path,
+            },
+        )
     }
 
     /// Learning Engine RL: 학습된 모델로 오케스트레이션 추천을 생성한다.
@@ -4534,10 +4625,12 @@ impl RuntimeControlService {
                     .get("source")
                     .and_then(|v| v.as_str())
                     .map(String::from);
-                Ok(crate::application::dto::runtime::RuntimeLearningPredictResponse {
-                    recommendation,
-                    source,
-                })
+                Ok(
+                    crate::application::dto::runtime::RuntimeLearningPredictResponse {
+                        recommendation,
+                        source,
+                    },
+                )
             }
             None => {
                 // 모델 없음 — 기본 추천
@@ -4548,10 +4641,12 @@ impl RuntimeControlService {
                     "retry_attempts": 3,
                     "source": "default (no model)"
                 });
-                Ok(crate::application::dto::runtime::RuntimeLearningPredictResponse {
-                    recommendation: default_rec,
-                    source: Some("default (no model)".to_string()),
-                })
+                Ok(
+                    crate::application::dto::runtime::RuntimeLearningPredictResponse {
+                        recommendation: default_rec,
+                        source: Some("default (no model)".to_string()),
+                    },
+                )
             }
         }
     }
@@ -4632,10 +4727,12 @@ impl RuntimeControlService {
         let normalized = normalize_workdir(&workdir)?;
         let norm_str = normalized.to_string_lossy().to_string();
         let pop_str = pop_size.unwrap_or(10).to_string();
-        let result = self.call_evo_subprocess(
-            &norm_str,
-            &["init", "--workdir", &norm_str, "--pop-size", &pop_str],
-        ).await?;
+        let result = self
+            .call_evo_subprocess(
+                &norm_str,
+                &["init", "--workdir", &norm_str, "--pop-size", &pop_str],
+            )
+            .await?;
 
         Ok(crate::application::dto::runtime::RuntimeEvoInitResponse {
             status: result["status"].as_str().unwrap_or("unknown").to_string(),
@@ -4654,10 +4751,20 @@ impl RuntimeControlService {
         let normalized = normalize_workdir(&workdir)?;
         let norm_str = normalized.to_string_lossy().to_string();
         let eps = epsilon.unwrap_or(0.2).to_string();
-        let result = self.call_evo_subprocess(
-            &norm_str,
-            &["select", "--workdir", &norm_str, "--work-id", &work_id, "--epsilon", &eps],
-        ).await?;
+        let result = self
+            .call_evo_subprocess(
+                &norm_str,
+                &[
+                    "select",
+                    "--workdir",
+                    &norm_str,
+                    "--work-id",
+                    &work_id,
+                    "--epsilon",
+                    &eps,
+                ],
+            )
+            .await?;
 
         Ok(crate::application::dto::runtime::RuntimeEvoSelectResponse {
             genome_id: result["genome_id"].as_str().unwrap_or("").to_string(),
@@ -4676,20 +4783,34 @@ impl RuntimeControlService {
     ) -> Result<crate::application::dto::runtime::RuntimeEvoEvolveResponse, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
         let norm_str = normalized.to_string_lossy().to_string();
-        let result = self.call_evo_subprocess(
-            &norm_str,
-            &["evolve", "--workdir", &norm_str],
-        ).await?;
+        let result = self
+            .call_evo_subprocess(&norm_str, &["evolve", "--workdir", &norm_str])
+            .await?;
 
         Ok(crate::application::dto::runtime::RuntimeEvoEvolveResponse {
             status: result["status"].as_str().unwrap_or("unknown").to_string(),
             generation: result["generation"].as_u64().unwrap_or(0) as u32,
             prev_best_fitness: result.get("prev_best_fitness").and_then(|v| v.as_f64()),
-            prev_best_genome_id: result.get("prev_best_genome_id").and_then(|v| v.as_str()).map(String::from),
-            new_best_genome_id: result.get("new_best_genome_id").and_then(|v| v.as_str()).map(String::from),
-            elite_preserved: result.get("elite_preserved").and_then(|v| v.as_u64()).map(|v| v as u32),
-            population_size: result.get("population_size").and_then(|v| v.as_u64()).map(|v| v as u32),
-            message: result.get("message").and_then(|v| v.as_str()).map(String::from),
+            prev_best_genome_id: result
+                .get("prev_best_genome_id")
+                .and_then(|v| v.as_str())
+                .map(String::from),
+            new_best_genome_id: result
+                .get("new_best_genome_id")
+                .and_then(|v| v.as_str())
+                .map(String::from),
+            elite_preserved: result
+                .get("elite_preserved")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as u32),
+            population_size: result
+                .get("population_size")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as u32),
+            message: result
+                .get("message")
+                .and_then(|v| v.as_str())
+                .map(String::from),
         })
     }
 
@@ -4700,17 +4821,22 @@ impl RuntimeControlService {
     ) -> Result<crate::application::dto::runtime::RuntimeEvoStatusResponse, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
         let norm_str = normalized.to_string_lossy().to_string();
-        let result = self.call_evo_subprocess(
-            &norm_str,
-            &["status", "--workdir", &norm_str],
-        ).await?;
+        let result = self
+            .call_evo_subprocess(&norm_str, &["status", "--workdir", &norm_str])
+            .await?;
 
         Ok(crate::application::dto::runtime::RuntimeEvoStatusResponse {
             initialized: result["initialized"].as_bool().unwrap_or(false),
             generation: result["generation"].as_u64().unwrap_or(0) as u32,
             population_size: result["population_size"].as_u64().unwrap_or(0) as u32,
-            total_assignments: result.get("total_assignments").and_then(|v| v.as_u64()).map(|v| v as u32),
-            best_genome_id: result.get("best_genome_id").and_then(|v| v.as_str()).map(String::from),
+            total_assignments: result
+                .get("total_assignments")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as u32),
+            best_genome_id: result
+                .get("best_genome_id")
+                .and_then(|v| v.as_str())
+                .map(String::from),
             best_fitness: result.get("best_fitness").and_then(|v| v.as_f64()),
             avg_fitness: result.get("avg_fitness").and_then(|v| v.as_f64()),
             best_genes: result.get("best_genes").cloned(),
@@ -4772,10 +4898,21 @@ impl RuntimeControlService {
         workdir: &str,
         work_id: &str,
     ) -> Option<serde_json::Value> {
-        match self.call_evo_subprocess(
-            workdir,
-            &["select", "--workdir", workdir, "--work-id", work_id, "--epsilon", "0.2"],
-        ).await {
+        match self
+            .call_evo_subprocess(
+                workdir,
+                &[
+                    "select",
+                    "--workdir",
+                    workdir,
+                    "--work-id",
+                    work_id,
+                    "--epsilon",
+                    "0.2",
+                ],
+            )
+            .await
+        {
             Ok(result) => {
                 let modifiers = result.get("modifiers").cloned().unwrap_or_default();
                 if modifiers.is_object() && !modifiers.as_object().map_or(true, |m| m.is_empty()) {
@@ -4794,20 +4931,22 @@ impl RuntimeControlService {
     pub async fn meta_analyze(
         &self,
         workdir: String,
-    ) -> Result<crate::application::dto::runtime::RuntimeMetaAnalyzeResponse, ApplicationError> {
+    ) -> Result<crate::application::dto::runtime::RuntimeMetaAnalyzeResponse, ApplicationError>
+    {
         let normalized = normalize_workdir(&workdir)?;
         let norm_str = normalized.to_string_lossy().to_string();
-        let result = self.call_meta_subprocess(
-            &norm_str,
-            &["analyze", "--workdir", &norm_str],
-        ).await?;
+        let result = self
+            .call_meta_subprocess(&norm_str, &["analyze", "--workdir", &norm_str])
+            .await?;
 
-        Ok(crate::application::dto::runtime::RuntimeMetaAnalyzeResponse {
-            bottleneck_count: result["bottleneck_count"].as_u64().unwrap_or(0) as u32,
-            bottlenecks: result.get("bottlenecks").cloned().unwrap_or_default(),
-            directive_count: result["directive_count"].as_u64().unwrap_or(0) as u32,
-            directives: result.get("directives").cloned().unwrap_or_default(),
-        })
+        Ok(
+            crate::application::dto::runtime::RuntimeMetaAnalyzeResponse {
+                bottleneck_count: result["bottleneck_count"].as_u64().unwrap_or(0) as u32,
+                bottlenecks: result.get("bottlenecks").cloned().unwrap_or_default(),
+                directive_count: result["directive_count"].as_u64().unwrap_or(0) as u32,
+                directives: result.get("directives").cloned().unwrap_or_default(),
+            },
+        )
     }
 
     /// Self-Directive 및 A/B 테스트 현황 조회.
@@ -4817,20 +4956,21 @@ impl RuntimeControlService {
     ) -> Result<crate::application::dto::runtime::RuntimeMetaStatusResponse, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
         let norm_str = normalized.to_string_lossy().to_string();
-        let result = self.call_meta_subprocess(
-            &norm_str,
-            &["status", "--workdir", &norm_str],
-        ).await?;
+        let result = self
+            .call_meta_subprocess(&norm_str, &["status", "--workdir", &norm_str])
+            .await?;
 
-        Ok(crate::application::dto::runtime::RuntimeMetaStatusResponse {
-            total_directives: result["total_directives"].as_u64().unwrap_or(0) as u32,
-            pending: result["pending"].as_u64().unwrap_or(0) as u32,
-            approved: result["approved"].as_u64().unwrap_or(0) as u32,
-            executed: result["executed"].as_u64().unwrap_or(0) as u32,
-            rejected: result["rejected"].as_u64().unwrap_or(0) as u32,
-            directives: result.get("directives").cloned().unwrap_or_default(),
-            ab_tests: result.get("ab_tests").cloned().unwrap_or_default(),
-        })
+        Ok(
+            crate::application::dto::runtime::RuntimeMetaStatusResponse {
+                total_directives: result["total_directives"].as_u64().unwrap_or(0) as u32,
+                pending: result["pending"].as_u64().unwrap_or(0) as u32,
+                approved: result["approved"].as_u64().unwrap_or(0) as u32,
+                executed: result["executed"].as_u64().unwrap_or(0) as u32,
+                rejected: result["rejected"].as_u64().unwrap_or(0) as u32,
+                directives: result.get("directives").cloned().unwrap_or_default(),
+                ab_tests: result.get("ab_tests").cloned().unwrap_or_default(),
+            },
+        )
     }
 
     /// Self-Directive 승인 (CEO Human-in-the-loop).
@@ -4838,26 +4978,58 @@ impl RuntimeControlService {
         &self,
         workdir: String,
         directive_id: String,
-    ) -> Result<crate::application::dto::runtime::RuntimeMetaApproveResponse, ApplicationError> {
+    ) -> Result<crate::application::dto::runtime::RuntimeMetaApproveResponse, ApplicationError>
+    {
         let normalized = normalize_workdir(&workdir)?;
         let norm_str = normalized.to_string_lossy().to_string();
-        let result = self.call_meta_subprocess(
-            &norm_str,
-            &["approve", "--workdir", &norm_str, "--directive-id", &directive_id],
-        ).await?;
+        let result = self
+            .call_meta_subprocess(
+                &norm_str,
+                &[
+                    "approve",
+                    "--workdir",
+                    &norm_str,
+                    "--directive-id",
+                    &directive_id,
+                ],
+            )
+            .await?;
 
-        Ok(crate::application::dto::runtime::RuntimeMetaApproveResponse {
-            status: result["status"].as_str().unwrap_or("unknown").to_string(),
-            directive_id: result["directive_id"].as_str().unwrap_or("").to_string(),
-            directive_text: result.get("directive_text").and_then(|v| v.as_str()).map(String::from),
-            title: result.get("title").and_then(|v| v.as_str()).map(String::from),
-            target_files: result.get("target_files").and_then(|v| v.as_array())
-                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect()),
-            dod: result.get("dod").and_then(|v| v.as_array())
-                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect()),
-            verification_commands: result.get("verification_commands").and_then(|v| v.as_array())
-                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect()),
-        })
+        Ok(
+            crate::application::dto::runtime::RuntimeMetaApproveResponse {
+                status: result["status"].as_str().unwrap_or("unknown").to_string(),
+                directive_id: result["directive_id"].as_str().unwrap_or("").to_string(),
+                directive_text: result
+                    .get("directive_text")
+                    .and_then(|v| v.as_str())
+                    .map(String::from),
+                title: result
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .map(String::from),
+                target_files: result
+                    .get("target_files")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect()
+                    }),
+                dod: result.get("dod").and_then(|v| v.as_array()).map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                }),
+                verification_commands: result
+                    .get("verification_commands")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect()
+                    }),
+            },
+        )
     }
 
     /// Self-Directive 거부.
@@ -4865,23 +5037,34 @@ impl RuntimeControlService {
         &self,
         workdir: String,
         directive_id: String,
-    ) -> Result<crate::application::dto::runtime::RuntimeMetaApproveResponse, ApplicationError> {
+    ) -> Result<crate::application::dto::runtime::RuntimeMetaApproveResponse, ApplicationError>
+    {
         let normalized = normalize_workdir(&workdir)?;
         let norm_str = normalized.to_string_lossy().to_string();
-        let result = self.call_meta_subprocess(
-            &norm_str,
-            &["reject", "--workdir", &norm_str, "--directive-id", &directive_id],
-        ).await?;
+        let result = self
+            .call_meta_subprocess(
+                &norm_str,
+                &[
+                    "reject",
+                    "--workdir",
+                    &norm_str,
+                    "--directive-id",
+                    &directive_id,
+                ],
+            )
+            .await?;
 
-        Ok(crate::application::dto::runtime::RuntimeMetaApproveResponse {
-            status: result["status"].as_str().unwrap_or("unknown").to_string(),
-            directive_id: result["directive_id"].as_str().unwrap_or("").to_string(),
-            directive_text: None,
-            title: None,
-            target_files: None,
-            dod: None,
-            verification_commands: None,
-        })
+        Ok(
+            crate::application::dto::runtime::RuntimeMetaApproveResponse {
+                status: result["status"].as_str().unwrap_or("unknown").to_string(),
+                directive_id: result["directive_id"].as_str().unwrap_or("").to_string(),
+                directive_text: None,
+                title: None,
+                target_files: None,
+                dod: None,
+                verification_commands: None,
+            },
+        )
     }
 
     /// A/B 테스트 생성 (baseline 기록).
@@ -4892,10 +5075,18 @@ impl RuntimeControlService {
     ) -> Result<crate::application::dto::runtime::RuntimeMetaABResponse, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
         let norm_str = normalized.to_string_lossy().to_string();
-        let result = self.call_meta_subprocess(
-            &norm_str,
-            &["ab-create", "--workdir", &norm_str, "--directive-id", &directive_id],
-        ).await?;
+        let result = self
+            .call_meta_subprocess(
+                &norm_str,
+                &[
+                    "ab-create",
+                    "--workdir",
+                    &norm_str,
+                    "--directive-id",
+                    &directive_id,
+                ],
+            )
+            .await?;
 
         Ok(crate::application::dto::runtime::RuntimeMetaABResponse { result })
     }
@@ -4908,10 +5099,12 @@ impl RuntimeControlService {
     ) -> Result<crate::application::dto::runtime::RuntimeMetaABResponse, ApplicationError> {
         let normalized = normalize_workdir(&workdir)?;
         let norm_str = normalized.to_string_lossy().to_string();
-        let result = self.call_meta_subprocess(
-            &norm_str,
-            &["ab-eval", "--workdir", &norm_str, "--test-id", &test_id],
-        ).await?;
+        let result = self
+            .call_meta_subprocess(
+                &norm_str,
+                &["ab-eval", "--workdir", &norm_str, "--test-id", &test_id],
+            )
+            .await?;
 
         Ok(crate::application::dto::runtime::RuntimeMetaABResponse { result })
     }
@@ -6695,7 +6888,6 @@ fn summarize_paths(paths: &[String], max_items: usize) -> String {
     auto_stage_executor::summarize_paths(paths, max_items)
 }
 
-
 fn is_active_directive_status_for_follow_up(status: &str) -> bool {
     let normalized = status.trim().to_lowercase();
     normalized == DIRECTIVE_STATUS_SUBMITTED || normalized == DIRECTIVE_STATUS_ROUTED
@@ -7058,8 +7250,6 @@ async fn archive_stage_record_to_history(
     .await
 }
 
-
-
 struct ExperienceReflectionSpawnArgs {
     work_id: String,
     task_title: String,
@@ -7110,11 +7300,18 @@ async fn run_experience_and_reflection(args: ExperienceReflectionSpawnArgs) {
             .join("plan-confidence.json");
         if let Ok(raw) = tokio::fs::read_to_string(&conf_path).await {
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-                let pre = val.get("confidenceScore").and_then(|v| v.as_u64()).map(|v| v as u32);
+                let pre = val
+                    .get("confidenceScore")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as u32);
                 let areas: Vec<String> = val
                     .get("uncertaintyAreas")
                     .and_then(|v| v.as_array())
-                    .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect()
+                    })
                     .unwrap_or_default();
                 (pre, areas)
             } else {
@@ -7126,7 +7323,9 @@ async fn run_experience_and_reflection(args: ExperienceReflectionSpawnArgs) {
     };
     // Phase R5: post_confidence = file_accuracy 기반 (Success → accuracy*100, 없으면 70)
     let post_confidence = Some(
-        file_accuracy.map(|acc| (acc * 100.0).round().min(100.0) as u32).unwrap_or(70)
+        file_accuracy
+            .map(|acc| (acc * 100.0).round().min(100.0) as u32)
+            .unwrap_or(70),
     );
 
     // 2. EpisodeRecord 구성 및 저장
@@ -7211,9 +7410,14 @@ async fn run_experience_and_reflection(args: ExperienceReflectionSpawnArgs) {
                         let project_arg = learning_root.to_string_lossy().to_string();
                         let output = tokio::process::Command::new(&uv_bin)
                             .args([
-                                "run", "--project", &project_arg,
-                                "-m", "learning_engine.evo.inference",
-                                "evolve", "--workdir", &evo_workdir,
+                                "run",
+                                "--project",
+                                &project_arg,
+                                "-m",
+                                "learning_engine.evo.inference",
+                                "evolve",
+                                "--workdir",
+                                &evo_workdir,
                             ])
                             .stdout(std::process::Stdio::piped())
                             .stderr(std::process::Stdio::piped())
@@ -7223,9 +7427,13 @@ async fn run_experience_and_reflection(args: ExperienceReflectionSpawnArgs) {
                         if let Ok(out) = output {
                             let stdout = String::from_utf8_lossy(&out.stdout);
                             let msg = if out.status.success() {
-                                format!("Prompt evolution complete: {}", stdout.trim().chars().take(200).collect::<String>())
+                                format!(
+                                    "Prompt evolution complete: {}",
+                                    stdout.trim().chars().take(200).collect::<String>()
+                                )
                             } else {
-                                "Prompt evolution skipped (no population or insufficient data)".to_string()
+                                "Prompt evolution skipped (no population or insufficient data)"
+                                    .to_string()
                             };
                             push_log_message(&evo_push_tx, &evo_workdir, "system", &msg);
                         }
@@ -7247,9 +7455,14 @@ async fn run_experience_and_reflection(args: ExperienceReflectionSpawnArgs) {
                         let project_arg = learning_root.to_string_lossy().to_string();
                         let output = tokio::process::Command::new(&uv_bin)
                             .args([
-                                "run", "--project", &project_arg,
-                                "-m", "learning_engine.meta.inference",
-                                "analyze", "--workdir", &meta_workdir,
+                                "run",
+                                "--project",
+                                &project_arg,
+                                "-m",
+                                "learning_engine.meta.inference",
+                                "analyze",
+                                "--workdir",
+                                &meta_workdir,
                             ])
                             .stdout(std::process::Stdio::piped())
                             .stderr(std::process::Stdio::piped())
@@ -7259,12 +7472,16 @@ async fn run_experience_and_reflection(args: ExperienceReflectionSpawnArgs) {
                         if let Ok(out) = output {
                             if out.status.success() {
                                 let stdout = String::from_utf8_lossy(&out.stdout);
-                                if let Ok(val) = serde_json::from_str::<serde_json::Value>(stdout.trim()) {
+                                if let Ok(val) =
+                                    serde_json::from_str::<serde_json::Value>(stdout.trim())
+                                {
                                     let bn_count = val["bottleneck_count"].as_u64().unwrap_or(0);
                                     let dir_count = val["directive_count"].as_u64().unwrap_or(0);
                                     if bn_count > 0 {
                                         push_log_message(
-                                            &meta_push_tx, &meta_workdir, "system",
+                                            &meta_push_tx,
+                                            &meta_workdir,
+                                            "system",
                                             &format!(
                                                 "[Meta-Learning] 병목 {}건 감지, Self-Directive {}건 생성. 대시보드에서 확인/승인하세요.",
                                                 bn_count, dir_count
@@ -7583,9 +7800,9 @@ pub(crate) async fn query_rl_orchestrator(
     }
 }
 
-
 #[cfg(test)]
 mod tests {
+    use super::project_analyzer::{CargoPackage, NodePackage, ProjectContext, RustContext};
     use super::{
         DirectiveRecord, DirectiveStructuredFields, build_readjustment_task,
         build_simple_mode_structured_fields, build_task_title_from_instruction,
@@ -7877,7 +8094,7 @@ mod tests {
             "승인 대기 UX 개선 및 API 오류 수정",
         );
         let (draft, notices) =
-            build_simple_mode_structured_fields(parsed, raw_instruction, "low", &[]);
+            build_simple_mode_structured_fields(parsed, raw_instruction, "low", &[], None);
 
         assert!(!draft.target_files.is_empty());
         assert!(!draft.verification_commands.is_empty());
@@ -7899,12 +8116,117 @@ mod tests {
             non_goals: vec![],
             work_execution_mode: None,
         };
-        let (draft, _) = build_simple_mode_structured_fields(fields, "결제 장애 수정", "high", &[]);
+        let (draft, _) =
+            build_simple_mode_structured_fields(fields, "결제 장애 수정", "high", &[], None);
         assert!(
             draft
                 .non_goals
                 .iter()
                 .any(|item| item.contains("DB 스키마/운영 인프라"))
+        );
+    }
+
+    #[test]
+    fn simple_mode_structured_fields_prefers_frontend_scope_for_product_requests() {
+        let fields = DirectiveStructuredFields {
+            goal: None,
+            target_files: vec![],
+            verification_commands: vec![],
+            non_goals: vec![],
+            work_execution_mode: None,
+        };
+        let project_context = ProjectContext {
+            node: vec![NodePackage {
+                path: "web".to_string(),
+                name: "web".to_string(),
+                scripts: [("typecheck".to_string(), "tsc --noEmit".to_string())]
+                    .into_iter()
+                    .collect(),
+                framework: Some("React+Vite".to_string()),
+            }],
+            rust: Some(RustContext {
+                is_workspace: true,
+                members: vec![CargoPackage {
+                    name: "mcp-server".to_string(),
+                    path: "mcp-server".to_string(),
+                    has_tests: true,
+                }],
+            }),
+            ..ProjectContext::default()
+        };
+        let file_candidates = vec![
+            "web/src/app/routes/dashboard.tsx".to_string(),
+            "web/src/features/runtime-control/model/runtime-types.ts".to_string(),
+            "mcp-server/src/application/usecases/runtime_control.rs".to_string(),
+        ];
+
+        let (draft, _) = build_simple_mode_structured_fields(
+            fields,
+            "Wix처럼 사용자가 드래그앤드롭으로 홈페이지를 쉽게 만들 수 있게 구성해줘",
+            "low",
+            &file_candidates,
+            Some(&project_context),
+        );
+
+        assert!(draft.target_files.iter().any(|item| item == "web/src/**"));
+        assert!(
+            draft
+                .verification_commands
+                .iter()
+                .any(|item| item == "npm -C web run typecheck")
+        );
+    }
+
+    #[test]
+    fn prepare_directive_instruction_from_fields_auto_enriches_direct_submit_requests() {
+        let parsed_fields = DirectiveStructuredFields {
+            goal: None,
+            target_files: vec![],
+            verification_commands: vec![],
+            non_goals: vec![],
+            work_execution_mode: None,
+        };
+        let project_context = ProjectContext {
+            node: vec![NodePackage {
+                path: "web".to_string(),
+                name: "web".to_string(),
+                scripts: [("typecheck".to_string(), "tsc --noEmit".to_string())]
+                    .into_iter()
+                    .collect(),
+                framework: Some("React+Vite".to_string()),
+            }],
+            ..ProjectContext::default()
+        };
+        let file_candidates = vec![
+            "web/src/app/composition/dashboard/directive/use-dashboard-directive-actions.ts"
+                .to_string(),
+            "web/src/app/composition/dashboard/directive/dashboard-directive-hero.tsx"
+                .to_string(),
+        ];
+
+        let prepared = super::prepare_directive_instruction_from_fields(
+            "Wix처럼 사용자가 드래그앤드롭으로 홈페이지를 쉽게 만들 수 있게 구성해줘",
+            "low",
+            parsed_fields,
+            &file_candidates,
+            Some(&project_context),
+            false,
+        )
+        .expect("direct submit requests should be enriched");
+
+        assert!(prepared.normalized_instruction.contains("targetFiles:"));
+        assert!(prepared.normalized_instruction.contains("verificationCommands:"));
+        assert!(prepared.normalized_instruction.contains("nonGoals:"));
+        assert_eq!(
+            prepared.structured_fields.target_files,
+            vec!["web/src/**".to_string()]
+        );
+        assert!(
+            prepared
+                .structured_fields
+                .verification_commands
+                .iter()
+                .any(|item| item == "npm -C web run typecheck")
         );
     }
 
@@ -8947,6 +9269,14 @@ mod tests {
      {
         let result = validate_code_change_only_directive(
             "title=후속 작업 진행 요청: 이번 사이클부터 코드 변경형 작업만 허용한다. (related: work-b2552a91-1-20260225-190438202)\nscope=mcp-server/src/application/usecases/runtime_control.rs 파일을 수정하고 테스트를 추가해 주세요.\nDoD:\n- 프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경(artifact-only 금지)\n- review-report.md와 risk-register.md를 작성한다.",
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn code_change_only_directive_validation_allows_goal_and_target_files_without_scope_line() {
+        let result = validate_code_change_only_directive(
+            "Wix처럼 홈페이지 빌더를 제공해줘\ngoal: 홈페이지 빌더 UI를 구현하고 typecheck까지 통과한다.\ntargetFiles: web/src/**\nverificationCommands: npm -C web run typecheck",
         );
         assert!(result.is_ok());
     }
