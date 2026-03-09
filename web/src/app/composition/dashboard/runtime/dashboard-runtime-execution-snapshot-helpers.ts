@@ -1,56 +1,13 @@
-import {
-  ACTIVITY_HISTORY_LIMIT,
-  ACTIVITY_RECENT_MS,
-} from "@/app/composition/dashboard/advanced-controls/dashboard-defaults";
-import {
-  formatRelativeTime,
-  toFriendlyActivityMemo,
-  toFriendlyActivityStageLabel,
-  truncateMessage,
-} from "@/app/composition/dashboard/runtime/dashboard-runtime-presentation";
 import type { Agent } from "@/features/agent-management/model/types";
 import type { RuntimeEvent } from "@/features/runtime-control/model/runtime-types";
+import {
+  buildAgentExecutionSnapshot,
+  buildBranchColorMap,
+  compareAgentExecutionSnapshots,
+  type AgentExecutionSnapshot,
+} from "@/app/composition/dashboard/runtime/dashboard-runtime-execution-snapshot-builders";
 
-export type AgentExecutionStatus = "busy" | "active" | "idle";
-
-export type AgentExecutionSnapshot = {
-  agentId: string;
-  status: AgentExecutionStatus;
-  statusLabel: string;
-  statusColor: string;
-  headline: string;
-  detail: string;
-  updatedAgo: string;
-  workRef: string;
-  history: RuntimeEvent[];
-};
-
-const BRANCH_COLORS = ["#818cf8", "#34d399", "#fbbf24", "#f87171", "#60a5fa", "#a78bfa"];
-
-function mergeActivityHistory(
-  agentActivityHistoryMap: Record<string, RuntimeEvent[]>,
-  agentId: string,
-  roleName: string,
-) {
-  const historyFromId = agentActivityHistoryMap[agentId] ?? [];
-  const historyFromRole = agentActivityHistoryMap[roleName] ?? [];
-
-  return [...historyFromId, ...historyFromRole]
-    .sort(
-      (a, b) =>
-        Date.parse(b.timestamp || "1970-01-01T00:00:00Z") -
-        Date.parse(a.timestamp || "1970-01-01T00:00:00Z"),
-    )
-    .filter((event, index, array) => {
-      if (index === 0) {
-        return true;
-      }
-
-      const previous = array[index - 1];
-      return !(previous.timestamp === event.timestamp && previous.message === event.message);
-    })
-    .slice(0, ACTIVITY_HISTORY_LIMIT);
-}
+export type { AgentExecutionSnapshot, AgentExecutionStatus } from "@/app/composition/dashboard/runtime/dashboard-runtime-execution-snapshot-builders";
 
 export function buildAgentExecutionSnapshots({
   activityNowMs,
@@ -65,71 +22,17 @@ export function buildAgentExecutionSnapshots({
   agentEventsMap: Record<string, RuntimeEvent>;
   agents: Agent[] | undefined;
 }): AgentExecutionSnapshot[] {
-  const statusPriority: Record<AgentExecutionStatus, number> = {
-    busy: 0,
-    active: 1,
-    idle: 2,
-  };
-
   return (agents ?? [])
-    .map((agent) => {
-      const latestEvent = agentEventsMap[agent.id] ?? agentEventsMap[agent.roleName];
-      const mergedHistory = mergeActivityHistory(agentActivityHistoryMap, agent.id, agent.roleName);
-      const busyRequestId = agentBusy[agent.id];
-      const eventTimestampMs = latestEvent ? Date.parse(latestEvent.timestamp) : Number.NaN;
-      const isRecentEvent =
-        Number.isFinite(eventTimestampMs) && activityNowMs - eventTimestampMs <= ACTIVITY_RECENT_MS;
-
-      let status: AgentExecutionStatus = "idle";
-      if (busyRequestId) {
-        status = "busy";
-      } else if (isRecentEvent) {
-        status = "active";
-      }
-
-      const stageLabel = toFriendlyActivityStageLabel(latestEvent?.stage);
-      const shortMessage = latestEvent ? truncateMessage(toFriendlyActivityMemo(latestEvent), 58) : "";
-      const workRef = latestEvent?.workId || busyRequestId || "";
-      const detailParts: string[] = [];
-
-      if (workRef) {
-        detailParts.push(`업무 번호: ${workRef}`);
-      }
-      if (shortMessage) {
-        detailParts.push(`진행 메모: ${shortMessage}`);
-      }
-
-      return {
-        agentId: agent.id,
-        status,
-        statusLabel:
-          status === "busy" ? "진행 중" : status === "active" ? "업데이트 중" : "대기 중",
-        statusColor:
-          status === "busy" ? "#38bdf8" : status === "active" ? "#4ade80" : "#94a3b8",
-        headline: busyRequestId
-          ? "지시를 받아 업무를 진행하고 있어요."
-          : latestEvent
-            ? `${stageLabel} 단계를 진행하고 있어요.`
-            : "새로운 지시를 기다리고 있어요.",
-        detail:
-          detailParts.length > 0
-            ? detailParts.join(" · ")
-            : "지금은 다음 지시를 기다리고 있어요.",
-        updatedAgo: latestEvent
-          ? formatRelativeTime(latestEvent.timestamp, activityNowMs)
-          : "업데이트 없음",
-        workRef,
-        history: mergedHistory,
-      };
-    })
-    .sort((a, b) => {
-      const priorityDiff = statusPriority[a.status] - statusPriority[b.status];
-      if (priorityDiff !== 0) {
-        return priorityDiff;
-      }
-
-      return a.agentId.localeCompare(b.agentId);
-    });
+    .map((agent) =>
+      buildAgentExecutionSnapshot({
+        activityNowMs,
+        agent,
+        agentActivityHistoryMap,
+        agentBusy,
+        agentEventsMap,
+      }),
+    )
+    .sort(compareAgentExecutionSnapshots);
 }
 
 export function buildExecutionStatusCounts(agentExecutionSnapshots: AgentExecutionSnapshot[]) {
@@ -142,19 +45,4 @@ export function buildExecutionStatusCounts(agentExecutionSnapshots: AgentExecuti
     { total: 0, busy: 0, active: 0, idle: 0 },
   );
 }
-
-export function buildBranchColorMap(agents: Agent[] | undefined) {
-  const groupIds = Array.from(new Set((agents ?? []).map((agent) => agent.groupId).filter(Boolean)));
-  const colorMap: Record<string, string> = {};
-
-  groupIds.forEach((groupId, index) => {
-    const color = BRANCH_COLORS[index % BRANCH_COLORS.length];
-    (agents ?? [])
-      .filter((agent) => agent.groupId === groupId)
-      .forEach((agent) => {
-        colorMap[agent.id] = color;
-      });
-  });
-
-  return colorMap;
-}
+export { buildBranchColorMap };

@@ -1,19 +1,20 @@
 import { sortWorkTasksByLatest } from "@/app/composition/dashboard/runtime/dashboard-runtime-presentation";
 import {
+  readRuntimeActiveTaskState,
+  resolveRuntimeActiveStatus,
+  resolveRuntimeStageState,
+  resolveRuntimeStageSummary,
+  sortRuntimeEventsByLatest,
+} from "@/app/composition/dashboard/runtime/dashboard-runtime-stage-context-helpers";
+import {
   buildStageInbox,
   buildTaskStatusByWorkId,
 } from "@/app/composition/dashboard/stage/dashboard-stage-inbox-helpers";
 import { type StageInboxItem } from "@/app/composition/dashboard/stage/dashboard-stage-workflow";
-import type {
-  RuntimeEvent,
-  RuntimeSnapshot,
-} from "@/features/runtime-control/model/runtime-types";
+import type { RuntimeSnapshot } from "@/features/runtime-control/model/runtime-types";
 import {
   buildStageProgress,
-  isCompletedTaskStatus,
-  normalizeExecutionStage,
   type ExecutionStage,
-  resolveStageFromTaskStatus,
 } from "@/features/runtime-control/model/runtime-stage";
 
 export type DashboardRuntimeStageContext = {
@@ -45,54 +46,23 @@ export function buildDashboardStageContext(
     return EMPTY_STAGE_CONTEXT;
   }
 
-  const sortedEvents = [...(runtimeSnapshot.events ?? [])].sort(
-    (a, b) =>
-      Date.parse(b.timestamp || "1970-01-01T00:00:00Z") -
-      Date.parse(a.timestamp || "1970-01-01T00:00:00Z"),
-  );
-  const liveState =
-    runtimeSnapshot.liveState && typeof runtimeSnapshot.liveState === "object"
-      ? (runtimeSnapshot.liveState as Record<string, unknown>)
-      : null;
-  const activeTaskRaw = liveState?.activeTask;
-  const activeTask =
-    activeTaskRaw && typeof activeTaskRaw === "object"
-      ? (activeTaskRaw as Record<string, unknown>)
-      : null;
-  const activeWorkId =
-    typeof activeTask?.workId === "string" ? activeTask.workId.trim() : "";
-  const activeTitle =
-    typeof activeTask?.title === "string" ? activeTask.title.trim() : "";
-  const activeStatus =
-    typeof activeTask?.status === "string" ? activeTask.status.trim() : "";
-
+  const sortedEvents = sortRuntimeEventsByLatest(runtimeSnapshot.events ?? []);
+  const { activeStatus, activeTitle, activeWorkId } =
+    readRuntimeActiveTaskState(runtimeSnapshot);
   const sortedTasksByLatest = sortWorkTasksByLatest(runtimeSnapshot.tasks ?? [], sortedEvents);
   const taskStatusByWorkId = buildTaskStatusByWorkId(sortedTasksByLatest);
-
-  const latestTaskStatus = sortedTasksByLatest[0]?.status?.trim() ?? "";
-  const resolvedActiveStatus = activeWorkId
-    ? taskStatusByWorkId.get(activeWorkId)?.trim() || activeStatus
-    : activeStatus || latestTaskStatus;
-
-  const scopedEvents = activeWorkId
-    ? sortedEvents.filter((event) => event.workId === activeWorkId)
-    : sortedEvents;
-  const latestStageEvent = scopedEvents.find(
-    (event) => normalizeExecutionStage(event.stage) !== null,
-  );
-  const currentStageFromEvent = latestStageEvent
-    ? normalizeExecutionStage(latestStageEvent.stage)
-    : null;
-  const currentStage =
-    currentStageFromEvent ?? resolveStageFromTaskStatus(resolvedActiveStatus);
-  const latestStageRaw =
-    typeof latestStageEvent?.stage === "string"
-      ? latestStageEvent.stage.trim().toUpperCase()
-      : "";
-  const isCycleCompleted =
-    isCompletedTaskStatus(resolvedActiveStatus) ||
-    isCompletedTaskStatus(latestTaskStatus) ||
-    latestStageRaw === "CYCLE_END";
+  const { latestTaskStatus, resolvedActiveStatus } = resolveRuntimeActiveStatus({
+    activeStatus,
+    activeWorkId,
+    sortedTasksByLatest,
+    taskStatusByWorkId,
+  });
+  const { currentStage, isCycleCompleted, latestStageEvent } = resolveRuntimeStageState({
+    activeWorkId,
+    latestTaskStatus,
+    resolvedActiveStatus,
+    sortedEvents,
+  });
 
   return {
     activeWorkId,
@@ -103,9 +73,7 @@ export function buildDashboardStageContext(
     stageProgress: buildStageProgress(currentStage, {
       completed: isCycleCompleted,
     }),
-    stageSummary:
-      latestStageEvent?.message?.trim() ||
-      (isCycleCompleted ? "CYCLE_END 승인까지 완료되었습니다." : ""),
+    stageSummary: resolveRuntimeStageSummary(latestStageEvent, isCycleCompleted),
     inbox: buildStageInbox(sortedEvents, taskStatusByWorkId),
   };
 }
