@@ -2,7 +2,7 @@ import type {
   DashboardCompoundFollowUpSuggestion,
 } from "@/app/composition/dashboard/stage/dashboard-auto-follow-up-helpers";
 
-type AutoFollowUpRuntimeRefs = {
+export type AutoFollowUpRuntimeRefs = {
   autoFollowUpRetryAfterMsRef: { current: number };
   autoFollowUpStopAfterCurrentRef: { current: boolean };
   autoFollowUpSubmittedKeysRef: { current: Set<string> };

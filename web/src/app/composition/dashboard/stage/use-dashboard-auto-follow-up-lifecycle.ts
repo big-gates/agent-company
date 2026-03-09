@@ -2,18 +2,15 @@ import { type MutableRefObject, useCallback, useEffect } from "react";
 
 import type { DashboardCompoundFollowUpSuggestion } from "@/app/composition/dashboard/stage/dashboard-auto-follow-up-helpers";
 import {
-  buildAutoFollowUpSubmissionKey,
   enableAutoFollowUp,
   resetAutoFollowUpRuntimeState,
-  scheduleAutoFollowUpRetry,
-  shouldSkipAutoFollowUpSubmission,
   shouldFinalizeStopAfterCurrent,
   stopAutoFollowUp,
 } from "@/app/composition/dashboard/stage/dashboard-auto-follow-up-lifecycle-helpers";
 import {
-  isAutoFollowUpNonRetryableError,
-  toUiErrorMessage,
-} from "@/app/composition/dashboard/runtime/dashboard-runtime-presentation";
+  resolveAutoFollowUpSubmissionAttempt,
+  submitAutoFollowUpDirective,
+} from "@/app/composition/dashboard/stage/dashboard-auto-follow-up-submission-helpers";
 import {
   readAutoFollowUpEnabled,
   saveAutoFollowUpEnabled,
@@ -121,73 +118,36 @@ export function useDashboardAutoFollowUpLifecycle({
     if (!hasChiefTarget) {
       return;
     }
-    if (
-      shouldSkipAutoFollowUpSubmission(
-        {
-          compoundFollowUpQueryIsFetching,
-          compoundFollowUpSuggestion,
-          followUpTargetWorkId,
-          hasChiefTarget,
-          isSubmitDirectivePending,
-          nowMs: Date.now(),
-        },
-        {
-          autoFollowUpRetryAfterMsRef,
-          autoFollowUpSubmittingRef,
-        },
-      )
-    ) {
-      return;
-    }
-
-    const followUpSuggestion = compoundFollowUpSuggestion;
-    if (!followUpSuggestion) {
-      return;
-    }
-
-    const submissionKey = buildAutoFollowUpSubmissionKey(
-      followUpTargetWorkId,
-      followUpSuggestion.directiveDraft,
+    const submissionAttempt = resolveAutoFollowUpSubmissionAttempt(
+      {
+        compoundFollowUpQueryIsFetching,
+        compoundFollowUpSuggestion,
+        followUpTargetWorkId,
+        hasChiefTarget,
+        isSubmitDirectivePending,
+        nowMs: Date.now(),
+      },
+      {
+        autoFollowUpRetryAfterMsRef,
+        autoFollowUpSubmittedKeysRef,
+        autoFollowUpSubmittingRef,
+      },
     );
-    if (autoFollowUpSubmittedKeysRef.current.has(submissionKey)) {
+    if (!submissionAttempt) {
       return;
     }
 
-    autoFollowUpSubmittedKeysRef.current.add(submissionKey);
-    autoFollowUpSubmittingRef.current = true;
-    const activeWorkId = followUpTargetWorkId;
-    void submitDirective(followUpSuggestion.directiveDraft)
-      .then((response) => {
-        autoFollowUpRetryAfterMsRef.current = 0;
-        setDirectiveMessage(
-          `[자동 후속] ${activeWorkId} 후속 directive 등록 완료: ${response.directiveId}`,
-        );
-      })
-      .catch((error) => {
-        autoFollowUpSubmittedKeysRef.current.delete(submissionKey);
-        const errorMessage = toUiErrorMessage(error, "directive 실행 오류");
-        if (isAutoFollowUpNonRetryableError(errorMessage)) {
-          stopAutoFollowUp({
-            autoFollowUpRetryAfterMsRef,
-            autoFollowUpStopAfterCurrentRef,
-            message:
-              `[자동 후속] 실행 실패: ${errorMessage} ` +
-              "(비재시도 오류로 자동 연쇄 실행을 중지했습니다.)",
-            setAutoFollowUpEnabledForCurrentWorkdir,
-            setDirectiveMessage,
-          });
-          return;
-        }
-
-        scheduleAutoFollowUpRetry({
-          autoFollowUpRetryAfterMsRef,
-          errorMessage,
-          setDirectiveMessage,
-        });
-      })
-      .finally(() => {
-        autoFollowUpSubmittingRef.current = false;
-      });
+    void submitAutoFollowUpDirective({
+      attempt: submissionAttempt,
+      autoFollowUpRetryAfterMsRef,
+      autoFollowUpStopAfterCurrentRef,
+      autoFollowUpSubmittedKeysRef,
+      autoFollowUpSubmittingRef,
+      followUpTargetWorkId,
+      setAutoFollowUpEnabledForCurrentWorkdir,
+      setDirectiveMessage,
+      submitDirective,
+    });
   }, [
     autoFollowUpEnabled,
     autoFollowUpRetryAfterMsRef,
