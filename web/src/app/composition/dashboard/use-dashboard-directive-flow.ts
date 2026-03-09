@@ -6,10 +6,13 @@ import {
   canSubmitDashboardSimpleDraft,
   isDashboardDirectiveSubmitDisabled,
   isDashboardSimpleDraftReady,
-  shouldResetDashboardSimpleDraft,
-  updateDashboardSimpleDraftChecklist,
-  updateDashboardSimpleDraftEdit,
 } from "@/app/composition/dashboard/dashboard-directive-flow-helpers";
+import {
+  handleDirectiveInstructionInputChange,
+  handleDirectiveModeInputChange,
+  handleSimpleDraftChecklistChange,
+  handleSimpleDraftFieldChange,
+} from "@/app/composition/dashboard/dashboard-directive-flow-state-helpers";
 import {
   EMPTY_SIMPLE_DRAFT_CHECKLIST,
   type DashboardDirectiveInputMode,
@@ -188,55 +191,72 @@ export function useDashboardDirectiveFlow({
   };
 
   const handleDirectiveInstructionChange = (nextInstruction: string) => {
-    setDirectiveInstruction(nextInstruction);
-    if (shouldResetDashboardSimpleDraft({ nextInstruction, simpleDirectiveDraft })) {
-      resetSimpleDirectiveDraftState();
-    }
+    handleDirectiveInstructionInputChange({
+      nextInstruction,
+      resetSimpleDirectiveDraftState,
+      setDirectiveInstruction,
+      simpleDirectiveDraft,
+    });
   };
 
   const handleDirectiveModeChange = (mode: DashboardDirectiveInputMode) => {
-    setDirectiveInputMode(mode);
-    resetSimpleDirectiveDraftState();
+    handleDirectiveModeInputChange({
+      mode,
+      resetSimpleDirectiveDraftState,
+      setDirectiveInputMode,
+    });
   };
 
   const handleSimpleDraftGoalChange = (value: string) => {
-    setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
-    setSimpleDirectiveDraftEdit((previous) =>
-      updateDashboardSimpleDraftEdit(previous, "goal", value),
-    );
+    handleSimpleDraftFieldChange({
+      field: "goal",
+      setSimpleDraftChecklist,
+      setSimpleDirectiveDraftEdit,
+      value,
+    });
   };
 
   const handleSimpleDraftTargetFilesChange = (value: string) => {
-    setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
-    setSimpleDirectiveDraftEdit((previous) =>
-      updateDashboardSimpleDraftEdit(previous, "targetFilesText", value),
-    );
+    handleSimpleDraftFieldChange({
+      field: "targetFilesText",
+      setSimpleDraftChecklist,
+      setSimpleDirectiveDraftEdit,
+      value,
+    });
   };
 
   const handleSimpleDraftVerificationCommandsChange = (value: string) => {
-    setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
-    setSimpleDirectiveDraftEdit((previous) =>
-      updateDashboardSimpleDraftEdit(previous, "verificationCommandsText", value),
-    );
+    handleSimpleDraftFieldChange({
+      field: "verificationCommandsText",
+      setSimpleDraftChecklist,
+      setSimpleDirectiveDraftEdit,
+      value,
+    });
   };
 
   const handleSimpleDraftNonGoalsChange = (value: string) => {
-    setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
-    setSimpleDirectiveDraftEdit((previous) =>
-      updateDashboardSimpleDraftEdit(previous, "nonGoalsText", value),
-    );
+    handleSimpleDraftFieldChange({
+      field: "nonGoalsText",
+      setSimpleDraftChecklist,
+      setSimpleDirectiveDraftEdit,
+      value,
+    });
   };
 
   const handleScopeReviewedChange = (checked: boolean) => {
-    setSimpleDraftChecklist((previous) => ({
-      ...updateDashboardSimpleDraftChecklist(previous, "scopeReviewed", checked),
-    }));
+    handleSimpleDraftChecklistChange({
+      checked,
+      field: "scopeReviewed",
+      setSimpleDraftChecklist,
+    });
   };
 
   const handleVerificationReviewedChange = (checked: boolean) => {
-    setSimpleDraftChecklist((previous) => ({
-      ...updateDashboardSimpleDraftChecklist(previous, "verificationReviewed", checked),
-    }));
+    handleSimpleDraftChecklistChange({
+      checked,
+      field: "verificationReviewed",
+      setSimpleDraftChecklist,
+    });
   };
 
   const handleRegenerateSimpleDraft = () => {
