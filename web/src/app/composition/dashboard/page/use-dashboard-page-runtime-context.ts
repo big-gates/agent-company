@@ -11,6 +11,7 @@ import { queryKeys } from "@/shared/api/query-keys";
 import { useTerminalStore } from "@/shared/state/runtime-shell-store";
 
 interface UseDashboardPageRuntimeContextParams {
+  directiveMessage: string;
   normalizedWorkdir: string;
   queryClient: QueryClient;
   setDirectiveMessage: (message: string) => void;
@@ -18,6 +19,7 @@ interface UseDashboardPageRuntimeContextParams {
 }
 
 export function useDashboardPageRuntimeContext({
+  directiveMessage,
   normalizedWorkdir,
   queryClient,
   setDirectiveMessage,
@@ -64,6 +66,7 @@ export function useDashboardPageRuntimeContext({
   return {
     agentsQuery,
     canvasLayout,
+    directiveMessage,
     overlayPanels,
     registerAgentAliases,
     reportCenter,
