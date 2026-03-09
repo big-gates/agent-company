@@ -1,25 +1,17 @@
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 
 import { toUiErrorMessage } from "@/app/composition/dashboard/dashboard-runtime-presentation";
 import { useDashboardApprovalFlow } from "@/app/composition/dashboard/use-dashboard-approval-flow";
 import { useDashboardAdvancedControls } from "@/app/composition/dashboard/use-dashboard-advanced-controls";
-import { useDashboardCanvasLayout } from "@/app/composition/dashboard/use-dashboard-canvas-layout";
 import { useDashboardCanvasSceneProps } from "@/app/composition/dashboard/use-dashboard-canvas-scene-props";
 import { useDashboardDirectiveFlow } from "@/app/composition/dashboard/use-dashboard-directive-flow";
 import { useDashboardMemberScorePolicy } from "@/app/composition/dashboard/use-dashboard-member-score-policy";
-import { useDashboardOverlayPanels } from "@/app/composition/dashboard/use-dashboard-overlay-panels";
 import { useDashboardPageEffects } from "@/app/composition/dashboard/use-dashboard-page-effects";
-import { useDashboardReportCenter } from "@/app/composition/dashboard/use-dashboard-report-center";
-import { useDashboardRuntimeActivity } from "@/app/composition/dashboard/use-dashboard-runtime-activity";
-import { useDashboardRuntimeInsights } from "@/app/composition/dashboard/use-dashboard-runtime-insights";
-import { useDashboardRuntimeQueries } from "@/app/composition/dashboard/use-dashboard-runtime-queries";
+import { useDashboardPageRuntimeContext } from "@/app/composition/dashboard/use-dashboard-page-runtime-context";
 import { useDashboardRuntimeTaskControls } from "@/app/composition/dashboard/use-dashboard-runtime-task-controls";
 import { useDashboardStageCoordination } from "@/app/composition/dashboard/use-dashboard-stage-coordination";
 import { useDashboardWorkTasks } from "@/app/composition/dashboard/use-dashboard-work-tasks";
-import { listAgents } from "@/features/agent-management/api/agents-api";
-import { queryKeys } from "@/shared/api/query-keys";
-import { useTerminalStore } from "@/shared/state/runtime-shell-store";
 import { useRuntimeControlStore } from "@/shared/state/runtime-workspace-store";
 
 export function useDashboardPageComposition() {
@@ -27,26 +19,16 @@ export function useDashboardPageComposition() {
   const { workdir, workdirs } = useRuntimeControlStore();
   const normalizedWorkdir = workdir.trim();
   const [directiveMessage, setDirectiveMessage] = useState("");
-  const overlayPanels = useDashboardOverlayPanels({
-    normalizedWorkdir,
-    queryClient,
-  });
-
-  const { registerAgentAliases, agentBusy } = useTerminalStore();
-
-  const agentsQuery = useQuery({
-    queryKey: queryKeys.agents.list(normalizedWorkdir || "none"),
-    queryFn: () => listAgents(normalizedWorkdir),
-    enabled: !!normalizedWorkdir,
-  });
-  const canvasLayout = useDashboardCanvasLayout({
-    normalizedWorkdir,
-    agents: agentsQuery.data,
-    queryClient,
-  });
   const {
+    agentsQuery,
+    canvasLayout,
     hasChiefTarget,
     orgChartQuery,
+    overlayPanels,
+    registerAgentAliases,
+    reportCenter,
+    runtimeActivity,
+    runtimeInsights,
     runtimeSettingsQuery,
     runtimeStatusQuery,
     runtimeWorktreeItems,
@@ -54,26 +36,11 @@ export function useDashboardPageComposition() {
     scalingPolicyQuery,
     selectedGroupId,
     setSelectedChiefGroupId,
-  } = useDashboardRuntimeQueries({
+  } = useDashboardPageRuntimeContext({
     normalizedWorkdir,
-  });
-  const reportCenter = useDashboardReportCenter({
-    normalizedWorkdir,
-    runtimeSettingWorkdirs: runtimeSettingsQuery.data?.workdirs,
+    queryClient,
     setDirectiveMessage,
     workdirs,
-  });
-  const runtimeInsights = useDashboardRuntimeInsights({
-    normalizedWorkdir,
-  });
-  const runtimeActivity = useDashboardRuntimeActivity({
-    normalizedWorkdir,
-    agents: agentsQuery.data,
-    agentBusy,
-    queryClient,
-    incrementReportRefetchKey: reportCenter.incrementReportRefetchKey,
-    setDirectiveMessage,
-    setSelectedChiefGroupId,
   });
   const directiveFlow = useDashboardDirectiveFlow({
     normalizedWorkdir,
