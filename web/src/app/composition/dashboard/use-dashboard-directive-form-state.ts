@@ -16,7 +16,7 @@ import {
   type DashboardDirectiveInputMode,
   type SimpleDirectiveDraftEditable,
   type SimpleDraftChecklist,
-} from "@/app/composition/dashboard/dashboard-directive-hero";
+} from "@/app/composition/dashboard/dashboard-directive-hero-types";
 import type {
   RuntimeDirectiveDraftResponse,
   RuntimeOperatingMode,

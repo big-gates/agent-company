@@ -1,4 +1,4 @@
-import type { SimpleDirectiveDraftEditable } from "@/app/composition/dashboard/dashboard-directive-hero";
+import type { SimpleDirectiveDraftEditable } from "@/app/composition/dashboard/dashboard-directive-hero-types";
 
 interface DashboardSimpleDraftPreviewFieldsProps {
   onSimpleDraftGoalChange: (value: string) => void;

@@ -1,4 +1,4 @@
-import type { SimpleDirectiveDraftEditable } from "@/app/composition/dashboard/dashboard-directive-hero";
+import type { SimpleDirectiveDraftEditable } from "@/app/composition/dashboard/dashboard-directive-hero-types";
 import { splitSimpleDraftItems } from "@/app/composition/dashboard/dashboard-storage";
 
 export function toDirectiveDueBy(hours: number) {

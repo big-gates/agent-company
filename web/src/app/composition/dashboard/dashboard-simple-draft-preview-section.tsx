@@ -5,7 +5,7 @@ import type {
 import type {
   SimpleDirectiveDraftEditable,
   SimpleDraftChecklist,
-} from "@/app/composition/dashboard/dashboard-directive-hero";
+} from "@/app/composition/dashboard/dashboard-directive-hero-types";
 import { DashboardSimpleDraftPreviewFields } from "@/app/composition/dashboard/dashboard-simple-draft-preview-fields";
 import { DashboardSimpleDraftPreviewInsights } from "@/app/composition/dashboard/dashboard-simple-draft-preview-insights";
 

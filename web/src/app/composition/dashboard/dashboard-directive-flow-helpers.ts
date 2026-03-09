@@ -1,7 +1,7 @@
 import type {
   SimpleDirectiveDraftEditable,
   SimpleDraftChecklist,
-} from "@/app/composition/dashboard/dashboard-directive-hero";
+} from "@/app/composition/dashboard/dashboard-directive-hero-types";
 import type { RuntimeDirectiveDraftResponse } from "@/features/runtime-control/model/runtime-types";
 
 type SimpleDirectiveDraftField =

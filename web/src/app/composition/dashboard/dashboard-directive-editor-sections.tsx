@@ -2,7 +2,7 @@ import type { RuntimeRiskLevel } from "@/features/runtime-control/model/runtime-
 
 import type {
   DashboardDirectiveInputMode,
-} from "@/app/composition/dashboard/dashboard-directive-hero";
+} from "@/app/composition/dashboard/dashboard-directive-hero-types";
 import type { DirectivePriority } from "@/app/composition/dashboard/dashboard-directive-flow-types";
 
 interface DashboardDirectiveModeToggleProps {

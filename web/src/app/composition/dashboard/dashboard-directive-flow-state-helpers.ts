@@ -4,7 +4,7 @@ import {
   EMPTY_SIMPLE_DRAFT_CHECKLIST,
   type SimpleDirectiveDraftEditable,
   type SimpleDraftChecklist,
-} from "@/app/composition/dashboard/dashboard-directive-hero";
+} from "@/app/composition/dashboard/dashboard-directive-hero-types";
 import {
   shouldResetDashboardSimpleDraft,
   updateDashboardSimpleDraftChecklist,

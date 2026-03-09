@@ -3,6 +3,7 @@ import type {
   RuntimeRiskLevel,
 } from "@/features/runtime-control/model/runtime-types";
 
+import type { DirectivePriority } from "@/app/composition/dashboard/dashboard-directive-flow-types";
 import {
   DashboardDirectiveEditor,
   DashboardDirectiveFeedback,
@@ -12,27 +13,12 @@ import {
   DashboardSimpleDraftPreview,
   resolveDirectiveSubmitLabel,
 } from "@/app/composition/dashboard/dashboard-directive-hero-sections";
+import {
+  type SimpleDirectiveDraftEditable,
+  type SimpleDraftChecklist,
+} from "@/app/composition/dashboard/dashboard-directive-hero-types";
 
-export type DashboardDirectiveInputMode = "simple" | "advanced";
-
-export interface SimpleDirectiveDraftEditable {
-  goal: string;
-  targetFilesText: string;
-  verificationCommandsText: string;
-  nonGoalsText: string;
-}
-
-export interface SimpleDraftChecklist {
-  scopeReviewed: boolean;
-  verificationReviewed: boolean;
-}
-
-export const EMPTY_SIMPLE_DRAFT_CHECKLIST: SimpleDraftChecklist = {
-  scopeReviewed: false,
-  verificationReviewed: false,
-};
-
-type DirectivePriority = "low" | "medium" | "high";
+export * from "./dashboard-directive-hero-types";
 
 interface DashboardDirectiveHeroProps {
   hasChiefTarget: boolean;
