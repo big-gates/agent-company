@@ -3,8 +3,12 @@ import { type MutableRefObject, useCallback, useEffect } from "react";
 import type { DashboardCompoundFollowUpSuggestion } from "@/app/composition/dashboard/stage/dashboard-auto-follow-up-helpers";
 import {
   buildAutoFollowUpSubmissionKey,
+  enableAutoFollowUp,
   resetAutoFollowUpRuntimeState,
+  scheduleAutoFollowUpRetry,
   shouldSkipAutoFollowUpSubmission,
+  shouldFinalizeStopAfterCurrent,
+  stopAutoFollowUp,
 } from "@/app/composition/dashboard/stage/dashboard-auto-follow-up-lifecycle-helpers";
 import {
   isAutoFollowUpNonRetryableError,
@@ -97,11 +101,20 @@ export function useDashboardAutoFollowUpLifecycle({
       return;
     }
     if (autoFollowUpStopAfterCurrentRef.current) {
-      if (!isSubmitDirectivePending && !autoFollowUpSubmittingRef.current) {
-        autoFollowUpStopAfterCurrentRef.current = false;
-        autoFollowUpRetryAfterMsRef.current = 0;
-        setAutoFollowUpEnabledForCurrentWorkdir(false);
-        setDirectiveMessage("현재 진행 중인 후속 실행 완료 후 자동 연쇄 실행을 중지했습니다.");
+      if (
+        shouldFinalizeStopAfterCurrent({
+          autoFollowUpStopAfterCurrentRef,
+          autoFollowUpSubmittingRef,
+          isSubmitDirectivePending,
+        })
+      ) {
+        stopAutoFollowUp({
+          autoFollowUpRetryAfterMsRef,
+          autoFollowUpStopAfterCurrentRef,
+          message: "현재 진행 중인 후속 실행 완료 후 자동 연쇄 실행을 중지했습니다.",
+          setAutoFollowUpEnabledForCurrentWorkdir,
+          setDirectiveMessage,
+        });
       }
       return;
     }
@@ -154,17 +167,23 @@ export function useDashboardAutoFollowUpLifecycle({
         autoFollowUpSubmittedKeysRef.current.delete(submissionKey);
         const errorMessage = toUiErrorMessage(error, "directive 실행 오류");
         if (isAutoFollowUpNonRetryableError(errorMessage)) {
-          autoFollowUpRetryAfterMsRef.current = 0;
-          autoFollowUpStopAfterCurrentRef.current = false;
-          setAutoFollowUpEnabledForCurrentWorkdir(false);
-          setDirectiveMessage(
-            `[자동 후속] 실행 실패: ${errorMessage} (비재시도 오류로 자동 연쇄 실행을 중지했습니다.)`,
-          );
+          stopAutoFollowUp({
+            autoFollowUpRetryAfterMsRef,
+            autoFollowUpStopAfterCurrentRef,
+            message:
+              `[자동 후속] 실행 실패: ${errorMessage} ` +
+              "(비재시도 오류로 자동 연쇄 실행을 중지했습니다.)",
+            setAutoFollowUpEnabledForCurrentWorkdir,
+            setDirectiveMessage,
+          });
           return;
         }
 
-        autoFollowUpRetryAfterMsRef.current = Date.now() + 10_000;
-        setDirectiveMessage(`[자동 후속] 실행 실패: ${errorMessage} (10초 후 재시도)`);
+        scheduleAutoFollowUpRetry({
+          autoFollowUpRetryAfterMsRef,
+          errorMessage,
+          setDirectiveMessage,
+        });
       })
       .finally(() => {
         autoFollowUpSubmittingRef.current = false;
@@ -195,10 +214,13 @@ export function useDashboardAutoFollowUpLifecycle({
         return;
       }
 
-      autoFollowUpStopAfterCurrentRef.current = false;
-      autoFollowUpRetryAfterMsRef.current = 0;
-      setAutoFollowUpEnabledForCurrentWorkdir(false);
-      setDirectiveMessage("후속 자동 연쇄 실행을 중지했습니다.");
+      stopAutoFollowUp({
+        autoFollowUpRetryAfterMsRef,
+        autoFollowUpStopAfterCurrentRef,
+        message: "후속 자동 연쇄 실행을 중지했습니다.",
+        setAutoFollowUpEnabledForCurrentWorkdir,
+        setDirectiveMessage,
+      });
       return;
     }
 
@@ -207,11 +229,13 @@ export function useDashboardAutoFollowUpLifecycle({
       return;
     }
 
-    autoFollowUpSubmittedKeysRef.current.clear();
-    autoFollowUpStopAfterCurrentRef.current = false;
-    autoFollowUpRetryAfterMsRef.current = 0;
-    setAutoFollowUpEnabledForCurrentWorkdir(true);
-    setDirectiveMessage("자동 연쇄 실행을 ON으로 전환했습니다. 후속 제안이 나오면 계속 자동 실행합니다.");
+    enableAutoFollowUp({
+      autoFollowUpRetryAfterMsRef,
+      autoFollowUpStopAfterCurrentRef,
+      autoFollowUpSubmittedKeysRef,
+      setAutoFollowUpEnabledForCurrentWorkdir,
+      setDirectiveMessage,
+    });
   }, [
     autoFollowUpEnabled,
     autoFollowUpRetryAfterMsRef,
