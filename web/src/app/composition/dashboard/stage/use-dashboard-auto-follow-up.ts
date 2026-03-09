@@ -4,12 +4,17 @@ import { useQuery } from "@tanstack/react-query";
 import {
   buildCompoundFollowUpSuggestion,
   findLatestCompletedWorkForFollowUp,
+} from "@/app/composition/dashboard/stage/dashboard-auto-follow-up-helpers";
+import type { DashboardCompoundFollowUpSuggestion } from "@/app/composition/dashboard/stage/dashboard-auto-follow-up-model";
+import {
+  buildCompoundFollowUpQueryKey,
   resolveAutoFollowUpControlState,
   resolveCompoundFollowUpQueryState,
-  resolveCompoundFollowUpStatusText,
   resolveFollowUpTargetWorkId,
-  type DashboardCompoundFollowUpSuggestion,
-} from "@/app/composition/dashboard/stage/dashboard-auto-follow-up-helpers";
+} from "@/app/composition/dashboard/stage/dashboard-auto-follow-up-query-helpers";
+import {
+  resolveCompoundFollowUpStatusText,
+} from "@/app/composition/dashboard/stage/dashboard-auto-follow-up-status-helpers";
 import {
   buildAutoFollowUpHintText,
 } from "@/app/composition/dashboard/stage/dashboard-stage-presentation";
@@ -67,12 +72,7 @@ export function useDashboardAutoFollowUp({
   });
 
   const compoundFollowUpQuery = useQuery<CycleReport>({
-    queryKey: [
-      "runtime",
-      "cycle-report-follow-up",
-      normalizedWorkdir || "none",
-      followUpTargetWorkId || "none",
-    ],
+    queryKey: buildCompoundFollowUpQueryKey(normalizedWorkdir, followUpTargetWorkId),
     queryFn: () => getCycleReport(normalizedWorkdir, followUpTargetWorkId),
     enabled: compoundFollowUpQueryState.enabled,
     staleTime: 5_000,

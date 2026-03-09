@@ -1,6 +1,6 @@
 import { type MutableRefObject, useCallback, useEffect } from "react";
 
-import type { DashboardCompoundFollowUpSuggestion } from "@/app/composition/dashboard/stage/dashboard-auto-follow-up-helpers";
+import type { DashboardCompoundFollowUpSuggestion } from "@/app/composition/dashboard/stage/dashboard-auto-follow-up-model";
 import {
   enableAutoFollowUp,
   resetAutoFollowUpRuntimeState,

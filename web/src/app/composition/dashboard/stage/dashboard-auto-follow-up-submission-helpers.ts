@@ -1,6 +1,6 @@
 import type {
   DashboardCompoundFollowUpSuggestion,
-} from "@/app/composition/dashboard/stage/dashboard-auto-follow-up-helpers";
+} from "@/app/composition/dashboard/stage/dashboard-auto-follow-up-model";
 import {
   scheduleAutoFollowUpRetry,
   shouldSkipAutoFollowUpSubmission,
