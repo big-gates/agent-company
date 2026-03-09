@@ -1,5 +1,9 @@
 import { normalizeExecutionStage } from "@/features/runtime-control/model/runtime-stage";
 import type { RuntimeEvent } from "@/features/runtime-control/model/runtime-types";
+import {
+  ACTIVITY_MEMO_PRESET_GROUPS,
+  matchesActivityMemoPresetGroup,
+} from "@/app/composition/dashboard/runtime/dashboard-runtime-activity-memo-preset-groups";
 
 export function toFriendlyActivityMemoFallback(stage?: string | null) {
   const normalized = normalizeExecutionStage(stage);
@@ -22,91 +26,9 @@ export function resolvePresetFriendlyActivityMemo(
   event: RuntimeEvent,
   lowerMessage: string,
 ) {
-  const hasToken = (...tokens: string[]) => tokens.some((token) => lowerMessage.includes(token));
-
-  if (
-    event.level === "warning" ||
-    event.riskLevel === "high" ||
-    hasToken(
-      "stderr",
-      "error",
-      "failed",
-      "failure",
-      "timeout",
-      "실패",
-      "오류",
-      "예외",
-      "반려",
-      "blocked",
-      "차단",
-      "kill 실패",
-    )
-  ) {
-    return "확인이 필요한 항목이 있어 점검하고 있어요.";
-  }
-
-  if (
-    hasToken(
-      "approval",
-      "승인",
-      "requiresuserapproval",
-      "user-confirmed",
-      "pending",
-      "대기",
-    )
-  ) {
-    return "다음 단계 진행을 위해 승인 상태를 확인하고 있어요.";
-  }
-
-  if (
-    hasToken(
-      "자동 실행 준비",
-      "실행 시작",
-      "프로세스 시작",
-      "착수",
-      "run start",
-      "start:",
-    )
-  ) {
-    return "요청을 받아 작업을 시작했어요.";
-  }
-
-  if (
-    hasToken(
-      "후처리 시작",
-      "후처리 완료",
-      "stream-reader",
-      "정리 중",
-      "정리 완료",
-    )
-  ) {
-    return "작업 결과를 안전하게 정리하고 있어요.";
-  }
-
-  if (
-    hasToken(
-      "실행 결과 요약",
-      "자동 실행 완료",
-      "status=success",
-      "outcome=success",
-      "실행 종료",
-      "완료:",
-    )
-  ) {
-    return "작업을 마무리하고 결과를 정리하고 있어요.";
-  }
-
-  if (hasToken("work 소스 변경 확인", "output artifact", "변경 확인", "변경 감지")) {
-    return "변경 내용을 확인하고 다음 단계를 준비하고 있어요.";
-  }
-
-  if (hasToken("ingest", "reindex", "rag", "report", "보고서", "output.md")) {
-    return "보고서와 지식 기록을 반영하고 있어요.";
-  }
-
-  if (hasToken("directive", "지시", "routed to orchestrator", "orchestrator")) {
-    return "새 지시를 팀에 전달하고 담당을 배정하고 있어요.";
-  }
-
-  return null;
+  return (
+    ACTIVITY_MEMO_PRESET_GROUPS.find((group) =>
+      matchesActivityMemoPresetGroup(event, lowerMessage, group),
+    )?.message ?? null
+  );
 }
