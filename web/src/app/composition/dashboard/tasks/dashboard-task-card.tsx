@@ -1,14 +1,9 @@
 import type { WorkTask } from "@/features/runtime-control/model/runtime-types";
-import {
-  assessCodeChangeOnlyTask,
-  isCompletedTaskStatus,
-} from "@/features/runtime-control/model/runtime-stage";
+import { isCompletedTaskStatus } from "@/features/runtime-control/model/runtime-stage";
 
-import { DashboardTaskCodeChangePanel } from "@/app/composition/dashboard/tasks/dashboard-task-code-change-panel";
 import { DashboardTaskCardActions } from "@/app/composition/dashboard/tasks/dashboard-task-card-actions";
 import { DashboardTaskProgress } from "@/app/composition/dashboard/tasks/dashboard-task-progress";
 import {
-  buildCodeChangeDodEvidence,
   extractRelatedWorkId,
   isInProgressTaskStatus,
   resolveExecutionModeMeta,
@@ -49,15 +44,6 @@ export function DashboardTaskCard({
   const executionModeMeta = resolveExecutionModeMeta(task);
   const relatedWorkId = extractRelatedWorkId(task);
   const taskTitle = toFriendlyTaskTitle(task);
-  const codeChangeDodEvidence = buildCodeChangeDodEvidence(task);
-  const codeChangePolicyAssessment = assessCodeChangeOnlyTask({
-    title: task.title,
-    dod: task.dod,
-  });
-  const showCodeChangePanel =
-    codeChangeDodEvidence !== null ||
-    codeChangePolicyAssessment.policyOnlyRequested ||
-    codeChangePolicyAssessment.hasSourceFileDod;
 
   return (
     <article
@@ -98,12 +84,6 @@ export function DashboardTaskCard({
         <p className="ceo-task-related" title={relatedWorkId}>
           related: {relatedWorkId}
         </p>
-      )}
-      {showCodeChangePanel && (
-        <DashboardTaskCodeChangePanel
-          codeChangeDodEvidence={codeChangeDodEvidence}
-          codeChangePolicyAssessment={codeChangePolicyAssessment}
-        />
       )}
       {!isDone && (
         <DashboardTaskCardActions

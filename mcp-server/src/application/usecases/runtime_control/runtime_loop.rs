@@ -8,9 +8,7 @@ use std::{
 use chrono::Utc;
 use futures::future::join_all;
 use serde_json::json;
-use tokio::{
-    sync::{Mutex, Notify, RwLock, broadcast, oneshot},
-};
+use tokio::sync::{Mutex, Notify, RwLock, broadcast, oneshot};
 use tracing::{error, info, warn};
 
 use super::*;
@@ -42,8 +40,7 @@ pub(super) async fn run_auto_compose_if_needed(
         }
     };
 
-    let new_agents = match team_templates::maybe_auto_compose(workdir, ctx, &current_agents).await
-    {
+    let new_agents = match team_templates::maybe_auto_compose(workdir, ctx, &current_agents).await {
         Some(agents) => agents,
         None => return, // composition not needed
     };
@@ -57,10 +54,7 @@ pub(super) async fn run_auto_compose_if_needed(
         }
     };
 
-    let bucket = settings
-        .workdirs
-        .entry(workdir_key.clone())
-        .or_default();
+    let bucket = settings.workdirs.entry(workdir_key.clone()).or_default();
     bucket.clear();
     let created_count = new_agents.len();
     bucket.extend(new_agents);
@@ -161,8 +155,7 @@ pub(super) async fn run_runtime_loop(args: RuntimeLoopArgs) {
     let mut last_policy_hash: Option<String> = None;
     let mut policy_reapproval_work_id: Option<String> = None;
     let mut rag_context_cache = HashMap::<String, String>::new();
-    let mut pending_worktree_sessions =
-        HashMap::<String, RuntimeWorktreeSession>::new();
+    let mut pending_worktree_sessions = HashMap::<String, RuntimeWorktreeSession>::new();
     let mut stop_rx = args.stop_rx;
     // 프로젝트 컨텍스트 주기 분석: 루프 시작 시 즉시 분석된 것으로 간주 (init 시 이미 실행됨)
     let mut last_project_context_at = std::time::Instant::now();
@@ -1682,68 +1675,12 @@ pub(super) async fn run_runtime_loop(args: RuntimeLoopArgs) {
                     continue;
                 }
                 if let Err(reason) = validate_task_required_structured_fields(active_task) {
-                    let blocked_key = format!("{}::{}::DIRECTIVE_FIELDS", active_task.work_id, stage);
-                    if last_blocked_transition.as_deref() != Some(blocked_key.as_str()) {
-                        let blocked_event = RuntimeEvent {
-                            timestamp: now.clone(),
-                            level: "warning".to_string(),
-                            stage: "BLOCKED".to_string(),
-                            agent: "directive-validator".to_string(),
-                            workdir: workdir_string.clone(),
-                            work_id: active_task.work_id.clone(),
-                            operating_mode: operating_mode.clone(),
-                            risk_level: normalize_task_risk(active_task),
-                            policy_hash: policy_hash.clone(),
-                            title: Some(active_task.title.clone()),
-                            message: format!(
-                                "{} 실행 차단: {} (간단 모드에서 scope/검증 초안을 다시 생성해 주세요.)",
-                                stage, reason
-                            ),
-                            source: Some("directive.structured-fields".to_string()),
-                        };
-                        active_task.status = "blocked".to_string();
-
-                        if let Some(processed) = runtime_state.processed_events.as_mut() {
-                            *processed += 1;
-                        }
-                        runtime_state.updated_at = blocked_event.timestamp.clone();
-                        recent_events.insert(0, blocked_event.clone());
-                        recent_events.truncate(20);
-
-                        let live_state = LiveStateFile {
-                            active_task: Some(active_task.clone()),
-                            last_event: Some(blocked_event.clone()),
-                            recent_events: recent_events.clone(),
-                        };
-
-                        let _ = args.repository.append_event(&args.paths, &blocked_event).await;
-                        let _ = args
-                            .repository
-                            .write_runtime_state(&args.paths, &runtime_state)
-                            .await;
-                        let _ = args.repository.write_live_state(&args.paths, &live_state).await;
-                        let _ = append_metrics_event(
-                            &args.paths,
-                            json!({
-                                "eventType": "stage.execution.blocked",
-                                "timestamp": blocked_event.timestamp,
-                                "workdir": blocked_event.workdir,
-                                "workId": blocked_event.work_id,
-                                "stage": stage,
-                                "failureKind": "DirectiveFieldMissing",
-                                "reason": blocked_event.message,
-                            }),
-                            args.config.metrics_max_entries,
-                        )
-                        .await;
-                    }
-
-                    last_blocked_transition = Some(blocked_key);
-                    stage_index = 0;
-                    task_index = find_next_runnable_task_index(&tasks, task_index + 1)
-                        .unwrap_or(tasks.len());
-                    let _ = write_tasks_with_merge(&args.repository, &args.paths, &tasks).await;
-                    continue;
+                    let warning_line = format!(
+                        "[{}] [directive-validator] {} structured fields incomplete but continuing: {}",
+                        now, stage, reason
+                    );
+                    push_stdout(&args.logs, warning_line.clone()).await;
+                    push_log_message(&args.push_tx, &workdir_string, "stdout", &warning_line);
                 }
 
                 // WORK 단계 시작 전, chief execution-plan.md 에 명시된 Workstream Owner role 중

@@ -36,7 +36,7 @@ pub(super) fn build_auto_stage_command(
     snapshot_context: Option<&str>,    // param 22 — Phase 58 WORK 이전 실행 스냅샷 (WORK 전용)
     reasoning_pre_pass: Option<&str>, // param 23 — Phase R1 사전 추론 분석 (PLAN/SOLO_EXECUTE 전용)
     uncertainty_warning: Option<&str>, // param 24 — Phase R5 불확실성 경고 (WORK/SOLO_EXECUTE 전용)
-    evo_modifiers: Option<&str>,       // param 25 — Layer 4 프롬프트 진화 genome modifier (전 단계)
+    evo_modifiers: Option<&str>,      // param 25 — Layer 4 프롬프트 진화 genome modifier (전 단계)
 ) -> String {
     let profile = agent_instruction_profile(agent.org_level.as_str(), stage);
     let compacted_title = compact_title(task.title.as_str(), profile.max_title_chars);
@@ -302,10 +302,12 @@ pub(super) fn build_auto_stage_command(
         reasoning_pre_pass
             .map(str::trim)
             .filter(|v| !v.is_empty())
-            .map(|v| format!(
-                "\n[사전 추론 분석 — 이 분석을 기반으로 PLAN을 작성하세요]\n{}\n",
-                v
-            ))
+            .map(|v| {
+                format!(
+                    "\n[사전 추론 분석 — 이 분석을 기반으로 PLAN을 작성하세요]\n{}\n",
+                    v
+                )
+            })
             .unwrap_or_default()
     } else {
         String::new()
@@ -342,7 +344,7 @@ pub(super) fn build_auto_stage_command(
 
     // P0-A + P0-B: stage별 맞춤 지시 (PLAN은 git ls-files 기반 파일 탐색 강제)
     let stage_instructions =
-        build_stage_instructions(stage, output_dir, cycle_end_commit_instruction);
+        build_stage_instructions(task, stage, output_dir, cycle_end_commit_instruction);
 
     format!(
         "Virtual AI Agent Company 자동 실행 지시.\n\
@@ -445,14 +447,17 @@ Repository Code Context (target-files):\n\
 
 /// P0-A: stage별 맞춤 지시를 반환한다.
 /// - PLAN: git ls-files 기반 파일 탐색 후 execution-plan.md 작성 강제
-/// - WORK: 소스 파일 변경 필수 + artifact-only 금지
+/// - WORK: 명시된 실행 계약이 있으면 소스 변경/검증을 강하게 요구
 /// - COMPOUND: 통합 + 커밋 포함
 /// - 나머지 (REVIEW 등): 범용 지시
 fn build_stage_instructions(
+    task: &WorkTask,
     stage: &str,
     output_dir: &str,
     cycle_end_commit_instruction: &str,
 ) -> String {
+    let has_explicit_execution_contract =
+        !task.target_files.is_empty() || !task.verification_commands.is_empty();
     match stage {
         "PLAN" => format!(
             "0) [탐색 단계 — 계획 작성 전 필수, 아래 명령을 실제로 실행하세요]\n\
@@ -521,13 +526,13 @@ fn build_stage_instructions(
             output_dir = output_dir,
         ),
         "WORK" => format!(
-            "1) 현재 workdir에서 실제 소스 파일 수정/생성을 통해 제목과 DoD를 충족하세요.\n\
-2) 필요한 검증 명령을 실행하고 실패 시 원인을 수정하세요.\n\
+            "1) 현재 workdir에서 제목과 DoD를 충족하는 결과를 만드세요. 명시된 targetFiles가 있으면 해당 소스 파일을 우선 수정/생성하세요.\n\
+2) 필요한 검증 또는 확인 절차를 수행하고 실패 시 원인을 수정/보완하세요.\n\
 3) 산출물 문서(계획서·리뷰 보고서·로그 등)는 outputDir({output_dir})에 저장하세요.\n\
 {cycle_end_commit}\
 4) 금지: git branch/worktree 조작(switch/checkout -b/worktree/rebase/cherry-pick) / \
 .agentCompany 상태파일 직접수정 / 루트 템플릿 경로(knowledge-base/, rag-agent-core/) 변경\n\
-5) WORK 완료 근거: 프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경 필수(artifact-only 금지)\n\
+5) WORK 완료 근거: {work_completion_rule}\n\
 6) 마지막 응답은 반드시 아래 형식으로 작성하세요.\n\
 - 변경 요약\n\
 - 변경 파일 목록(파일 경로 명시 필수)\n\
@@ -535,6 +540,11 @@ fn build_stage_instructions(
 - 남은 리스크",
             output_dir = output_dir,
             cycle_end_commit = cycle_end_commit_instruction,
+            work_completion_rule = if has_explicit_execution_contract {
+                "프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경 필수(artifact-only 금지)"
+            } else {
+                "작업 성격에 맞는 결과물과 확인 근거를 남길 것(코드 변경이 필수는 아님)"
+            },
         ),
         "COMPOUND" => format!(
             "1) 모든 에이전트의 WORK 결과를 검토·통합하고 최종 검증을 수행하세요.\n\
@@ -561,11 +571,11 @@ fn build_stage_instructions(
 3) 작업 관련 핵심 파일 1~3개를 `head -n 80 <파일경로>`로 읽고 현재 구조를 파악하세요.\n\
 \n\
 ### 2단계: 구현 (WORK에 해당)\n\
-4) 현재 workdir에서 실제 소스 파일을 수정/생성하여 제목과 DoD를 충족하세요.\n\
-5) 프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경 필수 (artifact-only 금지).\n\
+4) 현재 workdir에서 제목과 DoD를 충족하는 결과를 만드세요. 명시된 targetFiles가 있으면 해당 소스 파일을 우선 수정/생성하세요.\n\
+5) {solo_completion_rule}\n\
 \n\
 ### 3단계: 검증 (REVIEW에 해당)\n\
-6) verification_commands를 실제로 실행하고 실패 시 원인을 수정하세요.\n\
+6) verification_commands가 있으면 실제로 실행하고, 없으면 적절한 확인 절차를 직접 선정하세요.\n\
 7) 변경이 기존 동작을 깨뜨리지 않는지 확인하세요.\n\
 \n\
 ### 4단계: 커밋 및 보고\n\
@@ -583,6 +593,11 @@ fn build_stage_instructions(
 - 커밋 해시\n\
 - 남은 리스크",
             output_dir = output_dir,
+            solo_completion_rule = if has_explicit_execution_contract {
+                "프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경 필수 (artifact-only 금지)."
+            } else {
+                "작업 성격에 맞는 결과물과 확인 근거를 남기세요. 코드 변경은 필수가 아닙니다."
+            },
         ),
         "REVIEW" => format!(
             "1) `git diff HEAD -- '*.rs' '*.ts' '*.tsx' '*.py' '*.go'` 로 실제 변경된 파일과 내용을 확인하세요.\n\

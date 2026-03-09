@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct DirectiveStructuredFields {
+pub(in crate::application::usecases) struct DirectiveStructuredFields {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) goal: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -998,11 +998,11 @@ fn infer_verification_commands_from_project_context(
 
 pub(super) fn infer_simple_mode_non_goals(risk_level: &str) -> Vec<String> {
     let mut items = vec![
-        "요청 범위를 벗어난 파일/모듈은 변경하지 않는다.".to_string(),
-        "정책 문구/산출물만 수정하고 코드 변경 없이 종료하지 않는다.".to_string(),
+        "요청 범위를 벗어난 확장 작업은 별도 합의 없이 진행하지 않는다.".to_string(),
+        "결과를 만들 때 판단 근거와 남은 리스크를 함께 보고한다.".to_string(),
     ];
     if risk_level == RISK_LEVEL_HIGH {
-        items.push("DB 스키마/운영 인프라 변경은 이번 지시 범위에서 제외한다.".to_string());
+        items.push("운영 리스크가 큰 변경은 별도 승인 없이 진행하지 않는다.".to_string());
     }
     items
 }
@@ -1098,6 +1098,11 @@ fn build_simple_mode_goal_from_instruction(instruction: &str, title: &str) -> St
             "{} — 버그 재현 및 근본 원인 수정 후 테스트 통과까지 완료한다.",
             title
         )
+    } else if looks_like_analysis_only_simple_mode_request(instruction) {
+        format!(
+            "{} — 필요한 분석과 판단 근거를 정리해 실행 가능한 결과로 마무리한다.",
+            title
+        )
     } else if contains_any_token(&normalized, &feature_tokens) {
         format!("{} — 기능 구현 후 빌드·타입체크 통과까지 완료한다.", title)
     } else if contains_any_token(&normalized, &refactor_tokens) {
@@ -1106,7 +1111,7 @@ fn build_simple_mode_goal_from_instruction(instruction: &str, title: &str) -> St
             title
         )
     } else {
-        "요청한 기능/버그 수정을 코드 변경과 검증으로 완료한다.".to_string()
+        "요청한 작업을 수행하고 결과와 확인 근거를 함께 보고한다.".to_string()
     }
 }
 

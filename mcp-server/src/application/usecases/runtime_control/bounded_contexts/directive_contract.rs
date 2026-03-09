@@ -119,6 +119,8 @@ pub(in crate::application::usecases::runtime_control) fn build_directive_based_d
     force_feature_conversion: bool,
 ) -> Vec<String> {
     let mut dod = Vec::<String>::new();
+    let has_explicit_execution_contract =
+        !fields.target_files.is_empty() || !fields.verification_commands.is_empty();
 
     if let Some(goal) = fields
         .goal
@@ -137,8 +139,10 @@ pub(in crate::application::usecases::runtime_control) fn build_directive_based_d
             "대상 파일 변경 완료: {}",
             summarize_structured_field_list(&fields.target_files, 4, 80)
         ));
-    } else {
+    } else if force_feature_conversion {
         dod.push("코드 변경 범위를 명시하고 대상 소스 파일 수정을 완료한다.".to_string());
+    } else {
+        dod.push("작업 범위와 기대 결과를 산출물 및 최종 보고에 명시한다.".to_string());
     }
 
     if !fields.verification_commands.is_empty() {
@@ -146,8 +150,10 @@ pub(in crate::application::usecases::runtime_control) fn build_directive_based_d
             "검증 명령 통과: {}",
             summarize_structured_field_list(&fields.verification_commands, 3, 90)
         ));
-    } else {
+    } else if has_explicit_execution_contract || force_feature_conversion {
         dod.push("검증 명령을 최소 1개 이상 실행하고 결과를 보고한다.".to_string());
+    } else {
+        dod.push("필요한 확인 절차(분석/리뷰/테스트 등)를 선택해 결과를 보고한다.".to_string());
     }
 
     if !fields.non_goals.is_empty() {
@@ -161,18 +167,20 @@ pub(in crate::application::usecases::runtime_control) fn build_directive_based_d
         dod.push("정책 문구 반복이 아닌 기능 개발 산출물(코드+검증)로 완료한다.".to_string());
     }
 
-    super::super::push_unique_structured_value(
-        &mut dod,
-        "프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경(artifact-only 금지)",
-        8,
-        180,
-    );
-    super::super::push_unique_structured_value(
-        &mut dod,
-        "빌드·테스트 검증 명령이 모두 통과할 것(실패 시 원인 수정 후 재실행)",
-        8,
-        180,
-    );
+    if has_explicit_execution_contract || force_feature_conversion {
+        super::super::push_unique_structured_value(
+            &mut dod,
+            "프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경(artifact-only 금지)",
+            8,
+            180,
+        );
+        super::super::push_unique_structured_value(
+            &mut dod,
+            "빌드·테스트 검증 명령이 모두 통과할 것(실패 시 원인 수정 후 재실행)",
+            8,
+            180,
+        );
+    }
 
     while dod.len() < 3 {
         dod.push("Chief->Lead->Member 실행 및 REVIEW 근거를 산출물로 남긴다.".to_string());
@@ -327,6 +335,27 @@ mod tests {
             dod.iter()
                 .any(|item| item.contains("정책 문구 반복이 아닌 기능 개발 산출물"))
         );
+    }
+
+    #[test]
+    fn build_directive_based_dod_skips_code_change_guards_without_execution_contract() {
+        let mut fields = empty_fields();
+        fields.goal = Some("프로젝트 분석 결과 정리".to_string());
+
+        let dod = build_directive_based_dod(&fields, false);
+        assert!(
+            !dod.iter()
+                .any(|item| item.contains("프로젝트 소스 파일(.agentCompany/ 밖) 1개 이상 변경"))
+        );
+        assert!(
+            !dod.iter()
+                .any(|item| item.contains("빌드·테스트 검증 명령이 모두 통과할 것"))
+        );
+        assert!(
+            dod.iter()
+                .any(|item| item.contains("작업 범위와 기대 결과"))
+        );
+        assert!(dod.iter().any(|item| item.contains("필요한 확인 절차")));
     }
 
     #[test]

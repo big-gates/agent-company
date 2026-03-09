@@ -36,6 +36,7 @@ use super::{
     normalize_task_risk,
     parse_directive_structured_fields,
     parse_follow_up_repeat_confirmation,
+    prepare_directive_instruction_from_fields,
     push_log_message,
     push_stderr,
     push_stdout,
@@ -48,7 +49,6 @@ use super::{
     summarize_paths,
     task_requires_runtime_control_split_backlog_gate,
     truncate_with_ellipsis,
-    validate_code_change_only_directive,
     validate_required_structured_fields,
     work_id_timestamp_suffix,
 };
@@ -487,9 +487,16 @@ pub(super) async fn enqueue_server_follow_up_directive(
         )));
     }
 
-    let structured_fields = parse_directive_structured_fields(&raw_instruction, &task_title);
-    validate_required_structured_fields(&structured_fields)?;
-    validate_code_change_only_directive(&raw_instruction)?;
+    let prepared = prepare_directive_instruction_from_fields(
+        &raw_instruction,
+        risk_level,
+        parse_directive_structured_fields(&raw_instruction, &task_title),
+        &[],
+        None,
+        false,
+    )?;
+    let normalized_instruction = prepared.normalized_instruction;
+    let structured_fields = prepared.structured_fields;
     let directive_dod = build_directive_based_dod(&structured_fields, false);
     let structured_fields_for_record =
         (!structured_fields.is_empty()).then_some(structured_fields.clone());
@@ -509,7 +516,8 @@ pub(super) async fn enqueue_server_follow_up_directive(
             "현재 workdir에 등록된 에이전트가 없습니다. 에이전트를 먼저 생성해 주세요.".to_string(),
         ));
     }
-    let routed_chiefs = resolve_directive_target_chiefs(&agents, &Vec::new(), &raw_instruction)?;
+    let routed_chiefs =
+        resolve_directive_target_chiefs(&agents, &Vec::new(), &normalized_instruction)?;
     if routed_chiefs.is_empty() {
         return Err(ApplicationError::Validation(
             "follow-up directive를 라우팅할 chief를 찾지 못했습니다.".to_string(),
@@ -525,7 +533,7 @@ pub(super) async fn enqueue_server_follow_up_directive(
             directive_id: directive_id.clone(),
             workdir: workdir_key.to_string(),
             issued_by: "system-auto-followup".to_string(),
-            instruction: raw_instruction.clone(),
+            instruction: normalized_instruction.clone(),
             structured_fields: structured_fields_for_record,
             priority: normalized_priority,
             operating_mode: normalized_operating_mode.clone(),

@@ -349,13 +349,13 @@ impl Default for RuntimeConfig {
     }
 }
 
-struct PreparedDirectiveInstruction {
+pub(super) struct PreparedDirectiveInstruction {
     normalized_instruction: String,
     structured_fields: DirectiveStructuredFields,
     notices: Vec<String>,
 }
 
-fn prepare_directive_instruction_from_fields(
+pub(super) fn prepare_directive_instruction_from_fields(
     raw_instruction: &str,
     risk_level: &str,
     parsed_fields: DirectiveStructuredFields,
@@ -364,10 +364,6 @@ fn prepare_directive_instruction_from_fields(
     force_feature_conversion: bool,
 ) -> Result<PreparedDirectiveInstruction, ApplicationError> {
     let had_missing_required_fields = validate_required_structured_fields(&parsed_fields).is_err();
-    if had_missing_required_fields && looks_like_analysis_only_simple_mode_request(raw_instruction)
-    {
-        validate_code_change_only_directive(raw_instruction)?;
-    }
     let (mut structured_fields, notices) = if had_missing_required_fields {
         build_simple_mode_structured_fields(
             parsed_fields,
@@ -384,8 +380,6 @@ fn prepare_directive_instruction_from_fields(
         structured_fields = enforce_feature_development_structured_fields(structured_fields);
     }
 
-    validate_required_structured_fields(&structured_fields)?;
-
     let normalized_instruction = if force_feature_conversion {
         merge_instruction_with_forced_feature_conversion(raw_instruction, &structured_fields)
     } else if had_missing_required_fields {
@@ -393,8 +387,6 @@ fn prepare_directive_instruction_from_fields(
     } else {
         raw_instruction.trim().to_string()
     };
-
-    validate_code_change_only_directive(&normalized_instruction)?;
 
     Ok(PreparedDirectiveInstruction {
         normalized_instruction,
@@ -2310,6 +2302,9 @@ impl RuntimeControlService {
             } else {
                 (None, None, None)
             };
+        let has_target_files = !prepared.structured_fields.target_files.is_empty();
+        let has_verification_commands =
+            !prepared.structured_fields.verification_commands.is_empty();
 
         Ok(RuntimeDirectiveDraftResponse {
             ok: true,
@@ -2322,8 +2317,17 @@ impl RuntimeControlService {
             preview_summary,
             estimated_minutes: Some(estimated_minutes),
             checklist_items: vec![
-                "Scope(targetFiles) 경로를 확인했습니다.".to_string(),
-                "Verification commands를 실행 가능한 명령으로 확인했습니다.".to_string(),
+                if !has_target_files {
+                    "Scope(targetFiles)가 비어 있어 자유 형식 directive로 유지합니다.".to_string()
+                } else {
+                    "Scope(targetFiles) 경로를 확인했습니다.".to_string()
+                },
+                if !has_verification_commands {
+                    "Verification commands가 비어 있어 실행 단계에서 직접 선택할 수 있습니다."
+                        .to_string()
+                } else {
+                    "Verification commands를 실행 가능한 명령으로 확인했습니다.".to_string()
+                },
             ],
             notices: prepared.notices,
             estimated_cycles,
@@ -7109,9 +7113,16 @@ async fn enqueue_server_follow_up_directive(
         )));
     }
 
-    let structured_fields = parse_directive_structured_fields(&raw_instruction, &task_title);
-    validate_required_structured_fields(&structured_fields)?;
-    validate_code_change_only_directive(&raw_instruction)?;
+    let prepared = prepare_directive_instruction_from_fields(
+        &raw_instruction,
+        risk_level,
+        parse_directive_structured_fields(&raw_instruction, &task_title),
+        &[],
+        None,
+        false,
+    )?;
+    let normalized_instruction = prepared.normalized_instruction;
+    let structured_fields = prepared.structured_fields;
     let directive_dod = build_directive_based_dod(&structured_fields, false);
     let structured_fields_for_record =
         (!structured_fields.is_empty()).then_some(structured_fields.clone());
@@ -7131,7 +7142,8 @@ async fn enqueue_server_follow_up_directive(
             "현재 workdir에 등록된 에이전트가 없습니다. 에이전트를 먼저 생성해 주세요.".to_string(),
         ));
     }
-    let routed_chiefs = resolve_directive_target_chiefs(&agents, &Vec::new(), &raw_instruction)?;
+    let routed_chiefs =
+        resolve_directive_target_chiefs(&agents, &Vec::new(), &normalized_instruction)?;
     if routed_chiefs.is_empty() {
         return Err(ApplicationError::Validation(
             "follow-up directive를 라우팅할 chief를 찾지 못했습니다.".to_string(),
@@ -7147,7 +7159,7 @@ async fn enqueue_server_follow_up_directive(
             directive_id: directive_id.clone(),
             workdir: workdir_key.to_string(),
             issued_by: "system-auto-followup".to_string(),
-            instruction: raw_instruction.clone(),
+            instruction: normalized_instruction.clone(),
             structured_fields: structured_fields_for_record,
             priority: normalized_priority,
             operating_mode: normalized_operating_mode.clone(),
@@ -8126,7 +8138,7 @@ mod tests {
             draft
                 .non_goals
                 .iter()
-                .any(|item| item.contains("DB 스키마/운영 인프라"))
+                .any(|item| item.contains("운영 리스크가 큰 변경"))
         );
     }
 
@@ -8281,20 +8293,13 @@ mod tests {
         .expect("generic usability requests should be enriched");
 
         assert!(prepared.normalized_instruction.contains("goal:"));
-        assert!(
-            prepared
-                .normalized_instruction
-                .contains("기능 구현 후 빌드·타입체크 통과까지 완료한다.")
-                || prepared
-                    .normalized_instruction
-                    .contains("코드 변경과 검증으로 완료한다.")
-        );
+        assert!(prepared.normalized_instruction.contains("nonGoals:"));
         assert!(!prepared.structured_fields.target_files.is_empty());
         assert!(!prepared.structured_fields.verification_commands.is_empty());
     }
 
     #[test]
-    fn prepare_directive_instruction_from_fields_still_rejects_analysis_only_requests() {
+    fn prepare_directive_instruction_from_fields_allows_analysis_only_requests() {
         let parsed_fields = DirectiveStructuredFields {
             goal: None,
             target_files: vec![],
@@ -8316,19 +8321,18 @@ mod tests {
         let file_candidates =
             vec!["mcp-server/src/application/usecases/runtime_control.rs".to_string()];
 
-        let result = super::prepare_directive_instruction_from_fields(
+        let prepared = super::prepare_directive_instruction_from_fields(
             "백엔드 API 버그 원인을 분석해 주세요.",
             "low",
             parsed_fields,
             &file_candidates,
             Some(&project_context),
             false,
-        );
+        )
+        .expect("analysis-only requests should be accepted");
 
-        assert!(
-            result.is_err(),
-            "analysis-only requests must remain blocked"
-        );
+        assert!(prepared.normalized_instruction.contains("goal:"));
+        assert!(prepared.normalized_instruction.contains("nonGoals:"));
     }
 
     #[test]

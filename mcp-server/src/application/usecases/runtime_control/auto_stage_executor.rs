@@ -25,13 +25,6 @@ use super::git_worktree::{
     read_git_changed_path_fingerprints, read_git_changed_paths, read_git_current_branch,
     read_git_head_commit,
 };
-use super::work_classification::{
-    classify_changed_paths_by_fingerprints, classify_committed_work_changes,
-    classify_new_work_changes_with_fingerprints, collect_forbidden_template_source_paths,
-    collect_out_of_scope_source_paths, compute_target_file_hit_ratio, extract_verified_commands_from_stdout,
-    read_diff_stat_summary, read_review_diff_context, read_work_output_artifact_fingerprints,
-    summarize_head_range, RUNTIME_STDOUT_CAPTURE_FILE,
-};
 use super::project_analyzer;
 use super::quality_scoring::{
     check_reasoning_consistency, compute_review_quality_score, extract_dod_from_plan,
@@ -40,12 +33,19 @@ use super::quality_scoring::{
     load_dod_from_plan, parse_structured_plan, score_plan_confidence, score_plan_quality,
     score_reasoning_trace, score_work_context, validate_workstream_quality,
 };
+use super::work_classification::{
+    RUNTIME_STDOUT_CAPTURE_FILE, classify_changed_paths_by_fingerprints,
+    classify_committed_work_changes, classify_new_work_changes_with_fingerprints,
+    collect_forbidden_template_source_paths, collect_out_of_scope_source_paths,
+    compute_target_file_hit_ratio, extract_verified_commands_from_stdout, read_diff_stat_summary,
+    read_review_diff_context, read_work_output_artifact_fingerprints, summarize_head_range,
+};
 
 use super::{
-    RuntimeFailureKind, ContextDegradedReasonCode,
-    acquire_context_recovery_lock, attach_reason_codes, build_context_load_diagnostics,
-    build_retry_context, derive_context_failure_kind, detect_failure_kind,
-    missing_task_structured_fields, should_attempt_context_recovery, tagged_failure,
+    ContextDegradedReasonCode, RuntimeFailureKind, acquire_context_recovery_lock,
+    attach_reason_codes, build_context_load_diagnostics, build_retry_context,
+    derive_context_failure_kind, detect_failure_kind, should_attempt_context_recovery,
+    tagged_failure,
 };
 
 /// init_workspace 시 저장된 project-context.json을 우선 사용하고,
@@ -517,6 +517,17 @@ pub(super) async fn run_work_verification_commands(
     let verification_resolution = resolve_work_verification_commands(task, execution_root).await;
     let verification_commands = verification_resolution.commands;
     if verification_commands.is_empty() {
+        if task.target_files.is_empty() && task.verification_commands.is_empty() {
+            super::push_agent_stream_message(
+                push_tx,
+                workdir_string,
+                &selected_agent.id,
+                request_id,
+                "system",
+                "검증 명령과 targetFiles가 모두 미지정되어 자동 검증을 건너뜁니다.".to_string(),
+            );
+            return Ok(());
+        }
         let detail = if verification_resolution.reason_codes.is_empty() {
             "검증 명령을 확인할 수 없습니다.".to_string()
         } else {
@@ -632,15 +643,8 @@ pub(super) async fn execute_auto_stage_command(
     let workdir_path = execution_workdir.unwrap_or(workdir).to_path_buf();
     let workdir_string = workdir.to_string_lossy().to_string();
     let stage_started_at = std::time::Instant::now();
-
-    let missing_fields = missing_task_structured_fields(active_task);
-    if !missing_fields.is_empty() {
-        let reason = tagged_failure(
-            RuntimeFailureKind::DirectiveFieldMissing,
-            format!("필수 structured fields 누락: {}", missing_fields.join(", ")).as_str(),
-        );
-        return super::CommandExecutionOutcome::failed(reason);
-    }
+    let enforce_work_change = enforce_work_change
+        && (!active_task.target_files.is_empty() || !active_task.verification_commands.is_empty());
 
     // --- One-time setup (before any attempt) ---
     let init_request_id = format!("auto-init-{}", uuid::Uuid::new_v4());
@@ -727,8 +731,12 @@ pub(super) async fn execute_auto_stage_command(
 
     // Phase 53: worker 에이전트는 chief-brief.md를 plan_context 앞에 prepend한다.
     // orchestrator 본인은 이미 plan_context가 자기 산출물이므로 제외한다.
-    let plan_context = if stage == "WORK" && selected_agent.org_level != "orchestrator" && selected_agent.org_level != "chief" {
-        let chief_brief = super::load_chief_brief_for_subordinate(workdir, &active_task.work_id).await;
+    let plan_context = if stage == "WORK"
+        && selected_agent.org_level != "orchestrator"
+        && selected_agent.org_level != "chief"
+    {
+        let chief_brief =
+            super::load_chief_brief_for_subordinate(workdir, &active_task.work_id).await;
         match (chief_brief, plan_context) {
             (Some(brief), Some(pc)) => Some(format!("{}\n\n---\n\n{}", brief, pc)),
             (Some(brief), None) => Some(brief),
@@ -746,7 +754,8 @@ pub(super) async fn execute_auto_stage_command(
     };
 
     // Layer 4: 프롬프트 진화 genome modifier 로드
-    let evo_modifiers_str: Option<String> = super::load_evo_modifiers(workdir, &active_task.work_id).await;
+    let evo_modifiers_str: Option<String> =
+        super::load_evo_modifiers(workdir, &active_task.work_id).await;
 
     // Phase 34: WORK/SOLO_EXECUTE 단계는 더 많은 파일·글자를 허용해 코드 컨텍스트를 강화
     let (code_ctx_max_files, code_ctx_max_chars) = if stage == "WORK" || stage == "SOLO_EXECUTE" {
@@ -921,12 +930,8 @@ pub(super) async fn execute_auto_stage_command(
     // Phase R3: REVIEW Deep Analysis — 리뷰 전 계획-구현 gap 분석
     let review_checklist_str = if stage == "REVIEW" {
         // plan_context와 diff_content를 사용해 사전 분석 수행
-        let diff_for_analysis = diff_stat_str
-            .as_deref()
-            .unwrap_or("");
-        let plan_for_analysis = plan_context
-            .as_deref()
-            .unwrap_or("");
+        let diff_for_analysis = diff_stat_str.as_deref().unwrap_or("");
+        let plan_for_analysis = plan_context.as_deref().unwrap_or("");
 
         let pre_analysis = super::reasoning_engine::execute_review_pre_analysis(
             plan_for_analysis,
@@ -1231,7 +1236,9 @@ pub(super) async fn execute_auto_stage_command(
             ),
         );
     }
-    let reasoning_pre_pass_str = reasoning_result.as_ref().map(|r| r.reasoning_document.as_str());
+    let reasoning_pre_pass_str = reasoning_result
+        .as_ref()
+        .map(|r| r.reasoning_document.as_str());
 
     let pre_worktree_snapshot = {
         if let Some(paths) = read_git_changed_paths(&workdir_path).await {
@@ -1443,9 +1450,9 @@ pub(super) async fn execute_auto_stage_command(
             diff_stat_str.as_deref(),           // param 20 — Phase 37
             agentic_plan_ctx.as_deref(),        // param 21 — Phase 46
             snapshot_context_str.as_deref(),    // param 22 — Phase 58 WORK 스냅샷
-            reasoning_pre_pass_str,              // param 23 — Phase R1 사전 추론 분석
-            uncertainty_warning_str.as_deref(),   // param 24 — Phase R5 불확실성 경고
-            evo_modifiers_str.as_deref(),          // param 25 — Layer 4 프롬프트 진화 genome modifier
+            reasoning_pre_pass_str,             // param 23 — Phase R1 사전 추론 분석
+            uncertainty_warning_str.as_deref(), // param 24 — Phase R5 불확실성 경고
+            evo_modifiers_str.as_deref(),       // param 25 — Layer 4 프롬프트 진화 genome modifier
         );
         let command_with_language = build_agent_instruction(
             &raw_command,
@@ -1790,9 +1797,11 @@ pub(super) async fn execute_auto_stage_command(
             }
             // Phase 58: WORK/SOLO_EXECUTE 실패 시 stdout 스냅샷 저장 → 재시도 시 컨텍스트로 활용
             if is_work_like {
-                super::save_work_snapshot(workdir, &active_task.work_id, &stdout_capture_path).await;
+                super::save_work_snapshot(workdir, &active_task.work_id, &stdout_capture_path)
+                    .await;
                 // 다음 attempt에서 로드할 수 있도록 즉시 반영
-                snapshot_context_str = super::load_last_work_snapshot(workdir, &active_task.work_id).await;
+                snapshot_context_str =
+                    super::load_last_work_snapshot(workdir, &active_task.work_id).await;
             }
             last_outcome = super::CommandExecutionOutcome::failed(normalized_reason);
             continue 'attempt_loop;
@@ -1917,11 +1926,10 @@ pub(super) async fn execute_auto_stage_command(
             let plan_content = tokio::fs::read_to_string(&plan_file)
                 .await
                 .unwrap_or_default();
-            let reasoning_trace_for_gate = tokio::fs::read_to_string(
-                work_output_dir.join("reasoning-trace.md"),
-            )
-            .await
-            .unwrap_or_default();
+            let reasoning_trace_for_gate =
+                tokio::fs::read_to_string(work_output_dir.join("reasoning-trace.md"))
+                    .await
+                    .unwrap_or_default();
             let plan_score = match super::reasoning_engine::evaluate_plan_quality_semantic(
                 &plan_content,
                 &reasoning_trace_for_gate,
@@ -2088,14 +2096,18 @@ pub(super) async fn execute_auto_stage_command(
                         .as_ref()
                         .map(|r| r.key_risks.clone())
                         .unwrap_or_default();
-                    let recent_episodes = super::experience_store::load_recent_episodes(workdir, 20).await;
-                    let calibration = super::reasoning_engine::compute_calibration_factor(&recent_episodes);
-                    let calibrated = ((confidence_score as f64) * calibration).round().min(100.0) as u32;
+                    let recent_episodes =
+                        super::experience_store::load_recent_episodes(workdir, 20).await;
+                    let calibration =
+                        super::reasoning_engine::compute_calibration_factor(&recent_episodes);
+                    let calibrated =
+                        ((confidence_score as f64) * calibration).round().min(100.0) as u32;
                     let conf_json = serde_json::json!({
                         "confidenceScore": confidence_score,
                         "uncertaintyAreas": uncertainty_areas,
                         "calibratedConfidence": calibrated,
-                    }).to_string();
+                    })
+                    .to_string();
                     let _ = tokio::fs::write(&conf_path, conf_json).await;
                 }
             }
@@ -2286,7 +2298,9 @@ pub(super) async fn execute_auto_stage_command(
                     &reasoning_content,
                     active_task,
                     execution_settings,
-                ).await {
+                )
+                .await
+                {
                     super::push_agent_stream_message(
                         push_tx,
                         &workdir_string,
@@ -2421,7 +2435,8 @@ pub(super) async fn execute_auto_stage_command(
 
         if stage == "WORK" && (selected_agent.org_level == "lead") {
             // Legacy: lead handoff validation (no-op in 2-tier model)
-            if let Err(issues) = super::validate_lead_work_handoff_artifacts(&work_output_dir).await {
+            if let Err(issues) = super::validate_lead_work_handoff_artifacts(&work_output_dir).await
+            {
                 let issue_summary = truncate_with_ellipsis(&issues.join(" | "), 600);
                 let reason = format!("lead handoff 산출물 포맷 검증 실패: {}", issue_summary);
                 super::push_agent_stream_message(
@@ -2976,5 +2991,3 @@ Owner는 git ls-files로 확인한 실제 경로를 기반으로 조정하세요
         "복잡도 분석: 파일수={file_count} DoD수={dod_count} 점수={score}/40\n{template}"
     ))
 }
-
-
