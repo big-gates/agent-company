@@ -25,6 +25,95 @@ enum ReasoningProvider {
     None,
 }
 
+fn resolve_reasoning_cli_provider(provider_name: &str) -> Option<ReasoningProvider> {
+    let binary_name = match provider_name {
+        "claude" => "claude",
+        "gemini" => "gemini",
+        "codex" => "codex",
+        _ => "claude",
+    };
+    if let Some(bin) = runtime_environment::find_binary_in_path(binary_name) {
+        return Some(ReasoningProvider::Cli {
+            binary: bin,
+            provider: provider_name.to_string(),
+        });
+    }
+
+    // CLI fallback paths (claude-specific)
+    if binary_name == "claude" {
+        let candidates = [
+            PathBuf::from("/Users")
+                .join(std::env::var("USER").unwrap_or_default())
+                .join(".local/bin/claude"),
+            PathBuf::from("/usr/local/bin/claude"),
+            PathBuf::from("/opt/homebrew/bin/claude"),
+        ];
+        for candidate in &candidates {
+            if runtime_environment::is_executable_file(candidate) {
+                return Some(ReasoningProvider::Cli {
+                    binary: candidate.clone(),
+                    provider: provider_name.to_string(),
+                });
+            }
+        }
+    }
+
+    None
+}
+
+fn resolve_reasoning_api_provider(
+    settings: &RuntimeExecutionSettings,
+    provider_name: &str,
+) -> Option<ReasoningProvider> {
+    let api_key = match provider_name {
+        "claude" => std::env::var("ANTHROPIC_API_KEY").ok(),
+        "gemini" => std::env::var("GEMINI_API_KEY").ok(),
+        _ => std::env::var("ANTHROPIC_API_KEY").ok(),
+    }?;
+
+    let key = api_key.trim();
+    if key.is_empty() {
+        return None;
+    }
+
+    let model = settings
+        .reasoning_model
+        .clone()
+        .unwrap_or_else(|| "claude-sonnet-4-6".to_string());
+    let budget = settings.reasoning_thinking_budget.unwrap_or(8000);
+    Some(ReasoningProvider::Api {
+        key: key.to_string(),
+        model,
+        thinking_budget: budget,
+    })
+}
+
+fn resolve_reasoning_provider_name(settings: &RuntimeExecutionSettings) -> String {
+    if let Some(provider_name) = settings
+        .reasoning_provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return provider_name.to_string();
+    }
+
+    for candidate in ["claude", "codex", "gemini"] {
+        if resolve_reasoning_cli_provider(candidate).is_some() {
+            return candidate.to_string();
+        }
+    }
+
+    "claude".to_string()
+}
+
+fn fallback_reasoning_cli_provider_names(primary: &str) -> Vec<&'static str> {
+    ["codex", "claude", "gemini"]
+        .into_iter()
+        .filter(|candidate| *candidate != primary)
+        .collect()
+}
+
 /// Phase R1: PLAN 사전 추론 분석 결과
 pub(super) struct ReasoningPrePassResult {
     pub reasoning_document: String,
@@ -55,61 +144,44 @@ pub(super) struct ReviewPreAnalysis {
 // ── Provider Resolution ────────────────────────────────────────────────────
 
 fn resolve_reasoning_provider(settings: &RuntimeExecutionSettings) -> ReasoningProvider {
-    let provider_name = settings.reasoning_provider.as_deref().unwrap_or("claude");
+    let provider_name = resolve_reasoning_provider_name(settings);
 
-    // 1순위: CLI binary
-    let binary_name = match provider_name {
-        "claude" => "claude",
-        "gemini" => "gemini",
-        "codex" => "codex",
-        _ => "claude",
-    };
-    if let Some(bin) = runtime_environment::find_binary_in_path(binary_name) {
-        return ReasoningProvider::Cli {
-            binary: bin,
-            provider: provider_name.to_string(),
-        };
-    }
-    // CLI fallback paths (claude-specific)
-    if binary_name == "claude" {
-        let candidates = [
-            PathBuf::from("/Users")
-                .join(std::env::var("USER").unwrap_or_default())
-                .join(".local/bin/claude"),
-            PathBuf::from("/usr/local/bin/claude"),
-            PathBuf::from("/opt/homebrew/bin/claude"),
-        ];
-        for candidate in &candidates {
-            if runtime_environment::is_executable_file(candidate) {
-                return ReasoningProvider::Cli {
-                    binary: candidate.clone(),
-                    provider: provider_name.to_string(),
-                };
-            }
-        }
+    if let Some(provider) = resolve_reasoning_cli_provider(&provider_name) {
+        return provider;
     }
 
-    // 2순위: API key
-    let api_key = match provider_name {
-        "claude" => std::env::var("ANTHROPIC_API_KEY").ok(),
-        "gemini" => std::env::var("GEMINI_API_KEY").ok(),
-        _ => std::env::var("ANTHROPIC_API_KEY").ok(),
-    };
-    if let Some(key) = api_key.filter(|k| !k.trim().is_empty()) {
-        let model = settings
-            .reasoning_model
-            .clone()
-            .unwrap_or_else(|| "claude-sonnet-4-6".to_string());
-        let budget = settings.reasoning_thinking_budget.unwrap_or(8000);
-        return ReasoningProvider::Api {
-            key,
-            model,
-            thinking_budget: budget,
-        };
+    if let Some(provider) = resolve_reasoning_api_provider(settings, &provider_name) {
+        return provider;
     }
 
     // 3순위: fallback
     ReasoningProvider::None
+}
+
+fn preview_cli_stream(text: &str, limit: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    let preview: String = trimmed.chars().take(limit).collect();
+    if trimmed.chars().count() > limit {
+        format!("{preview}...")
+    } else {
+        preview
+    }
+}
+
+fn format_reasoning_cli_failure(stdout: &str, stderr: &str) -> String {
+    let stdout_preview = preview_cli_stream(stdout, 180);
+    let stderr_preview = preview_cli_stream(stderr, 180);
+
+    match (stderr_preview.is_empty(), stdout_preview.is_empty()) {
+        (false, false) => format!("stderr={stderr_preview} | stdout={stdout_preview}"),
+        (false, true) => stderr_preview,
+        (true, false) => format!("stdout={stdout_preview}"),
+        (true, true) => "stdout/stderr 모두 비어 있습니다.".to_string(),
+    }
 }
 
 // ── CLI Execution ──────────────────────────────────────────────────────────
@@ -143,10 +215,11 @@ async fn execute_reasoning_via_cli(
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
         return Err(format!(
             "reasoning CLI 종료코드 {:?}: {}",
             output.status.code(),
-            stderr.chars().take(300).collect::<String>()
+            format_reasoning_cli_failure(&stdout, &stderr)
         ));
     }
 
@@ -251,6 +324,8 @@ async fn execute_with_fallback(
     settings: &RuntimeExecutionSettings,
     prompt: &str,
 ) -> Option<(String, String)> {
+    let provider_name = resolve_reasoning_provider_name(settings);
+    let explicit_provider = settings.reasoning_provider.is_some();
     let provider = resolve_reasoning_provider(settings);
 
     match &provider {
@@ -258,29 +333,34 @@ async fn execute_with_fallback(
             match execute_with_provider(&provider, prompt).await {
                 Ok(result) => return Some(result),
                 Err(e) => {
-                    tracing::warn!("reasoning CLI 실패, API fallback 시도: {e}");
+                    tracing::warn!("reasoning CLI 실패, fallback 시도: {e}");
                     // CLI 실패 → API fallback 시도
-                    let provider_name = settings.reasoning_provider.as_deref().unwrap_or("claude");
-                    let api_key = match provider_name {
-                        "claude" => std::env::var("ANTHROPIC_API_KEY").ok(),
-                        "gemini" => std::env::var("GEMINI_API_KEY").ok(),
-                        _ => std::env::var("ANTHROPIC_API_KEY").ok(),
-                    };
-                    if let Some(key) = api_key.filter(|k| !k.trim().is_empty()) {
-                        let model = settings
-                            .reasoning_model
-                            .clone()
-                            .unwrap_or_else(|| "claude-sonnet-4-6".to_string());
-                        let budget = settings.reasoning_thinking_budget.unwrap_or(8000);
-                        let fallback = ReasoningProvider::Api {
-                            key,
-                            model,
-                            thinking_budget: budget,
-                        };
+                    if let Some(fallback) = resolve_reasoning_api_provider(settings, &provider_name)
+                    {
                         match execute_with_provider(&fallback, prompt).await {
                             Ok(result) => return Some(result),
                             Err(e2) => {
                                 tracing::warn!("reasoning API fallback도 실패: {e2}");
+                            }
+                        }
+                    }
+
+                    if !explicit_provider {
+                        for alternate_provider_name in
+                            fallback_reasoning_cli_provider_names(&provider_name)
+                        {
+                            let Some(alternate_provider) =
+                                resolve_reasoning_cli_provider(alternate_provider_name)
+                            else {
+                                continue;
+                            };
+                            match execute_with_provider(&alternate_provider, prompt).await {
+                                Ok(result) => return Some(result),
+                                Err(e3) => {
+                                    tracing::warn!(
+                                        "reasoning 대체 CLI({alternate_provider_name})도 실패: {e3}"
+                                    );
+                                }
                             }
                         }
                     }
@@ -1096,5 +1176,38 @@ fn extract_json_block(text: &str) -> Option<String> {
         Some(text[start..end].to_string())
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        fallback_reasoning_cli_provider_names, format_reasoning_cli_failure, preview_cli_stream,
+    };
+
+    #[test]
+    fn reasoning_cli_failure_uses_stdout_when_stderr_empty() {
+        let detail = format_reasoning_cli_failure("Not logged in · Please run /login", "");
+        assert_eq!(detail, "stdout=Not logged in · Please run /login");
+    }
+
+    #[test]
+    fn reasoning_cli_failure_includes_both_streams_when_available() {
+        let detail = format_reasoning_cli_failure("stdout detail", "stderr detail");
+        assert_eq!(detail, "stderr=stderr detail | stdout=stdout detail");
+    }
+
+    #[test]
+    fn preview_cli_stream_truncates_long_output() {
+        let source = "a".repeat(181);
+        let preview = preview_cli_stream(&source, 180);
+        assert_eq!(preview.len(), 183);
+        assert!(preview.ends_with("..."));
+    }
+
+    #[test]
+    fn fallback_reasoning_cli_provider_names_excludes_primary() {
+        let names = fallback_reasoning_cli_provider_names("claude");
+        assert_eq!(names, vec!["codex", "gemini"]);
     }
 }
