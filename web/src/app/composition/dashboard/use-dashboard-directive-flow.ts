@@ -2,6 +2,15 @@ import { useState } from "react";
 import { useMutation, type QueryClient } from "@tanstack/react-query";
 
 import {
+  buildSimpleDirectiveDraftEdit,
+  canSubmitDashboardSimpleDraft,
+  isDashboardDirectiveSubmitDisabled,
+  isDashboardSimpleDraftReady,
+  shouldResetDashboardSimpleDraft,
+  updateDashboardSimpleDraftChecklist,
+  updateDashboardSimpleDraftEdit,
+} from "@/app/composition/dashboard/dashboard-directive-flow-helpers";
+import {
   EMPTY_SIMPLE_DRAFT_CHECKLIST,
   type DashboardDirectiveInputMode,
   type SimpleDirectiveDraftEditable,
@@ -61,15 +70,16 @@ export function useDashboardDirectiveFlow({
 
   const isSimpleDirectiveMode = directiveInputMode === "simple";
   const directiveInstructionTrimmed = directiveInstruction.trim();
-  const hasSimpleDraftReady =
-    isSimpleDirectiveMode &&
-    !!simpleDirectiveDraft &&
-    !!simpleDirectiveDraftEdit &&
-    simpleDirectiveDraft.sourceInstruction.trim() === directiveInstructionTrimmed;
-  const canSubmitSimpleDraft =
-    hasSimpleDraftReady &&
-    simpleDraftChecklist.scopeReviewed &&
-    simpleDraftChecklist.verificationReviewed;
+  const hasSimpleDraftReady = isDashboardSimpleDraftReady({
+    directiveInstructionTrimmed,
+    isSimpleDirectiveMode,
+    simpleDirectiveDraft,
+    simpleDirectiveDraftEdit,
+  });
+  const canSubmitSimpleDraft = canSubmitDashboardSimpleDraft({
+    hasSimpleDraftReady,
+    simpleDraftChecklist,
+  });
 
   const resetSimpleDirectiveDraftState = () => {
     setSimpleDirectiveDraft(null);
@@ -87,14 +97,12 @@ export function useDashboardDirectiveFlow({
       }),
     onSuccess: (response) => {
       setSimpleDirectiveDraft(response);
-      setSimpleDirectiveDraftEdit({
-        goal: response.goal?.trim() || "",
-        targetFilesText: joinSimpleDraftItems(response.targetFiles ?? []),
-        verificationCommandsText: joinSimpleDraftItems(
-          response.verificationCommands ?? [],
-        ),
-        nonGoalsText: joinSimpleDraftItems(response.nonGoals ?? []),
-      });
+      setSimpleDirectiveDraftEdit(
+        buildSimpleDirectiveDraftEdit({
+          joinSimpleDraftItems,
+          response,
+        }),
+      );
       setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
       setDirectiveMessage("간단 모드 초안을 생성했습니다. scope/검증을 확인한 뒤 실행해 주세요.");
     },
@@ -136,12 +144,15 @@ export function useDashboardDirectiveFlow({
     },
   });
 
-  const directiveSubmitDisabled =
-    submitDirectiveMutation.isPending ||
-    draftDirectiveMutation.isPending ||
-    !normalizedWorkdir ||
-    !hasChiefTarget ||
-    (isSimpleDirectiveMode && hasSimpleDraftReady && !canSubmitSimpleDraft);
+  const directiveSubmitDisabled = isDashboardDirectiveSubmitDisabled({
+    canSubmitSimpleDraft,
+    draftDirectivePending: draftDirectiveMutation.isPending,
+    hasChiefTarget,
+    hasSimpleDraftReady,
+    isSimpleDirectiveMode,
+    normalizedWorkdir,
+    submitDirectivePending: submitDirectiveMutation.isPending,
+  });
 
   const handleDirectiveHeroSubmit = () => {
     const trimmed = directiveInstructionTrimmed;
@@ -178,10 +189,7 @@ export function useDashboardDirectiveFlow({
 
   const handleDirectiveInstructionChange = (nextInstruction: string) => {
     setDirectiveInstruction(nextInstruction);
-    if (
-      simpleDirectiveDraft &&
-      simpleDirectiveDraft.sourceInstruction.trim() !== nextInstruction.trim()
-    ) {
+    if (shouldResetDashboardSimpleDraft({ nextInstruction, simpleDirectiveDraft })) {
       resetSimpleDirectiveDraftState();
     }
   };
@@ -194,42 +202,40 @@ export function useDashboardDirectiveFlow({
   const handleSimpleDraftGoalChange = (value: string) => {
     setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
     setSimpleDirectiveDraftEdit((previous) =>
-      previous ? { ...previous, goal: value } : previous,
+      updateDashboardSimpleDraftEdit(previous, "goal", value),
     );
   };
 
   const handleSimpleDraftTargetFilesChange = (value: string) => {
     setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
     setSimpleDirectiveDraftEdit((previous) =>
-      previous ? { ...previous, targetFilesText: value } : previous,
+      updateDashboardSimpleDraftEdit(previous, "targetFilesText", value),
     );
   };
 
   const handleSimpleDraftVerificationCommandsChange = (value: string) => {
     setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
     setSimpleDirectiveDraftEdit((previous) =>
-      previous ? { ...previous, verificationCommandsText: value } : previous,
+      updateDashboardSimpleDraftEdit(previous, "verificationCommandsText", value),
     );
   };
 
   const handleSimpleDraftNonGoalsChange = (value: string) => {
     setSimpleDraftChecklist(EMPTY_SIMPLE_DRAFT_CHECKLIST);
     setSimpleDirectiveDraftEdit((previous) =>
-      previous ? { ...previous, nonGoalsText: value } : previous,
+      updateDashboardSimpleDraftEdit(previous, "nonGoalsText", value),
     );
   };
 
   const handleScopeReviewedChange = (checked: boolean) => {
     setSimpleDraftChecklist((previous) => ({
-      ...previous,
-      scopeReviewed: checked,
+      ...updateDashboardSimpleDraftChecklist(previous, "scopeReviewed", checked),
     }));
   };
 
   const handleVerificationReviewedChange = (checked: boolean) => {
     setSimpleDraftChecklist((previous) => ({
-      ...previous,
-      verificationReviewed: checked,
+      ...updateDashboardSimpleDraftChecklist(previous, "verificationReviewed", checked),
     }));
   };
 
