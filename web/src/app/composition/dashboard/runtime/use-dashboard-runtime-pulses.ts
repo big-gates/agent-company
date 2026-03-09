@@ -1,17 +1,15 @@
 import { type Dispatch, type MutableRefObject, type SetStateAction, useEffect } from "react";
 
 import {
-  appendDashboardPulse,
-  buildDashboardPulseId,
-  scheduleDashboardPulseCleanup,
-  scheduleDashboardReceivingFlash,
-} from "@/app/composition/dashboard/runtime/dashboard-runtime-pulse-helpers";
-import {
   buildCurrentActivityMap,
   resolveNewlyActivatedCommandTargets,
   resolveNewlyReportingAgents,
 } from "@/app/composition/dashboard/runtime/dashboard-runtime-activity-orchestration";
 import type { Pulse } from "@/app/composition/dashboard/runtime/dashboard-runtime-activity-types";
+import {
+  dispatchDashboardCommandPulse,
+  dispatchDashboardReportingPulse,
+} from "@/app/composition/dashboard/runtime/dashboard-runtime-pulse-dispatch-helpers";
 import type { Agent } from "@/features/agent-management/model/types";
 import type { RuntimeEvent } from "@/features/runtime-control/model/runtime-types";
 
@@ -37,41 +35,21 @@ export function useDashboardRuntimePulses({
 
     resolveNewlyReportingAgents(agents, currentActivity, previousActivityRef.current).forEach(
       (agent) => {
-        const pulseId = buildDashboardPulseId(agent.id, "report");
-        const targetId = agent.reportsTo!;
-        appendDashboardPulse({
-          pulse: { from: agent.id, to: targetId, id: pulseId },
-          setPulses: setReportingPulses,
-        });
-        scheduleDashboardReceivingFlash({
+        dispatchDashboardReportingPulse({
+          agent,
           setReceivingState,
-          targetId,
-          triggerDelayMs: 1500,
-        });
-        scheduleDashboardPulseCleanup({
-          pulseId,
-          setPulses: setReportingPulses,
-          ttlMs: 1500,
+          setReportingPulses,
         });
       },
     );
 
     resolveNewlyActivatedCommandTargets(agents, currentActivity, previousActivityRef.current).forEach(
       ({ from, to }) => {
-        const pulseId = buildDashboardPulseId(from, "cmd", to);
-        appendDashboardPulse({
-          pulse: { from, to, id: pulseId },
-          setPulses: setCommandPulses,
-        });
-        scheduleDashboardReceivingFlash({
+        dispatchDashboardCommandPulse({
+          from,
+          setCommandPulses,
           setReceivingState,
-          targetId: to,
-          triggerDelayMs: 1000,
-        });
-        scheduleDashboardPulseCleanup({
-          pulseId,
-          setPulses: setCommandPulses,
-          ttlMs: 1000,
+          to,
         });
       },
     );
