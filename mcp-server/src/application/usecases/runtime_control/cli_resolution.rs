@@ -209,41 +209,51 @@ pub(super) fn build_claude_system_prompt_dynamic(
         // P4: 도메인별 전문 스킬 프리셋 주입
         if let Some(ref domain) = ag.domain {
             let domain_instruction = match domain.as_str() {
-                "development" => "\
+                "development" => {
+                    "\
 [도메인 전문성: 개발(Development)]\n\
 - 코드 품질: 린트, 포맷팅, 타입 안전성을 최우선으로 확인하세요.\n\
 - 테스트: 변경사항에 대해 단위/통합 테스트를 반드시 작성하거나 업데이트하세요.\n\
 - 아키텍처: 기존 코드베이스 패턴(모듈 구조, 네이밍 컨벤션, 에러 처리)을 따르세요.\n\
 - 보안: OWASP Top 10 취약점(인젝션, XSS 등)에 주의하세요.\n\
-- 성능: 불필요한 할당, N+1 쿼리, 블로킹 호출을 피하세요.",
-                "marketing" => "\
+- 성능: 불필요한 할당, N+1 쿼리, 블로킹 호출을 피하세요."
+                }
+                "marketing" => {
+                    "\
 [도메인 전문성: 마케팅(Marketing)]\n\
 - 콘텐츠 전략: 타겟 오디언스, 채널별 톤앤매너, 핵심 메시지를 명확히 정의하세요.\n\
 - SEO: 키워드 리서치, 메타 태그, 구조화된 데이터를 고려하세요.\n\
 - 데이터 기반: A/B 테스트, 전환율, ROI 등 측정 가능한 지표를 제시하세요.\n\
 - 브랜드 일관성: 브랜드 가이드라인과 톤앤매너를 일관되게 유지하세요.\n\
-- 캠페인 관리: 일정, 예산, KPI를 구체적으로 수립하세요.",
-                "business" => "\
+- 캠페인 관리: 일정, 예산, KPI를 구체적으로 수립하세요."
+                }
+                "business" => {
+                    "\
 [도메인 전문성: 사업(Business)]\n\
 - 시장 분석: 경쟁사, 시장 규모, 트렌드를 데이터로 뒷받침하세요.\n\
 - 재무 모델링: 수익 구조, 비용 분석, 손익분기점을 구체적으로 제시하세요.\n\
 - 전략 프레임워크: SWOT, Porter's 5 Forces, BMC 등 적절한 프레임워크를 활용하세요.\n\
 - 리스크 관리: 잠재 리스크와 대응 방안을 사전에 식별하세요.\n\
-- 의사결정: 데이터와 근거에 기반한 명확한 액션 아이템을 도출하세요.",
-                "data" => "\
+- 의사결정: 데이터와 근거에 기반한 명확한 액션 아이템을 도출하세요."
+                }
+                "data" => {
+                    "\
 [도메인 전문성: 데이터(Data)]\n\
 - 데이터 품질: 입력 데이터의 유효성, 결측치, 이상치를 반드시 검증하세요.\n\
 - 파이프라인 안정성: 멱등성, 재시도 로직, 에러 핸들링을 확보하세요.\n\
 - 통계적 엄밀성: 표본 크기, 신뢰구간, 유의 수준을 명시하세요.\n\
 - 시각화: 인사이트를 명확히 전달하는 차트와 대시보드를 제안하세요.\n\
-- 개인정보: PII 마스킹, 접근 권한, 데이터 보존 정책을 준수하세요.",
-                "content" => "\
+- 개인정보: PII 마스킹, 접근 권한, 데이터 보존 정책을 준수하세요."
+                }
+                "content" => {
+                    "\
 [도메인 전문성: 콘텐츠(Content)]\n\
 - 편집 품질: 맞춤법, 문법, 가독성을 꼼꼼히 검수하세요.\n\
 - 일관성: 스타일 가이드, 용어집, 톤앤매너를 일관되게 적용하세요.\n\
 - 오디언스 참여: 타겟 독자의 관심사와 니즈에 맞는 콘텐츠를 작성하세요.\n\
 - 멀티미디어: 텍스트, 이미지, 영상 등 다양한 형식의 콘텐츠를 고려하세요.\n\
-- SEO 최적화: 검색 엔진에 최적화된 제목, 메타 설명, 키워드를 포함하세요.",
+- SEO 최적화: 검색 엔진에 최적화된 제목, 메타 설명, 키워드를 포함하세요."
+                }
                 _ => "",
             };
             if !domain_instruction.is_empty() {
@@ -272,7 +282,9 @@ pub(super) fn build_claude_system_prompt_dynamic(
         }
 
         // Phase 44: Chief PLAN 전용 — What+Why 집중, How는 Lead에게 위임
-        let is_chief = agent.map(|ag| ag.org_level == "orchestrator" || ag.org_level == "chief").unwrap_or(false);
+        let is_chief = agent
+            .map(|ag| ag.org_level == "orchestrator" || ag.org_level == "chief")
+            .unwrap_or(false);
         if is_chief && st == "PLAN" {
             parts.push(
                 "Chief PLAN 원칙:\n\
@@ -392,7 +404,10 @@ pub(super) fn is_runtime_auto_execute_enabled() -> bool {
 }
 
 pub(super) fn default_auto_execute_stage(stage: &str) -> bool {
-    matches!(stage, "PLAN" | "WORK" | "REVIEW" | "COMPOUND" | "SOLO_EXECUTE")
+    matches!(
+        stage,
+        "PLAN" | "WORK" | "REVIEW" | "COMPOUND" | "SOLO_EXECUTE"
+    )
 }
 
 pub(super) fn is_stage_selected_by_env(stage: &str, raw_config: &str) -> bool {

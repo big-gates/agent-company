@@ -240,8 +240,7 @@ fn is_valid_rag_engine_root(path: &Path) -> bool {
 }
 
 fn is_valid_learning_engine_root(path: &Path) -> bool {
-    path.join("learning_engine").join("cli.py").exists()
-        && path.join("pyproject.toml").exists()
+    path.join("learning_engine").join("cli.py").exists() && path.join("pyproject.toml").exists()
 }
 
 /// learning-engine 디렉토리를 자동 탐색한다 (rag-engine과 유사한 패턴).
@@ -263,10 +262,7 @@ pub(super) fn discover_learning_engine_root() -> Option<PathBuf> {
     }
 
     let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let candidates = vec![
-        cwd.join("learning-engine"),
-        cwd.join("../learning-engine"),
-    ];
+    let candidates = vec![cwd.join("learning-engine"), cwd.join("../learning-engine")];
 
     candidates
         .into_iter()

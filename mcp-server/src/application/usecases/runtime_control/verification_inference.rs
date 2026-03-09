@@ -8,14 +8,11 @@ use tokio::{fs, process::Command, sync::broadcast};
 
 use crate::{
     application::ports::outbound::RuntimeUserAgent,
-    domain::runtime::{
-        entities::WorkTask,
-        rag_context_policy::truncate_with_ellipsis,
-    },
+    domain::runtime::{entities::WorkTask, rag_context_policy::truncate_with_ellipsis},
 };
 
-use super::{RuntimeFailureKind, tagged_failure};
 use super::project_analyzer;
+use super::{RuntimeFailureKind, tagged_failure};
 
 #[derive(Debug, Default)]
 struct VerificationResolution {

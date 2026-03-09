@@ -42,7 +42,9 @@ pub(super) async fn run_reflection_pass(args: ReflectionArgs) -> Option<(String,
         if let Ok(api_key) = std::env::var("ANTHROPIC_API_KEY")
             && !api_key.trim().is_empty()
         {
-            match reflect_with_claude_api(&api_key, &prompt, &args.work_id, is_failure, is_solo).await {
+            match reflect_with_claude_api(&api_key, &prompt, &args.work_id, is_failure, is_solo)
+                .await
+            {
                 Ok(content) => {
                     let msg = format!("[reflection] Claude API 완료: {}", args.work_id);
                     push_log(
@@ -177,10 +179,7 @@ fn build_reflection_prompt(
         .file_accuracy
         .map(|f| format!("{:.1}%", f * 100.0))
         .unwrap_or_else(|| "측정 없음".to_string());
-    let execution_mode_str = episode
-        .execution_mode
-        .as_deref()
-        .unwrap_or("full");
+    let execution_mode_str = episode.execution_mode.as_deref().unwrap_or("full");
     let brevity_hint = if execution_mode_str == "solo" {
         "\n(Solo 모드 — 간략하게 분석하세요. 1~2문장 요약 + 핵심 교훈 1~2개면 충분합니다.)\n"
     } else {
@@ -290,8 +289,20 @@ async fn reflect_with_claude_api(
 ) -> Result<String, String> {
     let client = reqwest::Client::new();
     // Solo 모드는 간략 분석, 실패 에피소드는 extended thinking + 더 많은 분석 토큰 할당
-    let max_tokens = if is_solo { 2000u64 } else if is_failure { 6000u64 } else { 4000u64 };
-    let thinking_budget = if is_solo { 800u64 } else if is_failure { 3000u64 } else { 1500u64 };
+    let max_tokens = if is_solo {
+        2000u64
+    } else if is_failure {
+        6000u64
+    } else {
+        4000u64
+    };
+    let thinking_budget = if is_solo {
+        800u64
+    } else if is_failure {
+        3000u64
+    } else {
+        1500u64
+    };
     // claude-sonnet-4-6: extended thinking 지원 + 높은 추론 품질
     let body = serde_json::json!({
         "model": "claude-sonnet-4-6",

@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import {
   hasRuntimeChiefTarget,
+  resolveSelectedRuntimeChiefAgentId,
   resolveSelectedRuntimeGroupId,
 } from "@/app/composition/dashboard/runtime/dashboard-runtime-query-selection-helpers";
 import { useDashboardRuntimeServerQueries } from "@/app/composition/dashboard/runtime/use-dashboard-runtime-server-queries";
@@ -23,12 +24,17 @@ export function useDashboardRuntimeQueries({
     selectedChiefGroupId,
     orgChartGroups,
   );
+  const selectedChiefAgentId = resolveSelectedRuntimeChiefAgentId(
+    selectedGroupId,
+    orgChartGroups,
+  );
 
   return {
     hasChiefTarget: hasRuntimeChiefTarget(orgChartGroups),
     ...runtimeServerQueries,
     runtimeWorktreeItems:
       runtimeServerQueries.runtimeWorktreesQuery.data?.items ?? ([] as RuntimeWorktreeItem[]),
+    selectedChiefAgentId,
     selectedChiefGroupId,
     selectedGroupId,
     setSelectedChiefGroupId,

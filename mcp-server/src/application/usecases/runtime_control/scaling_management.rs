@@ -450,11 +450,12 @@ pub(super) fn choose_parent_for_new_member(
     agents: &[RuntimeUserAgent],
 ) -> Option<String> {
     // Workers report directly to orchestrator
-    find_first_agent(agents, |agent| agent.id == chief_group_id)
-        .map(|agent| agent.id.clone())
+    find_first_agent(agents, |agent| agent.id == chief_group_id).map(|agent| agent.id.clone())
 }
 
-pub(super) fn resolve_scaling_apply_event_type(applied: &[RuntimeScalingDecisionItem]) -> &'static str {
+pub(super) fn resolve_scaling_apply_event_type(
+    applied: &[RuntimeScalingDecisionItem],
+) -> &'static str {
     if applied.is_empty() {
         return "scaling.evaluated";
     }

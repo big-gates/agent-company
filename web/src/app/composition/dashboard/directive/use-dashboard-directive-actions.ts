@@ -9,6 +9,7 @@ interface UseDashboardDirectiveActionsParams {
   hasChiefTarget: boolean;
   normalizedWorkdir: string;
   queryClient: QueryClient;
+  selectedChiefAgentId: string;
   selectedGroupId: string;
   setDirectiveComplexityWarning: (warning: string | null) => void;
   setDirectiveInstruction: (instruction: string) => void;
@@ -22,6 +23,7 @@ export function useDashboardDirectiveActions({
   hasChiefTarget,
   normalizedWorkdir,
   queryClient,
+  selectedChiefAgentId,
   selectedGroupId,
   setDirectiveComplexityWarning,
   setDirectiveInstruction,
@@ -32,6 +34,7 @@ export function useDashboardDirectiveActions({
     directiveOperatingMode,
     normalizedWorkdir,
     queryClient,
+    selectedChiefAgentId,
     selectedGroupId,
     setDirectiveComplexityWarning,
     setDirectiveInstruction,

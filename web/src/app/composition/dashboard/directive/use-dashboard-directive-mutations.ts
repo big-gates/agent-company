@@ -15,6 +15,7 @@ type UseDashboardDirectiveMutationsParams = {
   directiveOperatingMode: RuntimeOperatingMode;
   normalizedWorkdir: string;
   queryClient: QueryClient;
+  selectedChiefAgentId: string;
   selectedGroupId: string;
   setDirectiveComplexityWarning: (warning: string | null) => void;
   setDirectiveInstruction: (instruction: string) => void;
@@ -26,6 +27,7 @@ export function useDashboardDirectiveMutations({
   directiveOperatingMode,
   normalizedWorkdir,
   queryClient,
+  selectedChiefAgentId,
   selectedGroupId,
   setDirectiveComplexityWarning,
   setDirectiveInstruction,
@@ -40,7 +42,7 @@ export function useDashboardDirectiveMutations({
         priority: DEFAULT_DIRECTIVE_PRIORITY,
         operatingMode: directiveOperatingMode,
         riskLevel: DEFAULT_DIRECTIVE_RISK_LEVEL,
-        // backend가 지시문 의미를 기반으로 orchestrator를 자동 라우팅하도록 기본값을 사용한다.
+        targetChiefs: selectedChiefAgentId ? [selectedChiefAgentId] : undefined,
         dueBy: toDirectiveDueBy(24),
       }),
     onSuccess: (response: RuntimeDirectiveResponse) => {

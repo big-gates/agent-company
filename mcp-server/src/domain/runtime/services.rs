@@ -142,9 +142,7 @@ pub fn stage_collaboration_instruction(stage: &str) -> &'static str {
         STAGE_COMPOUND => {
             "Orchestrator가 리뷰 결과를 통합해 CEO 보고용 최종 결과를 확정하고 후속 액션을 정리한다."
         }
-        STAGE_SOLO_EXECUTE => {
-            "Orchestrator가 단독으로 분석, 구현, 검증, 커밋을 일괄 수행한다."
-        }
+        STAGE_SOLO_EXECUTE => "Orchestrator가 단독으로 분석, 구현, 검증, 커밋을 일괄 수행한다.",
         _ => "조직 체계(orchestrator -> worker)를 유지하며 실행/검증/보고를 기록한다.",
     }
 }

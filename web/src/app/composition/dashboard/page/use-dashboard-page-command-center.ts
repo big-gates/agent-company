@@ -40,6 +40,7 @@ export function useDashboardPageCommandCenter({
     runtimeWorktreeItems,
     runtimeWorktreesQuery,
     scalingPolicyQuery,
+    selectedChiefAgentId,
     selectedGroupId,
     setSelectedChiefGroupId,
   } = runtimeContext;
@@ -48,6 +49,7 @@ export function useDashboardPageCommandCenter({
     normalizedWorkdir,
     hasChiefTarget,
     queryClient,
+    selectedChiefAgentId,
     selectedGroupId,
     setDirectiveMessage,
     toUiErrorMessage,

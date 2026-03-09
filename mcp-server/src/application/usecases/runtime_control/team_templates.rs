@@ -1,12 +1,12 @@
 use std::path::Path;
 
 use chrono::Utc;
-use tracing::info;
 use serde::{Deserialize, Serialize};
 use tokio::fs;
+use tracing::info;
 
-use crate::application::ports::outbound::RuntimeUserAgent;
 use super::project_analyzer::ProjectContext;
+use crate::application::ports::outbound::RuntimeUserAgent;
 
 static TEMPLATES_JSON: &str = include_str!("../../../../team-templates/templates.json");
 
@@ -133,7 +133,9 @@ pub fn list_templates() -> TeamTemplateListResponse {
             }
         })
         .collect();
-    TeamTemplateListResponse { templates: summaries }
+    TeamTemplateListResponse {
+        templates: summaries,
+    }
 }
 
 /// Find a template by id.
@@ -327,8 +329,12 @@ JSON 스키마:
         text
     };
 
-    serde_json::from_str::<TeamTemplate>(json_str)
-        .map_err(|e| format!("JSON 파싱 실패: {e}. 원본: {}", &json_str[..json_str.len().min(300)]))
+    serde_json::from_str::<TeamTemplate>(json_str).map_err(|e| {
+        format!(
+            "JSON 파싱 실패: {e}. 원본: {}",
+            &json_str[..json_str.len().min(300)]
+        )
+    })
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -416,9 +422,10 @@ pub fn compose_team_for_project(ctx: &ProjectContext) -> AutoComposePreviewRespo
         .map(|r| r.members.iter().any(|m| m.has_tests))
         .unwrap_or(false)
         || ctx.python.iter().any(|p| p.has_pytest)
-        || ctx.node.iter().any(|n| {
-            n.scripts.contains_key("test") || n.scripts.contains_key("test:unit")
-        });
+        || ctx
+            .node
+            .iter()
+            .any(|n| n.scripts.contains_key("test") || n.scripts.contains_key("test:unit"));
     let lang_count = ctx.languages.len();
     let is_polyglot = lang_count >= 2;
 
@@ -531,7 +538,9 @@ pub fn compose_team_for_project(ctx: &ProjectContext) -> AutoComposePreviewRespo
             org_level: "worker".to_string(),
             role_name: "node-backend-developer".to_string(),
             domain: "development".to_string(),
-            persona_summary: "Node.js 백엔드 전문 개발자. API 설계, 서버 로직, 패키지 관리를 담당합니다.".to_string(),
+            persona_summary:
+                "Node.js 백엔드 전문 개발자. API 설계, 서버 로직, 패키지 관리를 담당합니다."
+                    .to_string(),
             reason: "Node.js 프로젝트 감지됨 (프론트엔드 프레임워크 없음)".to_string(),
         });
     }
@@ -567,7 +576,9 @@ pub fn compose_team_for_project(ctx: &ProjectContext) -> AutoComposePreviewRespo
             org_level: "worker".to_string(),
             role_name: "qa-engineer".to_string(),
             domain: "development".to_string(),
-            persona_summary: "품질 보증 전문가. 테스트 작성, CI 파이프라인 검증, 코드 품질 게이트를 관리합니다.".to_string(),
+            persona_summary:
+                "품질 보증 전문가. 테스트 작성, CI 파이프라인 검증, 코드 품질 게이트를 관리합니다."
+                    .to_string(),
             reason: "테스트 인프라 감지 + 3명 이상 팀 규모".to_string(),
         });
     }
@@ -615,7 +626,10 @@ pub fn instantiate_composed_agents(agents: &[AutoComposeAgentPreview]) -> Vec<Ru
                 reports_to: None,
                 created_at: Utc::now().to_rfc3339(),
                 tone: Some("전략적, 분석적".to_string()),
-                strengths: vec!["전체 아키텍처 이해".to_string(), "작업 우선순위 조정".to_string()],
+                strengths: vec![
+                    "전체 아키텍처 이해".to_string(),
+                    "작업 우선순위 조정".to_string(),
+                ],
                 limitations: vec!["직접 코드 구현보다 조율 역할".to_string()],
                 primary_kpis: vec!["사이클 완료율".to_string(), "팀 생산성".to_string()],
                 model_override: None,
@@ -664,8 +678,8 @@ pub fn recommend_templates(ctx: &ProjectContext) -> TeamRecommendationResponse {
             Some("react") | Some("vue") | Some("next") | Some("svelte") | Some("angular")
         )
     });
-    let has_ml = ctx.python.iter().any(|p| p.has_pytest)
-        || ctx.languages.iter().any(|l| l == "python");
+    let has_ml =
+        ctx.python.iter().any(|p| p.has_pytest) || ctx.languages.iter().any(|l| l == "python");
 
     for t in &templates {
         let (score, reason) = match t.id.as_str() {
@@ -786,8 +800,8 @@ pub async fn maybe_auto_compose(
     let new_key = languages_key(ctx);
 
     // Check if only the default orchestrator exists (no real team yet)
-    let has_real_team = current_agents.len() > 1
-        || current_agents.iter().any(|a| a.org_level == "worker");
+    let has_real_team =
+        current_agents.len() > 1 || current_agents.iter().any(|a| a.org_level == "worker");
 
     let state = load_auto_compose_state(workdir).await;
 

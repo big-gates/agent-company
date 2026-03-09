@@ -15,3 +15,14 @@ export function resolveSelectedRuntimeGroupId(
     ""
   );
 }
+
+export function resolveSelectedRuntimeChiefAgentId(
+  selectedGroupId: string,
+  groups: RuntimeOrgChartGroup[],
+) {
+  const selectedGroup =
+    groups.find((group) => group.groupId === selectedGroupId && !!group.chiefAgentId) ??
+    groups.find((group) => !!group.chiefAgentId);
+
+  return selectedGroup?.chiefAgentId || "";
+}

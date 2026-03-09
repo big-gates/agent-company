@@ -225,9 +225,7 @@ pub(super) fn default_parent_for_org_level(
     }
 }
 
-pub(super) fn validate_agent_topology(
-    agents: &[RuntimeUserAgent],
-) -> Result<(), ApplicationError> {
+pub(super) fn validate_agent_topology(agents: &[RuntimeUserAgent]) -> Result<(), ApplicationError> {
     let by_id: HashMap<&str, &RuntimeUserAgent> = agents
         .iter()
         .map(|agent| (agent.id.as_str(), agent))

@@ -227,7 +227,10 @@ async fn execute_with_provider(
     prompt: &str,
 ) -> Result<(String, String), String> {
     match provider {
-        ReasoningProvider::Cli { binary, provider: p } => {
+        ReasoningProvider::Cli {
+            binary,
+            provider: p,
+        } => {
             let result = execute_reasoning_via_cli(binary, p, prompt).await?;
             Ok((result, format!("cli:{}", p)))
         }
@@ -257,8 +260,7 @@ async fn execute_with_fallback(
                 Err(e) => {
                     tracing::warn!("reasoning CLI 실패, API fallback 시도: {e}");
                     // CLI 실패 → API fallback 시도
-                    let provider_name =
-                        settings.reasoning_provider.as_deref().unwrap_or("claude");
+                    let provider_name = settings.reasoning_provider.as_deref().unwrap_or("claude");
                     let api_key = match provider_name {
                         "claude" => std::env::var("ANTHROPIC_API_KEY").ok(),
                         "gemini" => std::env::var("GEMINI_API_KEY").ok(),
@@ -304,7 +306,9 @@ fn build_reasoning_pre_pass_prompt(
 ) -> String {
     let mut prompt = String::with_capacity(4096);
 
-    prompt.push_str("당신은 소프트웨어 아키텍트입니다. 아래 작업에 대해 구조화된 추론 체인을 수행하세요.\n\n");
+    prompt.push_str(
+        "당신은 소프트웨어 아키텍트입니다. 아래 작업에 대해 구조화된 추론 체인을 수행하세요.\n\n",
+    );
 
     prompt.push_str(&format!("## 작업 정보\n- 제목: {}\n", task.title));
     if let Some(ref goal) = task.goal {
@@ -313,10 +317,7 @@ fn build_reasoning_pre_pass_prompt(
         }
     }
     if !task.target_files.is_empty() {
-        prompt.push_str(&format!(
-            "- 대상 파일: {}\n",
-            task.target_files.join(", ")
-        ));
+        prompt.push_str(&format!("- 대상 파일: {}\n", task.target_files.join(", ")));
     }
     if !task.dod.is_empty() {
         prompt.push_str(&format!("- 완료 기준: {}\n", task.dod.join("; ")));
@@ -371,10 +372,7 @@ fn build_reasoning_pre_pass_prompt(
     prompt
 }
 
-fn parse_reasoning_pre_pass_result(
-    output: &str,
-    provider_used: &str,
-) -> ReasoningPrePassResult {
+fn parse_reasoning_pre_pass_result(output: &str, provider_used: &str) -> ReasoningPrePassResult {
     let lower = output.to_lowercase();
 
     // confidence 파싱: "confidence: N" 또는 "confidence: N/100"
@@ -497,17 +495,17 @@ fn build_review_quality_prompt(
     )
 }
 
-fn parse_semantic_quality_result(output: &str, provider_used: &str) -> Option<SemanticQualityResult> {
+fn parse_semantic_quality_result(
+    output: &str,
+    provider_used: &str,
+) -> Option<SemanticQualityResult> {
     // JSON 추출: 출력에서 첫 번째 { ... } 블록을 찾는다
     let json_str = extract_json_block(output)?;
     let parsed: serde_json::Value = serde_json::from_str(&json_str).ok()?;
 
     let score = parsed["score"].as_u64().unwrap_or(0) as u32;
     let pass = parsed["pass"].as_bool().unwrap_or(score >= 50);
-    let feedback = parsed["feedback"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
+    let feedback = parsed["feedback"].as_str().unwrap_or("").to_string();
 
     let criteria_scores: Vec<(String, u32)> = parsed["criteria"]
         .as_array()
@@ -652,8 +650,7 @@ pub(super) async fn execute_review_pre_analysis(
     if plan_content.trim().is_empty() || diff_content.trim().is_empty() {
         return None;
     }
-    let prompt =
-        build_review_pre_analysis_prompt(plan_content, diff_content, task, code_context);
+    let prompt = build_review_pre_analysis_prompt(plan_content, diff_content, task, code_context);
     let (output, provider_label) = execute_with_fallback(execution_settings, &prompt).await?;
     Some(parse_review_pre_analysis(&output, &provider_label))
 }
@@ -701,7 +698,11 @@ pub(super) struct SelfCritiqueResult {
     pub provider_used: String,
 }
 
-fn build_self_critique_prompt(plan_content: &str, reasoning_trace: &str, task: &WorkTask) -> String {
+fn build_self_critique_prompt(
+    plan_content: &str,
+    reasoning_trace: &str,
+    task: &WorkTask,
+) -> String {
     let plan_trimmed: String = plan_content.chars().take(5000).collect();
     let trace_trimmed: String = reasoning_trace.chars().take(3000).collect();
 
@@ -755,10 +756,7 @@ fn parse_self_critique_result(output: &str, provider_used: &str) -> SelfCritique
                         .collect()
                 })
                 .unwrap_or_default();
-            let critique = parsed["critique"]
-                .as_str()
-                .unwrap_or("")
-                .to_string();
+            let critique = parsed["critique"].as_str().unwrap_or("").to_string();
 
             return SelfCritiqueResult {
                 has_fatal_flaw: has_fatal && !fatal_flaws.is_empty(),
@@ -803,7 +801,9 @@ pub(super) async fn execute_self_critique(
 ///
 /// calibration = avg_post / avg_pre (1.0이면 정확, <1.0이면 과신, >1.0이면 과소평가)
 /// 데이터 부족(< 3 episodes) → 1.0 (보정 없음)
-pub(super) fn compute_calibration_factor(episodes: &[super::experience_store::EpisodeRecord]) -> f64 {
+pub(super) fn compute_calibration_factor(
+    episodes: &[super::experience_store::EpisodeRecord],
+) -> f64 {
     let pairs: Vec<(f64, f64)> = episodes
         .iter()
         .filter_map(|ep| {
@@ -838,7 +838,9 @@ pub(super) fn build_uncertainty_warning_block(
         return String::new();
     }
 
-    let calibrated = ((confidence_score as f64) * calibration_factor).round().min(100.0) as u32;
+    let calibrated = ((confidence_score as f64) * calibration_factor)
+        .round()
+        .min(100.0) as u32;
     let cal_label = if calibration_factor < 0.9 {
         "과신 보정"
     } else if calibration_factor > 1.1 {
@@ -911,15 +913,12 @@ fn build_reasoning_debate_prompt(
     )
 }
 
-fn parse_reasoning_debate_result(
-    output: &str,
-    provider_used: &str,
-) -> ReasoningDebateResult {
+fn parse_reasoning_debate_result(output: &str, provider_used: &str) -> ReasoningDebateResult {
     let lower = output.to_lowercase();
     let confidence = extract_confidence_score(&lower);
 
-    let consensus = extract_section(output, "합의 결론")
-        .unwrap_or_else(|| "합의 도출 완료".to_string());
+    let consensus =
+        extract_section(output, "합의 결론").unwrap_or_else(|| "합의 도출 완료".to_string());
 
     let disagreements = extract_list_items(output, "관점 차이")
         .into_iter()

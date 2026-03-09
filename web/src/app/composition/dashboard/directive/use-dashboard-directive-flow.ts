@@ -8,6 +8,7 @@ type UseDashboardDirectiveFlowParams = {
   normalizedWorkdir: string;
   hasChiefTarget: boolean;
   queryClient: QueryClient;
+  selectedChiefAgentId: string;
   selectedGroupId: string;
   setDirectiveMessage: (message: string) => void;
   toUiErrorMessage: (error: unknown, fallback: string) => string;
@@ -17,6 +18,7 @@ export function useDashboardDirectiveFlow({
   normalizedWorkdir,
   hasChiefTarget,
   queryClient,
+  selectedChiefAgentId,
   selectedGroupId,
   setDirectiveMessage,
   toUiErrorMessage,
@@ -42,6 +44,7 @@ export function useDashboardDirectiveFlow({
     hasChiefTarget,
     normalizedWorkdir,
     queryClient,
+    selectedChiefAgentId,
     selectedGroupId,
     setDirectiveComplexityWarning,
     setDirectiveInstruction,

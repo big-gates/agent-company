@@ -17,26 +17,24 @@ use crate::{
             RuntimeApprovalValidateResponse, RuntimeCommandCancelRequest, RuntimeCommandRequest,
             RuntimeCommandResponse, RuntimeCreateAgentRequest, RuntimeCycleReportResponse,
             RuntimeDirectiveDraftRequest, RuntimeDirectiveDraftResponse, RuntimeDirectiveRequest,
-            RuntimeDirectiveResponse, RuntimeDirectiveStatusResponse,
-            RuntimeExperienceStatsResponse, RuntimeExperienceTimelineResponse,
-            RuntimeLearningExtractResponse, RuntimeLearningPredictRequest,
-            RuntimeLearningPredictResponse, RuntimeLearningStatsResponse,
-            RuntimeLearningTrainRequest, RuntimeLearningTrainResponse,
-            RuntimeMigrateAgentsResponse, RuntimeQualityPredictRequest,
-            RuntimeQualityPredictResponse, RuntimeEvoInitRequest,
-            RuntimeEvoInitResponse, RuntimeEvoSelectRequest,
-            RuntimeEvoSelectResponse, RuntimeEvoEvolveResponse,
-            RuntimeEvoStatusResponse, RuntimeMetaAnalyzeResponse,
-            RuntimeMetaStatusResponse, RuntimeMetaApproveRequest,
-            RuntimeMetaApproveResponse, RuntimeMetaABCreateRequest,
-            RuntimeMetaABEvalRequest, RuntimeMetaABResponse,
-            RuntimeMemberScorePolicyApplyRequest, RuntimeMemberScorePolicyApplyResponse,
-            RuntimeMemberScorePolicyApproveRequest, RuntimeMemberScorePolicyApproveResponse,
-            RuntimeMemberScorePolicyPreviewRequest, RuntimeMemberScorePolicyPreviewResponse,
-            RuntimeMemberScorePolicyRollbackRequest, RuntimeMemberScorePolicyRollbackResponse,
-            RuntimeMetricsResponse, RuntimeNextDirectiveSuggestionResponse,
-            RuntimeOperatingModeRequest, RuntimeOperatingModeResponse, RuntimeOrgChartResponse,
-            RuntimeProvidersResponse, RuntimeSaveAgentLayoutRequest, RuntimeScalingPolicyRequest,
+            RuntimeDirectiveResponse, RuntimeDirectiveStatusResponse, RuntimeEvoEvolveResponse,
+            RuntimeEvoInitRequest, RuntimeEvoInitResponse, RuntimeEvoSelectRequest,
+            RuntimeEvoSelectResponse, RuntimeEvoStatusResponse, RuntimeExperienceStatsResponse,
+            RuntimeExperienceTimelineResponse, RuntimeLearningExtractResponse,
+            RuntimeLearningPredictRequest, RuntimeLearningPredictResponse,
+            RuntimeLearningStatsResponse, RuntimeLearningTrainRequest,
+            RuntimeLearningTrainResponse, RuntimeMemberScorePolicyApplyRequest,
+            RuntimeMemberScorePolicyApplyResponse, RuntimeMemberScorePolicyApproveRequest,
+            RuntimeMemberScorePolicyApproveResponse, RuntimeMemberScorePolicyPreviewRequest,
+            RuntimeMemberScorePolicyPreviewResponse, RuntimeMemberScorePolicyRollbackRequest,
+            RuntimeMemberScorePolicyRollbackResponse, RuntimeMetaABCreateRequest,
+            RuntimeMetaABEvalRequest, RuntimeMetaABResponse, RuntimeMetaAnalyzeResponse,
+            RuntimeMetaApproveRequest, RuntimeMetaApproveResponse, RuntimeMetaStatusResponse,
+            RuntimeMetricsResponse, RuntimeMigrateAgentsResponse,
+            RuntimeNextDirectiveSuggestionResponse, RuntimeOperatingModeRequest,
+            RuntimeOperatingModeResponse, RuntimeOrgChartResponse, RuntimeProvidersResponse,
+            RuntimeQualityPredictRequest, RuntimeQualityPredictResponse,
+            RuntimeSaveAgentLayoutRequest, RuntimeScalingPolicyRequest,
             RuntimeScalingPolicyResponse, RuntimeScalingPolicySaveResponse,
             RuntimeScalingReconcileRequest, RuntimeScalingReconcileResponse,
             RuntimeScalingStatusResponse, RuntimeSettingsRequest, RuntimeSettingsResponse,
@@ -140,10 +138,19 @@ pub fn router() -> Router<AppState> {
         .route("/api/runtime/migrate-agents", post(migrate_agents))
         // Team templates
         .route("/api/runtime/team-templates", get(list_team_templates))
-        .route("/api/runtime/team-templates/deploy", post(deploy_team_template))
-        .route("/api/runtime/team-templates/recommend", get(recommend_team_templates))
+        .route(
+            "/api/runtime/team-templates/deploy",
+            post(deploy_team_template),
+        )
+        .route(
+            "/api/runtime/team-templates/recommend",
+            get(recommend_team_templates),
+        )
         .route("/api/runtime/team-templates/generate", post(generate_team))
-        .route("/api/runtime/team-templates/auto-compose", post(auto_compose_team))
+        .route(
+            "/api/runtime/team-templates/auto-compose",
+            post(auto_compose_team),
+        )
         // Team export/import
         .route("/api/runtime/agents/export", get(export_agents))
         .route("/api/runtime/agents/import", post(import_agents))
@@ -155,7 +162,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/runtime/learning/stats", get(learning_stats))
         .route("/api/runtime/learning/train", post(learning_train))
         .route("/api/runtime/learning/predict", post(learning_predict))
-        .route("/api/runtime/learning/predict-quality", post(quality_predict))
+        .route(
+            "/api/runtime/learning/predict-quality",
+            post(quality_predict),
+        )
         // Prompt Evolution
         .route("/api/runtime/evo/init", post(evo_init))
         .route("/api/runtime/evo/select", post(evo_select))
@@ -760,7 +770,7 @@ async fn create_agent(
             limitations: request.limitations,
             primary_kpis: request.primary_kpis,
             model_override: request.model_override, // Phase 59
-            domain: request.domain, // P4
+            domain: request.domain,                 // P4
         })
         .await?;
     Ok(Json(agent))
@@ -789,7 +799,7 @@ async fn update_agent(
             limitations: request.limitations,
             primary_kpis: request.primary_kpis,
             model_override: request.model_override, // Phase 59
-            domain: request.domain, // P4
+            domain: request.domain,                 // P4
         })
         .await?;
     Ok(Json(agent))
@@ -885,9 +895,7 @@ async fn delete_task(
 
 // --- Team Templates ---
 
-async fn list_team_templates(
-    State(state): State<AppState>,
-) -> Json<serde_json::Value> {
+async fn list_team_templates(State(state): State<AppState>) -> Json<serde_json::Value> {
     let response = state.runtime_service.list_team_templates();
     Json(serde_json::to_value(response).unwrap_or_default())
 }
@@ -914,12 +922,8 @@ async fn generate_team(
     State(state): State<AppState>,
     Json(request): Json<GenerateTeamRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let instruction =
-        extract_required_string(request.instruction, "instruction을 지정해 주세요.")?;
-    let response = state
-        .runtime_service
-        .generate_team(instruction)
-        .await?;
+    let instruction = extract_required_string(request.instruction, "instruction을 지정해 주세요.")?;
+    let response = state.runtime_service.generate_team(instruction).await?;
     Ok(Json(serde_json::to_value(response).unwrap_or_default()))
 }
 
@@ -1128,7 +1132,10 @@ async fn learning_extract(
     Json(body): Json<StatusQuery>,
 ) -> Result<Json<RuntimeLearningExtractResponse>, ApiError> {
     let workdir = extract_required_string(body.workdir, "workdir를 지정해 주세요.")?;
-    let result = state.runtime_service.trigger_learning_extract(workdir).await?;
+    let result = state
+        .runtime_service
+        .trigger_learning_extract(workdir)
+        .await?;
     Ok(Json(result))
 }
 
@@ -1185,7 +1192,10 @@ async fn evo_init(
     Json(body): Json<RuntimeEvoInitRequest>,
 ) -> Result<Json<RuntimeEvoInitResponse>, ApiError> {
     let workdir = extract_required_string(body.workdir, "workdir를 지정해 주세요.")?;
-    let result = state.runtime_service.evo_init(workdir, body.pop_size).await?;
+    let result = state
+        .runtime_service
+        .evo_init(workdir, body.pop_size)
+        .await?;
     Ok(Json(result))
 }
 
@@ -1244,7 +1254,10 @@ async fn meta_approve(
     Json(body): Json<RuntimeMetaApproveRequest>,
 ) -> Result<Json<RuntimeMetaApproveResponse>, ApiError> {
     let workdir = extract_required_string(body.workdir, "workdir를 지정해 주세요.")?;
-    let result = state.runtime_service.meta_approve(workdir, body.directive_id).await?;
+    let result = state
+        .runtime_service
+        .meta_approve(workdir, body.directive_id)
+        .await?;
     Ok(Json(result))
 }
 
@@ -1253,7 +1266,10 @@ async fn meta_reject(
     Json(body): Json<RuntimeMetaApproveRequest>,
 ) -> Result<Json<RuntimeMetaApproveResponse>, ApiError> {
     let workdir = extract_required_string(body.workdir, "workdir를 지정해 주세요.")?;
-    let result = state.runtime_service.meta_reject(workdir, body.directive_id).await?;
+    let result = state
+        .runtime_service
+        .meta_reject(workdir, body.directive_id)
+        .await?;
     Ok(Json(result))
 }
 
@@ -1262,7 +1278,10 @@ async fn meta_ab_create(
     Json(body): Json<RuntimeMetaABCreateRequest>,
 ) -> Result<Json<RuntimeMetaABResponse>, ApiError> {
     let workdir = extract_required_string(body.workdir, "workdir를 지정해 주세요.")?;
-    let result = state.runtime_service.meta_ab_create(workdir, body.directive_id).await?;
+    let result = state
+        .runtime_service
+        .meta_ab_create(workdir, body.directive_id)
+        .await?;
     Ok(Json(result))
 }
 
@@ -1271,7 +1290,10 @@ async fn meta_ab_eval(
     Json(body): Json<RuntimeMetaABEvalRequest>,
 ) -> Result<Json<RuntimeMetaABResponse>, ApiError> {
     let workdir = extract_required_string(body.workdir, "workdir를 지정해 주세요.")?;
-    let result = state.runtime_service.meta_ab_eval(workdir, body.test_id).await?;
+    let result = state
+        .runtime_service
+        .meta_ab_eval(workdir, body.test_id)
+        .await?;
     Ok(Json(result))
 }
 

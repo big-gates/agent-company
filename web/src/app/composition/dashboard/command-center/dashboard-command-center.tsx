@@ -43,17 +43,36 @@ export function DashboardCommandCenter({
           <h3 className="ceo-cc-title">지휘 본부</h3>
         </div>
         {groupOptions.length > 1 && (
-          <select
-            className="ceo-cc-group-select"
-            value={selectedGroupId}
-            onChange={(event) => onSelectedGroupChange(event.target.value)}
+          <label
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: "4px",
+              alignItems: "flex-end",
+            }}
           >
-            {groupOptions.map((group) => (
-              <option key={group.groupId} value={group.groupId}>
-                {group.groupName}
-              </option>
-            ))}
-          </select>
+            <span
+              style={{
+                fontSize: "11px",
+                fontWeight: 600,
+                color: "rgba(148, 163, 184, 0.92)",
+              }}
+            >
+              대상 Orchestrator
+            </span>
+            <select
+              className="ceo-cc-group-select"
+              value={selectedGroupId}
+              onChange={(event) => onSelectedGroupChange(event.target.value)}
+              title="Directive와 스케일링 대상 orchestrator를 선택합니다."
+            >
+              {groupOptions.map((group) => (
+                <option key={group.groupId} value={group.groupId}>
+                  {group.groupName}
+                </option>
+              ))}
+            </select>
+          </label>
         )}
       </header>
 

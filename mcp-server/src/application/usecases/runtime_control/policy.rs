@@ -317,7 +317,11 @@ fn parse_approval_rules_from_guideline(
         let _applicable_modes = if cells.len() >= 3 {
             extract_applicable_modes(&cells[2])
         } else {
-            vec!["solo".to_string(), "standard".to_string(), "full".to_string()]
+            vec![
+                "solo".to_string(),
+                "standard".to_string(),
+                "full".to_string(),
+            ]
         };
 
         parsed.push(ApprovalRuleDef {

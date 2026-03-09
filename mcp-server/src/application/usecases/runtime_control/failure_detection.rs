@@ -5,10 +5,7 @@ use std::{
 
 use tokio::sync::Mutex;
 
-use crate::domain::runtime::{
-    entities::WorkTask,
-    rag_context_policy::truncate_with_ellipsis,
-};
+use crate::domain::runtime::{entities::WorkTask, rag_context_policy::truncate_with_ellipsis};
 
 const CONTEXT_RECOVERY_COOLDOWN_SECONDS: i64 = 600;
 static CONTEXT_RECOVERY_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
@@ -389,7 +386,9 @@ pub(super) fn context_recovery_last_attempts() -> &'static Mutex<HashMap<String,
     CONTEXT_RECOVERY_LAST_ATTEMPTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub(super) async fn acquire_context_recovery_lock(workdir: &str) -> tokio::sync::OwnedMutexGuard<()> {
+pub(super) async fn acquire_context_recovery_lock(
+    workdir: &str,
+) -> tokio::sync::OwnedMutexGuard<()> {
     let lock = {
         let mut locks = context_recovery_locks().lock().await;
         locks

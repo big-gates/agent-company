@@ -6,10 +6,7 @@ use crate::{
         errors::ApplicationError,
         ports::outbound::RuntimeUserAgent,
     },
-    domain::runtime::{
-        entities::WorkTask,
-        services::ExecutionMode,
-    },
+    domain::runtime::{entities::WorkTask, services::ExecutionMode},
 };
 
 use super::{can_report_to, normalize_task_risk, policy::RISK_LEVEL_HIGH, resolve_runtime_agent};
@@ -438,9 +435,7 @@ pub(super) fn resolve_stage_executors(
     let routing_policy = routing_policy.sanitized();
 
     // 같은 orchestrator 그룹에 속한 worker를 모두 후보로 삼는다.
-    let is_worker_level = |level: &str| -> bool {
-        matches!(level, "worker" | "member" | "lead")
-    };
+    let is_worker_level = |level: &str| -> bool { matches!(level, "worker" | "member" | "lead") };
     let mut member_candidates = sorted_agent_refs(agents)
         .into_iter()
         .filter(|agent| is_worker_level(&agent.org_level))
@@ -522,8 +517,7 @@ pub(super) fn resolve_stage_executors(
     let deduped = dedupe_agents(selected);
     if deduped.is_empty() {
         return Err(ApplicationError::Validation(
-            "WORK 단계 실행자를 결정하지 못했습니다. worker 에이전트를 확인해 주세요."
-                .to_string(),
+            "WORK 단계 실행자를 결정하지 못했습니다. worker 에이전트를 확인해 주세요.".to_string(),
         ));
     }
 
@@ -830,13 +824,14 @@ pub(super) fn build_work_execution_plan(
     task: &WorkTask,
     routing_policy: WorkRoutingPolicy,
 ) -> WorkExecutionPlan {
-    let is_worker_level = |level: &str| -> bool {
-        matches!(level, "worker" | "member" | "lead")
-    };
+    let is_worker_level = |level: &str| -> bool { matches!(level, "worker" | "member" | "lead") };
 
     // In the 2-tier system there's no separate lead; pick first worker as lead if multiple
     let lead = if selected_agents.len() > 1 {
-        selected_agents.iter().find(|a| is_worker_level(&a.org_level)).cloned()
+        selected_agents
+            .iter()
+            .find(|a| is_worker_level(&a.org_level))
+            .cloned()
     } else {
         None
     };

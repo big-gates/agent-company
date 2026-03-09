@@ -16,14 +16,12 @@ use tokio::{
 use tracing::{info, warn};
 
 use super::{
-    LogBuffers, WsPushEvent,
-    archive, quality_scoring,
-    push_log_message, push_stderr, push_stdout, runtime_workdir_key,
+    LogBuffers, WsPushEvent, archive, push_log_message, push_stderr, push_stdout, quality_scoring,
     rag_context::reindex_rag_history_domain,
     runtime_environment::{
-        format_exit_status_detail, resolve_rag_reindex_mode_runtime,
-        should_emit_rag_progress_line,
+        format_exit_status_detail, resolve_rag_reindex_mode_runtime, should_emit_rag_progress_line,
     },
+    runtime_workdir_key,
 };
 use crate::domain::runtime::truncate_with_ellipsis;
 
@@ -312,8 +310,8 @@ pub(super) async fn summarize_with_claude_cli(
 // RAG reindexing queue
 // ---------------------------------------------------------------------------
 
-pub(super) fn history_reindex_queue_store(
-) -> &'static Mutex<HashMap<String, HistoryReindexQueueState>> {
+pub(super) fn history_reindex_queue_store()
+-> &'static Mutex<HashMap<String, HistoryReindexQueueState>> {
     HISTORY_REINDEX_QUEUE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
