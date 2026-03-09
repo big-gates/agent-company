@@ -23,6 +23,27 @@ type ResolveCompoundFollowUpStatusTextParams = {
   isFetching: boolean;
 };
 
+interface ResolveFollowUpTargetWorkIdParams {
+  activeWorkId: string;
+  autoFollowUpEnabled: boolean;
+  latestCompletedWorkId: string;
+}
+
+interface ResolveCompoundFollowUpQueryStateParams {
+  autoFollowUpEnabled: boolean;
+  currentStage: string | null;
+  isCycleCompleted: boolean;
+  normalizedWorkdir: string;
+  followUpTargetWorkId: string;
+}
+
+interface ResolveAutoFollowUpControlStateParams {
+  compoundFollowUpSuggestion: DashboardCompoundFollowUpSuggestion | null;
+  hasChiefTarget: boolean;
+  isSubmitDirectivePending: boolean;
+  normalizedWorkdir: string;
+}
+
 export function findLatestCompletedWorkForFollowUp(
   runtimeSnapshot: RuntimeSnapshot | undefined,
 ): WorkTask | null {
@@ -50,6 +71,56 @@ export function buildCompoundFollowUpSuggestion(
       report.followUpSummary?.trim() ||
       "COMPOUND 단계에서 후속 실행 항목이 감지되었습니다.",
     directiveDraft,
+  };
+}
+
+export function resolveFollowUpTargetWorkId({
+  activeWorkId,
+  autoFollowUpEnabled,
+  latestCompletedWorkId,
+}: ResolveFollowUpTargetWorkIdParams) {
+  return activeWorkId || (autoFollowUpEnabled ? latestCompletedWorkId : "");
+}
+
+export function resolveCompoundFollowUpQueryState({
+  autoFollowUpEnabled,
+  currentStage,
+  isCycleCompleted,
+  normalizedWorkdir,
+  followUpTargetWorkId,
+}: ResolveCompoundFollowUpQueryStateParams): {
+  enabled: boolean;
+  refetchInterval: false | number;
+} {
+  const shouldTrackCompoundStage =
+    currentStage === "COMPOUND" && !isCycleCompleted;
+  const enabled =
+    !!normalizedWorkdir &&
+    !!followUpTargetWorkId &&
+    (autoFollowUpEnabled || shouldTrackCompoundStage);
+
+  return {
+    enabled,
+    refetchInterval: autoFollowUpEnabled || shouldTrackCompoundStage ? 10_000 : false,
+  };
+}
+
+export function resolveAutoFollowUpControlState({
+  compoundFollowUpSuggestion,
+  hasChiefTarget,
+  isSubmitDirectivePending,
+  normalizedWorkdir,
+}: ResolveAutoFollowUpControlStateParams) {
+  const canSubmitDirective =
+    !!normalizedWorkdir && hasChiefTarget && !isSubmitDirectivePending;
+
+  return {
+    canApplyFollowUpDraft:
+      !!compoundFollowUpSuggestion?.directiveDraft && canSubmitDirective,
+    canEnableAutoFollowUp:
+      !!normalizedWorkdir &&
+      hasChiefTarget &&
+      !isSubmitDirectivePending,
   };
 }
 

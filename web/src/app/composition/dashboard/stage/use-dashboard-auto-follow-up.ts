@@ -4,7 +4,10 @@ import { useQuery } from "@tanstack/react-query";
 import {
   buildCompoundFollowUpSuggestion,
   findLatestCompletedWorkForFollowUp,
+  resolveAutoFollowUpControlState,
+  resolveCompoundFollowUpQueryState,
   resolveCompoundFollowUpStatusText,
+  resolveFollowUpTargetWorkId,
   type DashboardCompoundFollowUpSuggestion,
 } from "@/app/composition/dashboard/stage/dashboard-auto-follow-up-helpers";
 import {
@@ -13,7 +16,10 @@ import {
 import type { DashboardRuntimeStageContext } from "@/app/composition/dashboard/runtime/dashboard-runtime-stage-context";
 import { useDashboardAutoFollowUpLifecycle } from "@/app/composition/dashboard/stage/use-dashboard-auto-follow-up-lifecycle";
 import { getCycleReport } from "@/features/runtime-control/api/runtime-api";
-import type { RuntimeSnapshot } from "@/features/runtime-control/model/runtime-types";
+import type {
+  CycleReport,
+  RuntimeSnapshot,
+} from "@/features/runtime-control/model/runtime-types";
 
 type UseDashboardAutoFollowUpParams = {
   normalizedWorkdir: string;
@@ -47,11 +53,20 @@ export function useDashboardAutoFollowUp({
     return findLatestCompletedWorkForFollowUp(runtimeSnapshot);
   }, [runtimeSnapshot?.events, runtimeSnapshot?.tasks]);
 
-  const followUpTargetWorkId =
-    runtimeStageContext.activeWorkId ||
-    (autoFollowUpEnabled ? latestCompletedWorkForFollowUp?.workId ?? "" : "");
+  const followUpTargetWorkId = resolveFollowUpTargetWorkId({
+    activeWorkId: runtimeStageContext.activeWorkId,
+    autoFollowUpEnabled,
+    latestCompletedWorkId: latestCompletedWorkForFollowUp?.workId ?? "",
+  });
+  const compoundFollowUpQueryState = resolveCompoundFollowUpQueryState({
+    autoFollowUpEnabled,
+    currentStage: runtimeStageContext.currentStage,
+    isCycleCompleted: runtimeStageContext.isCycleCompleted,
+    normalizedWorkdir,
+    followUpTargetWorkId,
+  });
 
-  const compoundFollowUpQuery = useQuery({
+  const compoundFollowUpQuery = useQuery<CycleReport>({
     queryKey: [
       "runtime",
       "cycle-report-follow-up",
@@ -59,33 +74,22 @@ export function useDashboardAutoFollowUp({
       followUpTargetWorkId || "none",
     ],
     queryFn: () => getCycleReport(normalizedWorkdir, followUpTargetWorkId),
-    enabled:
-      !!normalizedWorkdir &&
-      !!followUpTargetWorkId &&
-      (autoFollowUpEnabled ||
-        (runtimeStageContext.currentStage === "COMPOUND" &&
-          !runtimeStageContext.isCycleCompleted)),
+    enabled: compoundFollowUpQueryState.enabled,
     staleTime: 5_000,
-    refetchInterval:
-      autoFollowUpEnabled ||
-      (runtimeStageContext.currentStage === "COMPOUND" &&
-        !runtimeStageContext.isCycleCompleted)
-        ? 10_000
-        : false,
+    refetchInterval: compoundFollowUpQueryState.refetchInterval,
   });
 
   const compoundFollowUpSuggestion = useMemo<DashboardCompoundFollowUpSuggestion | null>(() => {
     return buildCompoundFollowUpSuggestion(compoundFollowUpQuery.data);
   }, [compoundFollowUpQuery.data]);
 
-  const canSubmitDirective =
-    !!normalizedWorkdir && hasChiefTarget && !isSubmitDirectivePending;
-  const canApplyFollowUpDraft =
-    !!compoundFollowUpSuggestion?.directiveDraft && canSubmitDirective;
-  const canEnableAutoFollowUp =
-    !!normalizedWorkdir &&
-    hasChiefTarget &&
-    !isSubmitDirectivePending;
+  const { canApplyFollowUpDraft, canEnableAutoFollowUp } =
+    resolveAutoFollowUpControlState({
+      compoundFollowUpSuggestion,
+      hasChiefTarget,
+      isSubmitDirectivePending,
+      normalizedWorkdir,
+    });
 
   const compoundFollowUpStatusText = useMemo(() => {
     return resolveCompoundFollowUpStatusText({
