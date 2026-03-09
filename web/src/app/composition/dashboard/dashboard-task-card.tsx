@@ -5,6 +5,8 @@ import {
 } from "@/features/runtime-control/model/runtime-stage";
 
 import { DashboardTaskCodeChangePanel } from "@/app/composition/dashboard/dashboard-task-code-change-panel";
+import { DashboardTaskCardActions } from "@/app/composition/dashboard/dashboard-task-card-actions";
+import { DashboardTaskProgress } from "@/app/composition/dashboard/dashboard-task-progress";
 import {
   buildCodeChangeDodEvidence,
   extractRelatedWorkId,
@@ -91,30 +93,7 @@ export function DashboardTaskCard({
       <p className="ceo-task-work-id" title={task.workId}>
         workId: {task.workId}
       </p>
-      {!isDone && agentProgress !== undefined && (
-        <div style={{ marginTop: "6px" }}>
-          <div
-            style={{
-              height: "4px",
-              borderRadius: "2px",
-              background: "#1e293b",
-              overflow: "hidden",
-            }}
-          >
-            <div
-              style={{
-                height: "100%",
-                width: `${agentProgress}%`,
-                background: "#38bdf8",
-                transition: "width 0.3s ease",
-              }}
-            />
-          </div>
-          <span style={{ fontSize: "11px", color: "#94a3b8" }}>
-            WORK {agentProgress}%
-          </span>
-        </div>
-      )}
+      {!isDone && agentProgress !== undefined && <DashboardTaskProgress agentProgress={agentProgress} />}
       {relatedWorkId && (
         <p className="ceo-task-related" title={relatedWorkId}>
           related: {relatedWorkId}
@@ -127,51 +106,25 @@ export function DashboardTaskCard({
         />
       )}
       {!isDone && (
-        <div className="ceo-task-actions">
-          {isBlocked ? (
-            <button
-              type="button"
-              className="ceo-btn-primary"
-              disabled={isRetryPending}
-              onClick={() => onRetryTask(task.workId)}
-            >
-              ↻ 재시도
-            </button>
-          ) : !isPaused ? (
-            <button
-              type="button"
-              className="ceo-btn-ghost"
-              disabled={isPausePending}
-              onClick={() => onPauseTask(task.workId)}
-            >
-              ⏸ 일시정지
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="ceo-btn-ghost"
-              disabled={isResumePending}
-              onClick={() => onResumeTask(task.workId)}
-            >
-              ▶ 재개
-            </button>
-          )}
-          <button
-            type="button"
-            className="ceo-btn-danger"
-            disabled={isDeletePending || isInProgress}
-            title={isInProgress ? "실행 중 업무는 먼저 일시정지하세요" : undefined}
-            onClick={() => {
-              if (!confirm(`정말 삭제하시겠습니까?\n\n${task.workId}`)) {
-                return;
-              }
+        <DashboardTaskCardActions
+          isBlocked={isBlocked}
+          isDeletePending={isDeletePending}
+          isInProgress={isInProgress}
+          isPausePending={isPausePending}
+          isPaused={isPaused}
+          isResumePending={isResumePending}
+          isRetryPending={isRetryPending}
+          onDeleteTask={() => {
+            if (!confirm(`정말 삭제하시겠습니까?\n\n${task.workId}`)) {
+              return;
+            }
 
-              onDeleteTask(task.workId);
-            }}
-          >
-            삭제
-          </button>
-        </div>
+            onDeleteTask(task.workId);
+          }}
+          onPauseTask={() => onPauseTask(task.workId)}
+          onResumeTask={() => onResumeTask(task.workId)}
+          onRetryTask={() => onRetryTask(task.workId)}
+        />
       )}
     </article>
   );
