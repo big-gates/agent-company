@@ -1,12 +1,7 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 
-import {
-  APPROVAL_USER_ID_KEY,
-  APPROVAL_USER_TOKEN_KEY,
-  readLocalStorageValue,
-  saveLocalStorageValue,
-} from "@/app/composition/dashboard/dashboard-storage";
+import { useDashboardApprovalAccountState } from "@/app/composition/dashboard/use-dashboard-approval-account-state";
 import type { RuntimeOrgChartResponse } from "@/features/runtime-control/model/runtime-types";
 import { useDashboardApprovalEventMutation } from "./use-dashboard-approval-event-mutation";
 
@@ -27,25 +22,12 @@ export function useDashboardApprovalFlow({
   setDirectiveMessage,
   toUiErrorMessage,
 }: UseDashboardApprovalFlowParams) {
-  const [approvalActor, setApprovalActor] = useState(() =>
-    readLocalStorageValue(APPROVAL_USER_ID_KEY, "ceo-user"),
-  );
-  const [approvalToken, setApprovalToken] = useState(() =>
-    readLocalStorageValue(APPROVAL_USER_TOKEN_KEY, ""),
-  );
+  const approvalAccountState = useDashboardApprovalAccountState();
   const [activeApprovalItemId, setActiveApprovalItemId] = useState("");
 
-  useEffect(() => {
-    saveLocalStorageValue(APPROVAL_USER_ID_KEY, approvalActor);
-  }, [approvalActor]);
-
-  useEffect(() => {
-    saveLocalStorageValue(APPROVAL_USER_TOKEN_KEY, approvalToken);
-  }, [approvalToken]);
-
   const createApprovalEventMutation = useDashboardApprovalEventMutation({
-    approvalActor,
-    approvalToken,
+    approvalActor: approvalAccountState.approvalActor,
+    approvalToken: approvalAccountState.approvalToken,
     normalizedWorkdir,
     orgChart,
     queryClient,
@@ -57,10 +39,10 @@ export function useDashboardApprovalFlow({
 
   return {
     activeApprovalItemId,
-    approvalActor,
-    approvalToken,
+    approvalActor: approvalAccountState.approvalActor,
+    approvalToken: approvalAccountState.approvalToken,
     createApprovalEventMutation,
-    setApprovalActor,
-    setApprovalToken,
+    setApprovalActor: approvalAccountState.setApprovalActor,
+    setApprovalToken: approvalAccountState.setApprovalToken,
   };
 }
