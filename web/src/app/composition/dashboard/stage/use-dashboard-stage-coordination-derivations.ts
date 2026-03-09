@@ -1,16 +1,10 @@
 import { type QueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
+import { buildDashboardStageCoordinationPresentation } from "@/app/composition/dashboard/stage/dashboard-stage-coordination-derivation-helpers";
 import {
-  isDashboardAdvancedOptionLocked,
   resolveDashboardRuntimeSnapshot,
-  shouldShowDashboardAdvancedRecoveryWarning,
 } from "@/app/composition/dashboard/stage/dashboard-stage-coordination-helpers";
-import {
-  buildDashboardApprovalInboxItems,
-  buildDashboardCycleStageItems,
-  buildStageSummaryText,
-} from "@/app/composition/dashboard/stage/dashboard-stage-presentation";
 import { buildDashboardStageContext } from "@/app/composition/dashboard/runtime/dashboard-runtime-stage-context";
 import type { StageInboxItem } from "@/app/composition/dashboard/stage/dashboard-stage-workflow";
 import type { RuntimeSnapshot } from "@/features/runtime-control/model/runtime-types";
@@ -49,45 +43,31 @@ export function useDashboardStageCoordinationDerivations({
     [runtimeSnapshot],
   );
 
-  const cycleStageItems = useMemo(
-    () => buildDashboardCycleStageItems(runtimeStageContext),
-    [runtimeStageContext],
-  );
-
-  const approvalInboxItems = useMemo(
+  const stagePresentation = useMemo(
     () =>
-      buildDashboardApprovalInboxItems({
-        inbox: runtimeStageContext.inbox,
-        activeStatus: runtimeStageContext.activeStatus,
-        activityNowMs,
+      buildDashboardStageCoordinationPresentation({
         activeApprovalItemId,
+        activityNowMs,
+        approveInboxItem,
         isApproving,
-        onDraftDirective: (directiveTemplate, item) => {
-          setDirectiveInstruction(directiveTemplate);
-          setDirectiveMessage(`${item.workId} 대응 지시 템플릿을 입력했습니다.`);
-        },
-        onApprove: approveInboxItem,
+        runtimeStageContext,
+        setDirectiveInstruction,
+        setDirectiveMessage,
       }),
     [
-      runtimeStageContext.inbox,
-      runtimeStageContext.activeStatus,
-      activityNowMs,
       activeApprovalItemId,
-      isApproving,
+      activityNowMs,
       approveInboxItem,
+      isApproving,
+      runtimeStageContext,
       setDirectiveInstruction,
       setDirectiveMessage,
     ],
   );
 
   return {
-    approvalInboxItems,
-    cycleStageItems,
-    isAdvancedOptionLocked: isDashboardAdvancedOptionLocked(runtimeStageContext),
     runtimeSnapshot,
     runtimeStageContext,
-    shouldShowAdvancedRecoveryWarning:
-      shouldShowDashboardAdvancedRecoveryWarning(runtimeStageContext),
-    stageSummaryText: buildStageSummaryText(runtimeStageContext.stageSummary),
+    ...stagePresentation,
   };
 }
