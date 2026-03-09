@@ -1,20 +1,12 @@
 import { type QueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 
 import {
   applyDashboardFollowUpDraft,
-  isDashboardAdvancedOptionLocked,
-  resolveDashboardRuntimeSnapshot,
-  shouldShowDashboardAdvancedRecoveryWarning,
 } from "@/app/composition/dashboard/dashboard-stage-coordination-helpers";
-import { buildDashboardStageContext } from "@/app/composition/dashboard/dashboard-runtime-stage-context";
-import {
-  buildDashboardApprovalInboxItems,
-  buildDashboardCycleStageItems,
-  buildStageSummaryText,
-} from "@/app/composition/dashboard/dashboard-stage-presentation";
 import { type StageInboxItem } from "@/app/composition/dashboard/dashboard-stage-workflow";
 import { useDashboardAutoFollowUp } from "@/app/composition/dashboard/use-dashboard-auto-follow-up";
+import { useDashboardStageCoordinationDerivations } from "@/app/composition/dashboard/use-dashboard-stage-coordination-derivations";
 import type { RuntimeSnapshot } from "@/features/runtime-control/model/runtime-types";
 import type { ExecutionStage } from "@/features/runtime-control/model/runtime-stage";
 
@@ -49,21 +41,17 @@ export function useDashboardStageCoordination({
 }: UseDashboardStageCoordinationParams) {
   const [focusedStage, setFocusedStage] = useState<ExecutionStage>("PLAN");
 
-  const runtimeSnapshot = resolveDashboardRuntimeSnapshot({
+  const stageCoordinationDerivations = useDashboardStageCoordinationDerivations({
+    activeApprovalItemId,
+    activityNowMs,
+    approveInboxItem,
+    isApproving,
     normalizedWorkdir,
     queryClient,
     runtimeStatus,
+    setDirectiveInstruction,
+    setDirectiveMessage,
   });
-
-  const runtimeStageContext = useMemo(
-    () => buildDashboardStageContext(runtimeSnapshot),
-    [runtimeSnapshot],
-  );
-
-  const shouldShowAdvancedRecoveryWarning =
-    shouldShowDashboardAdvancedRecoveryWarning(runtimeStageContext);
-  const isAdvancedOptionLocked =
-    isDashboardAdvancedOptionLocked(runtimeStageContext);
 
   const {
     autoFollowUpEnabled,
@@ -77,51 +65,18 @@ export function useDashboardStageCoordination({
   } = useDashboardAutoFollowUp({
     normalizedWorkdir,
     hasChiefTarget,
-    runtimeSnapshot,
-    runtimeStageContext,
+    runtimeSnapshot: stageCoordinationDerivations.runtimeSnapshot,
+    runtimeStageContext: stageCoordinationDerivations.runtimeStageContext,
     isSubmitDirectivePending,
     submitDirective,
     setDirectiveMessage,
   });
 
   useEffect(() => {
-    if (runtimeStageContext.currentStage) {
-      setFocusedStage(runtimeStageContext.currentStage);
+    if (stageCoordinationDerivations.runtimeStageContext.currentStage) {
+      setFocusedStage(stageCoordinationDerivations.runtimeStageContext.currentStage);
     }
-  }, [runtimeStageContext.currentStage]);
-
-  const cycleStageItems = useMemo(
-    () => buildDashboardCycleStageItems(runtimeStageContext),
-    [runtimeStageContext],
-  );
-
-  const stageSummaryText = buildStageSummaryText(runtimeStageContext.stageSummary);
-
-  const approvalInboxItems = useMemo(
-    () =>
-      buildDashboardApprovalInboxItems({
-        inbox: runtimeStageContext.inbox,
-        activeStatus: runtimeStageContext.activeStatus,
-        activityNowMs,
-        activeApprovalItemId,
-        isApproving,
-        onDraftDirective: (directiveTemplate, item) => {
-          setDirectiveInstruction(directiveTemplate);
-          setDirectiveMessage(`${item.workId} 대응 지시 템플릿을 입력했습니다.`);
-        },
-        onApprove: approveInboxItem,
-      }),
-    [
-      runtimeStageContext.inbox,
-      runtimeStageContext.activeStatus,
-      activityNowMs,
-      activeApprovalItemId,
-      isApproving,
-      approveInboxItem,
-      setDirectiveInstruction,
-      setDirectiveMessage,
-    ],
-  );
+  }, [stageCoordinationDerivations.runtimeStageContext.currentStage]);
 
   const applyFollowUpDraft = () => {
     applyDashboardFollowUpDraft({
@@ -132,7 +87,7 @@ export function useDashboardStageCoordination({
   };
 
   return {
-    approvalInboxItems,
+    approvalInboxItems: stageCoordinationDerivations.approvalInboxItems,
     applyFollowUpDraft,
     autoFollowUpEnabled,
     autoFollowUpHintText,
@@ -140,14 +95,15 @@ export function useDashboardStageCoordination({
     canApplyFollowUpDraft,
     canEnableAutoFollowUp,
     compoundFollowUpStatusText,
-    cycleStageItems,
+    cycleStageItems: stageCoordinationDerivations.cycleStageItems,
     focusedStage,
-    isAdvancedOptionLocked,
+    isAdvancedOptionLocked: stageCoordinationDerivations.isAdvancedOptionLocked,
     onToggleAutoFollowUp,
-    runtimeSnapshot,
-    runtimeStageContext,
+    runtimeSnapshot: stageCoordinationDerivations.runtimeSnapshot,
+    runtimeStageContext: stageCoordinationDerivations.runtimeStageContext,
     setFocusedStage,
-    shouldShowAdvancedRecoveryWarning,
-    stageSummaryText,
+    shouldShowAdvancedRecoveryWarning:
+      stageCoordinationDerivations.shouldShowAdvancedRecoveryWarning,
+    stageSummaryText: stageCoordinationDerivations.stageSummaryText,
   };
 }
