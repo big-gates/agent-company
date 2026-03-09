@@ -1,6 +1,9 @@
 import { useCallback, useMemo } from "react";
 
-import { dedupeNonEmptyStrings } from "@/app/composition/dashboard/dashboard-storage";
+import {
+  buildDashboardReportWorkdirOptions,
+  resolveDashboardReportHubWorkdir,
+} from "@/app/composition/dashboard/dashboard-report-center-helpers";
 import { useDashboardReports } from "@/app/composition/dashboard/use-dashboard-reports";
 
 type UseDashboardReportCenterParams = {
@@ -18,11 +21,11 @@ export function useDashboardReportCenter({
 }: UseDashboardReportCenterParams) {
   const reportWorkdirOptions = useMemo(
     () =>
-      dedupeNonEmptyStrings([
+      buildDashboardReportWorkdirOptions({
         normalizedWorkdir,
-        ...(runtimeSettingWorkdirs ?? []),
-        ...workdirs,
-      ]),
+        runtimeSettingWorkdirs,
+        workdirs,
+      }),
     [normalizedWorkdir, runtimeSettingWorkdirs, workdirs],
   );
 
@@ -32,7 +35,10 @@ export function useDashboardReportCenter({
   });
 
   const openReports = useCallback((workIds: string[]) => {
-    const nextWorkdir = normalizedWorkdir || reportWorkdirOptions[0] || "";
+    const nextWorkdir = resolveDashboardReportHubWorkdir({
+      normalizedWorkdir,
+      reportWorkdirOptions,
+    });
     if (!nextWorkdir) {
       setDirectiveMessage("먼저 워킹디렉토리를 선택해 주세요.");
       return;
