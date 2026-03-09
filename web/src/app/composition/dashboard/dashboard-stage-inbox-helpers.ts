@@ -1,17 +1,13 @@
-import { truncateMessage } from "@/app/composition/dashboard/dashboard-runtime-presentation";
 import {
-  resolveBlockedRequiresUserApproval,
-  resolveBlockedTransition,
+  buildBlockedStageInboxItemFromStatus,
+  buildStandardStageInboxItem,
+} from "@/app/composition/dashboard/dashboard-stage-inbox-builders";
+import {
   type StageInboxItem,
   type StageInboxLevel,
 } from "@/app/composition/dashboard/dashboard-stage-workflow";
 import type { RuntimeEvent, WorkTask } from "@/features/runtime-control/model/runtime-types";
-import {
-  hasRequiredTransitionEventFields,
-  inferDefaultTransition,
-  normalizeExecutionStage,
-  resolveStageFromTaskStatus,
-} from "@/features/runtime-control/model/runtime-stage";
+import { normalizeExecutionStage } from "@/features/runtime-control/model/runtime-stage";
 
 const INBOX_PRIORITY: Record<StageInboxLevel, number> = {
   critical: 0,
@@ -46,144 +42,34 @@ export function buildStageInbox(
 
   const inbox: StageInboxItem[] = [];
   for (const [workId, event] of latestByWork) {
-    const normalizedStage = normalizeExecutionStage(event.stage);
     const stageUpper = (event.stage || "").toUpperCase();
 
     if (stageUpper === "BLOCKED") {
-      const actualStatus = taskStatusByWorkId.get(workId) ?? "";
-      const actualStage = resolveStageFromTaskStatus(actualStatus);
-
-      if (actualStage === "REVIEW") {
-        const transition = inferDefaultTransition("REVIEW");
-        inbox.push({
-          id: `review-${workId}-${event.timestamp}`,
-          stage: "REVIEW",
-          level: "attention",
-          workId,
-          title: event.title?.trim() || workId,
-          reason: truncateMessage("REVIEW 증빙 확인 후 승인 또는 재작업 지시 필요", 110),
-          updatedAt: event.timestamp,
-          fromStage: transition?.fromStage,
-          toStage: transition?.toStage,
-          transitionKey: transition?.transitionKey,
-          requiresUserApproval: false,
-          hasRequiredStructuredFields: true,
-        });
-        continue;
-      }
-
-      if (actualStage === "WORK") {
-        const transition = inferDefaultTransition("WORK");
-        inbox.push({
-          id: `work-${workId}-${event.timestamp}`,
-          stage: "WORK",
-          level: "info",
-          workId,
-          title: event.title?.trim() || workId,
-          reason: truncateMessage(
-            "WORK 실행 중입니다. 자동 승인과 별개로 작업이 끝나면 REVIEW 단계로 이동합니다.",
-            110,
-          ),
-          updatedAt: event.timestamp,
-          fromStage: transition?.fromStage,
-          toStage: transition?.toStage,
-          transitionKey: transition?.transitionKey,
-          requiresUserApproval: false,
-          hasRequiredStructuredFields: true,
-        });
-        continue;
-      }
-
-      if (actualStage !== null) {
-        continue;
-      }
-
-      const rawReason = event.message || "승인 대기 상태입니다.";
-      const hasRequiredStructuredFields = hasRequiredTransitionEventFields(event, {
-        requireApprovalFlag: true,
-      });
-      const blockedTransition = resolveBlockedTransition(event);
-      const requiresUserApproval = resolveBlockedRequiresUserApproval(
+      const blockedItem = buildBlockedStageInboxItemFromStatus(
         event,
-        blockedTransition,
-      );
-
-      inbox.push({
-        id: `blocked-${workId}-${event.timestamp}`,
-        stage: "BLOCKED",
-        level: "critical",
         workId,
-        title: event.title?.trim() || workId,
-        reason: truncateMessage(rawReason, 110),
-        rawReason,
-        source: event.source?.trim() || undefined,
-        updatedAt: event.timestamp,
-        fromStage: blockedTransition?.fromStage,
-        toStage: blockedTransition?.toStage,
-        transitionKey: blockedTransition?.transitionKey,
-        requiresUserApproval,
-        hasRequiredStructuredFields,
-      });
+        taskStatusByWorkId.get(workId) ?? "",
+      );
+      if (blockedItem) {
+        inbox.push(blockedItem);
+      }
       continue;
     }
 
+    const normalizedStage = normalizeExecutionStage(event.stage);
+
     if (normalizedStage === "PLAN") {
-      const transition = inferDefaultTransition("PLAN");
-      inbox.push({
-        id: `plan-${workId}-${event.timestamp}`,
-        stage: "PLAN",
-        level: "attention",
-        workId,
-        title: event.title?.trim() || workId,
-        reason: truncateMessage("PLAN 확정 여부를 확인하고 WORK 진입 승인 필요", 110),
-        updatedAt: event.timestamp,
-        fromStage: transition?.fromStage,
-        toStage: transition?.toStage,
-        transitionKey: transition?.transitionKey,
-        requiresUserApproval: false,
-        hasRequiredStructuredFields: true,
-      });
+      inbox.push(buildStandardStageInboxItem("PLAN", event, workId));
       continue;
     }
 
     if (normalizedStage === "WORK") {
-      const transition = inferDefaultTransition("WORK");
-      inbox.push({
-        id: `work-${workId}-${event.timestamp}`,
-        stage: "WORK",
-        level: "info",
-        workId,
-        title: event.title?.trim() || workId,
-        reason: truncateMessage(
-          "WORK 실행 중입니다. 자동 승인과 별개로 작업이 끝나면 REVIEW 단계로 이동합니다.",
-          110,
-        ),
-        updatedAt: event.timestamp,
-        fromStage: transition?.fromStage,
-        toStage: transition?.toStage,
-        transitionKey: transition?.transitionKey,
-        requiresUserApproval: false,
-        hasRequiredStructuredFields: true,
-      });
+      inbox.push(buildStandardStageInboxItem("WORK", event, workId));
       continue;
     }
 
     if (normalizedStage === "REVIEW") {
-      const transition = inferDefaultTransition("REVIEW");
-      inbox.push({
-        id: `review-${workId}-${event.timestamp}`,
-        stage: "REVIEW",
-        level: "attention",
-        workId,
-        title: event.title?.trim() || workId,
-        reason: truncateMessage("REVIEW 증빙 확인 후 승인 또는 재작업 지시 필요", 110),
-        updatedAt: event.timestamp,
-        fromStage: transition?.fromStage,
-        toStage: transition?.toStage,
-        transitionKey: transition?.transitionKey,
-        requiresUserApproval: false,
-        hasRequiredStructuredFields: true,
-      });
+      inbox.push(buildStandardStageInboxItem("REVIEW", event, workId));
     }
   }
 
