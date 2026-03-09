@@ -1,4 +1,4 @@
-import { TASK_LIST_INITIAL_VISIBLE_COUNT } from "@/app/composition/dashboard/dashboard-defaults";
+import { TASK_LIST_INITIAL_VISIBLE_COUNT } from "@/app/composition/dashboard/advanced-controls/dashboard-defaults";
 import {
   sortWorkTasksByLatest,
   summarizeActiveTask,

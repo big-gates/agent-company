@@ -1,7 +1,7 @@
 import { type QueryClient } from "@tanstack/react-query";
 import { type Dispatch, type SetStateAction } from "react";
 
-import { ACTIVITY_HISTORY_LIMIT } from "@/app/composition/dashboard/dashboard-defaults";
+import { ACTIVITY_HISTORY_LIMIT } from "@/app/composition/dashboard/advanced-controls/dashboard-defaults";
 import {
   isRuntimeSocketMessage,
   toAgentActivityEvent,

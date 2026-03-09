@@ -201,6 +201,8 @@ app/composition/{screen-name}/
 └── use-{screen-name}-*.ts              # 상태 훅
 ```
 
+화면이 커지면 하위 서브폴더를 도입한다. 예: `page/`, `canvas/`, `command-center/`, `directive/`, `advanced-controls/`, `insights/`. 각 서브폴더도 `index.ts`로 공개 API를 정리하고, 폴더 이름은 UI/오케스트레이션 책임이 바로 드러나게 유지한다.
+
 - 화면 진입 컴포넌트는 props 전달과 섹션 조립에 집중한다.
 - 라우트에서 직접 import하는 항목은 가능하면 `index.ts`를 통해 노출한다.
 - loader 성격의 비동기 진입 로직은 `*-loader.ts`로 분리한다.

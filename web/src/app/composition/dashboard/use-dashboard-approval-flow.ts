@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 
-import { useDashboardApprovalAccountState } from "@/app/composition/dashboard/use-dashboard-approval-account-state";
+import { useDashboardApprovalAccountState } from "@/app/composition/dashboard/advanced-controls/use-dashboard-approval-account-state";
 import type { RuntimeOrgChartResponse } from "@/features/runtime-control/model/runtime-types";
 import { useDashboardApprovalEventMutation } from "./use-dashboard-approval-event-mutation";
 

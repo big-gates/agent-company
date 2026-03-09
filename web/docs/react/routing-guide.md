@@ -110,7 +110,7 @@ cross-feature 조합 화면은 `app/composition/`에서 조립하고 route 파�
 export {
   dashboardLoader,
   DashboardPage,
-} from '@/app/composition/dashboard/dashboard-page';
+} from '@/app/composition/dashboard';
 ```
 
 ### 3-3. Feature 페이지 컴포넌트

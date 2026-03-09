@@ -1,7 +1,7 @@
 import {
   ACTIVITY_HISTORY_LIMIT,
   ACTIVITY_RECENT_MS,
-} from "@/app/composition/dashboard/dashboard-defaults";
+} from "@/app/composition/dashboard/advanced-controls/dashboard-defaults";
 import {
   formatRelativeTime,
   toFriendlyActivityMemo,
