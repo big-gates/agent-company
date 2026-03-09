@@ -53,6 +53,15 @@ export function useDashboardAutoFollowUp({
   const autoFollowUpSubmittingRef = useRef(false);
   const autoFollowUpRetryAfterMsRef = useRef(0);
   const autoFollowUpStopAfterCurrentRef = useRef(false);
+  const runtimeRefs = useMemo(
+    () => ({
+      autoFollowUpRetryAfterMsRef,
+      autoFollowUpStopAfterCurrentRef,
+      autoFollowUpSubmittedKeysRef,
+      autoFollowUpSubmittingRef,
+    }),
+    [],
+  );
 
   const latestCompletedWorkForFollowUp = useMemo(() => {
     return findLatestCompletedWorkForFollowUp(runtimeSnapshot);
@@ -119,10 +128,7 @@ export function useDashboardAutoFollowUp({
 
   const { onToggleAutoFollowUp } = useDashboardAutoFollowUpLifecycle({
     autoFollowUpEnabled,
-    autoFollowUpRetryAfterMsRef,
-    autoFollowUpStopAfterCurrentRef,
-    autoFollowUpSubmittedKeysRef,
-    autoFollowUpSubmittingRef,
+    runtimeRefs,
     compoundFollowUpQueryIsFetching: compoundFollowUpQuery.isFetching,
     compoundFollowUpSuggestion,
     followUpTargetWorkId,

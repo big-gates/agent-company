@@ -1,27 +1,21 @@
-import { type MutableRefObject, useCallback, useEffect } from "react";
+import { useCallback } from "react";
 
 import type { DashboardCompoundFollowUpSuggestion } from "@/app/composition/dashboard/stage/dashboard-auto-follow-up-model";
+import type { AutoFollowUpRuntimeRefs } from "@/app/composition/dashboard/stage/dashboard-auto-follow-up-lifecycle-helpers";
 import {
-  enableAutoFollowUp,
-  resetAutoFollowUpRuntimeState,
-  shouldFinalizeStopAfterCurrent,
-  stopAutoFollowUp,
-} from "@/app/composition/dashboard/stage/dashboard-auto-follow-up-lifecycle-helpers";
+  type DashboardAutoFollowUpLifecycleControlParams,
+  type DashboardAutoFollowUpLifecycleRuntimeParams,
+} from "@/app/composition/dashboard/stage/dashboard-auto-follow-up-lifecycle-model";
 import {
-  resolveAutoFollowUpSubmissionAttempt,
-  submitAutoFollowUpDirective,
-} from "@/app/composition/dashboard/stage/dashboard-auto-follow-up-submission-helpers";
-import {
-  readAutoFollowUpEnabled,
   saveAutoFollowUpEnabled,
 } from "@/app/composition/dashboard/runtime/dashboard-storage";
+import { useDashboardAutoFollowUpRuntimeSync } from "@/app/composition/dashboard/stage/use-dashboard-auto-follow-up-runtime-sync";
+import { useDashboardAutoFollowUpSubmissionEffect } from "@/app/composition/dashboard/stage/use-dashboard-auto-follow-up-submission-effect";
+import { useDashboardAutoFollowUpToggle } from "@/app/composition/dashboard/stage/use-dashboard-auto-follow-up-toggle";
 
 interface UseDashboardAutoFollowUpLifecycleParams {
   autoFollowUpEnabled: boolean;
-  autoFollowUpRetryAfterMsRef: MutableRefObject<number>;
-  autoFollowUpStopAfterCurrentRef: MutableRefObject<boolean>;
-  autoFollowUpSubmittedKeysRef: MutableRefObject<Set<string>>;
-  autoFollowUpSubmittingRef: MutableRefObject<boolean>;
+  runtimeRefs: AutoFollowUpRuntimeRefs;
   compoundFollowUpQueryIsFetching: boolean;
   compoundFollowUpSuggestion: DashboardCompoundFollowUpSuggestion | null;
   followUpTargetWorkId: string;
@@ -35,10 +29,7 @@ interface UseDashboardAutoFollowUpLifecycleParams {
 
 export function useDashboardAutoFollowUpLifecycle({
   autoFollowUpEnabled,
-  autoFollowUpRetryAfterMsRef,
-  autoFollowUpStopAfterCurrentRef,
-  autoFollowUpSubmittedKeysRef,
-  autoFollowUpSubmittingRef,
+  runtimeRefs,
   compoundFollowUpQueryIsFetching,
   compoundFollowUpSuggestion,
   followUpTargetWorkId,
@@ -57,156 +48,29 @@ export function useDashboardAutoFollowUpLifecycle({
     [normalizedWorkdir, setAutoFollowUpEnabled],
   );
 
-  useEffect(() => {
-    setAutoFollowUpEnabled(readAutoFollowUpEnabled(normalizedWorkdir));
-    resetAutoFollowUpRuntimeState({
-      autoFollowUpRetryAfterMsRef,
-      autoFollowUpStopAfterCurrentRef,
-      autoFollowUpSubmittedKeysRef,
-      autoFollowUpSubmittingRef,
-    });
-  }, [
-    autoFollowUpRetryAfterMsRef,
-    autoFollowUpStopAfterCurrentRef,
-    autoFollowUpSubmittedKeysRef,
-    autoFollowUpSubmittingRef,
-    normalizedWorkdir,
-    setAutoFollowUpEnabled,
-  ]);
-
-  useEffect(() => {
-    resetAutoFollowUpRuntimeState({
-      autoFollowUpRetryAfterMsRef,
-      autoFollowUpStopAfterCurrentRef,
-      autoFollowUpSubmittedKeysRef,
-      autoFollowUpSubmittingRef,
-    });
-  }, [
-    autoFollowUpRetryAfterMsRef,
-    autoFollowUpStopAfterCurrentRef,
-    autoFollowUpSubmittedKeysRef,
-    autoFollowUpSubmittingRef,
+  const runtimeSyncParams: DashboardAutoFollowUpLifecycleRuntimeParams = {
     followUpTargetWorkId,
-  ]);
-
-  useEffect(() => {
-    if (!autoFollowUpEnabled) {
-      return;
-    }
-    if (!normalizedWorkdir) {
-      setAutoFollowUpEnabled(false);
-      return;
-    }
-    if (autoFollowUpStopAfterCurrentRef.current) {
-      if (
-        shouldFinalizeStopAfterCurrent({
-          autoFollowUpStopAfterCurrentRef,
-          autoFollowUpSubmittingRef,
-          isSubmitDirectivePending,
-        })
-      ) {
-        stopAutoFollowUp({
-          autoFollowUpRetryAfterMsRef,
-          autoFollowUpStopAfterCurrentRef,
-          message: "현재 진행 중인 후속 실행 완료 후 자동 연쇄 실행을 중지했습니다.",
-          setAutoFollowUpEnabledForCurrentWorkdir,
-          setDirectiveMessage,
-        });
-      }
-      return;
-    }
-    if (!hasChiefTarget) {
-      return;
-    }
-    const submissionAttempt = resolveAutoFollowUpSubmissionAttempt(
-      {
-        compoundFollowUpQueryIsFetching,
-        compoundFollowUpSuggestion,
-        followUpTargetWorkId,
-        hasChiefTarget,
-        isSubmitDirectivePending,
-        nowMs: Date.now(),
-      },
-      {
-        autoFollowUpRetryAfterMsRef,
-        autoFollowUpSubmittedKeysRef,
-        autoFollowUpSubmittingRef,
-      },
-    );
-    if (!submissionAttempt) {
-      return;
-    }
-
-    void submitAutoFollowUpDirective({
-      attempt: submissionAttempt,
-      autoFollowUpRetryAfterMsRef,
-      autoFollowUpStopAfterCurrentRef,
-      autoFollowUpSubmittedKeysRef,
-      autoFollowUpSubmittingRef,
-      followUpTargetWorkId,
-      setAutoFollowUpEnabledForCurrentWorkdir,
-      setDirectiveMessage,
-      submitDirective,
-    });
-  }, [
+    normalizedWorkdir,
+    runtimeRefs,
+    setAutoFollowUpEnabled,
+  };
+  const lifecycleControlParams: DashboardAutoFollowUpLifecycleControlParams = {
     autoFollowUpEnabled,
-    autoFollowUpRetryAfterMsRef,
-    autoFollowUpStopAfterCurrentRef,
-    autoFollowUpSubmittedKeysRef,
-    autoFollowUpSubmittingRef,
     compoundFollowUpQueryIsFetching,
     compoundFollowUpSuggestion,
     followUpTargetWorkId,
     hasChiefTarget,
     isSubmitDirectivePending,
     normalizedWorkdir,
-    setAutoFollowUpEnabled,
+    runtimeRefs,
     setAutoFollowUpEnabledForCurrentWorkdir,
     setDirectiveMessage,
     submitDirective,
-  ]);
+  };
 
-  const onToggleAutoFollowUp = useCallback(() => {
-    if (autoFollowUpEnabled) {
-      if (isSubmitDirectivePending || autoFollowUpSubmittingRef.current) {
-        autoFollowUpStopAfterCurrentRef.current = true;
-        setDirectiveMessage("현재 진행 중인 후속 실행이 끝나면 자동 연쇄 실행을 중지합니다.");
-        return;
-      }
-
-      stopAutoFollowUp({
-        autoFollowUpRetryAfterMsRef,
-        autoFollowUpStopAfterCurrentRef,
-        message: "후속 자동 연쇄 실행을 중지했습니다.",
-        setAutoFollowUpEnabledForCurrentWorkdir,
-        setDirectiveMessage,
-      });
-      return;
-    }
-
-    if (!hasChiefTarget) {
-      setDirectiveMessage("자동 후속 실행 전 orchestrator 에이전트를 최소 1명 생성해 주세요.");
-      return;
-    }
-
-    enableAutoFollowUp({
-      autoFollowUpRetryAfterMsRef,
-      autoFollowUpStopAfterCurrentRef,
-      autoFollowUpSubmittedKeysRef,
-      setAutoFollowUpEnabledForCurrentWorkdir,
-      setDirectiveMessage,
-    });
-  }, [
-    autoFollowUpEnabled,
-    autoFollowUpRetryAfterMsRef,
-    autoFollowUpStopAfterCurrentRef,
-    autoFollowUpSubmittedKeysRef,
-    autoFollowUpSubmittingRef,
-    hasChiefTarget,
-    isSubmitDirectivePending,
-    setAutoFollowUpEnabledForCurrentWorkdir,
-    setDirectiveMessage,
-  ]);
+  useDashboardAutoFollowUpRuntimeSync(runtimeSyncParams);
+  useDashboardAutoFollowUpSubmissionEffect(lifecycleControlParams);
+  const onToggleAutoFollowUp = useDashboardAutoFollowUpToggle(lifecycleControlParams);
 
   return {
     onToggleAutoFollowUp,
