@@ -2,11 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import {
+  buildCompoundFollowUpSuggestion,
+  findLatestCompletedWorkForFollowUp,
+  resolveCompoundFollowUpStatusText,
+  type DashboardCompoundFollowUpSuggestion,
+} from "@/app/composition/dashboard/dashboard-auto-follow-up-helpers";
+import {
   buildAutoFollowUpHintText,
 } from "@/app/composition/dashboard/dashboard-stage-presentation";
 import {
   isAutoFollowUpNonRetryableError,
-  sortWorkTasksByLatest,
   toUiErrorMessage,
 } from "@/app/composition/dashboard/dashboard-runtime-presentation";
 import type { DashboardRuntimeStageContext } from "@/app/composition/dashboard/dashboard-runtime-stage-context";
@@ -16,12 +21,6 @@ import {
 } from "@/app/composition/dashboard/dashboard-storage";
 import { getCycleReport } from "@/features/runtime-control/api/runtime-api";
 import type { RuntimeSnapshot } from "@/features/runtime-control/model/runtime-types";
-import { isCompletedTaskStatus } from "@/features/runtime-control/model/runtime-stage";
-
-export type DashboardCompoundFollowUpSuggestion = {
-  summary: string;
-  directiveDraft: string;
-};
 
 type UseDashboardAutoFollowUpParams = {
   normalizedWorkdir: string;
@@ -52,11 +51,7 @@ export function useDashboardAutoFollowUp({
   const autoFollowUpStopAfterCurrentRef = useRef(false);
 
   const latestCompletedWorkForFollowUp = useMemo(() => {
-    const tasks = sortWorkTasksByLatest(
-      runtimeSnapshot?.tasks ?? [],
-      runtimeSnapshot?.events ?? [],
-    );
-    return tasks.find((task) => isCompletedTaskStatus(task.status)) ?? null;
+    return findLatestCompletedWorkForFollowUp(runtimeSnapshot);
   }, [runtimeSnapshot?.events, runtimeSnapshot?.tasks]);
 
   const followUpTargetWorkId =
@@ -87,22 +82,7 @@ export function useDashboardAutoFollowUp({
   });
 
   const compoundFollowUpSuggestion = useMemo<DashboardCompoundFollowUpSuggestion | null>(() => {
-    const report = compoundFollowUpQuery.data;
-    if (!report?.followUpSuggested) {
-      return null;
-    }
-
-    const directiveDraft = report.followUpDirectiveDraft?.trim() || "";
-    if (!directiveDraft) {
-      return null;
-    }
-
-    return {
-      summary:
-        report.followUpSummary?.trim() ||
-        "COMPOUND 단계에서 후속 실행 항목이 감지되었습니다.",
-      directiveDraft,
-    };
+    return buildCompoundFollowUpSuggestion(compoundFollowUpQuery.data);
   }, [compoundFollowUpQuery.data]);
 
   const canSubmitDirective =
@@ -115,33 +95,16 @@ export function useDashboardAutoFollowUp({
     !isSubmitDirectivePending;
 
   const compoundFollowUpStatusText = useMemo(() => {
-    if (autoFollowUpEnabled && autoFollowUpStopAfterCurrentRef.current) {
-      return "자동 연쇄 실행 OFF 예약: 현재 진행 중인 실행이 끝나면 중지합니다.";
-    }
-    if (autoFollowUpEnabled && !hasChiefTarget) {
-      return "자동 연쇄 실행을 위해 orchestrator 에이전트를 먼저 생성해 주세요.";
-    }
-    if (!followUpTargetWorkId) {
-      return autoFollowUpEnabled
-        ? "자동 연쇄 실행 ON: 후속 제안을 확인할 작업을 기다리는 중입니다."
-        : "활성 작업이 없어 후속 제안을 대기 중입니다.";
-    }
-    if (compoundFollowUpQuery.isFetching) {
-      return "후속 제안을 분석하고 있습니다...";
-    }
-    if (!compoundFollowUpSuggestion) {
-      if (autoFollowUpEnabled) {
-        return `자동 연쇄 실행 ON: ${followUpTargetWorkId} 후속 제안을 기다리는 중입니다.`;
-      }
-      if (runtimeStageContext.currentStage && runtimeStageContext.currentStage !== "COMPOUND") {
-        return `현재 ${runtimeStageContext.currentStage} 단계입니다. COMPOUND 단계에서 후속 제안이 생성됩니다.`;
-      }
-      if (runtimeStageContext.isCycleCompleted) {
-        return "사이클이 종료되어 후속 제안이 없습니다.";
-      }
-      return "현재 자동 생성된 후속 제안이 없습니다.";
-    }
-    return compoundFollowUpSuggestion.summary;
+    return resolveCompoundFollowUpStatusText({
+      autoFollowUpEnabled,
+      autoFollowUpStopAfterCurrent: autoFollowUpStopAfterCurrentRef.current,
+      compoundFollowUpSuggestion,
+      currentStage: runtimeStageContext.currentStage,
+      followUpTargetWorkId,
+      hasChiefTarget,
+      isCycleCompleted: runtimeStageContext.isCycleCompleted,
+      isFetching: compoundFollowUpQuery.isFetching,
+    });
   }, [
     autoFollowUpEnabled,
     compoundFollowUpQuery.isFetching,
