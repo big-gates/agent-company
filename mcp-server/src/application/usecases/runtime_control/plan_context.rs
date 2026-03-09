@@ -6,17 +6,38 @@ use std::{
 
 use tokio::{fs, process::Command};
 
-use crate::{
-    application::ports::outbound::RuntimeUserAgent,
-    domain::runtime::entities::WorkTask,
-};
+use crate::{application::ports::outbound::RuntimeUserAgent, domain::runtime::entities::WorkTask};
 
 use super::quality_scoring::ParsedPlan;
-use super::work_classification::{normalize_path_value, normalize_target_scope_patterns, path_matches_target_scope};
+use super::work_classification::{
+    normalize_path_value, normalize_target_scope_patterns, path_matches_target_scope,
+};
 
 use crate::domain::runtime::rag_context_policy::truncate_with_ellipsis;
 
 const LEAD_HANDOFF_SCHEMA_VERSION: &str = "1.0";
+
+fn truncate_preview(value: &str, max_chars: usize) -> String {
+    let trimmed = value.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+
+    let mut truncated = trimmed.chars().take(max_chars).collect::<String>();
+    truncated.push('…');
+    truncated
+}
+
+fn truncate_preview_with_suffix(value: &str, max_chars: usize, suffix: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+
+    let mut truncated = trimmed.chars().take(max_chars).collect::<String>();
+    truncated.push_str(suffix);
+    truncated
+}
 
 // ── Phase 46: Chief PLAN 단계 agentic context boost ──────────────────────────
 
@@ -50,11 +71,7 @@ pub(super) async fn build_agentic_plan_context(workdir: &Path, _task: &WorkTask)
         if stat_out.status.success() {
             let stat_text = String::from_utf8_lossy(&stat_out.stdout).trim().to_string();
             if !stat_text.is_empty() {
-                let truncated = if stat_text.len() > 800 {
-                    format!("{}…(truncated)", &stat_text[..800])
-                } else {
-                    stat_text
-                };
+                let truncated = truncate_preview_with_suffix(&stat_text, 800, "…(truncated)");
                 sections.push(format!("## 최근 3커밋 변경 통계\n{}", truncated));
             }
         }
@@ -74,11 +91,7 @@ pub(super) async fn build_agentic_plan_context(workdir: &Path, _task: &WorkTask)
                     let ep_path = plan_entry.path().join("execution-plan.md");
                     if let Ok(content) = tokio::fs::read_to_string(&ep_path).await {
                         if !content.trim().is_empty() && content.len() > 50 {
-                            let trimmed = if content.len() > 400 {
-                                format!("{}…", &content[..400])
-                            } else {
-                                content.trim().to_string()
-                            };
+                            let trimmed = truncate_preview(&content, 400);
                             plan_files
                                 .push((entry.file_name().to_string_lossy().to_string(), trimmed));
                             break;
@@ -331,7 +344,9 @@ fn parse_markdown_structure(content: &str) -> ParsedMarkdownStructure {
     }
 }
 
-pub(super) async fn validate_lead_work_handoff_artifacts(output_dir: &Path) -> Result<(), Vec<String>> {
+pub(super) async fn validate_lead_work_handoff_artifacts(
+    output_dir: &Path,
+) -> Result<(), Vec<String>> {
     const RULES: &[LeadArtifactValidationRule] = &[
         LeadArtifactValidationRule {
             file_name: "work-breakdown.md",
@@ -816,7 +831,10 @@ pub(super) fn generate_chief_brief_from_parsed(plan: &ParsedPlan, task_title: &s
 /// PLAN 단계에서 chief가 생성한 chief-brief.md를 읽어 반환한다 (Phase 53).
 /// R6: debate-summary.md도 검색하여 합산한다.
 /// {workdir}/.agentCompany/work/{work_id}/plan/*/chief-brief.md 를 검색한다.
-pub(super) async fn load_chief_brief_for_subordinate(workdir: &Path, work_id: &str) -> Option<String> {
+pub(super) async fn load_chief_brief_for_subordinate(
+    workdir: &Path,
+    work_id: &str,
+) -> Option<String> {
     let plan_dir = workdir
         .join(".agentCompany")
         .join("work")
@@ -875,7 +893,10 @@ pub(super) async fn load_uncertainty_warning(workdir: &Path, work_id: &str) -> O
     let raw = tokio::fs::read_to_string(&conf_path).await.ok()?;
     let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
 
-    let confidence_score = val.get("confidenceScore").and_then(|v| v.as_u64()).unwrap_or(50) as u32;
+    let confidence_score = val
+        .get("confidenceScore")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(50) as u32;
     let uncertainty_areas: Vec<String> = val
         .get("uncertaintyAreas")
         .and_then(|v| v.as_array())
@@ -901,11 +922,7 @@ pub(super) async fn load_uncertainty_warning(workdir: &Path, work_id: &str) -> O
         &uncertainty_areas,
         calibration_factor,
     );
-    if block.is_empty() {
-        None
-    } else {
-        Some(block)
-    }
+    if block.is_empty() { None } else { Some(block) }
 }
 
 // ── Layer 4: 프롬프트 진화 genome modifiers 로드 ─────────────────────────────
@@ -913,7 +930,10 @@ pub(super) async fn load_uncertainty_warning(workdir: &Path, work_id: &str) -> O
 /// 프롬프트 진화 시스템에서 현재 work_id에 할당된 genome의 modifier를 로드한다.
 /// genome-assignments.json에서 work_id 매핑 확인 → population.json에서 genes 조회 → modifiers 텍스트 반환.
 pub(super) async fn load_evo_modifiers(workdir: &std::path::Path, work_id: &str) -> Option<String> {
-    let evo_dir = workdir.join(".agentCompany").join("learning-data").join("prompt-evo");
+    let evo_dir = workdir
+        .join(".agentCompany")
+        .join("learning-data")
+        .join("prompt-evo");
 
     // 1. assignments에서 genome_id 조회
     let assignments_path = evo_dir.join("genome-assignments.json");
@@ -927,9 +947,9 @@ pub(super) async fn load_evo_modifiers(workdir: &std::path::Path, work_id: &str)
     let pop: serde_json::Value = serde_json::from_str(&pop_raw).ok()?;
     let genomes = pop.get("genomes")?.as_array()?;
 
-    let genome = genomes.iter().find(|g| {
-        g.get("genome_id").and_then(|v| v.as_str()) == Some(genome_id)
-    })?;
+    let genome = genomes
+        .iter()
+        .find(|g| g.get("genome_id").and_then(|v| v.as_str()) == Some(genome_id))?;
 
     let genes = genome.get("genes")?.as_object()?;
 
@@ -938,7 +958,9 @@ pub(super) async fn load_evo_modifiers(workdir: &std::path::Path, work_id: &str)
 
     if let Some(val) = genes.get("role_framing").and_then(|v| v.as_str()) {
         match val {
-            "strict_hierarchy" => lines.push("- 반드시 chief → lead → member 위계를 엄격히 지키세요.".to_string()),
+            "strict_hierarchy" => {
+                lines.push("- 반드시 chief → lead → member 위계를 엄격히 지키세요.".to_string())
+            }
             "autonomous" => lines.push("- 자율적으로 판단하여 실행하세요.".to_string()),
             _ => {} // collaborative = default, no modifier
         }
@@ -946,7 +968,10 @@ pub(super) async fn load_evo_modifiers(workdir: &std::path::Path, work_id: &str)
     if let Some(val) = genes.get("constraint_emphasis").and_then(|v| v.as_str()) {
         match val {
             "minimal" => lines.push("- 규칙보다 결과를 우선하세요.".to_string()),
-            "strict" => lines.push("- 모든 제약 조건을 엄격히 준수하세요. Non-Goals를 절대 건드리지 마세요.".to_string()),
+            "strict" => lines.push(
+                "- 모든 제약 조건을 엄격히 준수하세요. Non-Goals를 절대 건드리지 마세요."
+                    .to_string(),
+            ),
             _ => {}
         }
     }
@@ -966,19 +991,28 @@ pub(super) async fn load_evo_modifiers(workdir: &std::path::Path, work_id: &str)
     }
     if let Some(val) = genes.get("exploration_depth").and_then(|v| v.as_str()) {
         match val {
-            "minimal" => lines.push("- 파일 탐색을 최소화하세요. 이미 알고 있는 파일만 수정하세요.".to_string()),
-            "deep" => lines.push("- 파일 탐색을 깊이 수행하세요. 관련 파일 5개 이상을 읽은 뒤 계획을 세우세요.".to_string()),
+            "minimal" => lines
+                .push("- 파일 탐색을 최소화하세요. 이미 알고 있는 파일만 수정하세요.".to_string()),
+            "deep" => lines.push(
+                "- 파일 탐색을 깊이 수행하세요. 관련 파일 5개 이상을 읽은 뒤 계획을 세우세요."
+                    .to_string(),
+            ),
             _ => {}
         }
     }
-    if let Some(val) = genes.get("failure_avoidance_weight").and_then(|v| v.as_str()) {
+    if let Some(val) = genes
+        .get("failure_avoidance_weight")
+        .and_then(|v| v.as_str())
+    {
         if val == "high" {
             lines.push("- [경고] 과거 실패 패턴을 최우선으로 회피하세요.".to_string());
         }
     }
     if let Some(val) = genes.get("dod_strictness").and_then(|v| v.as_str()) {
         match val {
-            "flexible" => lines.push("- DoD는 가이드라인으로 참고하되 유연하게 적용하세요.".to_string()),
+            "flexible" => {
+                lines.push("- DoD는 가이드라인으로 참고하되 유연하게 적용하세요.".to_string())
+            }
             "strict" => lines.push("- DoD의 모든 항목을 빠짐없이 달성하세요.".to_string()),
             _ => {}
         }
@@ -986,7 +1020,10 @@ pub(super) async fn load_evo_modifiers(workdir: &std::path::Path, work_id: &str)
     if let Some(val) = genes.get("reporting_verbosity").and_then(|v| v.as_str()) {
         match val {
             "brief" => lines.push("- 보고서는 핵심만 간결하게 작성하세요.".to_string()),
-            "detailed" => lines.push("- 보고서를 상세히 작성하세요. 변경 이유, 접근법 비교, 검증 결과를 포함.".to_string()),
+            "detailed" => lines.push(
+                "- 보고서를 상세히 작성하세요. 변경 이유, 접근법 비교, 검증 결과를 포함."
+                    .to_string(),
+            ),
             _ => {}
         }
     }
@@ -995,5 +1032,32 @@ pub(super) async fn load_evo_modifiers(workdir: &std::path::Path, work_id: &str)
         None
     } else {
         Some(lines.join("\n"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{truncate_preview, truncate_preview_with_suffix};
+
+    #[test]
+    fn truncate_preview_preserves_utf8_boundaries() {
+        let input = "해".repeat(500);
+
+        let truncated = truncate_preview(&input, 400);
+
+        assert!(truncated.ends_with('…'));
+        assert_eq!(truncated.chars().count(), 401);
+        assert!(truncated.starts_with(&"해".repeat(400)));
+    }
+
+    #[test]
+    fn truncate_preview_with_suffix_preserves_utf8_boundaries() {
+        let input = "해".repeat(900);
+
+        let truncated = truncate_preview_with_suffix(&input, 800, "…(truncated)");
+
+        assert!(truncated.ends_with("…(truncated)"));
+        assert_eq!(truncated.chars().count(), 812);
+        assert!(truncated.starts_with(&"해".repeat(800)));
     }
 }
