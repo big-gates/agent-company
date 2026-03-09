@@ -2,6 +2,11 @@ import { type MutableRefObject, useCallback, useEffect } from "react";
 
 import type { DashboardCompoundFollowUpSuggestion } from "@/app/composition/dashboard/dashboard-auto-follow-up-helpers";
 import {
+  buildAutoFollowUpSubmissionKey,
+  resetAutoFollowUpRuntimeState,
+  shouldSkipAutoFollowUpSubmission,
+} from "@/app/composition/dashboard/dashboard-auto-follow-up-lifecycle-helpers";
+import {
   isAutoFollowUpNonRetryableError,
   toUiErrorMessage,
 } from "@/app/composition/dashboard/dashboard-runtime-presentation";
@@ -53,10 +58,12 @@ export function useDashboardAutoFollowUpLifecycle({
 
   useEffect(() => {
     setAutoFollowUpEnabled(readAutoFollowUpEnabled(normalizedWorkdir));
-    autoFollowUpSubmittedKeysRef.current.clear();
-    autoFollowUpSubmittingRef.current = false;
-    autoFollowUpRetryAfterMsRef.current = 0;
-    autoFollowUpStopAfterCurrentRef.current = false;
+    resetAutoFollowUpRuntimeState({
+      autoFollowUpRetryAfterMsRef,
+      autoFollowUpStopAfterCurrentRef,
+      autoFollowUpSubmittedKeysRef,
+      autoFollowUpSubmittingRef,
+    });
   }, [
     autoFollowUpRetryAfterMsRef,
     autoFollowUpStopAfterCurrentRef,
@@ -67,10 +74,12 @@ export function useDashboardAutoFollowUpLifecycle({
   ]);
 
   useEffect(() => {
-    autoFollowUpSubmittedKeysRef.current.clear();
-    autoFollowUpSubmittingRef.current = false;
-    autoFollowUpRetryAfterMsRef.current = 0;
-    autoFollowUpStopAfterCurrentRef.current = false;
+    resetAutoFollowUpRuntimeState({
+      autoFollowUpRetryAfterMsRef,
+      autoFollowUpStopAfterCurrentRef,
+      autoFollowUpSubmittedKeysRef,
+      autoFollowUpSubmittingRef,
+    });
   }, [
     autoFollowUpRetryAfterMsRef,
     autoFollowUpStopAfterCurrentRef,
@@ -99,20 +108,34 @@ export function useDashboardAutoFollowUpLifecycle({
     if (!hasChiefTarget) {
       return;
     }
-    if (compoundFollowUpQueryIsFetching || !followUpTargetWorkId) {
-      return;
-    }
-    if (!compoundFollowUpSuggestion) {
-      return;
-    }
-    if (isSubmitDirectivePending || autoFollowUpSubmittingRef.current) {
-      return;
-    }
-    if (Date.now() < autoFollowUpRetryAfterMsRef.current) {
+    if (
+      shouldSkipAutoFollowUpSubmission(
+        {
+          compoundFollowUpQueryIsFetching,
+          compoundFollowUpSuggestion,
+          followUpTargetWorkId,
+          hasChiefTarget,
+          isSubmitDirectivePending,
+          nowMs: Date.now(),
+        },
+        {
+          autoFollowUpRetryAfterMsRef,
+          autoFollowUpSubmittingRef,
+        },
+      )
+    ) {
       return;
     }
 
-    const submissionKey = [followUpTargetWorkId, compoundFollowUpSuggestion.directiveDraft].join("::");
+    const followUpSuggestion = compoundFollowUpSuggestion;
+    if (!followUpSuggestion) {
+      return;
+    }
+
+    const submissionKey = buildAutoFollowUpSubmissionKey(
+      followUpTargetWorkId,
+      followUpSuggestion.directiveDraft,
+    );
     if (autoFollowUpSubmittedKeysRef.current.has(submissionKey)) {
       return;
     }
@@ -120,7 +143,7 @@ export function useDashboardAutoFollowUpLifecycle({
     autoFollowUpSubmittedKeysRef.current.add(submissionKey);
     autoFollowUpSubmittingRef.current = true;
     const activeWorkId = followUpTargetWorkId;
-    void submitDirective(compoundFollowUpSuggestion.directiveDraft)
+    void submitDirective(followUpSuggestion.directiveDraft)
       .then((response) => {
         autoFollowUpRetryAfterMsRef.current = 0;
         setDirectiveMessage(
