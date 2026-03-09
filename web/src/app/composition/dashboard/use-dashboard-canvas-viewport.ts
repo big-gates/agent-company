@@ -1,12 +1,11 @@
 import { type MouseEventHandler, type RefObject, useCallback, useEffect } from "react";
 
-import { shouldIgnoreCanvasWheelTarget } from "@/app/composition/dashboard/dashboard-canvas-layout-helpers";
-import { resolveCanvasWheelInteraction } from "@/app/composition/dashboard/dashboard-canvas-interaction-helpers";
-
-type CanvasPan = {
-  x: number;
-  y: number;
-};
+import {
+  type CanvasPan,
+  resolveCanvasViewportWheelInteraction,
+  startCanvasPanSession,
+} from "@/app/composition/dashboard/dashboard-canvas-viewport-helpers";
+import { useDashboardCanvasScrollLock } from "@/app/composition/dashboard/use-dashboard-canvas-scroll-lock";
 
 interface UseDashboardCanvasViewportParams {
   canvasRef: RefObject<HTMLDivElement | null>;
@@ -23,21 +22,7 @@ export function useDashboardCanvasViewport({
   setZoom,
   zoom,
 }: UseDashboardCanvasViewportParams) {
-  useEffect(() => {
-    const prevBodyOverflow = document.body.style.overflow;
-    const prevHtmlOverflow = document.documentElement.style.overflow;
-    const prevBodyOverscroll = document.body.style.overscrollBehavior;
-
-    document.body.style.overflow = "hidden";
-    document.documentElement.style.overflow = "hidden";
-    document.body.style.overscrollBehavior = "none";
-
-    return () => {
-      document.body.style.overflow = prevBodyOverflow;
-      document.documentElement.style.overflow = prevHtmlOverflow;
-      document.body.style.overscrollBehavior = prevBodyOverscroll;
-    };
-  }, []);
+  useDashboardCanvasScrollLock();
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -46,21 +31,11 @@ export function useDashboardCanvasViewport({
     }
 
     const handleWheel = (event: WheelEvent) => {
-      const target = event.target as HTMLElement;
-      if (shouldIgnoreCanvasWheelTarget(target)) {
-        return;
-      }
-
-      const rect = canvas.getBoundingClientRect();
-      const interaction = resolveCanvasWheelInteraction({
-        ctrlKey: event.ctrlKey,
-        deltaX: event.deltaX,
-        deltaY: event.deltaY,
-        metaKey: event.metaKey,
+      const interaction = resolveCanvasViewportWheelInteraction({
+        canvas,
+        event,
         pan,
-        pointerX: event.clientX - rect.left,
-        pointerY: event.clientY - rect.top,
-        previousZoom: zoom,
+        zoom,
       });
       if (!interaction) {
         return;
@@ -83,26 +58,14 @@ export function useDashboardCanvasViewport({
 
   const handleCanvasMouseDown = useCallback<MouseEventHandler<HTMLDivElement>>(
     (event) => {
-      if (event.target !== canvasRef.current) {
-        return;
-      }
-
-      const startX = event.clientX - pan.x;
-      const startY = event.clientY - pan.y;
-
-      const handleMouseMove = (moveEvent: MouseEvent) => {
-        setPan({ x: moveEvent.clientX - startX, y: moveEvent.clientY - startY });
-      };
-
-      const handleMouseUp = () => {
-        document.removeEventListener("mousemove", handleMouseMove);
-        document.removeEventListener("mouseup", handleMouseUp);
-      };
-
-      document.addEventListener("mousemove", handleMouseMove);
-      document.addEventListener("mouseup", handleMouseUp);
+      startCanvasPanSession({
+        canvas: canvasRef.current,
+        event,
+        pan,
+        setPan,
+      });
     },
-    [canvasRef, pan.x, pan.y, setPan],
+    [canvasRef, pan, setPan],
   );
 
   const increaseZoom = useCallback(() => {
