@@ -190,7 +190,10 @@ import { OrderListPanel } from '@/features/order-management';
 
 ```
 app/composition/{screen-name}/
+├── index.ts                              # 라우트가 소비하는 로컬 공개 API
+├── {screen-name}-loader.ts               # 화면 전용 loader / preload 로직
 ├── {screen-name}-page.tsx              # 화면 최상위 조립
+├── {screen-name}-model.ts              # 화면 내부 공유 계약(명시적 props/state model)
 ├── {screen-name}-chrome.tsx            # 레이아웃/프레임
 ├── {screen-name}-sections.tsx          # 큰 렌더 블록
 ├── {screen-name}-helpers.ts            # 순수 계산/포맷팅
@@ -199,6 +202,9 @@ app/composition/{screen-name}/
 ```
 
 - 화면 진입 컴포넌트는 props 전달과 섹션 조립에 집중한다.
+- 라우트에서 직접 import하는 항목은 가능하면 `index.ts`를 통해 노출한다.
+- loader 성격의 비동기 진입 로직은 `*-loader.ts`로 분리한다.
+- 컴포넌트와 훅이 공유하는 타입 계약은 `*-model.ts`에 명시적으로 선언하고, 훅 `ReturnType`을 화면 공개 타입으로 직접 사용하지 않는다.
 - 순수 파생 계산은 `*-helpers.ts`로 이동한다.
 - WebSocket 메시지 해석, 상태 전이 판정, UI pulse 같은 cross-state 보조는 `*-orchestration.ts`로 분리할 수 있다.
 - `features/`와 달리 `app/composition/**` 내부에서는 로컬 배럴 파일 사용을 허용한다. 목적은 화면 내부 리팩터링 중 import 경로를 안정적으로 유지하는 것이다.

@@ -96,6 +96,8 @@ cross-feature 조합이 필요한 대시보드처럼 특정 feature로 귀속하
 
 `src/app/composition/{screen-name}/` 내부에서는 화면 진입 컴포넌트를 얇게 유지하고, 순수 계산은 `*-helpers.ts`, 상태 조립은 `use-*.ts`, 큰 렌더 블록은 `*-sections.tsx` 또는 `*-panel.tsx`로 분리한다. 이 범위에서는 로컬 배럴 파일로 stable import 경로를 유지할 수 있다.
 
+라우트가 직접 소비하는 화면 공개 API는 가능하면 `src/app/composition/{screen-name}/index.ts`에 모은다. 데이터 선로더는 `*-loader.ts`, 여러 컴포넌트와 훅 사이에서 공유되는 명시적 계약은 `*-model.ts`에 둬서 UI 컴포넌트가 훅 `ReturnType`에 직접 결합되지 않게 유지한다.
+
 ### 5-4. 스타일 (`styles/`)
 
 | 파일 | 역할 |
