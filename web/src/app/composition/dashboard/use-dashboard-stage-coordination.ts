@@ -1,20 +1,22 @@
 import { type QueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 
+import {
+  applyDashboardFollowUpDraft,
+  isDashboardAdvancedOptionLocked,
+  resolveDashboardRuntimeSnapshot,
+  shouldShowDashboardAdvancedRecoveryWarning,
+} from "@/app/composition/dashboard/dashboard-stage-coordination-helpers";
 import { buildDashboardStageContext } from "@/app/composition/dashboard/dashboard-runtime-stage-context";
 import {
   buildDashboardApprovalInboxItems,
   buildDashboardCycleStageItems,
   buildStageSummaryText,
 } from "@/app/composition/dashboard/dashboard-stage-presentation";
-import {
-  isApprovalGateBlockedItem,
-  type StageInboxItem,
-} from "@/app/composition/dashboard/dashboard-stage-workflow";
+import { type StageInboxItem } from "@/app/composition/dashboard/dashboard-stage-workflow";
 import { useDashboardAutoFollowUp } from "@/app/composition/dashboard/use-dashboard-auto-follow-up";
 import type { RuntimeSnapshot } from "@/features/runtime-control/model/runtime-types";
 import type { ExecutionStage } from "@/features/runtime-control/model/runtime-stage";
-import { queryKeys } from "@/shared/api/query-keys";
 
 type UseDashboardStageCoordinationParams = {
   activeApprovalItemId: string | null;
@@ -47,13 +49,11 @@ export function useDashboardStageCoordination({
 }: UseDashboardStageCoordinationParams) {
   const [focusedStage, setFocusedStage] = useState<ExecutionStage>("PLAN");
 
-  const runtimeSnapshot =
-    runtimeStatus ??
-    (normalizedWorkdir
-      ? (queryClient.getQueryData(
-          queryKeys.runtime.status(normalizedWorkdir),
-        ) as RuntimeSnapshot | undefined)
-      : undefined);
+  const runtimeSnapshot = resolveDashboardRuntimeSnapshot({
+    normalizedWorkdir,
+    queryClient,
+    runtimeStatus,
+  });
 
   const runtimeStageContext = useMemo(
     () => buildDashboardStageContext(runtimeSnapshot),
@@ -61,19 +61,9 @@ export function useDashboardStageCoordination({
   );
 
   const shouldShowAdvancedRecoveryWarning =
-    runtimeStageContext.currentStage === "WORK" &&
-    !runtimeStageContext.isCycleCompleted;
-
-  const activeWorkIdForLock = runtimeStageContext.activeWorkId?.trim();
-  const isAdvancedOptionLocked = runtimeStageContext.inbox.some((item) => {
-    if (!isApprovalGateBlockedItem(item)) {
-      return false;
-    }
-    if (!activeWorkIdForLock) {
-      return true;
-    }
-    return item.workId.trim() === activeWorkIdForLock;
-  });
+    shouldShowDashboardAdvancedRecoveryWarning(runtimeStageContext);
+  const isAdvancedOptionLocked =
+    isDashboardAdvancedOptionLocked(runtimeStageContext);
 
   const {
     autoFollowUpEnabled,
@@ -134,13 +124,11 @@ export function useDashboardStageCoordination({
   );
 
   const applyFollowUpDraft = () => {
-    if (!compoundFollowUpSuggestion?.directiveDraft) {
-      setDirectiveMessage("반영할 후속 directive 초안이 아직 없습니다.");
-      return;
-    }
-
-    setDirectiveInstruction(compoundFollowUpSuggestion.directiveDraft);
-    setDirectiveMessage("COMPOUND 후속 제안을 지시 입력창에 반영했습니다.");
+    applyDashboardFollowUpDraft({
+      directiveDraft: compoundFollowUpSuggestion?.directiveDraft,
+      setDirectiveInstruction,
+      setDirectiveMessage,
+    });
   };
 
   return {
