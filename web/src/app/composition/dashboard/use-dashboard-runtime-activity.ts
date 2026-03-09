@@ -10,6 +10,15 @@ import {
   toAgentActivityEvent,
   type AgentExecutionSnapshot,
 } from "@/app/composition/dashboard/dashboard-runtime-activity-helpers";
+import {
+  buildCurrentActivityMap,
+  buildRuntimeSubscriptionMessage,
+  parseRuntimeProgressUpdate,
+  resolveNewlyActivatedCommandTargets,
+  resolveNewlyReportingAgents,
+  resolveSelectedChiefGroupId,
+  shouldIncrementReportRefetchKey,
+} from "@/app/composition/dashboard/dashboard-runtime-activity-orchestration";
 import { getRuntimeWebSocketUrl } from "@/features/runtime-control/api/runtime-api";
 import type {
   RuntimeEvent,
@@ -79,12 +88,7 @@ export function useDashboardRuntimeActivity({
     const socket = new WebSocket(getRuntimeWebSocketUrl());
 
     socket.onopen = () => {
-      socket.send(
-        JSON.stringify({
-          type: "runtime:subscribe",
-          workdir: normalizedWorkdir,
-        }),
-      );
+      socket.send(buildRuntimeSubscriptionMessage(normalizedWorkdir));
     };
 
     socket.onmessage = (event) => {
@@ -107,22 +111,9 @@ export function useDashboardRuntimeActivity({
             queryKeys.runtime.orgChart(parsed.payload.workdir),
             parsed.payload,
           );
-          setSelectedChiefGroupId((previous) => {
-            if (!parsed.payload.groups.length) {
-              return "";
-            }
-            if (
-              previous &&
-              parsed.payload.groups.some((group) => group.groupId === previous)
-            ) {
-              return previous;
-            }
-            return (
-              parsed.payload.groups.find((group) => !!group.chiefAgentId)?.groupId ||
-              parsed.payload.groups[0]?.groupId ||
-              ""
-            );
-          });
+          setSelectedChiefGroupId((previous) =>
+            resolveSelectedChiefGroupId(parsed.payload.groups, previous),
+          );
           void queryClient.invalidateQueries({
             queryKey: ["runtime", "scaling-status", parsed.payload.workdir],
           });
@@ -180,24 +171,18 @@ export function useDashboardRuntimeActivity({
 
         if (
           parsed.type === "runtime:log" &&
-          parsed.payload.workdir === normalizedWorkdir &&
-          parsed.payload.line.includes("[cycle-summary] 저장 완료")
+          shouldIncrementReportRefetchKey(parsed, normalizedWorkdir)
         ) {
           incrementReportRefetchKey();
         }
 
-        if (
-          parsed.type === "runtime:log" &&
-          parsed.payload.workdir === normalizedWorkdir &&
-          parsed.payload.stream === "progress" &&
-          parsed.payload.line.startsWith("PROGRESS:")
-        ) {
-          const parts = parsed.payload.line.split(":");
-          const pct = parts[1] ? parseInt(parts[1], 10) : Number.NaN;
-          const workId = parsed.payload.workId ?? "";
-
-          if (!Number.isNaN(pct) && pct >= 0 && pct <= 100 && workId) {
-            setAgentProgressMap((previous) => ({ ...previous, [workId]: pct }));
+        if (parsed.type === "runtime:log") {
+          const progressUpdate = parseRuntimeProgressUpdate(parsed, normalizedWorkdir);
+          if (progressUpdate) {
+            setAgentProgressMap((previous) => ({
+              ...previous,
+              [progressUpdate.workId]: progressUpdate.pct,
+            }));
           }
         }
       } catch {
@@ -248,59 +233,53 @@ export function useDashboardRuntimeActivity({
   );
 
   useEffect(() => {
-    const currentActivity: Record<string, boolean> = {};
+    const currentActivity = buildCurrentActivityMap(agents, agentEventsMap);
 
-    (agents ?? []).forEach((agent) => {
-      currentActivity[agent.id] =
-        !!agentEventsMap[agent.id] || !!agentEventsMap[agent.roleName];
+    resolveNewlyReportingAgents(
+      agents,
+      currentActivity,
+      previousActivityRef.current,
+    ).forEach((agent) => {
+      const pulseId = `${agent.id}-report-${Date.now()}`;
+      const targetId = agent.reportsTo!;
+      setReportingPulses((previous) => [
+        ...previous,
+        { from: agent.id, to: targetId, id: pulseId },
+      ]);
+
+      window.setTimeout(() => {
+        setReceivingState((previous) => ({ ...previous, [targetId]: true }));
+        window.setTimeout(() => {
+          setReceivingState((previous) => ({ ...previous, [targetId]: false }));
+        }, 400);
+      }, 1500);
+
+      window.setTimeout(() => {
+        setReportingPulses((previous) => previous.filter((pulse) => pulse.id !== pulseId));
+      }, 1500);
     });
 
-    (agents ?? []).forEach((agent) => {
-      const wasActive = previousActivityRef.current[agent.id];
-      const isActive = currentActivity[agent.id];
+    resolveNewlyActivatedCommandTargets(
+      agents,
+      currentActivity,
+      previousActivityRef.current,
+    ).forEach(({ from, to }) => {
+      const pulseId = `${from}-cmd-${to}-${Date.now()}`;
+      setCommandPulses((previous) => [
+        ...previous,
+        { from, to, id: pulseId },
+      ]);
 
-      if (wasActive && !isActive && agent.reportsTo) {
-        const pulseId = `${agent.id}-report-${Date.now()}`;
-        const targetId = agent.reportsTo;
-        setReportingPulses((previous) => [
-          ...previous,
-          { from: agent.id, to: targetId, id: pulseId },
-        ]);
-
+      window.setTimeout(() => {
+        setReceivingState((previous) => ({ ...previous, [to]: true }));
         window.setTimeout(() => {
-          setReceivingState((previous) => ({ ...previous, [targetId]: true }));
-          window.setTimeout(() => {
-            setReceivingState((previous) => ({ ...previous, [targetId]: false }));
-          }, 400);
-        }, 1500);
+          setReceivingState((previous) => ({ ...previous, [to]: false }));
+        }, 400);
+      }, 1000);
 
-        window.setTimeout(() => {
-          setReportingPulses((previous) => previous.filter((pulse) => pulse.id !== pulseId));
-        }, 1500);
-      }
-
-      if (!wasActive && isActive) {
-        (agents ?? [])
-          .filter((report) => report.reportsTo === agent.id)
-          .forEach((report) => {
-            const pulseId = `${agent.id}-cmd-${report.id}-${Date.now()}`;
-            setCommandPulses((previous) => [
-              ...previous,
-              { from: agent.id, to: report.id, id: pulseId },
-            ]);
-
-            window.setTimeout(() => {
-              setReceivingState((previous) => ({ ...previous, [report.id]: true }));
-              window.setTimeout(() => {
-                setReceivingState((previous) => ({ ...previous, [report.id]: false }));
-              }, 400);
-            }, 1000);
-
-            window.setTimeout(() => {
-              setCommandPulses((previous) => previous.filter((pulse) => pulse.id !== pulseId));
-            }, 1000);
-          });
-      }
+      window.setTimeout(() => {
+        setCommandPulses((previous) => previous.filter((pulse) => pulse.id !== pulseId));
+      }, 1000);
     });
 
     previousActivityRef.current = currentActivity;
