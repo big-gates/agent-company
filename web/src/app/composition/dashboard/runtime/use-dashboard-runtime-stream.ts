@@ -62,15 +62,17 @@ export function useDashboardRuntimeStream({
 
     socket.onmessage = (event) => {
       handleDashboardRuntimeSocketMessage({
-        incrementReportRefetchKey,
-        normalizedWorkdir,
-        queryClient,
         rawData: String(event.data),
-        setAgentActivityHistoryMap,
-        setAgentActivityMap,
-        setAgentProgressMap,
-        setDirectiveMessage,
-        setSelectedChiefGroupId,
+        streamContext: {
+          incrementReportRefetchKey,
+          normalizedWorkdir,
+          queryClient,
+          setAgentActivityHistoryMap,
+          setAgentActivityMap,
+          setAgentProgressMap,
+          setDirectiveMessage,
+          setSelectedChiefGroupId,
+        },
       });
     };
 
