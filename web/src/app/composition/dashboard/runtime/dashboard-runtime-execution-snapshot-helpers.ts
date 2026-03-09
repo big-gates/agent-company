@@ -4,10 +4,13 @@ import {
   buildAgentExecutionSnapshot,
   buildBranchColorMap,
   compareAgentExecutionSnapshots,
-  type AgentExecutionSnapshot,
 } from "@/app/composition/dashboard/runtime/dashboard-runtime-execution-snapshot-builders";
+import type { AgentExecutionSnapshot } from "@/app/composition/dashboard/runtime/dashboard-runtime-execution-snapshot-model";
 
-export type { AgentExecutionSnapshot, AgentExecutionStatus } from "@/app/composition/dashboard/runtime/dashboard-runtime-execution-snapshot-builders";
+export type {
+  AgentExecutionSnapshot,
+  AgentExecutionStatus,
+} from "@/app/composition/dashboard/runtime/dashboard-runtime-execution-snapshot-model";
 
 export function buildAgentExecutionSnapshots({
   activityNowMs,
