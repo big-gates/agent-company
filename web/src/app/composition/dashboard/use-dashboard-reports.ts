@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 
 import {
-  dedupeNonEmptyStrings,
-  readSeenReportWorkIds,
-  saveSeenReportWorkIds,
-} from "@/app/composition/dashboard/dashboard-storage";
+  resolveDashboardReportHubWorkdirFallback,
+  resolveDashboardSeenReportWorkdirState,
+  resolveDashboardSeenReportWorkIdsUpdate,
+} from "@/app/composition/dashboard/dashboard-reports-helpers";
 
 export type DashboardReportModalTask = {
   workdir: string;
@@ -30,25 +30,19 @@ export function useDashboardReports({
   const [reportRefetchKey, setReportRefetchKey] = useState(0);
 
   const markReportWorkIdsAsSeen = useCallback((workdir: string, workIds: string[]) => {
-    const normalized = workdir.trim();
-    if (!normalized || workIds.length === 0) {
-      return;
-    }
-
     setSeenReportWorkIdsByWorkdir((previous) => {
-      const existing = previous[normalized] ?? readSeenReportWorkIds(normalized);
-      const merged = dedupeNonEmptyStrings([...existing, ...workIds]);
-      if (
-        merged.length === existing.length &&
-        merged.every((value, index) => value === existing[index])
-      ) {
+      const update = resolveDashboardSeenReportWorkIdsUpdate({
+        previous,
+        workIds,
+        workdir,
+      });
+      if (!update) {
         return previous;
       }
 
-      saveSeenReportWorkIds(normalized, merged);
       return {
         ...previous,
-        [normalized]: merged,
+        [update.normalizedWorkdir]: update.merged,
       };
     });
   }, []);
@@ -60,22 +54,21 @@ export function useDashboardReports({
     }
 
     setReportHubWorkdir(normalizedWorkdir);
-    setSeenReportWorkIdsByWorkdir((previous) => {
-      if (previous[normalizedWorkdir]) {
-        return previous;
-      }
-      return {
-        ...previous,
-        [normalizedWorkdir]: readSeenReportWorkIds(normalizedWorkdir),
-      };
-    });
+    setSeenReportWorkIdsByWorkdir((previous) =>
+      resolveDashboardSeenReportWorkdirState(previous, normalizedWorkdir),
+    );
   }, [normalizedWorkdir]);
 
   useEffect(() => {
-    if (reportHubWorkdir && reportWorkdirOptions.includes(reportHubWorkdir)) {
+    const nextReportHubWorkdir = resolveDashboardReportHubWorkdirFallback({
+      reportHubWorkdir,
+      reportWorkdirOptions,
+    });
+    if (nextReportHubWorkdir === reportHubWorkdir) {
       return;
     }
-    setReportHubWorkdir(reportWorkdirOptions[0] ?? "");
+
+    setReportHubWorkdir(nextReportHubWorkdir);
   }, [reportHubWorkdir, reportWorkdirOptions]);
 
   const incrementReportRefetchKey = useCallback(() => {
