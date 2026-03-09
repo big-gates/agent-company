@@ -7,10 +7,16 @@ import {
 } from "react";
 
 import {
-  buildMissingAgentPositions,
   buildPersistedCanvasLayout,
-  resolveCanvasWorldCenter,
 } from "@/app/composition/dashboard/dashboard-canvas-layout-helpers";
+import {
+  applyDashboardCanvasLayoutResponse,
+  beginDashboardCanvasLayoutRequest,
+  getDashboardCanvasSyncAgents,
+  isDashboardCanvasLayoutRequestCurrent,
+  resetDashboardCanvasPersistence,
+  syncMissingDashboardCanvasAgentPositions,
+} from "@/app/composition/dashboard/dashboard-canvas-persistence-helpers";
 import {
   getAgentLayout,
   saveAgentLayout,
@@ -55,43 +61,43 @@ export function useDashboardCanvasPersistence({
 }: UseDashboardCanvasPersistenceParams) {
   useEffect(() => {
     if (!normalizedWorkdir) {
-      setLoadedLayoutWorkdir("");
-      storedPositionIdsRef.current = new Set();
-      setZoom(1);
+      resetDashboardCanvasPersistence({
+        setLoadedLayoutWorkdir,
+        setZoom,
+        storedPositionIdsRef,
+      });
       return;
     }
 
-    const requestSeq = layoutFetchSeqRef.current + 1;
-    layoutFetchSeqRef.current = requestSeq;
-    setLoadedLayoutWorkdir("");
-    setZoom(1);
+    const requestSeq = beginDashboardCanvasLayoutRequest({
+      layoutFetchSeqRef,
+      setLoadedLayoutWorkdir,
+      setZoom,
+    });
 
     void getAgentLayout(normalizedWorkdir)
       .then((layout) => {
-        if (layoutFetchSeqRef.current !== requestSeq) {
+        if (!isDashboardCanvasLayoutRequestCurrent(layoutFetchSeqRef, requestSeq)) {
           return;
         }
 
-        storedPositionIdsRef.current = new Set(Object.keys(layout.positions));
-        if (typeof layout.zoom === "number" && Number.isFinite(layout.zoom)) {
-          setZoom(layout.zoom);
-        }
-        Object.entries(layout.positions).forEach(([agentId, position]) => {
-          updateAgentPosition(agentId, position);
-        });
-        Object.entries(layout.sizes).forEach(([agentId, size]) => {
-          updateAgentSize(agentId, size);
+        applyDashboardCanvasLayoutResponse({
+          layout,
+          setZoom,
+          storedPositionIdsRef,
+          updateAgentPosition,
+          updateAgentSize,
         });
       })
       .catch(() => {
-        if (layoutFetchSeqRef.current !== requestSeq) {
+        if (!isDashboardCanvasLayoutRequestCurrent(layoutFetchSeqRef, requestSeq)) {
           return;
         }
 
         storedPositionIdsRef.current = new Set();
       })
       .finally(() => {
-        if (layoutFetchSeqRef.current !== requestSeq) {
+        if (!isDashboardCanvasLayoutRequestCurrent(layoutFetchSeqRef, requestSeq)) {
           return;
         }
 
@@ -108,26 +114,24 @@ export function useDashboardCanvasPersistence({
   ]);
 
   useEffect(() => {
-    if (!normalizedWorkdir || loadedLayoutWorkdir !== normalizedWorkdir || !agents?.length) {
+    const syncAgents = getDashboardCanvasSyncAgents({
+      agents,
+      loadedLayoutWorkdir,
+      normalizedWorkdir,
+    });
+    if (!syncAgents) {
       return;
     }
 
-    const { worldCenterX, worldCenterY } = resolveCanvasWorldCenter({
-      canvasRect: canvasRef.current?.getBoundingClientRect(),
-      pan,
-      zoom,
-    });
-    const missingAgentPositions = buildMissingAgentPositions({
+    syncMissingDashboardCanvasAgentPositions({
       agentPositions,
       agentSizes,
-      agents,
-      storedPositionIds: storedPositionIdsRef.current,
-      worldCenterX,
-      worldCenterY,
-    });
-
-    missingAgentPositions.forEach(({ agentId, position }) => {
-      updateAgentPosition(agentId, position);
+      agents: syncAgents,
+      canvas: canvasRef.current,
+      pan,
+      storedPositionIdsRef,
+      updateAgentPosition,
+      zoom,
     });
   }, [
     agentPositions,
@@ -143,14 +147,19 @@ export function useDashboardCanvasPersistence({
   ]);
 
   useEffect(() => {
-    if (!normalizedWorkdir || loadedLayoutWorkdir !== normalizedWorkdir || !agents?.length) {
+    const syncAgents = getDashboardCanvasSyncAgents({
+      agents,
+      loadedLayoutWorkdir,
+      normalizedWorkdir,
+    });
+    if (!syncAgents) {
       return;
     }
 
     const nextLayout = buildPersistedCanvasLayout({
       agentPositions,
       agentSizes,
-      agents,
+      agents: syncAgents,
       zoom,
     });
 
