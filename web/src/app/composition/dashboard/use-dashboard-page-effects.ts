@@ -1,5 +1,9 @@
 import { useEffect } from "react";
 
+import {
+  registerDashboardAgentAliases,
+  syncDashboardDirectiveOperatingMode,
+} from "@/app/composition/dashboard/dashboard-page-effect-helpers";
 import type { Agent } from "@/features/agent-management/model/types";
 import type { RuntimeOperatingMode } from "@/features/runtime-control/model/runtime-types";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
@@ -24,24 +28,18 @@ export function useDashboardPageEffects({
   usePageTitle("Spatial Agent Canvas");
 
   useEffect(() => {
-    if (!normalizedWorkdir) {
-      setDirectiveMessage("");
-      return;
-    }
-
-    if (operatingMode) {
-      setDirectiveOperatingMode(operatingMode);
-    }
+    syncDashboardDirectiveOperatingMode({
+      normalizedWorkdir,
+      operatingMode,
+      setDirectiveMessage,
+      setDirectiveOperatingMode,
+    });
   }, [normalizedWorkdir, operatingMode, setDirectiveMessage, setDirectiveOperatingMode]);
 
   useEffect(() => {
-    agents?.forEach((agent) => {
-      registerAgentAliases(agent.id, [
-        agent.id,
-        agent.roleName,
-        agent.displayName,
-        agent.type,
-      ]);
+    registerDashboardAgentAliases({
+      agents,
+      registerAgentAliases,
     });
   }, [agents, registerAgentAliases]);
 }
