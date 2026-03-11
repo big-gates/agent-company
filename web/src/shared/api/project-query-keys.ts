@@ -1,0 +1,39 @@
+export const projectQueryKeys = {
+  projects: {
+    all: ["projects"] as const,
+    detail: (id: string) => ["projects", id] as const,
+  },
+  departments: {
+    all: (projectId: string) =>
+      ["projects", projectId, "departments"] as const,
+    detail: (projectId: string, deptId: string) =>
+      ["projects", projectId, "departments", deptId] as const,
+  },
+  agents: {
+    all: (projectId: string, deptId: string) =>
+      ["projects", projectId, "departments", deptId, "agents"] as const,
+    detail: (projectId: string, deptId: string, agentId: string) =>
+      [
+        "projects",
+        projectId,
+        "departments",
+        deptId,
+        "agents",
+        agentId,
+      ] as const,
+  },
+  proposals: {
+    all: (projectId: string) =>
+      ["projects", projectId, "proposals"] as const,
+    pending: (projectId: string) =>
+      ["projects", projectId, "proposals", "pending"] as const,
+  },
+  tasks: {
+    all: (projectId: string, deptId: string) =>
+      ["projects", projectId, "departments", deptId, "tasks"] as const,
+  },
+  dashboard: {
+    summary: (projectId: string) =>
+      ["projects", projectId, "dashboard", "summary"] as const,
+  },
+};

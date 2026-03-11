@@ -1,5 +1,8 @@
 # Virtual AI Agent Company
 
+> **Note:** This project is undergoing a major architectural pivot.
+> See [Roadmap](./roadmap/README.md) for details.
+
 로컬 환경에서 여러 AI 에이전트(`codex`, `claude`, `gemini`)를 회사 조직처럼 운영하기 위한 프로젝트다.
 에이전트 생성, 역할/권한 분리, 승인 게이트, 런타임 제어, 운영 로그 추적까지 한 흐름으로 관리한다.
 

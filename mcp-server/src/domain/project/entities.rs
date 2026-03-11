@@ -1,0 +1,396 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::path::PathBuf;
+use std::str::FromStr;
+
+// ---------------------------------------------------------------------------
+// Project
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    #[serde(default)]
+    pub settings: ProjectSettings,
+}
+
+// ---------------------------------------------------------------------------
+// ProjectSettings
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectSettings {
+    pub auto_approve_proposals: bool,
+    pub cross_department_sharing: bool,
+    pub notification_level: NotificationLevel,
+}
+
+impl Default for ProjectSettings {
+    fn default() -> Self {
+        Self {
+            auto_approve_proposals: false,
+            cross_department_sharing: true,
+            notification_level: NotificationLevel::Important,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// NotificationLevel
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationLevel {
+    All,
+    Important,
+    Critical,
+    None,
+}
+
+// ---------------------------------------------------------------------------
+// Department
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Department {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub category: DepartmentCategory,
+    pub workdir: PathBuf,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    #[serde(default)]
+    pub settings: DepartmentSettings,
+}
+
+// ---------------------------------------------------------------------------
+// DepartmentCategory
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DepartmentCategory {
+    Backend,
+    Frontend,
+    Mobile,
+    Ml,
+    DevOps,
+    Qa,
+    Finance,
+    Business,
+    Design,
+    Marketing,
+    Legal,
+    Hr,
+    Custom(String),
+}
+
+impl fmt::Display for DepartmentCategory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Backend => write!(f, "backend"),
+            Self::Frontend => write!(f, "frontend"),
+            Self::Mobile => write!(f, "mobile"),
+            Self::Ml => write!(f, "ml"),
+            Self::DevOps => write!(f, "devops"),
+            Self::Qa => write!(f, "qa"),
+            Self::Finance => write!(f, "finance"),
+            Self::Business => write!(f, "business"),
+            Self::Design => write!(f, "design"),
+            Self::Marketing => write!(f, "marketing"),
+            Self::Legal => write!(f, "legal"),
+            Self::Hr => write!(f, "hr"),
+            Self::Custom(name) => write!(f, "{name}"),
+        }
+    }
+}
+
+impl FromStr for DepartmentCategory {
+    type Err = std::convert::Infallible;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(match s.to_ascii_lowercase().as_str() {
+            "backend" => Self::Backend,
+            "frontend" => Self::Frontend,
+            "mobile" => Self::Mobile,
+            "ml" => Self::Ml,
+            "devops" => Self::DevOps,
+            "qa" => Self::Qa,
+            "finance" => Self::Finance,
+            "business" => Self::Business,
+            "design" => Self::Design,
+            "marketing" => Self::Marketing,
+            "legal" => Self::Legal,
+            "hr" => Self::Hr,
+            other => Self::Custom(other.to_string()),
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DepartmentSettings
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DepartmentSettings {
+    pub tech_stack: Vec<String>,
+    pub rag_enabled: bool,
+    pub max_agents: u32,
+    pub execution_timeout_sec: u64,
+}
+
+impl Default for DepartmentSettings {
+    fn default() -> Self {
+        Self {
+            tech_stack: Vec::new(),
+            rag_enabled: true,
+            max_agents: 5,
+            execution_timeout_sec: 600,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Agent (new multi-project agent model)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Agent {
+    pub id: String,
+    pub department_id: String,
+    pub project_id: String,
+    pub name: String,
+    pub agent_type: AgentType,
+    pub role: AgentRole,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_override: Option<String>,
+    pub is_active: bool,
+    pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub settings: AgentSettings,
+}
+
+// ---------------------------------------------------------------------------
+// AgentType
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentType {
+    Claude,
+    Codex,
+    Gemini,
+}
+
+impl fmt::Display for AgentType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Claude => write!(f, "claude"),
+            Self::Codex => write!(f, "codex"),
+            Self::Gemini => write!(f, "gemini"),
+        }
+    }
+}
+
+impl FromStr for AgentType {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_ascii_lowercase().as_str() {
+            "claude" => Ok(Self::Claude),
+            "codex" => Ok(Self::Codex),
+            "gemini" => Ok(Self::Gemini),
+            other => Err(format!("unknown agent type: {other}")),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AgentRole
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AgentRole {
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+}
+
+// ---------------------------------------------------------------------------
+// AgentSettings
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentSettings {
+    pub extra_cli_args: Option<String>,
+    pub custom_system_prompt: Option<String>,
+    pub auto_execute: bool,
+    pub max_concurrent_tasks: u32,
+}
+
+impl Default for AgentSettings {
+    fn default() -> Self {
+        Self {
+            extra_cli_args: None,
+            custom_system_prompt: None,
+            auto_execute: true,
+            max_concurrent_tasks: 1,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn department_category_display_roundtrip() {
+        let cases = [
+            (DepartmentCategory::Backend, "backend"),
+            (DepartmentCategory::Frontend, "frontend"),
+            (DepartmentCategory::Ml, "ml"),
+            (DepartmentCategory::DevOps, "devops"),
+            (DepartmentCategory::Hr, "hr"),
+            (DepartmentCategory::Custom("data-eng".into()), "data-eng"),
+        ];
+        for (cat, expected) in &cases {
+            assert_eq!(cat.to_string(), *expected);
+        }
+    }
+
+    #[test]
+    fn department_category_from_str_case_insensitive() {
+        assert_eq!(
+            "BACKEND".parse::<DepartmentCategory>().unwrap(),
+            DepartmentCategory::Backend
+        );
+        assert_eq!(
+            "DevOps".parse::<DepartmentCategory>().unwrap(),
+            DepartmentCategory::DevOps
+        );
+        assert_eq!(
+            "unknown-dept".parse::<DepartmentCategory>().unwrap(),
+            DepartmentCategory::Custom("unknown-dept".into())
+        );
+    }
+
+    #[test]
+    fn agent_type_display_and_from_str() {
+        for (input, expected) in [("claude", AgentType::Claude), ("CODEX", AgentType::Codex), ("Gemini", AgentType::Gemini)] {
+            assert_eq!(input.parse::<AgentType>().unwrap(), expected);
+        }
+        assert!(
+            "unknown".parse::<AgentType>().is_err()
+        );
+    }
+
+    #[test]
+    fn agent_type_serde_lowercase() {
+        let val = AgentType::Claude;
+        let json = serde_json::to_string(&val).unwrap();
+        assert_eq!(json, r#""claude""#);
+
+        let parsed: AgentType = serde_json::from_str(r#""gemini""#).unwrap();
+        assert_eq!(parsed, AgentType::Gemini);
+    }
+
+    #[test]
+    fn project_settings_defaults() {
+        let settings = ProjectSettings::default();
+        assert!(!settings.auto_approve_proposals);
+        assert!(settings.cross_department_sharing);
+        assert_eq!(settings.notification_level, NotificationLevel::Important);
+    }
+
+    #[test]
+    fn department_settings_defaults() {
+        let settings = DepartmentSettings::default();
+        assert!(settings.tech_stack.is_empty());
+        assert!(settings.rag_enabled);
+        assert_eq!(settings.max_agents, 5);
+        assert_eq!(settings.execution_timeout_sec, 600);
+    }
+
+    #[test]
+    fn agent_settings_defaults() {
+        let settings = AgentSettings::default();
+        assert!(settings.extra_cli_args.is_none());
+        assert!(settings.custom_system_prompt.is_none());
+        assert!(settings.auto_execute);
+        assert_eq!(settings.max_concurrent_tasks, 1);
+    }
+
+    #[test]
+    fn project_serde_roundtrip() {
+        let project = Project {
+            id: "proj-001".into(),
+            name: "Test Project".into(),
+            description: Some("A test".into()),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            settings: ProjectSettings::default(),
+        };
+        let json = serde_json::to_string(&project).unwrap();
+        let parsed: Project = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.id, project.id);
+        assert_eq!(parsed.name, project.name);
+    }
+
+    #[test]
+    fn department_serde_roundtrip() {
+        let dept = Department {
+            id: "dept-001".into(),
+            project_id: "proj-001".into(),
+            name: "Backend Team".into(),
+            description: None,
+            category: DepartmentCategory::Backend,
+            workdir: PathBuf::from("/tmp/backend"),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            settings: DepartmentSettings::default(),
+        };
+        let json = serde_json::to_string(&dept).unwrap();
+        let parsed: Department = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.id, dept.id);
+        assert_eq!(parsed.category, DepartmentCategory::Backend);
+    }
+
+    #[test]
+    fn agent_serde_roundtrip() {
+        let agent = Agent {
+            id: "agent-001".into(),
+            department_id: "dept-001".into(),
+            project_id: "proj-001".into(),
+            name: "Claude Worker".into(),
+            agent_type: AgentType::Claude,
+            role: AgentRole {
+                name: "backend-dev".into(),
+                description: "Backend developer".into(),
+                capabilities: vec!["rust".into(), "api-design".into()],
+            },
+            model_override: None,
+            is_active: true,
+            created_at: Utc::now(),
+            settings: AgentSettings::default(),
+        };
+        let json = serde_json::to_string(&agent).unwrap();
+        let parsed: Agent = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.id, agent.id);
+        assert_eq!(parsed.agent_type, AgentType::Claude);
+        assert!(parsed.is_active);
+    }
+}
