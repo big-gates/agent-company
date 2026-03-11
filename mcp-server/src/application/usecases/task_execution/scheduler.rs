@@ -1,0 +1,189 @@
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+
+use tokio::sync::Mutex;
+
+use crate::domain::project::entities::Agent;
+
+// ---------------------------------------------------------------------------
+// TaskScheduler
+// ---------------------------------------------------------------------------
+
+/// Simple per-department FIFO task scheduler that tracks agent availability.
+pub(crate) struct TaskScheduler {
+    /// department_id -> queue of pending task IDs
+    queues: Arc<Mutex<HashMap<String, VecDeque<String>>>>,
+    /// agent_id -> currently running task ID
+    running: Arc<Mutex<HashMap<String, String>>>,
+}
+
+impl TaskScheduler {
+    pub(crate) fn new() -> Self {
+        Self {
+            queues: Arc::new(Mutex::new(HashMap::new())),
+            running: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Add a task to the department's queue.
+    pub(crate) async fn enqueue(&self, dept_id: &str, task_id: &str) {
+        let mut queues = self.queues.lock().await;
+        queues
+            .entry(dept_id.to_string())
+            .or_default()
+            .push_back(task_id.to_string());
+    }
+
+    /// Pop the next task from the department's queue (FIFO).
+    pub(crate) async fn dequeue(&self, dept_id: &str) -> Option<String> {
+        let mut queues = self.queues.lock().await;
+        queues.get_mut(dept_id).and_then(|q| q.pop_front())
+    }
+
+    /// Record that this agent is now running the given task.
+    pub(crate) async fn mark_running(&self, agent_id: &str, task_id: &str) {
+        let mut running = self.running.lock().await;
+        running.insert(agent_id.to_string(), task_id.to_string());
+    }
+
+    /// Remove agent from the running map (task finished or failed).
+    pub(crate) async fn mark_completed(&self, agent_id: &str) {
+        let mut running = self.running.lock().await;
+        running.remove(agent_id);
+    }
+
+    /// Check if the agent currently has a running task.
+    pub(crate) async fn is_agent_busy(&self, agent_id: &str) -> bool {
+        let running = self.running.lock().await;
+        running.contains_key(agent_id)
+    }
+
+    /// Return the number of pending tasks in the department queue.
+    pub(crate) async fn get_queue_length(&self, dept_id: &str) -> usize {
+        let queues = self.queues.lock().await;
+        queues.get(dept_id).map_or(0, |q| q.len())
+    }
+
+    /// Find the first agent that is active and not currently busy.
+    /// Returns the agent's ID, or `None` if all agents are busy/inactive.
+    pub(crate) async fn select_available_agent(
+        &self,
+        agents: &[Agent],
+    ) -> Option<String> {
+        let running = self.running.lock().await;
+        for agent in agents {
+            if agent.is_active && !running.contains_key(&agent.id) {
+                return Some(agent.id.clone());
+            }
+        }
+        None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::project::entities::{
+        AgentRole, AgentSettings, AgentType,
+    };
+    use chrono::Utc;
+
+    fn make_agent(id: &str, active: bool) -> Agent {
+        Agent {
+            id: id.into(),
+            department_id: "dept-001".into(),
+            project_id: "proj-001".into(),
+            name: format!("Agent {}", id),
+            agent_type: AgentType::Claude,
+            role: AgentRole {
+                name: "dev".into(),
+                description: "Developer".into(),
+                capabilities: vec![],
+            },
+            model_override: None,
+            is_active: active,
+            created_at: Utc::now(),
+            settings: AgentSettings::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn enqueue_and_dequeue_fifo() {
+        let scheduler = TaskScheduler::new();
+        scheduler.enqueue("dept-1", "task-a").await;
+        scheduler.enqueue("dept-1", "task-b").await;
+        scheduler.enqueue("dept-1", "task-c").await;
+
+        assert_eq!(scheduler.get_queue_length("dept-1").await, 3);
+
+        assert_eq!(scheduler.dequeue("dept-1").await, Some("task-a".into()));
+        assert_eq!(scheduler.dequeue("dept-1").await, Some("task-b".into()));
+        assert_eq!(scheduler.get_queue_length("dept-1").await, 1);
+        assert_eq!(scheduler.dequeue("dept-1").await, Some("task-c".into()));
+        assert_eq!(scheduler.dequeue("dept-1").await, None);
+    }
+
+    #[tokio::test]
+    async fn dequeue_empty_returns_none() {
+        let scheduler = TaskScheduler::new();
+        assert_eq!(scheduler.dequeue("nonexistent").await, None);
+        assert_eq!(scheduler.get_queue_length("nonexistent").await, 0);
+    }
+
+    #[tokio::test]
+    async fn mark_running_and_completed() {
+        let scheduler = TaskScheduler::new();
+
+        assert!(!scheduler.is_agent_busy("agent-1").await);
+
+        scheduler.mark_running("agent-1", "task-x").await;
+        assert!(scheduler.is_agent_busy("agent-1").await);
+
+        scheduler.mark_completed("agent-1").await;
+        assert!(!scheduler.is_agent_busy("agent-1").await);
+    }
+
+    #[tokio::test]
+    async fn select_available_agent_skips_busy_and_inactive() {
+        let scheduler = TaskScheduler::new();
+
+        let agents = vec![
+            make_agent("a1", false), // inactive
+            make_agent("a2", true),  // active, will be busy
+            make_agent("a3", true),  // active, available
+        ];
+
+        scheduler.mark_running("a2", "task-1").await;
+
+        let selected = scheduler.select_available_agent(&agents).await;
+        assert_eq!(selected, Some("a3".into()));
+    }
+
+    #[tokio::test]
+    async fn select_available_agent_returns_none_when_all_busy() {
+        let scheduler = TaskScheduler::new();
+
+        let agents = vec![make_agent("a1", true)];
+        scheduler.mark_running("a1", "task-1").await;
+
+        assert_eq!(scheduler.select_available_agent(&agents).await, None);
+    }
+
+    #[tokio::test]
+    async fn separate_department_queues() {
+        let scheduler = TaskScheduler::new();
+        scheduler.enqueue("dept-a", "task-1").await;
+        scheduler.enqueue("dept-b", "task-2").await;
+        scheduler.enqueue("dept-a", "task-3").await;
+
+        assert_eq!(scheduler.get_queue_length("dept-a").await, 2);
+        assert_eq!(scheduler.get_queue_length("dept-b").await, 1);
+
+        assert_eq!(scheduler.dequeue("dept-b").await, Some("task-2".into()));
+        assert_eq!(scheduler.dequeue("dept-a").await, Some("task-1".into()));
+    }
+}
