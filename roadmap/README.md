@@ -39,14 +39,14 @@
 
 | Phase | 이름 | 핵심 목표 | 상세 문서 |
 |-------|------|----------|----------|
-| **0** | Foundation — 데이터 모델 재설계 | Project, Department, Agent 3-tier 모델 구축 | [01-data-model.md](./01-data-model.md) |
-| **1** | Backend API 재설계 | 새 데이터 모델 기반 REST API 전면 교체 | [02-backend-api.md](./02-backend-api.md) |
-| **2** | Agent Execution Engine | 부서별 독립 에이전트 실행 엔진 | [03-agent-execution.md](./03-agent-execution.md) |
-| **3** | Cross-Department Collaboration | 부서 간 컨텍스트 공유 + 이벤트 버스 | [04-cross-department.md](./04-cross-department.md) |
-| **4** | Proposal System | 에이전트 자율 제안 → 승인 → 실행 플로우 | [05-proposal-system.md](./05-proposal-system.md) |
-| **5** | Frontend Dashboard 재설계 | 멀티 프로젝트/부서 대시보드 UI | [06-frontend-dashboard.md](./06-frontend-dashboard.md) |
-| **6** | Migration & Cleanup | 기존 코드 정리, 데이터 마이그레이션 | [07-migration-plan.md](./07-migration-plan.md) |
-| **7** | Intelligence & Learning | 학습 루프, 제안 품질 개선, 자동화 고도화 | [08-future-vision.md](./08-future-vision.md) |
+| **0** | Foundation — 데이터 모델 재설계 | Project, Department, Agent 3-tier 모델 구축 | [01-data-model.md](./01-data-model.md) | **DONE** |
+| **1** | Backend API 재설계 | 새 데이터 모델 기반 REST API 전면 교체 | [02-backend-api.md](./02-backend-api.md) | **DONE** |
+| **2** | Agent Execution Engine | 부서별 독립 에이전트 실행 엔진 | [03-agent-execution.md](./03-agent-execution.md) | **DONE** |
+| **3** | Cross-Department Collaboration | 부서 간 컨텍스트 공유 + 이벤트 버스 | [04-cross-department.md](./04-cross-department.md) | **DONE** |
+| **4** | Proposal System | 에이전트 자율 제안 → 승인 → 실행 플로우 | [05-proposal-system.md](./05-proposal-system.md) | API ready |
+| **5** | Frontend Dashboard 재설계 | 멀티 프로젝트/부서 대시보드 UI | [06-frontend-dashboard.md](./06-frontend-dashboard.md) | **DONE** |
+| **6** | Migration & Cleanup | 기존 코드 정리, 데이터 마이그레이션 | [07-migration-plan.md](./07-migration-plan.md) | TODO |
+| **7** | Intelligence & Learning | 학습 루프, 제안 품질 개선, 자동화 고도화 | [08-future-vision.md](./08-future-vision.md) | TODO |
 
 ## Phase 의존성
 
