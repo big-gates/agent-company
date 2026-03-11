@@ -1,3 +1,5 @@
+pub mod v1;
+
 use axum::{
     Json, Router,
     extract::{Path, Query, State},

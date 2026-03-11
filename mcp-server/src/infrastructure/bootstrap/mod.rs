@@ -110,6 +110,7 @@ pub fn build_app(config: &AppConfig) -> BootstrapResult {
         .allow_methods([
             Method::GET,
             Method::POST,
+            Method::PUT,
             Method::PATCH,
             Method::DELETE,
             Method::OPTIONS,
@@ -118,6 +119,7 @@ pub fn build_app(config: &AppConfig) -> BootstrapResult {
 
     let app = Router::new()
         .merge(http::router())
+        .merge(http::v1::router())
         .merge(websocket::router())
         .fallback(serve_web_dist)
         .with_state(state.clone())

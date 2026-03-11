@@ -1,0 +1,959 @@
+use std::path::PathBuf;
+
+use axum::{
+    Json, Router,
+    extract::Path,
+    http::StatusCode,
+    response::IntoResponse,
+    routing::{get, post},
+};
+use chrono::Utc;
+use serde_json::json;
+use tracing::error;
+
+use crate::{
+    adapters::outbound::persistence::{
+        agent_store::AgentStore,
+        department_store::DepartmentStore,
+        project_store::ProjectStore,
+        proposal_store::ProposalStore,
+        task_store::TaskStore,
+    },
+    application::dto::project::{
+        AgentListResponse, AgentResponse, ApproveProposalRequest,
+        ApproveProposalResponse, CreateAgentRequest, CreateDepartmentRequest, CreateProjectRequest,
+        CreateTaskRequest, DashboardSummaryResponse, DepartmentListResponse, DepartmentOverviewDto,
+        DepartmentResponse, AgentOverviewDto, ProjectListResponse, ProjectResponse, ProjectStats,
+        ProjectSummary, ProposalListResponse, TaskListResponse, UpdateAgentRequest,
+        UpdateDepartmentRequest, UpdateProjectRequest,
+    },
+    domain::project::{
+        entities::{
+            Agent, AgentRole, AgentType, Department, DepartmentCategory, Project,
+        },
+        proposal::ProposalStatus,
+        task::{Task, TaskStatus},
+    },
+    infrastructure::bootstrap::AppState,
+};
+
+// ---------------------------------------------------------------------------
+// Router
+// ---------------------------------------------------------------------------
+
+pub fn router() -> Router<AppState> {
+    Router::new().nest("/api/v1/projects", project_routes())
+}
+
+fn project_routes() -> Router<AppState> {
+    Router::new()
+        .route("/", get(list_projects).post(create_project))
+        .route(
+            "/{project_id}",
+            get(get_project).put(update_project).delete(delete_project),
+        )
+        .nest("/{project_id}/departments", department_routes())
+        .nest("/{project_id}/proposals", proposal_routes())
+        .nest("/{project_id}/dashboard", dashboard_routes())
+}
+
+fn department_routes() -> Router<AppState> {
+    Router::new()
+        .route("/", get(list_departments).post(create_department))
+        .route(
+            "/{dept_id}",
+            get(get_department).put(update_department).delete(delete_department),
+        )
+        .nest("/{dept_id}/agents", agent_routes())
+        .nest("/{dept_id}/tasks", task_routes())
+}
+
+fn agent_routes() -> Router<AppState> {
+    Router::new()
+        .route("/", get(list_agents).post(create_agent))
+        .route(
+            "/{agent_id}",
+            get(get_agent).patch(update_agent).delete(delete_agent),
+        )
+}
+
+fn task_routes() -> Router<AppState> {
+    Router::new()
+        .route("/", get(list_tasks).post(create_task))
+        .route("/{task_id}", get(get_task))
+}
+
+fn proposal_routes() -> Router<AppState> {
+    Router::new()
+        .route("/", get(list_proposals))
+        .route("/pending", get(list_pending_proposals))
+        .route("/{proposal_id}", get(get_proposal))
+        .route("/{proposal_id}/approve", post(approve_proposal))
+        .route("/{proposal_id}/reject", post(reject_proposal))
+}
+
+fn dashboard_routes() -> Router<AppState> {
+    Router::new().route("/summary", get(dashboard_summary))
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn default_base_dir() -> PathBuf {
+    std::env::var("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/tmp"))
+        .join(".agentCompany")
+}
+
+struct AppError(anyhow::Error);
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> axum::response::Response {
+        error!("v1 API error: {:#}", self.0);
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": self.0.to_string() })),
+        )
+            .into_response()
+    }
+}
+
+impl<E: Into<anyhow::Error>> From<E> for AppError {
+    fn from(err: E) -> Self {
+        AppError(err.into())
+    }
+}
+
+/// Check whether a CLI binary (claude, codex, gemini) is available on PATH.
+async fn check_cli_available(cli_name: &str) -> bool {
+    tokio::process::Command::new("which")
+        .arg(cli_name)
+        .output()
+        .await
+        .map(|output| output.status.success())
+        .unwrap_or(false)
+}
+
+// ---------------------------------------------------------------------------
+// Project handlers
+// ---------------------------------------------------------------------------
+
+async fn list_projects() -> Result<impl IntoResponse, AppError> {
+    let base = default_base_dir();
+    let project_store = ProjectStore::new(base.clone());
+    let dept_store = DepartmentStore::new(base.clone());
+    let agent_store = AgentStore::new(base.clone());
+    let task_store = TaskStore::new(base.clone());
+    let proposal_store = ProposalStore::new(base);
+
+    let projects = project_store.list_projects().await?;
+    let mut summaries = Vec::with_capacity(projects.len());
+
+    for p in projects {
+        let departments = dept_store.list_departments(&p.id).await.unwrap_or_default();
+        let mut agent_count: u32 = 0;
+        let mut active_tasks: u32 = 0;
+        for dept in &departments {
+            let agents = agent_store
+                .list_agents(&p.id, &dept.id)
+                .await
+                .unwrap_or_default();
+            agent_count += agents.len() as u32;
+            let tasks = task_store
+                .list_tasks(&p.id, &dept.id)
+                .await
+                .unwrap_or_default();
+            active_tasks += tasks
+                .iter()
+                .filter(|t| t.status == TaskStatus::Running || t.status == TaskStatus::Queued)
+                .count() as u32;
+        }
+        let pending_proposals = proposal_store
+            .list_pending_proposals(&p.id)
+            .await
+            .unwrap_or_default()
+            .len() as u32;
+
+        summaries.push(ProjectSummary {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            department_count: departments.len() as u32,
+            agent_count,
+            active_tasks,
+            pending_proposals,
+            updated_at: p.updated_at,
+        });
+    }
+
+    Ok(Json(ProjectListResponse {
+        projects: summaries,
+    }))
+}
+
+async fn create_project(
+    Json(req): Json<CreateProjectRequest>,
+) -> Result<impl IntoResponse, AppError> {
+    let store = ProjectStore::new(default_base_dir());
+    let now = Utc::now();
+    let project = Project {
+        id: uuid::Uuid::new_v4().to_string(),
+        name: req.name,
+        description: req.description,
+        created_at: now,
+        updated_at: now,
+        settings: req.settings.unwrap_or_default(),
+    };
+    store.save_project(&project).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(ProjectResponse {
+            project,
+            stats: ProjectStats::default(),
+        }),
+    ))
+}
+
+async fn get_project(
+    Path(project_id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let base = default_base_dir();
+    let project_store = ProjectStore::new(base.clone());
+    let dept_store = DepartmentStore::new(base.clone());
+    let agent_store = AgentStore::new(base.clone());
+    let task_store = TaskStore::new(base.clone());
+    let proposal_store = ProposalStore::new(base);
+
+    let project = match project_store.get_project(&project_id).await? {
+        Some(p) => p,
+        None => {
+            return Ok((
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("project not found: {project_id}") })),
+            )
+                .into_response());
+        }
+    };
+
+    let departments = dept_store
+        .list_departments(&project_id)
+        .await
+        .unwrap_or_default();
+    let mut agent_count: u32 = 0;
+    let mut active_tasks: u32 = 0;
+    for dept in &departments {
+        let agents = agent_store
+            .list_agents(&project_id, &dept.id)
+            .await
+            .unwrap_or_default();
+        agent_count += agents.len() as u32;
+        let tasks = task_store
+            .list_tasks(&project_id, &dept.id)
+            .await
+            .unwrap_or_default();
+        active_tasks += tasks
+            .iter()
+            .filter(|t| t.status == TaskStatus::Running || t.status == TaskStatus::Queued)
+            .count() as u32;
+    }
+    let pending_proposals = proposal_store
+        .list_pending_proposals(&project_id)
+        .await
+        .unwrap_or_default()
+        .len() as u32;
+
+    Ok((
+        StatusCode::OK,
+        Json(ProjectResponse {
+            project,
+            stats: ProjectStats {
+                department_count: departments.len() as u32,
+                agent_count,
+                active_tasks,
+                pending_proposals,
+            },
+        }),
+    )
+        .into_response())
+}
+
+async fn update_project(
+    Path(project_id): Path<String>,
+    Json(req): Json<UpdateProjectRequest>,
+) -> Result<impl IntoResponse, AppError> {
+    let store = ProjectStore::new(default_base_dir());
+    let mut project = match store.get_project(&project_id).await? {
+        Some(p) => p,
+        None => {
+            return Ok((
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("project not found: {project_id}") })),
+            )
+                .into_response());
+        }
+    };
+
+    if let Some(name) = req.name {
+        project.name = name;
+    }
+    if let Some(desc) = req.description {
+        project.description = Some(desc);
+    }
+    if let Some(settings) = req.settings {
+        project.settings = settings;
+    }
+    project.updated_at = Utc::now();
+
+    store.save_project(&project).await?;
+    Ok((
+        StatusCode::OK,
+        Json(ProjectResponse {
+            project,
+            stats: ProjectStats::default(),
+        }),
+    )
+        .into_response())
+}
+
+async fn delete_project(
+    Path(project_id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let store = ProjectStore::new(default_base_dir());
+    let exists = store.get_project(&project_id).await?.is_some();
+    if !exists {
+        return Ok((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("project not found: {project_id}") })),
+        )
+            .into_response());
+    }
+    store.delete_project(&project_id).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+// ---------------------------------------------------------------------------
+// Department handlers
+// ---------------------------------------------------------------------------
+
+async fn list_departments(
+    Path(project_id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let base = default_base_dir();
+    let dept_store = DepartmentStore::new(base.clone());
+    let agent_store = AgentStore::new(base.clone());
+    let task_store = TaskStore::new(base);
+
+    let departments = dept_store.list_departments(&project_id).await?;
+    let mut responses = Vec::with_capacity(departments.len());
+
+    for dept in departments {
+        let agents = agent_store
+            .list_agents(&project_id, &dept.id)
+            .await
+            .unwrap_or_default();
+        let tasks = task_store
+            .list_tasks(&project_id, &dept.id)
+            .await
+            .unwrap_or_default();
+        let active_tasks = tasks
+            .iter()
+            .filter(|t| t.status == TaskStatus::Running || t.status == TaskStatus::Queued)
+            .count() as u32;
+
+        responses.push(DepartmentResponse {
+            department: dept,
+            agent_count: agents.len() as u32,
+            active_tasks,
+        });
+    }
+
+    Ok(Json(DepartmentListResponse {
+        departments: responses,
+    }))
+}
+
+async fn create_department(
+    Path(project_id): Path<String>,
+    Json(req): Json<CreateDepartmentRequest>,
+) -> Result<impl IntoResponse, AppError> {
+    // Validate workdir exists
+    let workdir_path = PathBuf::from(&req.workdir);
+    if tokio::fs::metadata(&workdir_path).await.is_err() {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("workdir does not exist: {}", req.workdir) })),
+        )
+            .into_response());
+    }
+
+    let category: DepartmentCategory = req.category.parse().unwrap_or_else(|_: std::convert::Infallible| {
+        // DepartmentCategory::FromStr is infallible, this branch is unreachable
+        unreachable!()
+    });
+
+    let base = default_base_dir();
+    let dept_store = DepartmentStore::new(base);
+    let now = Utc::now();
+    let department = Department {
+        id: uuid::Uuid::new_v4().to_string(),
+        project_id: project_id.clone(),
+        name: req.name,
+        description: req.description,
+        category,
+        workdir: workdir_path,
+        created_at: now,
+        updated_at: now,
+        settings: req.settings.unwrap_or_default(),
+    };
+    dept_store.save_department(&department).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(DepartmentResponse {
+            department,
+            agent_count: 0,
+            active_tasks: 0,
+        }),
+    )
+        .into_response())
+}
+
+async fn get_department(
+    Path((project_id, dept_id)): Path<(String, String)>,
+) -> Result<impl IntoResponse, AppError> {
+    let base = default_base_dir();
+    let dept_store = DepartmentStore::new(base.clone());
+    let agent_store = AgentStore::new(base.clone());
+    let task_store = TaskStore::new(base);
+
+    let department = match dept_store.get_department(&project_id, &dept_id).await? {
+        Some(d) => d,
+        None => {
+            return Ok((
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("department not found: {dept_id}") })),
+            )
+                .into_response());
+        }
+    };
+
+    let agents = agent_store
+        .list_agents(&project_id, &dept_id)
+        .await
+        .unwrap_or_default();
+    let tasks = task_store
+        .list_tasks(&project_id, &dept_id)
+        .await
+        .unwrap_or_default();
+    let active_tasks = tasks
+        .iter()
+        .filter(|t| t.status == TaskStatus::Running || t.status == TaskStatus::Queued)
+        .count() as u32;
+
+    Ok((
+        StatusCode::OK,
+        Json(DepartmentResponse {
+            department,
+            agent_count: agents.len() as u32,
+            active_tasks,
+        }),
+    )
+        .into_response())
+}
+
+async fn update_department(
+    Path((project_id, dept_id)): Path<(String, String)>,
+    Json(req): Json<UpdateDepartmentRequest>,
+) -> Result<impl IntoResponse, AppError> {
+    let dept_store = DepartmentStore::new(default_base_dir());
+    let mut department = match dept_store.get_department(&project_id, &dept_id).await? {
+        Some(d) => d,
+        None => {
+            return Ok((
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("department not found: {dept_id}") })),
+            )
+                .into_response());
+        }
+    };
+
+    if let Some(name) = req.name {
+        department.name = name;
+    }
+    if let Some(desc) = req.description {
+        department.description = Some(desc);
+    }
+    if let Some(settings) = req.settings {
+        department.settings = settings;
+    }
+    department.updated_at = Utc::now();
+
+    dept_store.save_department(&department).await?;
+    Ok((
+        StatusCode::OK,
+        Json(DepartmentResponse {
+            department,
+            agent_count: 0,
+            active_tasks: 0,
+        }),
+    )
+        .into_response())
+}
+
+async fn delete_department(
+    Path((project_id, dept_id)): Path<(String, String)>,
+) -> Result<impl IntoResponse, AppError> {
+    let dept_store = DepartmentStore::new(default_base_dir());
+    let exists = dept_store
+        .get_department(&project_id, &dept_id)
+        .await?
+        .is_some();
+    if !exists {
+        return Ok((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("department not found: {dept_id}") })),
+        )
+            .into_response());
+    }
+    dept_store.delete_department(&project_id, &dept_id).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+// ---------------------------------------------------------------------------
+// Agent handlers
+// ---------------------------------------------------------------------------
+
+async fn list_agents(
+    Path((project_id, dept_id)): Path<(String, String)>,
+) -> Result<impl IntoResponse, AppError> {
+    let agent_store = AgentStore::new(default_base_dir());
+    let agents = agent_store.list_agents(&project_id, &dept_id).await?;
+
+    let mut responses = Vec::with_capacity(agents.len());
+    for agent in agents {
+        let cli_name = agent.agent_type.to_string();
+        let cli_available = check_cli_available(&cli_name).await;
+        responses.push(AgentResponse {
+            agent,
+            cli_available,
+        });
+    }
+
+    Ok(Json(AgentListResponse { agents: responses }))
+}
+
+async fn create_agent(
+    Path((project_id, dept_id)): Path<(String, String)>,
+    Json(req): Json<CreateAgentRequest>,
+) -> Result<impl IntoResponse, AppError> {
+    let agent_type: AgentType = req
+        .agent_type
+        .parse()
+        .map_err(|e: String| anyhow::anyhow!(e))?;
+
+    let cli_name = agent_type.to_string();
+    let cli_available = check_cli_available(&cli_name).await;
+
+    let agent_store = AgentStore::new(default_base_dir());
+    let agent = Agent {
+        id: uuid::Uuid::new_v4().to_string(),
+        department_id: dept_id,
+        project_id,
+        name: req.name,
+        agent_type,
+        role: AgentRole {
+            name: req.role.name,
+            description: req.role.description,
+            capabilities: req.role.capabilities,
+        },
+        model_override: req.model_override,
+        is_active: true,
+        created_at: Utc::now(),
+        settings: req.settings.unwrap_or_default(),
+    };
+    agent_store.save_agent(&agent).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(AgentResponse {
+            agent,
+            cli_available,
+        }),
+    ))
+}
+
+async fn get_agent(
+    Path((project_id, dept_id, agent_id)): Path<(String, String, String)>,
+) -> Result<impl IntoResponse, AppError> {
+    let agent_store = AgentStore::new(default_base_dir());
+    let agent = match agent_store
+        .get_agent(&project_id, &dept_id, &agent_id)
+        .await?
+    {
+        Some(a) => a,
+        None => {
+            return Ok((
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("agent not found: {agent_id}") })),
+            )
+                .into_response());
+        }
+    };
+
+    let cli_name = agent.agent_type.to_string();
+    let cli_available = check_cli_available(&cli_name).await;
+    Ok((StatusCode::OK, Json(AgentResponse { agent, cli_available })).into_response())
+}
+
+async fn update_agent(
+    Path((project_id, dept_id, agent_id)): Path<(String, String, String)>,
+    Json(req): Json<UpdateAgentRequest>,
+) -> Result<impl IntoResponse, AppError> {
+    let agent_store = AgentStore::new(default_base_dir());
+    let mut agent = match agent_store
+        .get_agent(&project_id, &dept_id, &agent_id)
+        .await?
+    {
+        Some(a) => a,
+        None => {
+            return Ok((
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("agent not found: {agent_id}") })),
+            )
+                .into_response());
+        }
+    };
+
+    if let Some(name) = req.name {
+        agent.name = name;
+    }
+    if let Some(role_dto) = req.role {
+        agent.role = AgentRole {
+            name: role_dto.name,
+            description: role_dto.description,
+            capabilities: role_dto.capabilities,
+        };
+    }
+    if let Some(model) = req.model_override {
+        agent.model_override = Some(model);
+    }
+    if let Some(active) = req.is_active {
+        agent.is_active = active;
+    }
+    if let Some(settings) = req.settings {
+        agent.settings = settings;
+    }
+
+    agent_store.save_agent(&agent).await?;
+    let cli_name = agent.agent_type.to_string();
+    let cli_available = check_cli_available(&cli_name).await;
+    Ok((StatusCode::OK, Json(AgentResponse { agent, cli_available })).into_response())
+}
+
+async fn delete_agent(
+    Path((project_id, dept_id, agent_id)): Path<(String, String, String)>,
+) -> Result<impl IntoResponse, AppError> {
+    let agent_store = AgentStore::new(default_base_dir());
+    let exists = agent_store
+        .get_agent(&project_id, &dept_id, &agent_id)
+        .await?
+        .is_some();
+    if !exists {
+        return Ok((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("agent not found: {agent_id}") })),
+        )
+            .into_response());
+    }
+    agent_store
+        .delete_agent(&project_id, &dept_id, &agent_id)
+        .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+// ---------------------------------------------------------------------------
+// Task handlers
+// ---------------------------------------------------------------------------
+
+async fn list_tasks(
+    Path((project_id, dept_id)): Path<(String, String)>,
+) -> Result<impl IntoResponse, AppError> {
+    let task_store = TaskStore::new(default_base_dir());
+    let tasks = task_store.list_tasks(&project_id, &dept_id).await?;
+    Ok(Json(TaskListResponse { tasks }))
+}
+
+async fn create_task(
+    Path((project_id, dept_id)): Path<(String, String)>,
+    Json(req): Json<CreateTaskRequest>,
+) -> Result<impl IntoResponse, AppError> {
+    let task_store = TaskStore::new(default_base_dir());
+    let now = Utc::now();
+    let task = Task {
+        id: uuid::Uuid::new_v4().to_string(),
+        project_id,
+        department_id: dept_id,
+        proposal_id: None,
+        assigned_agent_id: req.assigned_agent_id,
+        title: req.title,
+        description: req.description,
+        status: TaskStatus::Queued,
+        result: None,
+        created_at: now,
+        started_at: None,
+        completed_at: None,
+    };
+    task_store.save_task(&task).await?;
+    Ok((StatusCode::CREATED, Json(task)))
+}
+
+async fn get_task(
+    Path((project_id, dept_id, task_id)): Path<(String, String, String)>,
+) -> Result<impl IntoResponse, AppError> {
+    let task_store = TaskStore::new(default_base_dir());
+    match task_store
+        .get_task(&project_id, &dept_id, &task_id)
+        .await?
+    {
+        Some(task) => Ok((StatusCode::OK, Json(json!(task))).into_response()),
+        None => Ok((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("task not found: {task_id}") })),
+        )
+            .into_response()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Proposal handlers
+// ---------------------------------------------------------------------------
+
+async fn list_proposals(
+    Path(project_id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let proposal_store = ProposalStore::new(default_base_dir());
+    let proposals = proposal_store.list_proposals(&project_id).await?;
+    Ok(Json(ProposalListResponse { proposals }))
+}
+
+async fn list_pending_proposals(
+    Path(project_id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let proposal_store = ProposalStore::new(default_base_dir());
+    let proposals = proposal_store.list_pending_proposals(&project_id).await?;
+    Ok(Json(ProposalListResponse { proposals }))
+}
+
+async fn get_proposal(
+    Path((project_id, proposal_id)): Path<(String, String)>,
+) -> Result<impl IntoResponse, AppError> {
+    let proposal_store = ProposalStore::new(default_base_dir());
+    match proposal_store
+        .get_proposal(&project_id, &proposal_id)
+        .await?
+    {
+        Some(proposal) => Ok((StatusCode::OK, Json(json!(proposal))).into_response()),
+        None => Ok((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("proposal not found: {proposal_id}") })),
+        )
+            .into_response()),
+    }
+}
+
+async fn approve_proposal(
+    Path((project_id, proposal_id)): Path<(String, String)>,
+    body: Option<Json<ApproveProposalRequest>>,
+) -> Result<impl IntoResponse, AppError> {
+    let proposal_store = ProposalStore::new(default_base_dir());
+    let mut proposal = match proposal_store
+        .get_proposal(&project_id, &proposal_id)
+        .await?
+    {
+        Some(p) => p,
+        None => {
+            return Ok((
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("proposal not found: {proposal_id}") })),
+            )
+                .into_response());
+        }
+    };
+
+    proposal.status = ProposalStatus::Approved;
+    proposal.reviewed_at = Some(Utc::now());
+    if let Some(Json(req)) = body {
+        proposal.user_comment = req.comment;
+    }
+    proposal_store.save_proposal(&proposal).await?;
+
+    Ok((
+        StatusCode::OK,
+        Json(ApproveProposalResponse {
+            proposal_id,
+            status: "approved".to_string(),
+        }),
+    )
+        .into_response())
+}
+
+async fn reject_proposal(
+    Path((project_id, proposal_id)): Path<(String, String)>,
+    body: Option<Json<ApproveProposalRequest>>,
+) -> Result<impl IntoResponse, AppError> {
+    let proposal_store = ProposalStore::new(default_base_dir());
+    let mut proposal = match proposal_store
+        .get_proposal(&project_id, &proposal_id)
+        .await?
+    {
+        Some(p) => p,
+        None => {
+            return Ok((
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("proposal not found: {proposal_id}") })),
+            )
+                .into_response());
+        }
+    };
+
+    proposal.status = ProposalStatus::Rejected;
+    proposal.reviewed_at = Some(Utc::now());
+    if let Some(Json(req)) = body {
+        proposal.user_comment = req.comment;
+    }
+    proposal_store.save_proposal(&proposal).await?;
+
+    Ok((
+        StatusCode::OK,
+        Json(ApproveProposalResponse {
+            proposal_id,
+            status: "rejected".to_string(),
+        }),
+    )
+        .into_response())
+}
+
+// ---------------------------------------------------------------------------
+// Dashboard handler
+// ---------------------------------------------------------------------------
+
+async fn dashboard_summary(
+    Path(project_id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let base = default_base_dir();
+    let project_store = ProjectStore::new(base.clone());
+    let dept_store = DepartmentStore::new(base.clone());
+    let agent_store = AgentStore::new(base.clone());
+    let task_store = TaskStore::new(base.clone());
+    let proposal_store = ProposalStore::new(base);
+
+    let project = match project_store.get_project(&project_id).await? {
+        Some(p) => p,
+        None => {
+            return Ok((
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("project not found: {project_id}") })),
+            )
+                .into_response());
+        }
+    };
+
+    let departments = dept_store
+        .list_departments(&project_id)
+        .await
+        .unwrap_or_default();
+
+    let today = Utc::now().date_naive();
+    let mut total_active_tasks: u32 = 0;
+    let mut total_completed_today: u32 = 0;
+    let mut dept_overviews = Vec::with_capacity(departments.len());
+
+    for dept in &departments {
+        let agents = agent_store
+            .list_agents(&project_id, &dept.id)
+            .await
+            .unwrap_or_default();
+        let tasks = task_store
+            .list_tasks(&project_id, &dept.id)
+            .await
+            .unwrap_or_default();
+
+        let active_in_dept = tasks
+            .iter()
+            .filter(|t| t.status == TaskStatus::Running || t.status == TaskStatus::Queued)
+            .count() as u32;
+        total_active_tasks += active_in_dept;
+
+        let completed_today_in_dept = tasks
+            .iter()
+            .filter(|t| {
+                t.status == TaskStatus::Completed
+                    && t.completed_at
+                        .map(|c| c.date_naive() == today)
+                        .unwrap_or(false)
+            })
+            .count() as u32;
+        total_completed_today += completed_today_in_dept;
+
+        let mut agent_overviews = Vec::with_capacity(agents.len());
+        for agent in &agents {
+            let agent_tasks: Vec<&Task> = tasks
+                .iter()
+                .filter(|t| t.assigned_agent_id == agent.id)
+                .collect();
+            let current_task = agent_tasks
+                .iter()
+                .find(|t| t.status == TaskStatus::Running)
+                .map(|t| t.title.clone());
+            let tasks_completed_today = agent_tasks
+                .iter()
+                .filter(|t| {
+                    t.status == TaskStatus::Completed
+                        && t.completed_at
+                            .map(|c| c.date_naive() == today)
+                            .unwrap_or(false)
+                })
+                .count() as u32;
+            let status = if !agent.is_active {
+                "inactive"
+            } else if current_task.is_some() {
+                "working"
+            } else {
+                "idle"
+            };
+
+            agent_overviews.push(AgentOverviewDto {
+                id: agent.id.clone(),
+                name: agent.name.clone(),
+                agent_type: agent.agent_type.to_string(),
+                status: status.to_string(),
+                current_task,
+                tasks_completed_today,
+            });
+        }
+
+        dept_overviews.push(DepartmentOverviewDto {
+            id: dept.id.clone(),
+            name: dept.name.clone(),
+            category: dept.category.to_string(),
+            agents: agent_overviews,
+        });
+    }
+
+    let pending_proposals = proposal_store
+        .list_pending_proposals(&project_id)
+        .await
+        .unwrap_or_default()
+        .len() as u32;
+
+    Ok((
+        StatusCode::OK,
+        Json(DashboardSummaryResponse {
+            project_name: project.name,
+            departments: dept_overviews,
+            pending_proposals,
+            active_tasks: total_active_tasks,
+            completed_tasks_today: total_completed_today,
+        }),
+    )
+        .into_response())
+}

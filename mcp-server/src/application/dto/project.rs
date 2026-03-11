@@ -1,0 +1,212 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::domain::project::entities::*;
+use crate::domain::project::proposal::Proposal;
+use crate::domain::project::task::Task;
+
+// ---------------------------------------------------------------------------
+// Project DTOs
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateProjectRequest {
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub settings: Option<ProjectSettings>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateProjectRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub settings: Option<ProjectSettings>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectResponse {
+    pub project: Project,
+    pub stats: ProjectStats,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ProjectStats {
+    pub department_count: u32,
+    pub agent_count: u32,
+    pub active_tasks: u32,
+    pub pending_proposals: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectListResponse {
+    pub projects: Vec<ProjectSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectSummary {
+    pub id: String,
+    pub name: String,
+    pub department_count: u32,
+    pub agent_count: u32,
+    pub active_tasks: u32,
+    pub pending_proposals: u32,
+    pub updated_at: DateTime<Utc>,
+}
+
+// ---------------------------------------------------------------------------
+// Department DTOs
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateDepartmentRequest {
+    pub name: String,
+    pub category: String,
+    pub workdir: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub settings: Option<DepartmentSettings>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateDepartmentRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub settings: Option<DepartmentSettings>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DepartmentResponse {
+    pub department: Department,
+    pub agent_count: u32,
+    pub active_tasks: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DepartmentListResponse {
+    pub departments: Vec<DepartmentResponse>,
+}
+
+// ---------------------------------------------------------------------------
+// Agent DTOs
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateAgentRequest {
+    pub name: String,
+    pub agent_type: String,
+    pub role: AgentRoleDto,
+    #[serde(default)]
+    pub model_override: Option<String>,
+    #[serde(default)]
+    pub settings: Option<AgentSettings>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentRoleDto {
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateAgentRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub role: Option<AgentRoleDto>,
+    #[serde(default)]
+    pub model_override: Option<String>,
+    #[serde(default)]
+    pub is_active: Option<bool>,
+    #[serde(default)]
+    pub settings: Option<AgentSettings>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentResponse {
+    pub agent: Agent,
+    pub cli_available: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentListResponse {
+    pub agents: Vec<AgentResponse>,
+}
+
+// ---------------------------------------------------------------------------
+// Proposal DTOs
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProposalListResponse {
+    pub proposals: Vec<Proposal>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApproveProposalRequest {
+    #[serde(default)]
+    pub comment: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApproveProposalResponse {
+    pub proposal_id: String,
+    pub status: String,
+}
+
+// ---------------------------------------------------------------------------
+// Task DTOs
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateTaskRequest {
+    pub title: String,
+    pub description: String,
+    pub assigned_agent_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskListResponse {
+    pub tasks: Vec<Task>,
+}
+
+// ---------------------------------------------------------------------------
+// Dashboard DTOs
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DashboardSummaryResponse {
+    pub project_name: String,
+    pub departments: Vec<DepartmentOverviewDto>,
+    pub pending_proposals: u32,
+    pub active_tasks: u32,
+    pub completed_tasks_today: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DepartmentOverviewDto {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub agents: Vec<AgentOverviewDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentOverviewDto {
+    pub id: String,
+    pub name: String,
+    pub agent_type: String,
+    pub status: String,
+    pub current_task: Option<String>,
+    pub tasks_completed_today: u32,
+}
