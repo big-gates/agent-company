@@ -1,0 +1,546 @@
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useParams, Link } from "react-router-dom";
+import { useState } from "react";
+
+import {
+  listAgents,
+  listTasks,
+  createAgent,
+  createTask,
+} from "@/shared/api/project-api";
+import { projectQueryKeys } from "@/shared/api/project-query-keys";
+import type {
+  Agent,
+  AgentType,
+  CreateAgentRequest,
+  CreateTaskRequest,
+  Task,
+  TaskStatus,
+} from "@/shared/types/project-types";
+import { PageShell } from "@/shared/ui/components/page-shell";
+import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
+
+const AGENT_TYPES: readonly AgentType[] = ["claude", "codex", "gemini"] as const;
+
+const TASK_STATUS_COLORS: Record<TaskStatus, string> = {
+  queued: "#9e9e9e",
+  running: "#2196f3",
+  completed: "#4caf50",
+  failed: "#f44336",
+  cancelled: "#ff9800",
+};
+
+function formatTimestamp(iso: string | null): string {
+  if (!iso) {
+    return "-";
+  }
+
+  return new Date(iso).toLocaleString();
+}
+
+interface AgentRowProps {
+  agent: Agent;
+}
+
+function AgentRow({ agent }: AgentRowProps) {
+  const statusColor = agent.is_active ? "#4caf50" : "#9e9e9e";
+
+  return (
+    <div
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: "12px",
+        padding: "12px",
+        borderBottom: "1px solid var(--md-sys-color-outline-variant, #eee)",
+      }}
+    >
+      <span
+        style={{
+          width: "10px",
+          height: "10px",
+          borderRadius: "50%",
+          backgroundColor: statusColor,
+          flexShrink: 0,
+        }}
+      />
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <strong>{agent.name}</strong>
+        <span
+          style={{
+            marginLeft: "8px",
+            fontSize: "0.75rem",
+            padding: "2px 6px",
+            borderRadius: "4px",
+            background: "var(--md-sys-color-tertiary-container, #e0e0e0)",
+          }}
+        >
+          {agent.agent_type}
+        </span>
+      </div>
+      <span
+        style={{
+          fontSize: "0.8125rem",
+          color: "var(--md-sys-color-on-surface-variant, #666)",
+        }}
+      >
+        {agent.role.name}
+      </span>
+    </div>
+  );
+}
+
+interface TaskRowProps {
+  task: Task;
+  agents: Agent[];
+}
+
+function TaskRow({ task, agents }: TaskRowProps) {
+  const assignedAgent = agents.find((a) => a.id === task.assigned_agent_id);
+
+  return (
+    <div
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: "12px",
+        padding: "12px",
+        borderBottom: "1px solid var(--md-sys-color-outline-variant, #eee)",
+      }}
+    >
+      <span
+        style={{
+          fontSize: "0.75rem",
+          padding: "2px 8px",
+          borderRadius: "4px",
+          color: "#fff",
+          backgroundColor: TASK_STATUS_COLORS[task.status],
+          flexShrink: 0,
+        }}
+      >
+        {task.status}
+      </span>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <strong>{task.title}</strong>
+        {task.description ? (
+          <p
+            style={{
+              margin: "4px 0 0 0",
+              fontSize: "0.8125rem",
+              color: "var(--md-sys-color-on-surface-variant, #666)",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {task.description}
+          </p>
+        ) : null}
+      </div>
+      <div
+        style={{
+          textAlign: "right",
+          fontSize: "0.75rem",
+          color: "var(--md-sys-color-on-surface-variant, #999)",
+          flexShrink: 0,
+        }}
+      >
+        <div>{assignedAgent?.name ?? "Unassigned"}</div>
+        <div>{formatTimestamp(task.created_at)}</div>
+      </div>
+    </div>
+  );
+}
+
+interface AddAgentFormProps {
+  projectId: string;
+  deptId: string;
+  onClose: () => void;
+}
+
+function AddAgentForm({ projectId, deptId, onClose }: AddAgentFormProps) {
+  const queryClient = useQueryClient();
+  const [name, setName] = useState("");
+  const [agentType, setAgentType] = useState<AgentType>("claude");
+  const [roleName, setRoleName] = useState("");
+  const [roleDescription, setRoleDescription] = useState("");
+
+  const mutation = useMutation({
+    mutationFn: (data: CreateAgentRequest) =>
+      createAgent(projectId, deptId, data),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.agents.all(projectId, deptId),
+      });
+      onClose();
+    },
+  });
+
+  function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    const trimmedName = name.trim();
+    const trimmedRole = roleName.trim();
+
+    if (!trimmedName || !trimmedRole) {
+      return;
+    }
+
+    mutation.mutate({
+      name: trimmedName,
+      agent_type: agentType,
+      role: {
+        name: trimmedRole,
+        description: roleDescription.trim(),
+        capabilities: [],
+      },
+    });
+  }
+
+  return (
+    <form onSubmit={handleSubmit} className="section-card form-grid">
+      <h4 style={{ margin: "0 0 8px 0" }}>Add Agent</h4>
+      <div className="form-field">
+        <label htmlFor="agent-name">Name</label>
+        <input
+          id="agent-name"
+          placeholder="Agent name"
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          required
+        />
+      </div>
+      <div className="form-field">
+        <label htmlFor="agent-type">Type</label>
+        <select
+          id="agent-type"
+          value={agentType}
+          onChange={(event) =>
+            setAgentType(event.target.value as AgentType)
+          }
+        >
+          {AGENT_TYPES.map((t) => (
+            <option key={t} value={t}>
+              {t}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="form-field">
+        <label htmlFor="role-name">Role Name</label>
+        <input
+          id="role-name"
+          placeholder="e.g. backend-developer"
+          value={roleName}
+          onChange={(event) => setRoleName(event.target.value)}
+          required
+        />
+      </div>
+      <div className="form-field">
+        <label htmlFor="role-description">Role Description</label>
+        <input
+          id="role-description"
+          placeholder="Brief description of the role"
+          value={roleDescription}
+          onChange={(event) => setRoleDescription(event.target.value)}
+        />
+      </div>
+      <div style={{ display: "flex", gap: "8px", marginTop: "8px" }}>
+        <button
+          className="button"
+          type="submit"
+          disabled={!name.trim() || !roleName.trim() || mutation.isPending}
+        >
+          {mutation.isPending ? "Adding..." : "Add Agent"}
+        </button>
+        <button
+          className="button secondary"
+          type="button"
+          onClick={onClose}
+        >
+          Cancel
+        </button>
+      </div>
+      {mutation.isError ? (
+        <p style={{ color: "var(--md-sys-color-error, red)" }}>
+          Failed to add agent:{" "}
+          {mutation.error instanceof Error
+            ? mutation.error.message
+            : "Unknown error"}
+        </p>
+      ) : null}
+    </form>
+  );
+}
+
+interface AddTaskFormProps {
+  projectId: string;
+  deptId: string;
+  agents: Agent[];
+  onClose: () => void;
+}
+
+function AddTaskForm({ projectId, deptId, agents, onClose }: AddTaskFormProps) {
+  const queryClient = useQueryClient();
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [assignedAgentId, setAssignedAgentId] = useState(
+    agents.length > 0 ? agents[0]?.id ?? "" : "",
+  );
+
+  const mutation = useMutation({
+    mutationFn: (data: CreateTaskRequest) =>
+      createTask(projectId, deptId, data),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.tasks.all(projectId, deptId),
+      });
+      onClose();
+    },
+  });
+
+  function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    const trimmedTitle = title.trim();
+    const trimmedDescription = description.trim();
+
+    if (!trimmedTitle || !trimmedDescription || !assignedAgentId) {
+      return;
+    }
+
+    mutation.mutate({
+      title: trimmedTitle,
+      description: trimmedDescription,
+      assigned_agent_id: assignedAgentId,
+    });
+  }
+
+  return (
+    <form onSubmit={handleSubmit} className="section-card form-grid">
+      <h4 style={{ margin: "0 0 8px 0" }}>Add Task</h4>
+      <div className="form-field">
+        <label htmlFor="task-title">Title</label>
+        <input
+          id="task-title"
+          placeholder="Task title"
+          value={title}
+          onChange={(event) => setTitle(event.target.value)}
+          required
+        />
+      </div>
+      <div className="form-field">
+        <label htmlFor="task-description">Description</label>
+        <input
+          id="task-description"
+          placeholder="Task description"
+          value={description}
+          onChange={(event) => setDescription(event.target.value)}
+          required
+        />
+      </div>
+      <div className="form-field">
+        <label htmlFor="task-agent">Assign to Agent</label>
+        <select
+          id="task-agent"
+          value={assignedAgentId}
+          onChange={(event) => setAssignedAgentId(event.target.value)}
+        >
+          {agents.length === 0 ? (
+            <option value="">No agents available</option>
+          ) : null}
+          {agents.map((agent) => (
+            <option key={agent.id} value={agent.id}>
+              {agent.name} ({agent.agent_type})
+            </option>
+          ))}
+        </select>
+      </div>
+      <div style={{ display: "flex", gap: "8px", marginTop: "8px" }}>
+        <button
+          className="button"
+          type="submit"
+          disabled={
+            !title.trim() ||
+            !description.trim() ||
+            !assignedAgentId ||
+            mutation.isPending
+          }
+        >
+          {mutation.isPending ? "Adding..." : "Add Task"}
+        </button>
+        <button
+          className="button secondary"
+          type="button"
+          onClick={onClose}
+        >
+          Cancel
+        </button>
+      </div>
+      {mutation.isError ? (
+        <p style={{ color: "var(--md-sys-color-error, red)" }}>
+          Failed to add task:{" "}
+          {mutation.error instanceof Error
+            ? mutation.error.message
+            : "Unknown error"}
+        </p>
+      ) : null}
+    </form>
+  );
+}
+
+export function DepartmentDetailPage() {
+  const { projectId, deptId } = useParams<{
+    projectId: string;
+    deptId: string;
+  }>();
+  const safeProjectId = projectId ?? "";
+  const safeDeptId = deptId ?? "";
+
+  usePageTitle("Department Detail");
+
+  const [showAddAgent, setShowAddAgent] = useState(false);
+  const [showAddTask, setShowAddTask] = useState(false);
+
+  const agentsQuery = useQuery({
+    queryKey: projectQueryKeys.agents.all(safeProjectId, safeDeptId),
+    queryFn: () => listAgents(safeProjectId, safeDeptId),
+    enabled: safeProjectId.length > 0 && safeDeptId.length > 0,
+  });
+
+  const tasksQuery = useQuery({
+    queryKey: projectQueryKeys.tasks.all(safeProjectId, safeDeptId),
+    queryFn: () => listTasks(safeProjectId, safeDeptId),
+    enabled: safeProjectId.length > 0 && safeDeptId.length > 0,
+  });
+
+  if (!safeProjectId || !safeDeptId) {
+    return (
+      <PageShell title="Department">
+        <p>Invalid department or project ID.</p>
+      </PageShell>
+    );
+  }
+
+  const agents = agentsQuery.data ?? [];
+  const tasks = tasksQuery.data ?? [];
+
+  return (
+    <PageShell
+      title="Department Detail"
+      actions={
+        <Link
+          to={`/projects/${encodeURIComponent(safeProjectId)}`}
+          className="button secondary"
+          style={{ textDecoration: "none" }}
+        >
+          Back to Project
+        </Link>
+      }
+    >
+      {/* Agents Section */}
+      <section className="section-card">
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            marginBottom: "12px",
+          }}
+        >
+          <h3 style={{ margin: 0 }}>
+            Agents ({String(agents.length)})
+          </h3>
+          <button
+            className="button"
+            onClick={() => setShowAddAgent(!showAddAgent)}
+          >
+            {showAddAgent ? "Cancel" : "Add Agent"}
+          </button>
+        </div>
+
+        {showAddAgent ? (
+          <AddAgentForm
+            projectId={safeProjectId}
+            deptId={safeDeptId}
+            onClose={() => setShowAddAgent(false)}
+          />
+        ) : null}
+
+        {agentsQuery.isPending ? <p>Loading agents...</p> : null}
+        {agentsQuery.isError ? (
+          <p style={{ color: "var(--md-sys-color-error, red)" }}>
+            Failed to load agents.
+          </p>
+        ) : null}
+        {agentsQuery.isSuccess && agents.length === 0 ? (
+          <p
+            style={{
+              textAlign: "center",
+              color: "var(--md-sys-color-on-surface-variant, #999)",
+              padding: "20px 0",
+            }}
+          >
+            No agents in this department.
+          </p>
+        ) : null}
+        {agents.map((agent) => (
+          <AgentRow key={agent.id} agent={agent} />
+        ))}
+      </section>
+
+      {/* Tasks Section */}
+      <section className="section-card" style={{ marginTop: "16px" }}>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            marginBottom: "12px",
+          }}
+        >
+          <h3 style={{ margin: 0 }}>
+            Tasks ({String(tasks.length)})
+          </h3>
+          <button
+            className="button"
+            onClick={() => setShowAddTask(!showAddTask)}
+            disabled={agents.length === 0}
+          >
+            {showAddTask ? "Cancel" : "Add Task"}
+          </button>
+        </div>
+
+        {showAddTask ? (
+          <AddTaskForm
+            projectId={safeProjectId}
+            deptId={safeDeptId}
+            agents={agents}
+            onClose={() => setShowAddTask(false)}
+          />
+        ) : null}
+
+        {tasksQuery.isPending ? <p>Loading tasks...</p> : null}
+        {tasksQuery.isError ? (
+          <p style={{ color: "var(--md-sys-color-error, red)" }}>
+            Failed to load tasks.
+          </p>
+        ) : null}
+        {tasksQuery.isSuccess && tasks.length === 0 ? (
+          <p
+            style={{
+              textAlign: "center",
+              color: "var(--md-sys-color-on-surface-variant, #999)",
+              padding: "20px 0",
+            }}
+          >
+            No tasks in this department.
+          </p>
+        ) : null}
+        {tasks.map((task) => (
+          <TaskRow key={task.id} task={task} agents={agents} />
+        ))}
+      </section>
+    </PageShell>
+  );
+}

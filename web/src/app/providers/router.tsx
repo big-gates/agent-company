@@ -47,6 +47,47 @@ const router = createBrowserRouter([
           return { Component: module.CommunicationLogPage };
         },
       },
+      {
+        path: "projects",
+        children: [
+          {
+            index: true,
+            lazy: async () => {
+              const m = await import(
+                "@/features/projects/routes/project-list-page"
+              );
+              return { Component: m.ProjectListPage };
+            },
+          },
+          {
+            path: ":projectId",
+            lazy: async () => {
+              const m = await import(
+                "@/features/projects/routes/project-dashboard-page"
+              );
+              return { Component: m.ProjectDashboardPage };
+            },
+          },
+          {
+            path: ":projectId/departments/:deptId",
+            lazy: async () => {
+              const m = await import(
+                "@/features/projects/routes/department-detail-page"
+              );
+              return { Component: m.DepartmentDetailPage };
+            },
+          },
+          {
+            path: ":projectId/proposals",
+            lazy: async () => {
+              const m = await import(
+                "@/features/projects/routes/proposal-list-page"
+              );
+              return { Component: m.ProposalListPage };
+            },
+          },
+        ],
+      },
     ],
   },
 ]);
