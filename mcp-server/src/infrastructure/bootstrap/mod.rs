@@ -24,12 +24,16 @@ use crate::{
         ports::outbound::{LlmPort, RuntimeRepository},
         usecases::runtime_control::{RuntimeConfig, RuntimeControlService},
     },
-    infrastructure::config::AppConfig,
+    infrastructure::{
+        config::AppConfig,
+        project_service::ProjectService,
+    },
 };
 
 #[derive(Clone)]
 pub struct AppState {
     pub runtime_service: Arc<RuntimeControlService>,
+    pub project_service: Arc<ProjectService>,
     pub ws_heartbeat_interval_ms: u64,
     pub ws_idle_timeout_ms: u64,
     pub web_dist_dir: Option<PathBuf>,
@@ -90,6 +94,12 @@ fn build_runtime_config(config: &AppConfig) -> RuntimeConfig {
     }
 }
 
+fn dirs_or_home() -> PathBuf {
+    std::env::var("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/tmp"))
+}
+
 pub fn build_app(config: &AppConfig) -> BootstrapResult {
     let runtime_ports = build_runtime_ports(config);
     let runtime_service = Arc::new(RuntimeControlService::new(
@@ -98,8 +108,12 @@ pub fn build_app(config: &AppConfig) -> BootstrapResult {
         build_runtime_config(config),
     ));
 
+    let base_dir = dirs_or_home().join(".agentCompany");
+    let project_service = Arc::new(ProjectService::new(base_dir));
+
     let state = AppState {
         runtime_service,
+        project_service,
         ws_heartbeat_interval_ms: config.ws_heartbeat_interval_ms,
         ws_idle_timeout_ms: config.ws_idle_timeout_ms,
         web_dist_dir: config.web_dist_dir.clone(),

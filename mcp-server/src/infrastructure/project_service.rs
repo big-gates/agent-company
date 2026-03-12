@@ -1,0 +1,838 @@
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use chrono::Utc;
+use serde::Serialize;
+use tokio::sync::broadcast;
+use uuid::Uuid;
+
+use crate::adapters::outbound::persistence::{
+    agent_store::AgentStore,
+    department_store::DepartmentStore,
+    project_store::ProjectStore,
+    proposal_store::ProposalStore,
+    shared_context_store::SharedContextStore,
+    task_store::TaskStore,
+};
+use crate::application::usecases::cross_department::{
+    event_bus::{ProjectEvent, ProjectEventBus},
+    impact_detector,
+};
+use crate::application::usecases::task_execution::{
+    executor::TaskExecutor,
+    scheduler::TaskScheduler,
+};
+use crate::domain::project::entities::*;
+use crate::domain::project::proposal::*;
+use crate::domain::project::shared_context::*;
+use crate::domain::project::task::*;
+
+// ---------------------------------------------------------------------------
+// DashboardData
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DashboardData {
+    pub project_name: String,
+    pub departments: Vec<DepartmentData>,
+    pub pending_proposals: u32,
+    pub active_tasks: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DepartmentData {
+    pub department: Department,
+    pub agents: Vec<Agent>,
+    pub active_tasks: u32,
+}
+
+// ---------------------------------------------------------------------------
+// ProjectService
+// ---------------------------------------------------------------------------
+
+/// The main orchestration service that ties together stores, the event bus,
+/// the task scheduler, and proposal generation for the multi-project system.
+pub struct ProjectService {
+    base_dir: PathBuf,
+    event_bus: ProjectEventBus,
+    scheduler: TaskScheduler,
+    /// Channel for broadcasting events to WebSocket clients.
+    ws_tx: broadcast::Sender<String>,
+}
+
+impl ProjectService {
+    pub fn new(base_dir: PathBuf) -> Self {
+        let (ws_tx, _) = broadcast::channel(512);
+        Self {
+            base_dir,
+            event_bus: ProjectEventBus::new(),
+            scheduler: TaskScheduler::new(),
+            ws_tx,
+        }
+    }
+
+    pub fn ws_sender(&self) -> broadcast::Sender<String> {
+        self.ws_tx.clone()
+    }
+
+    // -- Store helpers (private) -------------------------------------------
+
+    fn project_store(&self) -> ProjectStore {
+        ProjectStore::new(self.base_dir.clone())
+    }
+
+    fn department_store(&self) -> DepartmentStore {
+        DepartmentStore::new(self.base_dir.clone())
+    }
+
+    fn agent_store(&self) -> AgentStore {
+        AgentStore::new(self.base_dir.clone())
+    }
+
+    fn proposal_store(&self) -> ProposalStore {
+        ProposalStore::new(self.base_dir.clone())
+    }
+
+    fn task_store(&self) -> TaskStore {
+        TaskStore::new(self.base_dir.clone())
+    }
+
+    fn context_store(&self) -> SharedContextStore {
+        SharedContextStore::new(self.base_dir.clone())
+    }
+
+    // -- Core methods ------------------------------------------------------
+
+    /// Create a new project.
+    pub async fn create_project(
+        &self,
+        name: String,
+        description: Option<String>,
+        settings: Option<ProjectSettings>,
+    ) -> Result<Project> {
+        let now = Utc::now();
+        let project = Project {
+            id: Uuid::new_v4().to_string(),
+            name,
+            description,
+            created_at: now,
+            updated_at: now,
+            settings: settings.unwrap_or_default(),
+        };
+        let store = self.project_store();
+        store.ensure_dirs(&project.id).await
+            .with_context(|| format!("failed to ensure dirs for project {}", project.id))?;
+        store.save_project(&project).await
+            .with_context(|| format!("failed to save project {}", project.id))?;
+
+        tracing::info!(project_id = %project.id, name = %project.name, "project created");
+        Ok(project)
+    }
+
+    /// Create a new department within a project.
+    pub async fn create_department(
+        &self,
+        project_id: &str,
+        name: String,
+        category: DepartmentCategory,
+        workdir: PathBuf,
+        description: Option<String>,
+        settings: Option<DepartmentSettings>,
+    ) -> Result<Department> {
+        // Validate workdir exists
+        tokio::fs::metadata(&workdir).await
+            .with_context(|| format!("workdir does not exist: {}", workdir.display()))?;
+
+        let now = Utc::now();
+        let department = Department {
+            id: Uuid::new_v4().to_string(),
+            project_id: project_id.to_string(),
+            name,
+            description,
+            category,
+            workdir,
+            created_at: now,
+            updated_at: now,
+            settings: settings.unwrap_or_default(),
+        };
+
+        let store = self.department_store();
+        store.ensure_dirs(project_id, &department.id).await
+            .with_context(|| format!("failed to ensure dirs for department {}", department.id))?;
+        store.save_department(&department).await
+            .with_context(|| format!("failed to save department {}", department.id))?;
+
+        tracing::info!(
+            project_id = %project_id,
+            dept_id = %department.id,
+            name = %department.name,
+            "department created"
+        );
+        Ok(department)
+    }
+
+    /// Create a new agent within a department.
+    pub async fn create_agent(
+        &self,
+        project_id: &str,
+        dept_id: &str,
+        name: String,
+        agent_type: AgentType,
+        role: AgentRole,
+        model_override: Option<String>,
+        settings: Option<AgentSettings>,
+    ) -> Result<Agent> {
+        let agent = Agent {
+            id: Uuid::new_v4().to_string(),
+            department_id: dept_id.to_string(),
+            project_id: project_id.to_string(),
+            name,
+            agent_type,
+            role,
+            model_override,
+            is_active: true,
+            created_at: Utc::now(),
+            settings: settings.unwrap_or_default(),
+        };
+        self.agent_store().save_agent(&agent).await
+            .with_context(|| format!("failed to save agent {}", agent.id))?;
+
+        tracing::info!(
+            project_id = %project_id,
+            dept_id = %dept_id,
+            agent_id = %agent.id,
+            name = %agent.name,
+            "agent created"
+        );
+        Ok(agent)
+    }
+
+    /// Submit a new task into the department's queue.
+    pub async fn submit_task(
+        &self,
+        project_id: &str,
+        dept_id: &str,
+        title: String,
+        description: String,
+        agent_id: &str,
+    ) -> Result<Task> {
+        let now = Utc::now();
+        let task = Task {
+            id: Uuid::new_v4().to_string(),
+            project_id: project_id.to_string(),
+            department_id: dept_id.to_string(),
+            proposal_id: None,
+            assigned_agent_id: agent_id.to_string(),
+            title,
+            description,
+            status: TaskStatus::Queued,
+            result: None,
+            created_at: now,
+            started_at: None,
+            completed_at: None,
+        };
+
+        self.task_store().save_task(&task).await
+            .with_context(|| format!("failed to save task {}", task.id))?;
+        self.scheduler.enqueue(dept_id, &task.id).await;
+
+        tracing::info!(
+            project_id = %project_id,
+            dept_id = %dept_id,
+            task_id = %task.id,
+            "task submitted and enqueued"
+        );
+        Ok(task)
+    }
+
+    /// Dequeue and execute the next task for a department.
+    ///
+    /// Returns `Ok(Some(result))` on success, `Ok(None)` if no tasks are
+    /// queued, or an error if execution fails.
+    pub async fn execute_next_task(
+        &self,
+        project_id: &str,
+        dept_id: &str,
+    ) -> Result<Option<TaskResult>> {
+        // 1. Dequeue
+        let task_id = match self.scheduler.dequeue(dept_id).await {
+            Some(id) => id,
+            None => return Ok(None),
+        };
+
+        let task_store = self.task_store();
+        let mut task = match task_store.get_task(project_id, dept_id, &task_id).await? {
+            Some(t) => t,
+            None => {
+                tracing::warn!(task_id = %task_id, "dequeued task not found in store");
+                return Ok(None);
+            }
+        };
+
+        // 2. Find available agent
+        let agents = self.agent_store().list_agents(project_id, dept_id).await
+            .unwrap_or_default();
+        let agent_id = match self.scheduler.select_available_agent(&agents).await {
+            Some(id) => id,
+            None => {
+                // Re-enqueue the task since no agent is available
+                self.scheduler.enqueue(dept_id, &task_id).await;
+                tracing::warn!(dept_id = %dept_id, "no available agent, task re-enqueued");
+                return Ok(None);
+            }
+        };
+        let agent = agents.iter().find(|a| a.id == agent_id)
+            .with_context(|| format!("agent {agent_id} disappeared from list"))?;
+
+        // 3. Load department
+        let dept = self.department_store()
+            .get_department(project_id, dept_id).await?
+            .with_context(|| format!("department not found: {dept_id}"))?;
+
+        // 4. Load pending shared contexts for this project
+        let pending_contexts = self.context_store()
+            .list_contexts(project_id).await
+            .unwrap_or_default();
+
+        // 5. Mark running
+        task.status = TaskStatus::Running;
+        task.started_at = Some(Utc::now());
+        task_store.save_task(&task).await?;
+        self.scheduler.mark_running(&agent_id, &task_id).await;
+
+        // 6. Load project name for prompts
+        let project_name = self.project_store()
+            .get_project(project_id).await?
+            .map(|p| p.name)
+            .unwrap_or_else(|| project_id.to_string());
+
+        // 7. Execute
+        let executor = TaskExecutor::new(project_name, self.base_dir.clone());
+        let exec_result = executor
+            .execute_task(&task, agent, &dept, &pending_contexts, &self.ws_tx)
+            .await;
+
+        // 8. Update task based on result
+        match exec_result {
+            Ok(result) => {
+                task.status = TaskStatus::Completed;
+                task.completed_at = Some(Utc::now());
+                task.result = Some(result.clone());
+                task_store.save_task(&task).await?;
+                self.scheduler.mark_completed(&agent_id).await;
+
+                // 9. Detect cross-department impacts
+                self.process_cross_department_impacts(
+                    project_id, dept_id, &dept, &result,
+                ).await;
+
+                // 10. Publish task completed event
+                self.event_bus.publish(project_id, ProjectEvent::TaskCompleted {
+                    project_id: project_id.to_string(),
+                    department_id: dept_id.to_string(),
+                    task: task.clone(),
+                }).await;
+
+                Ok(Some(result))
+            }
+            Err(e) => {
+                task.status = TaskStatus::Failed;
+                task.completed_at = Some(Utc::now());
+                task_store.save_task(&task).await?;
+                self.scheduler.mark_completed(&agent_id).await;
+
+                tracing::error!(
+                    task_id = %task_id,
+                    error = %e,
+                    "task execution failed"
+                );
+                Err(e)
+            }
+        }
+    }
+
+    /// Approve a proposal and create tasks for each target department.
+    pub async fn approve_proposal(
+        &self,
+        project_id: &str,
+        proposal_id: &str,
+        comment: Option<String>,
+    ) -> Result<Vec<Task>> {
+        let proposal_store = self.proposal_store();
+        let mut proposal = proposal_store
+            .get_proposal(project_id, proposal_id).await?
+            .with_context(|| format!("proposal not found: {proposal_id}"))?;
+
+        proposal.status = ProposalStatus::Approved;
+        proposal.reviewed_at = Some(Utc::now());
+        proposal.user_comment = comment.clone();
+        proposal_store.save_proposal(&proposal).await?;
+
+        let mut created_tasks = Vec::new();
+        let agent_store = self.agent_store();
+        let dept_store = self.department_store();
+
+        for target_dept_id in &proposal.target_department_ids {
+            // Find departments to get their agents
+            let dept = match dept_store.get_department(project_id, target_dept_id).await? {
+                Some(d) => d,
+                None => {
+                    tracing::warn!(
+                        dept_id = %target_dept_id,
+                        "target department not found for approved proposal"
+                    );
+                    continue;
+                }
+            };
+
+            let agents = agent_store.list_agents(project_id, &dept.id).await
+                .unwrap_or_default();
+            let available_agent_id = self.scheduler
+                .select_available_agent(&agents).await
+                .or_else(|| agents.first().map(|a| a.id.clone()));
+
+            let assigned_agent_id = match available_agent_id {
+                Some(id) => id,
+                None => {
+                    tracing::warn!(
+                        dept_id = %target_dept_id,
+                        "no agents in target department for approved proposal"
+                    );
+                    continue;
+                }
+            };
+
+            let task_description = if let Some(ref c) = comment {
+                format!(
+                    "Reason: {}\n\nReviewer comment: {}\n\nOriginal description: {}",
+                    proposal.reason, c, proposal.description,
+                )
+            } else {
+                format!(
+                    "Reason: {}\n\nOriginal description: {}",
+                    proposal.reason, proposal.description,
+                )
+            };
+
+            let task = Task {
+                id: Uuid::new_v4().to_string(),
+                project_id: project_id.to_string(),
+                department_id: target_dept_id.clone(),
+                proposal_id: Some(proposal_id.to_string()),
+                assigned_agent_id,
+                title: format!("[Proposal] {}", proposal.title),
+                description: task_description,
+                status: TaskStatus::Queued,
+                result: None,
+                created_at: Utc::now(),
+                started_at: None,
+                completed_at: None,
+            };
+
+            self.task_store().save_task(&task).await?;
+            self.scheduler.enqueue(target_dept_id, &task.id).await;
+            created_tasks.push(task);
+        }
+
+        tracing::info!(
+            proposal_id = %proposal_id,
+            tasks_created = created_tasks.len(),
+            "proposal approved, tasks created"
+        );
+        Ok(created_tasks)
+    }
+
+    /// Reject a proposal.
+    pub async fn reject_proposal(
+        &self,
+        project_id: &str,
+        proposal_id: &str,
+    ) -> Result<()> {
+        let proposal_store = self.proposal_store();
+        let mut proposal = proposal_store
+            .get_proposal(project_id, proposal_id).await?
+            .with_context(|| format!("proposal not found: {proposal_id}"))?;
+
+        proposal.status = ProposalStatus::Rejected;
+        proposal.reviewed_at = Some(Utc::now());
+        proposal_store.save_proposal(&proposal).await?;
+
+        tracing::info!(proposal_id = %proposal_id, "proposal rejected");
+        Ok(())
+    }
+
+    /// Build an aggregated dashboard view for a project.
+    pub async fn get_dashboard_summary(&self, project_id: &str) -> Result<DashboardData> {
+        let project = self.project_store()
+            .get_project(project_id).await?
+            .with_context(|| format!("project not found: {project_id}"))?;
+
+        let departments = self.department_store()
+            .list_departments(project_id).await
+            .unwrap_or_default();
+
+        let mut total_active_tasks: u32 = 0;
+        let mut dept_data_list = Vec::with_capacity(departments.len());
+
+        for dept in &departments {
+            let agents = self.agent_store()
+                .list_agents(project_id, &dept.id).await
+                .unwrap_or_default();
+            let tasks = self.task_store()
+                .list_tasks(project_id, &dept.id).await
+                .unwrap_or_default();
+
+            let active = tasks.iter()
+                .filter(|t| t.status == TaskStatus::Running || t.status == TaskStatus::Queued)
+                .count() as u32;
+            total_active_tasks += active;
+
+            dept_data_list.push(DepartmentData {
+                department: dept.clone(),
+                agents,
+                active_tasks: active,
+            });
+        }
+
+        let pending_proposals = self.proposal_store()
+            .list_pending_proposals(project_id).await
+            .unwrap_or_default()
+            .len() as u32;
+
+        Ok(DashboardData {
+            project_name: project.name,
+            departments: dept_data_list,
+            pending_proposals,
+            active_tasks: total_active_tasks,
+        })
+    }
+
+    // -- Private helpers ---------------------------------------------------
+
+    /// After a task completes successfully, detect cross-department impacts
+    /// and create shared contexts + publish events.
+    async fn process_cross_department_impacts(
+        &self,
+        project_id: &str,
+        dept_id: &str,
+        dept: &Department,
+        result: &TaskResult,
+    ) {
+        let impacts = impact_detector::detect_impacts(&result.files_changed, &dept.category);
+        if impacts.is_empty() {
+            return;
+        }
+
+        let context_store = self.context_store();
+
+        for impact in impacts {
+            let context = SharedContext {
+                id: Uuid::new_v4().to_string(),
+                project_id: project_id.to_string(),
+                source_department_id: dept_id.to_string(),
+                context_type: impact.context_type,
+                title: format!("{} change in {}", impact.description, dept.name),
+                content: impact.description.clone(),
+                relevant_files: impact.affected_files,
+                created_at: Utc::now(),
+                consumed_by: vec![],
+            };
+
+            if let Err(e) = context_store.save_context(&context).await {
+                tracing::error!(
+                    context_id = %context.id,
+                    error = %e,
+                    "failed to save shared context"
+                );
+                continue;
+            }
+
+            // Publish internal event
+            self.event_bus.publish(project_id, ProjectEvent::ContextShared {
+                context: context.clone(),
+            }).await;
+
+            // Broadcast to WebSocket
+            let ws_msg = serde_json::json!({
+                "type": "context:shared",
+                "context": context,
+            });
+            let _ = self.ws_tx.send(ws_msg.to_string());
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn create_project_and_retrieve_dashboard() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = ProjectService::new(tmp.path().to_path_buf());
+
+        let project = service
+            .create_project("Test".into(), Some("desc".into()), None)
+            .await
+            .unwrap();
+
+        let dashboard = service
+            .get_dashboard_summary(&project.id)
+            .await
+            .unwrap();
+
+        assert_eq!(dashboard.project_name, "Test");
+        assert!(dashboard.departments.is_empty());
+        assert_eq!(dashboard.pending_proposals, 0);
+        assert_eq!(dashboard.active_tasks, 0);
+    }
+
+    #[tokio::test]
+    async fn create_department_validates_workdir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = ProjectService::new(tmp.path().to_path_buf());
+
+        let project = service
+            .create_project("P".into(), None, None)
+            .await
+            .unwrap();
+
+        // Valid workdir
+        let dept = service
+            .create_department(
+                &project.id,
+                "Backend".into(),
+                DepartmentCategory::Backend,
+                tmp.path().to_path_buf(),
+                None,
+                None,
+            )
+            .await;
+        assert!(dept.is_ok());
+
+        // Invalid workdir
+        let bad = service
+            .create_department(
+                &project.id,
+                "Bad".into(),
+                DepartmentCategory::Frontend,
+                PathBuf::from("/nonexistent/path/xyz"),
+                None,
+                None,
+            )
+            .await;
+        assert!(bad.is_err());
+    }
+
+    #[tokio::test]
+    async fn submit_task_enqueues() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = ProjectService::new(tmp.path().to_path_buf());
+
+        let project = service
+            .create_project("P".into(), None, None)
+            .await
+            .unwrap();
+        let dept = service
+            .create_department(
+                &project.id,
+                "BE".into(),
+                DepartmentCategory::Backend,
+                tmp.path().to_path_buf(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let agent = service
+            .create_agent(
+                &project.id,
+                &dept.id,
+                "Agent1".into(),
+                AgentType::Claude,
+                AgentRole {
+                    name: "dev".into(),
+                    description: "Developer".into(),
+                    capabilities: vec![],
+                },
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        let task = service
+            .submit_task(
+                &project.id,
+                &dept.id,
+                "Fix bug".into(),
+                "Fix the null check".into(),
+                &agent.id,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(task.status, TaskStatus::Queued);
+        assert_eq!(task.assigned_agent_id, agent.id);
+
+        // Verify it's in the queue
+        let queue_len = service.scheduler.get_queue_length(&dept.id).await;
+        assert_eq!(queue_len, 1);
+    }
+
+    #[tokio::test]
+    async fn reject_proposal_sets_status() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = ProjectService::new(tmp.path().to_path_buf());
+
+        // Create a proposal directly via store
+        let proposal = Proposal {
+            id: "prop-1".into(),
+            project_id: "proj-1".into(),
+            source_department_id: "dept-be".into(),
+            source_agent_id: "agent-1".into(),
+            target_department_ids: vec!["dept-fe".into()],
+            title: "Test proposal".into(),
+            description: "desc".into(),
+            reason: "reason".into(),
+            estimated_impact: Impact::Medium,
+            status: ProposalStatus::Pending,
+            user_comment: None,
+            created_at: Utc::now(),
+            reviewed_at: None,
+        };
+        service.proposal_store().save_proposal(&proposal).await.unwrap();
+
+        service.reject_proposal("proj-1", "prop-1").await.unwrap();
+
+        let updated = service.proposal_store()
+            .get_proposal("proj-1", "prop-1").await.unwrap().unwrap();
+        assert_eq!(updated.status, ProposalStatus::Rejected);
+        assert!(updated.reviewed_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn approve_proposal_creates_tasks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = ProjectService::new(tmp.path().to_path_buf());
+
+        // Setup: project + department + agent
+        let project = service
+            .create_project("P".into(), None, None)
+            .await
+            .unwrap();
+        let dept = service
+            .create_department(
+                &project.id,
+                "FE".into(),
+                DepartmentCategory::Frontend,
+                tmp.path().to_path_buf(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let _agent = service
+            .create_agent(
+                &project.id,
+                &dept.id,
+                "FE Agent".into(),
+                AgentType::Claude,
+                AgentRole {
+                    name: "fe-dev".into(),
+                    description: "Frontend dev".into(),
+                    capabilities: vec![],
+                },
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        // Create a proposal targeting this department
+        let proposal = Proposal {
+            id: "prop-2".into(),
+            project_id: project.id.clone(),
+            source_department_id: "dept-be".into(),
+            source_agent_id: "agent-be".into(),
+            target_department_ids: vec![dept.id.clone()],
+            title: "API migration".into(),
+            description: "Update frontend for new API".into(),
+            reason: "Backend API changed".into(),
+            estimated_impact: Impact::High,
+            status: ProposalStatus::Pending,
+            user_comment: None,
+            created_at: Utc::now(),
+            reviewed_at: None,
+        };
+        service.proposal_store().save_proposal(&proposal).await.unwrap();
+
+        // Approve
+        let tasks = service
+            .approve_proposal(&project.id, "prop-2", Some("Please prioritize".into()))
+            .await
+            .unwrap();
+
+        assert_eq!(tasks.len(), 1);
+        assert!(tasks[0].title.contains("[Proposal]"));
+        assert!(tasks[0].description.contains("Please prioritize"));
+        assert_eq!(tasks[0].department_id, dept.id);
+
+        // Verify proposal status
+        let updated = service.proposal_store()
+            .get_proposal(&project.id, "prop-2").await.unwrap().unwrap();
+        assert_eq!(updated.status, ProposalStatus::Approved);
+    }
+
+    #[tokio::test]
+    async fn dashboard_includes_departments_and_agents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = ProjectService::new(tmp.path().to_path_buf());
+
+        let project = service
+            .create_project("Dashboard Test".into(), None, None)
+            .await
+            .unwrap();
+        let dept = service
+            .create_department(
+                &project.id,
+                "BE".into(),
+                DepartmentCategory::Backend,
+                tmp.path().to_path_buf(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let _agent = service
+            .create_agent(
+                &project.id,
+                &dept.id,
+                "Agent".into(),
+                AgentType::Claude,
+                AgentRole {
+                    name: "dev".into(),
+                    description: "Dev".into(),
+                    capabilities: vec![],
+                },
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        let dashboard = service
+            .get_dashboard_summary(&project.id)
+            .await
+            .unwrap();
+
+        assert_eq!(dashboard.project_name, "Dashboard Test");
+        assert_eq!(dashboard.departments.len(), 1);
+        assert_eq!(dashboard.departments[0].agents.len(), 1);
+        assert_eq!(dashboard.departments[0].department.name, "BE");
+    }
+}
