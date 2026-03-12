@@ -1,9 +1,12 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use chrono::Utc;
 use serde::Serialize;
-use tokio::sync::broadcast;
+use tokio::sync::{Mutex, broadcast};
 use uuid::Uuid;
 
 use crate::adapters::outbound::persistence::{
@@ -18,6 +21,8 @@ use crate::application::usecases::cross_department::{
     event_bus::{ProjectEvent, ProjectEventBus},
     impact_detector,
 };
+use crate::infrastructure::learning_service::LearningService;
+use crate::infrastructure::migration;
 use crate::application::usecases::task_execution::{
     executor::TaskExecutor,
     scheduler::TaskScheduler,
@@ -56,23 +61,154 @@ pub struct ProjectService {
     base_dir: PathBuf,
     event_bus: ProjectEventBus,
     scheduler: TaskScheduler,
+    learning: LearningService,
     /// Channel for broadcasting events to WebSocket clients.
     ws_tx: broadcast::Sender<String>,
+    /// Tracks which departments have active execution loops.
+    active_loops: Arc<Mutex<HashSet<String>>>,
 }
 
 impl ProjectService {
     pub fn new(base_dir: PathBuf) -> Self {
         let (ws_tx, _) = broadcast::channel(512);
+        let learning = LearningService::new(base_dir.clone());
         Self {
             base_dir,
             event_bus: ProjectEventBus::new(),
             scheduler: TaskScheduler::new(),
+            learning,
             ws_tx,
+            active_loops: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
     pub fn ws_sender(&self) -> broadcast::Sender<String> {
         self.ws_tx.clone()
+    }
+
+    pub fn base_dir(&self) -> &PathBuf {
+        &self.base_dir
+    }
+
+    pub fn learning(&self) -> &LearningService {
+        &self.learning
+    }
+
+    // -- Migration ----------------------------------------------------------
+
+    /// Run legacy data migration if needed.
+    pub async fn run_migration(&self) -> Result<Option<migration::MigrationResult>> {
+        migration::migrate_legacy_data(&self.base_dir).await
+    }
+
+    /// Check migration status.
+    pub async fn migration_status(&self) -> migration::MigrationStatus {
+        migration::check_migration_status(&self.base_dir).await
+    }
+
+    // -- Department execution loop ------------------------------------------
+
+    /// Start a background execution loop for a department.
+    /// The loop polls for queued tasks every `interval` and executes them.
+    /// Returns immediately if a loop is already running for this department.
+    pub async fn start_department_loop(
+        self: &Arc<Self>,
+        project_id: String,
+        dept_id: String,
+        interval: Duration,
+    ) {
+        let loop_key = format!("{project_id}:{dept_id}");
+
+        {
+            let mut active = self.active_loops.lock().await;
+            if active.contains(&loop_key) {
+                tracing::debug!(dept_id = %dept_id, "execution loop already running");
+                return;
+            }
+            active.insert(loop_key.clone());
+        }
+
+        let service = Arc::clone(self);
+        let active_loops = Arc::clone(&self.active_loops);
+
+        tokio::spawn(async move {
+            tracing::info!(
+                project_id = %project_id,
+                dept_id = %dept_id,
+                interval_sec = interval.as_secs(),
+                "department execution loop started"
+            );
+
+            loop {
+                tokio::time::sleep(interval).await;
+
+                // Check if department still exists
+                let dept_store = DepartmentStore::new(service.base_dir.clone());
+                let _dept = match dept_store.get_department(&project_id, &dept_id).await {
+                    Ok(Some(d)) => d,
+                    _ => {
+                        tracing::info!(dept_id = %dept_id, "department removed, stopping loop");
+                        break;
+                    }
+                };
+
+                // Check queue length
+                let queue_len = service.scheduler.get_queue_length(&dept_id).await;
+                if queue_len == 0 {
+                    continue;
+                }
+
+                // Execute next task
+                match service.execute_next_task(&project_id, &dept_id).await {
+                    Ok(Some(result)) => {
+                        let ws_msg = serde_json::json!({
+                            "type": "task:completed",
+                            "projectId": project_id,
+                            "departmentId": dept_id,
+                            "result": result,
+                        });
+                        let _ = service.ws_tx.send(ws_msg.to_string());
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        tracing::error!(
+                            dept_id = %dept_id,
+                            error = %e,
+                            "department loop task execution failed"
+                        );
+                        let ws_msg = serde_json::json!({
+                            "type": "task:failed",
+                            "projectId": project_id,
+                            "departmentId": dept_id,
+                            "error": e.to_string(),
+                        });
+                        let _ = service.ws_tx.send(ws_msg.to_string());
+                    }
+                }
+            }
+
+            active_loops.lock().await.remove(&loop_key);
+            tracing::info!(dept_id = %dept_id, "department execution loop stopped");
+        });
+    }
+
+    /// Start execution loops for all departments in a project.
+    pub async fn start_all_department_loops(
+        self: &Arc<Self>,
+        project_id: &str,
+        interval: Duration,
+    ) {
+        let depts = self.department_store()
+            .list_departments(project_id).await
+            .unwrap_or_default();
+
+        for dept in depts {
+            self.start_department_loop(
+                project_id.to_string(),
+                dept.id.clone(),
+                interval,
+            ).await;
+        }
     }
 
     // -- Store helpers (private) -------------------------------------------
@@ -307,10 +443,12 @@ impl ProjectService {
             .unwrap_or_else(|| project_id.to_string());
 
         // 7. Execute
+        let exec_start = std::time::Instant::now();
         let executor = TaskExecutor::new(project_name, self.base_dir.clone());
         let exec_result = executor
             .execute_task(&task, agent, &dept, &pending_contexts, &self.ws_tx)
             .await;
+        let duration_sec = exec_start.elapsed().as_secs();
 
         // 8. Update task based on result
         match exec_result {
@@ -321,12 +459,18 @@ impl ProjectService {
                 task_store.save_task(&task).await?;
                 self.scheduler.mark_completed(&agent_id).await;
 
-                // 9. Detect cross-department impacts
+                // 9. Record episode for learning
+                let _ = self.learning.record_episode(
+                    project_id, dept_id, &agent_id, &task_id,
+                    &task.title, &result, duration_sec, true,
+                ).await;
+
+                // 10. Detect cross-department impacts
                 self.process_cross_department_impacts(
                     project_id, dept_id, &dept, &result,
                 ).await;
 
-                // 10. Publish task completed event
+                // 11. Publish task completed event
                 self.event_bus.publish(project_id, ProjectEvent::TaskCompleted {
                     project_id: project_id.to_string(),
                     department_id: dept_id.to_string(),
@@ -340,6 +484,18 @@ impl ProjectService {
                 task.completed_at = Some(Utc::now());
                 task_store.save_task(&task).await?;
                 self.scheduler.mark_completed(&agent_id).await;
+
+                // Record failed episode
+                let fail_result = TaskResult {
+                    summary: e.to_string(),
+                    files_changed: vec![],
+                    stdout_excerpt: None,
+                    duration_sec,
+                };
+                let _ = self.learning.record_episode(
+                    project_id, dept_id, &agent_id, &task_id,
+                    &task.title, &fail_result, duration_sec, false,
+                ).await;
 
                 tracing::error!(
                     task_id = %task_id,

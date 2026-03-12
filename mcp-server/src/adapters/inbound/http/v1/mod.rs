@@ -41,7 +41,15 @@ use crate::{
 // ---------------------------------------------------------------------------
 
 pub fn router() -> Router<AppState> {
-    Router::new().nest("/api/v1/projects", project_routes())
+    Router::new()
+        .nest("/api/v1/projects", project_routes())
+        .nest("/api/v1/system", system_routes())
+}
+
+fn system_routes() -> Router<AppState> {
+    Router::new()
+        .route("/migration/status", get(migration_status))
+        .route("/migration/run", post(run_migration))
 }
 
 fn project_routes() -> Router<AppState> {
@@ -54,6 +62,20 @@ fn project_routes() -> Router<AppState> {
         .nest("/{project_id}/departments", department_routes())
         .nest("/{project_id}/proposals", proposal_routes())
         .nest("/{project_id}/dashboard", dashboard_routes())
+        .nest("/{project_id}/learning", learning_routes())
+        .route("/{project_id}/execution/start", post(start_execution))
+        .route("/{project_id}/graph", get(get_project_graph))
+}
+
+fn learning_routes() -> Router<AppState> {
+    Router::new()
+        .route("/insights", get(list_insights))
+        .route("/departments/{dept_id}/stats", get(learning_stats))
+        .route("/departments/{dept_id}/episodes", get(list_episodes))
+        .route(
+            "/departments/{dept_id}/agents/{agent_id}/memory",
+            get(agent_memory),
+        )
 }
 
 fn department_routes() -> Router<AppState> {
@@ -933,4 +955,119 @@ async fn dashboard_summary(
         }),
     )
         .into_response())
+}
+
+// ---------------------------------------------------------------------------
+// Migration handlers
+// ---------------------------------------------------------------------------
+
+async fn migration_status(
+    State(state): State<AppState>,
+) -> Result<impl IntoResponse, AppError> {
+    let status = state.project_service.migration_status().await;
+    Ok(Json(status))
+}
+
+async fn run_migration(
+    State(state): State<AppState>,
+) -> Result<impl IntoResponse, AppError> {
+    match state.project_service.run_migration().await {
+        Ok(Some(result)) => Ok((StatusCode::OK, Json(json!({
+            "status": "migrated",
+            "result": result,
+        }))).into_response()),
+        Ok(None) => Ok((StatusCode::OK, Json(json!({
+            "status": "already_migrated",
+        }))).into_response()),
+        Err(e) => Err(AppError(e)),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Execution loop handlers
+// ---------------------------------------------------------------------------
+
+async fn start_execution(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let interval = std::time::Duration::from_secs(5);
+    state.project_service.start_all_department_loops(
+        &project_id,
+        interval,
+    ).await;
+
+    Ok((StatusCode::OK, Json(json!({
+        "status": "started",
+        "projectId": project_id,
+    }))))
+}
+
+// ---------------------------------------------------------------------------
+// Learning handlers
+// ---------------------------------------------------------------------------
+
+async fn list_insights(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let insights = state.project_service
+        .learning()
+        .list_insights(&project_id)
+        .await?;
+    Ok(Json(json!({ "insights": insights })))
+}
+
+async fn learning_stats(
+    State(state): State<AppState>,
+    Path((project_id, dept_id)): Path<(String, String)>,
+) -> Result<impl IntoResponse, AppError> {
+    let stats = state.project_service
+        .learning()
+        .get_learning_stats(&project_id, &dept_id)
+        .await?;
+    Ok(Json(stats))
+}
+
+async fn list_episodes(
+    State(state): State<AppState>,
+    Path((project_id, dept_id)): Path<(String, String)>,
+) -> Result<impl IntoResponse, AppError> {
+    let episodes = state.project_service
+        .learning()
+        .list_episodes(&project_id, &dept_id)
+        .await?;
+    Ok(Json(json!({ "episodes": episodes })))
+}
+
+async fn agent_memory(
+    State(state): State<AppState>,
+    Path((project_id, dept_id, agent_id)): Path<(String, String, String)>,
+) -> Result<impl IntoResponse, AppError> {
+    let memory = state.project_service
+        .learning()
+        .get_agent_memory(&project_id, &dept_id, &agent_id)
+        .await?;
+    match memory {
+        Some(m) => Ok((StatusCode::OK, Json(json!(m))).into_response()),
+        None => Ok((StatusCode::NOT_FOUND, Json(json!({
+            "error": format!("no memory found for agent {agent_id}")
+        }))).into_response()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Graph handler
+// ---------------------------------------------------------------------------
+
+async fn get_project_graph(
+    Path(project_id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let base = default_base_dir();
+    let graph = crate::infrastructure::graph_analysis::build_project_graph(
+        &project_id,
+        &base,
+    )
+    .await?;
+    Ok(Json(graph))
 }

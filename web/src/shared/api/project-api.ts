@@ -1,6 +1,7 @@
 import { requestRuntimeJson } from "./runtime-client";
 import type {
   Agent,
+  AgentMemory,
   ApproveProposalRequest,
   CreateAgentRequest,
   CreateDepartmentRequest,
@@ -8,6 +9,10 @@ import type {
   CreateTaskRequest,
   DashboardSummary,
   Department,
+  Episode,
+  LearningInsight,
+  LearningStats,
+  ProjectDirectionGraph,
   Proposal,
   Project,
   ProjectListResponse,
@@ -254,5 +259,93 @@ export async function getDashboardSummary(projectId: string) {
   const encodedProject = encodeURIComponent(projectId);
   return await requestRuntimeJson<DashboardSummary>(
     `/api/v1/projects/${encodedProject}/dashboard/summary`,
+  );
+}
+
+// --- Learning ---
+
+export async function getLearningInsights(projectId: string) {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<{ insights: LearningInsight[] }>(
+    `/api/v1/projects/${encoded}/learning/insights`,
+  );
+}
+
+export async function getLearningStats(projectId: string, deptId: string) {
+  const encodedProject = encodeURIComponent(projectId);
+  const encodedDept = encodeURIComponent(deptId);
+  return await requestRuntimeJson<LearningStats>(
+    `/api/v1/projects/${encodedProject}/learning/departments/${encodedDept}/stats`,
+  );
+}
+
+export async function getEpisodes(projectId: string, deptId: string) {
+  const encodedProject = encodeURIComponent(projectId);
+  const encodedDept = encodeURIComponent(deptId);
+  return await requestRuntimeJson<{ episodes: Episode[] }>(
+    `/api/v1/projects/${encodedProject}/learning/departments/${encodedDept}/episodes`,
+  );
+}
+
+export async function getAgentMemory(
+  projectId: string,
+  deptId: string,
+  agentId: string,
+) {
+  const encodedProject = encodeURIComponent(projectId);
+  const encodedDept = encodeURIComponent(deptId);
+  const encodedAgent = encodeURIComponent(agentId);
+  return await requestRuntimeJson<AgentMemory>(
+    `/api/v1/projects/${encodedProject}/learning/departments/${encodedDept}/agents/${encodedAgent}/memory`,
+  );
+}
+
+// --- Graph ---
+
+export async function getProjectGraph(projectId: string) {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<ProjectDirectionGraph>(
+    `/api/v1/projects/${encoded}/graph`,
+  );
+}
+
+// --- Migration ---
+
+export interface MigrationStatus {
+  status: "clean" | "legacy_data_found" | "migrated";
+  version?: number;
+  migrated_at?: string;
+}
+
+export interface MigrationResult {
+  status: "migrated" | "already_migrated";
+  result?: {
+    projects_created: number;
+    departments_created: number;
+    agents_migrated: number;
+    skipped_reason?: string;
+  };
+}
+
+export async function getMigrationStatus() {
+  return await requestRuntimeJson<MigrationStatus>(
+    "/api/v1/system/migration/status",
+  );
+}
+
+export async function runMigration() {
+  return await requestRuntimeJson<MigrationResult>(
+    "/api/v1/system/migration/run",
+    { method: "POST" },
+  );
+}
+
+// --- Execution ---
+
+export async function startProjectExecution(projectId: string) {
+  const encodedProject = encodeURIComponent(projectId);
+  return await requestRuntimeJson<{ status: string; projectId: string }>(
+    `/api/v1/projects/${encodedProject}/execution/start`,
+    { method: "POST" },
   );
 }

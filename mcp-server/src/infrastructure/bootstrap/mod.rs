@@ -109,6 +109,8 @@ pub fn build_app(config: &AppConfig) -> BootstrapResult {
     ));
 
     let base_dir = dirs_or_home().join(".agentCompany");
+    // Ensure base directory exists
+    let _ = std::fs::create_dir_all(&base_dir);
     let project_service = Arc::new(ProjectService::new(base_dir));
 
     let state = AppState {

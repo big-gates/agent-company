@@ -251,6 +251,130 @@ export interface ActivityItem {
   at: string;
 }
 
+// === Learning / Episode ===
+
+export interface Episode {
+  id: string;
+  project_id: string;
+  department_id: string;
+  agent_id: string;
+  task_id: string;
+  task_title: string;
+  outcome: EpisodeOutcome;
+  files_changed: string[];
+  duration_sec: number;
+  created_at: string;
+  insights: string[];
+}
+
+export type EpisodeOutcome =
+  | { status: "success"; summary: string }
+  | { status: "failed"; reason: string };
+
+export interface AgentMemory {
+  agent_id: string;
+  project_id: string;
+  department_id: string;
+  conventions: Convention[];
+  familiar_files: string[];
+  task_summaries: TaskMemorySummary[];
+  preferred_approaches: string[];
+  total_completed: number;
+  total_failed: number;
+  updated_at: string | null;
+}
+
+export interface Convention {
+  pattern: string;
+  description: string;
+  frequency: number;
+}
+
+export interface TaskMemorySummary {
+  task_title: string;
+  outcome: string;
+  files_changed: string[];
+  completed_at: string;
+}
+
+export interface LearningInsight {
+  id: string;
+  project_id: string;
+  department_id: string;
+  insight_type:
+    | "failure_pattern"
+    | "success_pattern"
+    | "file_hotspot"
+    | "duration_anomaly"
+    | "cross_department_correlation";
+  description: string;
+  evidence_count: number;
+  created_at: string;
+}
+
+export interface LearningStats {
+  total_episodes: number;
+  successes: number;
+  failures: number;
+  success_rate: number;
+  avg_duration_sec: number;
+  insights_count: number;
+}
+
+// === Direction Graph ===
+
+export type GraphNodeType = "project" | "department" | "agent";
+export type TrendDirection = "up" | "stable" | "down";
+export type GraphEdgeType = "hierarchy" | "context_sharing" | "task_flow";
+export type PredictionImpact = "high" | "medium" | "low";
+
+export interface NodeAssessment {
+  health_score: number;
+  velocity: number;
+  trend: TrendDirection;
+  strengths: string[];
+  risks: string[];
+  success_rate: number;
+  total_completed: number;
+  total_failed: number;
+}
+
+export interface GraphNode {
+  id: string;
+  label: string;
+  node_type: GraphNodeType;
+  assessment: NodeAssessment;
+  metadata: Record<string, string>;
+}
+
+export interface GraphEdge {
+  id: string;
+  source: string;
+  target: string;
+  edge_type: GraphEdgeType;
+  weight: number;
+  label: string | null;
+}
+
+export interface ExpansionPrediction {
+  direction: string;
+  confidence: number;
+  reasoning: string;
+  impact: PredictionImpact;
+  suggested_category: DepartmentCategory | null;
+  estimated_agents_needed: number;
+}
+
+export interface ProjectDirectionGraph {
+  project_id: string;
+  project_name: string;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  predictions: ExpansionPrediction[];
+  overall_assessment: NodeAssessment;
+  computed_at: string;
+}
+
 // === WebSocket Events ===
 
 export type WsEvent =

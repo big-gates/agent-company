@@ -80,6 +80,17 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
+    // Auto-migrate legacy data on startup
+    let project_service = bootstrap.state.project_service.clone();
+    match project_service.run_migration().await {
+        Ok(Some(result)) => info!(
+            "[agent-company-api] migration completed: {} projects, {} departments, {} agents",
+            result.projects_created, result.departments_created, result.agents_migrated
+        ),
+        Ok(None) => {}
+        Err(e) => warn!("[agent-company-api] migration failed (non-fatal): {e}"),
+    }
+
     let runtime_service = bootstrap.state.runtime_service.clone();
     runtime_service.start_configured_runtimes().await;
     let serve_result = axum::serve(listener, bootstrap.app)
