@@ -7,12 +7,14 @@ import {
   listProposals,
   createDepartment,
   deleteDepartment,
+  updateAgent,
   startProjectExecution,
   getExecutionStatus,
 } from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
 import type {
   AgentOverview,
+  AgentType,
   CreateDepartmentRequest,
   DepartmentCategory,
   DepartmentOverview,
@@ -45,6 +47,12 @@ const PRESET_CATEGORIES: readonly {
   { value: "marketing", label: "Marketing" },
   { value: "legal", label: "Legal" },
   { value: "hr", label: "HR" },
+] as const;
+
+const AGENT_TYPE_OPTIONS: readonly AgentType[] = [
+  "claude",
+  "codex",
+  "gemini",
 ] as const;
 
 // ---------------------------------------------------------------------------
@@ -101,19 +109,55 @@ function DepartmentCard({
   isSelected: boolean;
   onToggleTarget: (deptId: string) => void;
 }) {
+  const queryClient = useQueryClient();
+  const [isAgentMenuOpen, setAgentMenuOpen] = useState(false);
   const workingAgents = department.agents.filter(
     (a) => a.status === "working",
   );
+  const currentAgent = department.agents[0] ?? null;
   const currentTask =
     workingAgents.length > 0 ? workingAgents[0]?.current_task : null;
   const deptLink = `/projects/${encodeURIComponent(projectId)}/departments/${encodeURIComponent(department.id)}`;
 
+  const updateAgentMutation = useMutation({
+    mutationFn: (agentType: AgentType) => {
+      if (!currentAgent) {
+        throw new Error("No agent assigned to this department.");
+      }
+
+      return updateAgent(projectId, department.id, currentAgent.id, {
+        agent_type: agentType,
+      });
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.dashboard.summary(projectId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.departments.detail(projectId, department.id),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.agents.all(projectId, department.id),
+      });
+      setAgentMenuOpen(false);
+    },
+  });
+
+  function handleCardKeyDown(event: React.KeyboardEvent<HTMLElement>) {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      onToggleTarget(department.id);
+    }
+  }
+
   return (
     <article className={`section-card dept-card${isSelected ? " selected" : ""}`}>
-      <button
-        type="button"
+      <div
         className="dept-card-hitbox"
         onClick={() => onToggleTarget(department.id)}
+        onKeyDown={handleCardKeyDown}
+        role="button"
+        tabIndex={0}
         aria-pressed={isSelected}
       >
         <div className="dept-card-header">
@@ -129,15 +173,66 @@ function DepartmentCard({
         </div>
 
         <div style={{ marginBottom: "8px" }}>
-          {department.agents.length > 0 ? (
-            <div className="dept-card-agents">
-              {department.agents.map((agent) => (
-                <AgentDot key={agent.id} agent={agent} />
-              ))}
-              <span className="dept-card-count">
-                {String(department.agents.length)} agent
-                {department.agents.length !== 1 ? "s" : ""}
-              </span>
+          {currentAgent ? (
+            <div className="dept-card-agent-block">
+              <span className="dept-card-agent-label">Current agent</span>
+              <button
+                type="button"
+                className="dept-card-agent-button"
+                aria-expanded={isAgentMenuOpen}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setAgentMenuOpen((prev) => !prev);
+                }}
+              >
+                <span className="dept-card-agent-main">
+                  <AgentDot agent={currentAgent} />
+                  <span className="dept-card-agent-name">
+                    {currentAgent.name}
+                  </span>
+                </span>
+                <span className="dept-card-agent-provider">
+                  {currentAgent.agent_type}
+                </span>
+              </button>
+
+              {isAgentMenuOpen ? (
+                <div
+                  className="dept-card-agent-menu"
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  {AGENT_TYPE_OPTIONS.map((agentType) => {
+                    const isActive = agentType === currentAgent.agent_type;
+                    return (
+                      <button
+                        key={agentType}
+                        type="button"
+                        className={`dept-card-agent-option${isActive ? " active" : ""}`}
+                        disabled={updateAgentMutation.isPending}
+                        onClick={(event) => {
+                          event.stopPropagation();
+
+                          if (isActive) {
+                            setAgentMenuOpen(false);
+                            return;
+                          }
+
+                          updateAgentMutation.mutate(agentType);
+                        }}
+                      >
+                        {agentType}
+                      </button>
+                    );
+                  })}
+                  {updateAgentMutation.isError ? (
+                    <p className="dept-card-agent-error">
+                      {updateAgentMutation.error instanceof Error
+                        ? updateAgentMutation.error.message
+                        : "Failed to change agent."}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           ) : (
             <span className="dept-card-empty">No agents</span>
@@ -154,7 +249,7 @@ function DepartmentCard({
             {String(runningTaskCount)} task{runningTaskCount !== 1 ? "s" : ""} running
           </div>
         ) : null}
-      </button>
+      </div>
       <div className="dept-card-footer">
         <Link
           to={deptLink}
