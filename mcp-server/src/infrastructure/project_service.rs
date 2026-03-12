@@ -796,6 +796,27 @@ impl ProjectService {
         Ok(results)
     }
 
+    /// Route a chat message into queued tasks and ensure execution loops
+    /// are running so the tasks start immediately.
+    pub async fn route_chat_message_and_start_execution(
+        self: &Arc<Self>,
+        project_id: &str,
+        message: &str,
+        target_dept_ids: Option<&[String]>,
+        target_agent_ids: Option<&[String]>,
+        interval: Duration,
+    ) -> Result<Vec<(Task, String, String)>> {
+        let results = self
+            .route_chat_message(project_id, message, target_dept_ids, target_agent_ids)
+            .await?;
+
+        if !results.is_empty() && !self.is_project_running(project_id).await {
+            self.start_all_department_loops(project_id, interval).await;
+        }
+
+        Ok(results)
+    }
+
     /// Simple keyword-based intent matching against department categories.
     fn match_departments_by_intent(
         &self,
@@ -1161,6 +1182,58 @@ mod tests {
             .await;
 
         assert!(second.is_err());
+    }
+
+    #[tokio::test]
+    async fn route_chat_message_starts_execution_loops_when_tasks_are_created() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = Arc::new(ProjectService::new(tmp.path().to_path_buf()));
+
+        let project = service
+            .create_project("P".into(), None, None)
+            .await
+            .unwrap();
+        let dept = service
+            .create_department(
+                &project.id,
+                "BE".into(),
+                DepartmentCategory::Backend,
+                tmp.path().to_path_buf(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        service
+            .create_agent(
+                &project.id,
+                &dept.id,
+                "Agent1".into(),
+                AgentType::Codex,
+                AgentRole {
+                    name: "dev".into(),
+                    description: "Developer".into(),
+                    capabilities: vec![],
+                },
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        let results = service
+            .route_chat_message_and_start_execution(
+                &project.id,
+                "Implement API endpoint",
+                Some(std::slice::from_ref(&dept.id)),
+                None,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(results.len(), 1);
+        assert!(service.is_project_running(&project.id).await);
     }
 
     #[tokio::test]

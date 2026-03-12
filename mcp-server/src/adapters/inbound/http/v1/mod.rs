@@ -1051,11 +1051,12 @@ async fn project_chat(
 
     let results = state
         .project_service
-        .route_chat_message(
+        .route_chat_message_and_start_execution(
             &project_id,
             &message,
             req.target_dept_ids.as_deref(),
             req.target_agent_ids.as_deref(),
+            std::time::Duration::from_secs(5),
         )
         .await;
 
