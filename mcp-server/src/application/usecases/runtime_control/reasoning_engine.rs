@@ -1058,10 +1058,11 @@ fn extract_section(text: &str, heading_keyword: &str) -> Option<String> {
     let idx = lower.find(&keyword_lower)?;
     let after = &text[idx..];
 
-    // 다음 ### 또는 ## 전까지 가져온다
-    let end = after[1..]
+    // 다음 ### 또는 ## 전까지 가져온다 (첫 줄 이후부터 검색)
+    let skip = after.find('\n').map(|i| i + 1).unwrap_or(after.len());
+    let end = after[skip..]
         .find("\n##")
-        .map(|i| i + 1)
+        .map(|i| i + skip)
         .unwrap_or(after.len());
     let section = after[..end].trim();
 
