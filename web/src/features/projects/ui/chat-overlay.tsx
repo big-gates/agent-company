@@ -8,6 +8,9 @@ import type { DepartmentOverview } from "@/shared/types/project-types";
 // Types
 // ---------------------------------------------------------------------------
 
+const CHAT_INPUT_MIN_HEIGHT = 56;
+const CHAT_INPUT_MAX_HEIGHT = 180;
+
 interface ChatMessage {
   id: string;
   role: "user" | "system";
@@ -49,6 +52,22 @@ export function ChatOverlay({
     [selectedDeptIds],
   );
 
+  const resizeInput = useCallback(() => {
+    const textarea = inputRef.current;
+    if (!textarea) {
+      return;
+    }
+
+    textarea.style.height = "0px";
+    const nextHeight = Math.min(
+      Math.max(textarea.scrollHeight, CHAT_INPUT_MIN_HEIGHT),
+      CHAT_INPUT_MAX_HEIGHT,
+    );
+    textarea.style.height = `${nextHeight}px`;
+    textarea.style.overflowY =
+      textarea.scrollHeight > CHAT_INPUT_MAX_HEIGHT ? "auto" : "hidden";
+  }, []);
+
   const scrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, []);
@@ -84,6 +103,10 @@ export function ChatOverlay({
       setShowTargets(true);
     }
   }, [selectedDeptIds.length]);
+
+  useEffect(() => {
+    resizeInput();
+  }, [input, isOpen, resizeInput]);
 
   const chatMutation = useMutation({
     mutationFn: (message: string) => {
