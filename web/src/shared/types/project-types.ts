@@ -398,18 +398,43 @@ export type WsEvent =
     }
   | {
       type: "task:started";
-      task_id: string;
-      department_id: string;
-      agent_id: string;
+      projectId: string;
+      departmentId: string;
+      taskId: string;
+      agentId: string;
+      title?: string;
     }
-  | { type: "task:progress"; task_id: string; percent: number; message: string }
-  | { type: "task:completed"; task_id: string; result: TaskResult }
-  | { type: "task:failed"; task_id: string; error: string }
+  | { type: "task:progress"; taskId: string; percent: number; message: string }
+  | { type: "task:completed"; projectId: string; departmentId: string; taskId: string; agentId: string; result: TaskResult }
+  | { type: "task:failed"; projectId: string; departmentId: string; taskId: string; agentId: string; error: string }
   | { type: "proposal:created"; proposal: Proposal }
   | { type: "context:shared"; context: SharedContext }
   | {
+      type: "execution:started";
+      projectId: string;
+      departments: number;
+      queuedTasks: number;
+    }
+  | {
       type: "agent:stdout";
-      task_id: string;
-      agent_id: string;
+      projectId: string;
+      departmentId: string;
+      taskId: string;
+      agentId: string;
       line: string;
+    }
+  | {
+      type: "agent:stderr";
+      projectId: string;
+      departmentId: string;
+      taskId: string;
+      agentId: string;
+      line: string;
+    }
+  | {
+      type: "chat:response";
+      projectId: string;
+      message: string;
+      summary: string;
+      tasksCreated: number;
     };

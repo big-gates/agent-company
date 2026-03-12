@@ -398,6 +398,49 @@ export async function startProjectExecution(projectId: string) {
   );
 }
 
+export async function getExecutionStatus(projectId: string) {
+  const encodedProject = encodeURIComponent(projectId);
+  return await requestRuntimeJson<{ running: boolean; projectId: string }>(
+    `/api/v1/projects/${encodedProject}/execution/status`,
+  );
+}
+
+// --- Chat ---
+
+export interface TaskAssignment {
+  task_id: string;
+  department_id: string;
+  department_name: string;
+  agent_id: string;
+  agent_name: string;
+  title: string;
+}
+
+export interface ChatResponse {
+  tasks_created: TaskAssignment[];
+  summary: string;
+}
+
+export async function sendChatMessage(
+  projectId: string,
+  message: string,
+  targetDeptIds?: string[],
+  targetAgentIds?: string[],
+) {
+  const encodedProject = encodeURIComponent(projectId);
+  return await requestRuntimeJson<ChatResponse>(
+    `/api/v1/projects/${encodedProject}/chat`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        message,
+        target_dept_ids: targetDeptIds ?? null,
+        target_agent_ids: targetAgentIds ?? null,
+      }),
+    },
+  );
+}
+
 // --- Filesystem Browse ---
 
 export interface DirectoryEntry {

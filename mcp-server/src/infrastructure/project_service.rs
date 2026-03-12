@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use serde::Serialize;
 use tokio::sync::{Mutex, broadcast};
@@ -95,6 +95,13 @@ impl ProjectService {
         &self.learning
     }
 
+    /// Check whether any department execution loop is running for a project.
+    pub async fn is_project_running(&self, project_id: &str) -> bool {
+        let active = self.active_loops.lock().await;
+        let prefix = format!("{project_id}:");
+        active.iter().any(|key| key.starts_with(&prefix))
+    }
+
     // -- Migration ----------------------------------------------------------
 
     /// Run legacy data migration if needed.
@@ -140,8 +147,14 @@ impl ProjectService {
                 "department execution loop started"
             );
 
+            // Check immediately on start, then poll at interval
+            let mut first_tick = true;
             loop {
-                tokio::time::sleep(interval).await;
+                if first_tick {
+                    first_tick = false;
+                } else {
+                    tokio::time::sleep(interval).await;
+                }
 
                 // Check if department still exists
                 let dept_store = DepartmentStore::new(service.base_dir.clone());
@@ -159,17 +172,9 @@ impl ProjectService {
                     continue;
                 }
 
-                // Execute next task
+                // Execute next task (WS events are broadcast inside execute_next_task)
                 match service.execute_next_task(&project_id, &dept_id).await {
-                    Ok(Some(result)) => {
-                        let ws_msg = serde_json::json!({
-                            "type": "task:completed",
-                            "projectId": project_id,
-                            "departmentId": dept_id,
-                            "result": result,
-                        });
-                        let _ = service.ws_tx.send(ws_msg.to_string());
-                    }
+                    Ok(Some(_result)) => {}
                     Ok(None) => {}
                     Err(e) => {
                         tracing::error!(
@@ -177,13 +182,6 @@ impl ProjectService {
                             error = %e,
                             "department loop task execution failed"
                         );
-                        let ws_msg = serde_json::json!({
-                            "type": "task:failed",
-                            "projectId": project_id,
-                            "departmentId": dept_id,
-                            "error": e.to_string(),
-                        });
-                        let _ = service.ws_tx.send(ws_msg.to_string());
                     }
                 }
             }
@@ -194,6 +192,8 @@ impl ProjectService {
     }
 
     /// Start execution loops for all departments in a project.
+    /// Also re-hydrates the in-memory scheduler queue from persisted
+    /// tasks that still have `Queued` status.
     pub async fn start_all_department_loops(
         self: &Arc<Self>,
         project_id: &str,
@@ -202,6 +202,40 @@ impl ProjectService {
         let depts = self.department_store()
             .list_departments(project_id).await
             .unwrap_or_default();
+
+        // Re-hydrate scheduler queue from disk — tasks may have been
+        // created before this server process started (or before any
+        // execution loop was running).
+        let task_store = self.task_store();
+        let mut total_requeued: u32 = 0;
+        for dept in &depts {
+            let tasks = task_store
+                .list_tasks(project_id, &dept.id)
+                .await
+                .unwrap_or_default();
+            for task in tasks {
+                if task.status == TaskStatus::Queued {
+                    self.scheduler.enqueue(&dept.id, &task.id).await;
+                    total_requeued += 1;
+                }
+            }
+        }
+        if total_requeued > 0 {
+            tracing::info!(
+                project_id = %project_id,
+                requeued = total_requeued,
+                "re-hydrated scheduler queue from persisted tasks"
+            );
+        }
+
+        // Broadcast execution:started so the frontend gets immediate feedback
+        let ws_msg = serde_json::json!({
+            "type": "execution:started",
+            "projectId": project_id,
+            "departments": depts.len(),
+            "queuedTasks": total_requeued,
+        });
+        let _ = self.ws_tx.send(ws_msg.to_string());
 
         for dept in depts {
             self.start_department_loop(
@@ -319,6 +353,16 @@ impl ProjectService {
         model_override: Option<String>,
         settings: Option<AgentSettings>,
     ) -> Result<Agent> {
+        let existing_agents = self
+            .agent_store()
+            .list_agents(project_id, dept_id)
+            .await
+            .with_context(|| format!("failed to load agents for department {dept_id}"))?;
+
+        if !existing_agents.is_empty() {
+            bail!("department {dept_id} already has an agent; only one agent per node is allowed");
+        }
+
         let agent = Agent {
             id: Uuid::new_v4().to_string(),
             department_id: dept_id.to_string(),
@@ -437,6 +481,17 @@ impl ProjectService {
         task_store.save_task(&task).await?;
         self.scheduler.mark_running(&agent_id, &task_id).await;
 
+        // Broadcast task:started event
+        let ws_started = serde_json::json!({
+            "type": "task:started",
+            "projectId": project_id,
+            "departmentId": dept_id,
+            "taskId": task.id,
+            "agentId": agent_id,
+            "title": task.title,
+        });
+        let _ = self.ws_tx.send(ws_started.to_string());
+
         // 6. Load project name for prompts
         let project_name = self.project_store()
             .get_project(project_id).await?
@@ -447,7 +502,7 @@ impl ProjectService {
         let exec_start = std::time::Instant::now();
         let executor = TaskExecutor::new(project_name, self.base_dir.clone());
         let exec_result = executor
-            .execute_task(&task, agent, &dept, &pending_contexts, &self.ws_tx)
+            .execute_task(&task, agent, &dept, &pending_contexts, &self.ws_tx, project_id, dept_id, &agent_id)
             .await;
         let duration_sec = exec_start.elapsed().as_secs();
 
@@ -478,6 +533,17 @@ impl ProjectService {
                     task: task.clone(),
                 }).await;
 
+                // 12. Broadcast task:completed via WebSocket
+                let ws_completed = serde_json::json!({
+                    "type": "task:completed",
+                    "projectId": project_id,
+                    "departmentId": dept_id,
+                    "taskId": task.id,
+                    "agentId": agent_id,
+                    "result": result,
+                });
+                let _ = self.ws_tx.send(ws_completed.to_string());
+
                 Ok(Some(result))
             }
             Err(e) => {
@@ -503,6 +569,18 @@ impl ProjectService {
                     error = %e,
                     "task execution failed"
                 );
+
+                // Broadcast task:failed via WebSocket
+                let ws_failed = serde_json::json!({
+                    "type": "task:failed",
+                    "projectId": project_id,
+                    "departmentId": dept_id,
+                    "taskId": task_id,
+                    "agentId": agent_id,
+                    "error": e.to_string(),
+                });
+                let _ = self.ws_tx.send(ws_failed.to_string());
+
                 Err(e)
             }
         }
@@ -616,6 +694,192 @@ impl ProjectService {
 
         tracing::info!(proposal_id = %proposal_id, "proposal rejected");
         Ok(())
+    }
+
+    /// Analyze a natural language message and route it as tasks to the
+    /// appropriate departments/agents.
+    ///
+    /// If `target_dept_ids` is provided, tasks go only to those departments.
+    /// If `target_agent_ids` is provided within a department, tasks go to those agents.
+    /// Otherwise, the message is analyzed and routed based on keyword matching
+    /// against department categories.
+    pub async fn route_chat_message(
+        &self,
+        project_id: &str,
+        message: &str,
+        target_dept_ids: Option<&[String]>,
+        target_agent_ids: Option<&[String]>,
+    ) -> Result<Vec<(Task, String, String)>> {
+        let dept_store = self.department_store();
+        let agent_store = self.agent_store();
+
+        let all_depts = dept_store
+            .list_departments(project_id)
+            .await
+            .unwrap_or_default();
+
+        if all_depts.is_empty() {
+            anyhow::bail!("no departments in project");
+        }
+
+        // Determine which departments to target
+        let target_depts = if let Some(ids) = target_dept_ids {
+            if ids.is_empty() {
+                all_depts.clone()
+            } else {
+                all_depts
+                    .iter()
+                    .filter(|d| ids.contains(&d.id))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            }
+        } else {
+            // Auto-route: match message keywords to department categories
+            let matched = self.match_departments_by_intent(message, &all_depts);
+            if matched.is_empty() {
+                // Fallback: send to all departments
+                all_depts.clone()
+            } else {
+                matched
+            }
+        };
+
+        let mut results = Vec::new();
+
+        for dept in &target_depts {
+            let agents = agent_store
+                .list_agents(project_id, &dept.id)
+                .await
+                .unwrap_or_default();
+
+            if agents.is_empty() {
+                tracing::warn!(dept_id = %dept.id, "skipping department with no agents");
+                continue;
+            }
+
+            // Pick agent: if target_agent_ids is set, filter to those; else pick first available
+            let agent = if let Some(agent_ids) = target_agent_ids {
+                agents
+                    .iter()
+                    .find(|a| a.is_active && agent_ids.contains(&a.id))
+                    .or_else(|| agents.iter().find(|a| a.is_active))
+            } else {
+                // Prefer an available agent from the scheduler
+                let selected_id = self.scheduler.select_available_agent(&agents).await;
+                match selected_id {
+                    Some(ref id) => agents.iter().find(|a| a.id == *id),
+                    None => agents.iter().find(|a| a.is_active),
+                }
+            };
+
+            let agent = match agent {
+                Some(a) => a,
+                None => {
+                    tracing::warn!(dept_id = %dept.id, "no active agent in department");
+                    continue;
+                }
+            };
+
+            let task = self
+                .submit_task(
+                    project_id,
+                    &dept.id,
+                    message.to_string(),
+                    message.to_string(),
+                    &agent.id,
+                )
+                .await?;
+
+            results.push((task, dept.name.clone(), agent.name.clone()));
+        }
+
+        Ok(results)
+    }
+
+    /// Simple keyword-based intent matching against department categories.
+    fn match_departments_by_intent(
+        &self,
+        message: &str,
+        departments: &[Department],
+    ) -> Vec<Department> {
+        let lower = message.to_ascii_lowercase();
+
+        // Category keyword map
+        let category_keywords: &[(&str, &[&str])] = &[
+            ("backend", &["api", "server", "database", "db", "backend", "rest", "endpoint", "migration", "schema", "sql", "rust", "python", "java", "go", "node"]),
+            ("frontend", &["ui", "frontend", "button", "page", "component", "css", "style", "layout", "react", "vue", "angular", "html", "ux"]),
+            ("mobile", &["mobile", "ios", "android", "app", "swift", "kotlin", "flutter", "react native"]),
+            ("ml", &["ml", "ai", "model", "training", "dataset", "neural", "prediction", "machine learning", "deep learning", "nlp", "llm"]),
+            ("devops", &["deploy", "ci", "cd", "docker", "kubernetes", "k8s", "pipeline", "infra", "terraform", "aws", "cloud", "devops", "monitoring"]),
+            ("qa", &["test", "qa", "quality", "bug", "regression", "e2e", "integration test", "unit test", "coverage"]),
+            ("design", &["design", "figma", "mockup", "wireframe", "prototype", "typography", "color", "icon", "illustration"]),
+            ("finance", &["finance", "budget", "cost", "revenue", "invoice", "payment", "accounting", "billing"]),
+            ("business", &["business", "strategy", "market", "growth", "analytics", "kpi", "metric", "roadmap", "planning"]),
+            ("marketing", &["marketing", "campaign", "seo", "content", "social media", "brand", "email", "promotion"]),
+            ("legal", &["legal", "compliance", "regulation", "contract", "license", "privacy", "gdpr", "terms"]),
+            ("hr", &["hr", "hiring", "recruit", "onboarding", "team", "culture", "performance review"]),
+        ];
+
+        let mut scored: Vec<(usize, &Department)> = Vec::new();
+
+        for dept in departments {
+            let cat_str = dept.category.to_string().to_ascii_lowercase();
+
+            // Score by category keyword matches
+            let mut score: usize = 0;
+            for (cat, keywords) in category_keywords {
+                if cat_str == *cat {
+                    for kw in *keywords {
+                        if lower.contains(kw) {
+                            score += 1;
+                        }
+                    }
+                }
+            }
+
+            // Also check department name
+            let dept_name_lower = dept.name.to_ascii_lowercase();
+            if lower.contains(&dept_name_lower) || dept_name_lower.contains(&lower) {
+                score += 3;
+            }
+
+            // Check individual words from dept name
+            for word in dept_name_lower.split_whitespace() {
+                if word.len() > 2 && lower.contains(word) {
+                    score += 1;
+                }
+            }
+
+            // Check description if present
+            if let Some(ref desc) = dept.description {
+                let desc_lower = desc.to_ascii_lowercase();
+                for word in lower.split_whitespace() {
+                    if word.len() > 3 && desc_lower.contains(word) {
+                        score += 1;
+                    }
+                }
+            }
+
+            if score > 0 {
+                scored.push((score, dept));
+            }
+        }
+
+        if scored.is_empty() {
+            return Vec::new();
+        }
+
+        // Sort by score descending, take top matches
+        scored.sort_by(|a, b| b.0.cmp(&a.0));
+
+        // Take departments with the highest score (or top 3 if multiple high-scorers)
+        let max_score = scored[0].0;
+        scored
+            .into_iter()
+            .filter(|(s, _)| *s >= max_score / 2) // include if at least half the top score
+            .take(3)
+            .map(|(_, dept)| dept.clone())
+            .collect()
     }
 
     /// Build an aggregated dashboard view for a project.
@@ -840,6 +1104,63 @@ mod tests {
         // Verify it's in the queue
         let queue_len = service.scheduler.get_queue_length(&dept.id).await;
         assert_eq!(queue_len, 1);
+    }
+
+    #[tokio::test]
+    async fn create_agent_rejects_multiple_agents_in_same_department() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = ProjectService::new(tmp.path().to_path_buf());
+
+        let project = service
+            .create_project("P".into(), None, None)
+            .await
+            .unwrap();
+        let dept = service
+            .create_department(
+                &project.id,
+                "BE".into(),
+                DepartmentCategory::Backend,
+                tmp.path().to_path_buf(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        service
+            .create_agent(
+                &project.id,
+                &dept.id,
+                "Agent1".into(),
+                AgentType::Claude,
+                AgentRole {
+                    name: "dev".into(),
+                    description: "Developer".into(),
+                    capabilities: vec![],
+                },
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        let second = service
+            .create_agent(
+                &project.id,
+                &dept.id,
+                "Agent2".into(),
+                AgentType::Codex,
+                AgentRole {
+                    name: "dev".into(),
+                    description: "Developer".into(),
+                    capabilities: vec![],
+                },
+                None,
+                None,
+            )
+            .await;
+
+        assert!(second.is_err());
     }
 
     #[tokio::test]

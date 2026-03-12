@@ -121,6 +121,8 @@ pub struct AgentRoleDto {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateAgentRequest {
     #[serde(default)]
+    pub agent_type: Option<String>,
+    #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
     pub role: Option<AgentRoleDto>,
@@ -215,4 +217,31 @@ pub struct AgentOverviewDto {
     pub status: String,
     pub current_task: Option<String>,
     pub tasks_completed_today: u32,
+}
+
+// ---------------------------------------------------------------------------
+// Chat DTOs
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct ChatRequest {
+    pub message: String,
+    pub target_dept_ids: Option<Vec<String>>,
+    pub target_agent_ids: Option<Vec<String>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ChatResponse {
+    pub tasks_created: Vec<TaskAssignment>,
+    pub summary: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TaskAssignment {
+    pub task_id: String,
+    pub department_id: String,
+    pub department_name: String,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub title: String,
 }

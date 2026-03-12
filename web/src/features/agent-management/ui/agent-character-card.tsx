@@ -1,5 +1,5 @@
 import { useDraggable, useDroppable } from "@dnd-kit/core";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
@@ -51,6 +51,8 @@ const AGENT_THEMES: Record<AgentType, { color: string; icon: string; bg: string 
     bg: "var(--ac-component-agent-type-codex-bg, var(--ac-ref-color-green50, #ecfdf5))",
   },
 };
+
+const AGENT_TYPE_OPTIONS: readonly AgentType[] = ["claude", "codex", "gemini"] as const;
 
 const STAGE_STEPS = ["PLAN", "WORK", "REVIEW", "COMPOUND"] as const;
 
@@ -241,7 +243,15 @@ export function AgentCharacterCard({
 }: AgentCharacterCardProps) {
   const queryClient = useQueryClient();
   const { workdir } = useRuntimeControlStore();
-  const { toggleWindow, agentPositions, updateAgentPosition, agentSizes, updateAgentSize, zoom } = useTerminalStore();
+  const {
+    toggleWindow,
+    agentPositions,
+    updateAgentPosition,
+    agentSizes,
+    updateAgentSize,
+    zoom,
+    agentBusy,
+  } = useTerminalStore();
 
   // 조직 개편용 Drag & Drop 설정
   const { setNodeRef: setDroppableRef, isOver } = useDroppable({
@@ -254,9 +264,15 @@ export function AgentCharacterCard({
     data: { type: "org-reorder", agentId: agent.id },
   });
 
-  const [isEditingRole, setEditingRole] = useState(false);
-  const [isEditingSupervisor, setEditingSupervisor] = useState(false);
-  const [newRole, setNewRole] = useState(agent.roleName);
+  const [isSettingsOpen, setSettingsOpen] = useState(false);
+  const [settingsAgentType, setSettingsAgentType] = useState<AgentType>(agent.type);
+  const [settingsRoleName, setSettingsRoleName] = useState(agent.roleName);
+  const [settingsSupervisorId, setSettingsSupervisorId] = useState(
+    agent.reportsTo ?? "none",
+  );
+  const [settingsModelOverride, setSettingsModelOverride] = useState(
+    agent.modelOverride ?? "",
+  );
   const [isDragging, setIsDragging] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
 
@@ -270,15 +286,32 @@ export function AgentCharacterCard({
     hasActivityStatus && status === "idle" ? undefined : latestEvent;
   const position = agentPositions[agent.id] || { x: 0, y: 0 };
   const size = agentSizes[agent.id] || DEFAULT_CARD_SIZE;
+  const isCommandRunning = Boolean(agentBusy[agent.id]);
 
   const allAgentsQuery = useQuery({
     queryKey: queryKeys.agents.list(workdir.trim() || "none"),
     queryFn: () => listAgents(workdir),
-    enabled: !!workdir.trim() && isEditingSupervisor,
+    enabled: !!workdir.trim() && isSettingsOpen,
   });
 
+  useEffect(() => {
+    setSettingsAgentType(agent.type);
+  }, [agent.type]);
+
+  useEffect(() => {
+    setSettingsRoleName(agent.roleName);
+  }, [agent.roleName]);
+
+  useEffect(() => {
+    setSettingsSupervisorId(agent.reportsTo ?? "none");
+  }, [agent.reportsTo]);
+
+  useEffect(() => {
+    setSettingsModelOverride(agent.modelOverride ?? "");
+  }, [agent.modelOverride]);
+
   const handleMouseDown = (e: React.MouseEvent) => {
-    if (isEditingRole) return;
+    if (isSettingsOpen) return;
     if ((e.target as HTMLElement).closest(".icon-button")) return;
     if ((e.target as HTMLElement).closest(".resize-handle")) return;
     if ((e.target as HTMLElement).closest(".agent-window")) return;
@@ -400,37 +433,62 @@ export function AgentCharacterCard({
       void queryClient.invalidateQueries({
         queryKey: ["runtime", "scaling-status", workdir.trim() || "none"],
       });
-      setEditingRole(false);
-      setEditingSupervisor(false);
+      setSettingsOpen(false);
     },
   });
 
-  const handleUpdateRole = () => {
+  const handleSaveSettings = () => {
     if (!workdir.trim()) {
-      setEditingRole(false);
+      setSettingsOpen(false);
       return;
     }
 
-    if (newRole.trim() && newRole !== agent.roleName) {
-      updateMutation.mutate({ roleName: newRole });
-    } else {
-      setEditingRole(false);
+    const nextRoleName = settingsRoleName.trim();
+    if (!nextRoleName) {
+      return;
     }
+
+    const nextAgentType = settingsAgentType;
+    const nextSupervisorId =
+      settingsSupervisorId === "none" ? null : settingsSupervisorId;
+    const nextModelOverride = settingsModelOverride.trim();
+    const currentModelOverride = agent.modelOverride ?? "";
+
+    if (
+      nextAgentType === agent.type &&
+      nextRoleName === agent.roleName &&
+      nextSupervisorId === (agent.reportsTo ?? null) &&
+      nextModelOverride === currentModelOverride
+    ) {
+      setSettingsOpen(false);
+      return;
+    }
+
+    updateMutation.mutate({
+      type: nextAgentType,
+      roleName: nextRoleName,
+      reportsTo: nextSupervisorId,
+      modelOverride: nextModelOverride,
+    });
   };
 
-  const handleUpdateSupervisor = (supervisorId: string) => {
-    if (!workdir.trim()) return;
-    updateMutation.mutate({ reportsTo: supervisorId === "none" ? null : supervisorId });
+  const handleCloseSettings = () => {
+    setSettingsAgentType(agent.type);
+    setSettingsRoleName(agent.roleName);
+    setSettingsSupervisorId(agent.reportsTo ?? "none");
+    setSettingsModelOverride(agent.modelOverride ?? "");
+    setSettingsOpen(false);
   };
 
   return (
     <article
       ref={setDroppableRef}
       className={cn(
-        "agent-character-card", 
-        isActive && "is-active", 
+        "agent-character-card",
+        isActive && "is-active",
+        isCommandRunning && "is-command-running",
         isDragging && "dragging",
-        isReceivingReport && "receiving-report"
+        isReceivingReport && "receiving-report",
       )}
       onMouseDown={handleMouseDown}
       onDragStart={(event) => event.preventDefault()}
@@ -607,37 +665,52 @@ export function AgentCharacterCard({
                 {agent.orgLevel}
               </span>
             </div>
-            {isEditingRole ? (
-              <div className="role-edit-field" style={{ marginTop: "4px" }}>
-                <input
-                  autoFocus
-                  className="inline-input"
-                  style={{ padding: "2px 6px", fontSize: "12px", userSelect: "text" }}
-                  value={newRole}
-                  onChange={(event) => setNewRole(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") handleUpdateRole();
-                    if (event.key === "Escape") setEditingRole(false);
-                  }}
-                />
-                <button className="icon-button save" onClick={handleUpdateRole} style={{ padding: "2px" }}>✅</button>
-              </div>
-            ) : (
-              <p
-                className="character-role"
-                onClick={() => setEditingRole(true)}
-                title="클릭하여 역할 수정"
+            <p
+              className="character-role"
+              style={{
+                fontSize: "14px",
+                color: "var(--ac-ref-color-slate200, #e2e8f0)",
+                margin: "4px 0 0",
+                fontWeight: "500",
+              }}
+            >
+              {agent.roleName}
+            </p>
+
+            <div
+              style={{
+                marginTop: "8px",
+                display: "flex",
+                alignItems: "center",
+                gap: "6px",
+                flexWrap: "wrap",
+              }}
+            >
+              <span
                 style={{
-                  fontSize: "14px",
-                  color: "var(--ac-ref-color-slate200, #e2e8f0)",
-                  margin: "4px 0 0",
-                  cursor: "pointer",
-                  fontWeight: "500",
+                  fontSize: "10px",
+                  padding: "2px 8px",
+                  borderRadius: "999px",
+                  background: "rgba(255,255,255,0.08)",
+                  color: "var(--ac-ref-color-slate300, #cbd5e1)",
+                  border: "1px solid rgba(255,255,255,0.08)",
                 }}
               >
-                {agent.roleName}
-              </p>
-            )}
+                Model {agent.modelOverride || "auto"}
+              </span>
+              <span
+                style={{
+                  fontSize: "10px",
+                  padding: "2px 8px",
+                  borderRadius: "999px",
+                  background: "rgba(255,255,255,0.08)",
+                  color: "var(--ac-ref-color-slate400, #94a3b8)",
+                  border: "1px solid rgba(255,255,255,0.08)",
+                }}
+              >
+                Reports {agent.reportsTo ? "linked" : "CEO"}
+              </span>
+            </div>
 
             {activitySummary ? (
               <div
@@ -701,53 +774,21 @@ export function AgentCharacterCard({
                 </p>
               </div>
             ) : null}
-
-            {/* 상급자 변경 (그룹 이동) UI */}
-            <div style={{ marginTop: "6px", display: "flex", alignItems: "center", gap: "6px" }}>
-              <span style={{ fontSize: "11px", color: "var(--ac-ref-color-slate500)", textTransform: "uppercase", fontWeight: "600" }}>Reports to:</span>
-              {isEditingSupervisor ? (
-                <select
-                  autoFocus
-                  style={{ 
-                    fontSize: "12px", 
-                    padding: "2px 4px", 
-                    background: "rgba(15, 23, 42, 0.8)", 
-                    color: "var(--ac-ref-color-slate100)",
-                    border: "1px solid var(--md-sys-color-primary)",
-                    borderRadius: "4px"
-                  }}
-                  value={agent.reportsTo || "none"}
-                  onChange={(e) => handleUpdateSupervisor(e.target.value)}
-                  onBlur={() => setEditingSupervisor(false)}
-                >
-                  <option value="none">None (CEO)</option>
-                  {allAgentsQuery.data
-                    ?.filter(a => a.id !== agent.id)
-                    .map(a => (
-                      <option key={a.id} value={a.id}>{a.displayName} ({a.roleName})</option>
-                    ))
-                  }
-                </select>
-              ) : (
-                <span 
-                  onClick={() => setEditingSupervisor(true)}
-                  style={{ 
-                    fontSize: "12px", 
-                    color: "var(--ac-ref-color-slate300)", 
-                    cursor: "pointer",
-                    textDecoration: "underline",
-                    textDecorationStyle: "dotted"
-                  }}
-                  title="클릭하여 상급자 변경 (그룹 이동)"
-                >
-                  {agent.reportsTo ? allAgentsQuery.data?.find(a => a.id === agent.reportsTo)?.displayName || "Loading..." : "CEO"}
-                </span>
-              )}
-            </div>
           </div>
         </div>
 
         <div className="character-actions" style={{ flexDirection: "row", gap: "4px" }}>
+          <button
+            className="icon-button"
+            title="상세 설정"
+            onClick={() => setSettingsOpen((prev) => !prev)}
+            style={{ width: "28px", height: "28px", borderRadius: "8px" }}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06A2 2 0 1 1 4.37 17l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82L4.21 7.3A2 2 0 1 1 7.04 4.47l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06A2 2 0 1 1 19.53 7.3l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+          </button>
           <button
             className="icon-button"
             title="터미널 열기"
@@ -774,6 +815,115 @@ export function AgentCharacterCard({
           </button>
         </div>
       </div>
+
+      {isSettingsOpen ? (
+        <section
+          style={{
+            padding: "14px",
+            borderRadius: "14px",
+            border: `1px solid ${theme.color}33`,
+            background: "rgba(15, 23, 42, 0.62)",
+            display: "grid",
+            gap: "12px",
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <strong style={{ fontSize: "12px", color: theme.color, letterSpacing: "0.06em", textTransform: "uppercase" }}>
+              Detailed Settings
+            </strong>
+            <button
+              className="button secondary small"
+              type="button"
+              onClick={handleCloseSettings}
+            >
+              Close
+            </button>
+          </div>
+
+          <label style={{ display: "grid", gap: "6px" }}>
+            <span style={{ fontSize: "11px", color: "var(--ac-ref-color-slate400, #94a3b8)" }}>
+              Provider
+            </span>
+            <select
+              value={settingsAgentType}
+              onChange={(event) =>
+                setSettingsAgentType(event.target.value as AgentType)
+              }
+            >
+              {AGENT_TYPE_OPTIONS.map((type) => (
+                <option key={type} value={type}>
+                  {type}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label style={{ display: "grid", gap: "6px" }}>
+            <span style={{ fontSize: "11px", color: "var(--ac-ref-color-slate400, #94a3b8)" }}>
+              Role name
+            </span>
+            <input
+              value={settingsRoleName}
+              onChange={(event) => setSettingsRoleName(event.target.value)}
+              placeholder="role name"
+            />
+          </label>
+
+          <label style={{ display: "grid", gap: "6px" }}>
+            <span style={{ fontSize: "11px", color: "var(--ac-ref-color-slate400, #94a3b8)" }}>
+              Reports to
+            </span>
+            <select
+              value={settingsSupervisorId}
+              onChange={(event) => setSettingsSupervisorId(event.target.value)}
+            >
+              <option value="none">CEO</option>
+              {allAgentsQuery.data
+                ?.filter((candidate) => candidate.id !== agent.id)
+                .map((candidate) => (
+                  <option key={candidate.id} value={candidate.id}>
+                    {candidate.displayName} ({candidate.roleName})
+                  </option>
+                ))}
+            </select>
+          </label>
+
+          <label style={{ display: "grid", gap: "6px" }}>
+            <span style={{ fontSize: "11px", color: "var(--ac-ref-color-slate400, #94a3b8)" }}>
+              Model override
+            </span>
+            <input
+              value={settingsModelOverride}
+              onChange={(event) => setSettingsModelOverride(event.target.value)}
+              placeholder="auto"
+            />
+          </label>
+
+          {allAgentsQuery.isError ? (
+            <p style={{ margin: 0, color: "var(--md-sys-color-error, red)", fontSize: "12px" }}>
+              Failed to load agent options.
+            </p>
+          ) : null}
+
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+            <button
+              className="button secondary small"
+              type="button"
+              onClick={handleCloseSettings}
+            >
+              Cancel
+            </button>
+            <button
+              className="button small"
+              type="button"
+              onClick={handleSaveSettings}
+              disabled={updateMutation.isPending || !settingsRoleName.trim()}
+            >
+              {updateMutation.isPending ? "Saving..." : "Save"}
+            </button>
+          </div>
+        </section>
+      ) : null}
 
       {/* 업무 현황 */}
       <AgentStatusPanel

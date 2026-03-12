@@ -22,10 +22,11 @@ use crate::{
     },
     application::dto::project::{
         AgentListResponse, AgentResponse, ApproveProposalRequest,
-        ApproveProposalResponse, CreateAgentRequest, CreateDepartmentRequest, CreateProjectRequest,
-        CreateTaskRequest, DashboardProjectInfo, DashboardSummaryResponse, DepartmentListResponse,
-        DepartmentOverviewDto, DepartmentResponse, AgentOverviewDto, ProjectListResponse,
-        ProjectResponse, ProjectStats, ProjectSummary, ProposalListResponse, TaskListResponse,
+        ApproveProposalResponse, ChatRequest, ChatResponse, CreateAgentRequest,
+        CreateDepartmentRequest, CreateProjectRequest, CreateTaskRequest, DashboardProjectInfo,
+        DashboardSummaryResponse, DepartmentListResponse, DepartmentOverviewDto,
+        DepartmentResponse, AgentOverviewDto, ProjectListResponse, ProjectResponse, ProjectStats,
+        ProjectSummary, ProposalListResponse, TaskAssignment, TaskListResponse,
         UpdateAgentRequest, UpdateDepartmentRequest, UpdateProjectRequest,
     },
     domain::project::{
@@ -66,6 +67,8 @@ fn project_routes() -> Router<AppState> {
         .nest("/{project_id}/dashboard", dashboard_routes())
         .nest("/{project_id}/learning", learning_routes())
         .route("/{project_id}/execution/start", post(start_execution))
+        .route("/{project_id}/execution/status", get(execution_status))
+        .route("/{project_id}/chat", post(project_chat))
         .route("/{project_id}/graph", get(get_project_graph))
 }
 
@@ -637,6 +640,11 @@ async fn update_agent(
     if let Some(name) = req.name {
         agent.name = name;
     }
+    if let Some(agent_type) = req.agent_type {
+        agent.agent_type = agent_type
+            .parse()
+            .map_err(|e: String| anyhow::anyhow!(e))?;
+    }
     if let Some(role_dto) = req.role {
         agent.role = AgentRole {
             name: role_dto.name,
@@ -645,7 +653,11 @@ async fn update_agent(
         };
     }
     if let Some(model) = req.model_override {
-        agent.model_override = Some(model);
+        agent.model_override = if model.trim().is_empty() {
+            None
+        } else {
+            Some(model)
+        };
     }
     if let Some(active) = req.is_active {
         agent.is_active = active;
@@ -1006,6 +1018,109 @@ async fn start_execution(
         "status": "started",
         "projectId": project_id,
     }))))
+}
+
+async fn execution_status(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let running = state.project_service.is_project_running(&project_id).await;
+    Ok(Json(json!({
+        "running": running,
+        "projectId": project_id,
+    })))
+}
+
+// ---------------------------------------------------------------------------
+// Chat handler
+// ---------------------------------------------------------------------------
+
+async fn project_chat(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Json(req): Json<ChatRequest>,
+) -> Result<impl IntoResponse, AppError> {
+    let message = req.message.trim().to_string();
+    if message.is_empty() {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "message is required" })),
+        )
+            .into_response());
+    }
+
+    let results = state
+        .project_service
+        .route_chat_message(
+            &project_id,
+            &message,
+            req.target_dept_ids.as_deref(),
+            req.target_agent_ids.as_deref(),
+        )
+        .await;
+
+    match results {
+        Ok(tasks) => {
+            let assignments: Vec<TaskAssignment> = tasks
+                .iter()
+                .map(|(task, dept_name, agent_name)| TaskAssignment {
+                    task_id: task.id.clone(),
+                    department_id: task.department_id.clone(),
+                    department_name: dept_name.clone(),
+                    agent_id: task.assigned_agent_id.clone(),
+                    agent_name: agent_name.clone(),
+                    title: task.title.clone(),
+                })
+                .collect();
+
+            let dept_names: Vec<&str> = assignments
+                .iter()
+                .map(|a| a.department_name.as_str())
+                .collect();
+            let summary = if assignments.is_empty() {
+                "No tasks could be created. Make sure departments have active agents.".to_string()
+            } else if assignments.len() == 1 {
+                format!("Task assigned to {} department.", dept_names[0])
+            } else {
+                format!(
+                    "Tasks distributed to {} departments: {}.",
+                    assignments.len(),
+                    dept_names.join(", ")
+                )
+            };
+
+            // Broadcast chat event via WebSocket
+            let ws_msg = serde_json::json!({
+                "type": "chat:response",
+                "projectId": project_id,
+                "message": message,
+                "summary": summary,
+                "tasksCreated": assignments.len(),
+            });
+            let _ = state.project_service.ws_sender().send(ws_msg.to_string());
+
+            Ok((
+                StatusCode::OK,
+                Json(ChatResponse {
+                    tasks_created: assignments,
+                    summary,
+                }),
+            )
+                .into_response())
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains("no departments") {
+                Ok((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": msg })),
+                )
+                    .into_response())
+            } else {
+                Err(AppError(e))
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

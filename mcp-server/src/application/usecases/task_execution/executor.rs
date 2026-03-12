@@ -48,6 +48,9 @@ impl TaskExecutor {
         dept: &Department,
         pending_contexts: &[SharedContext],
         push_tx: &broadcast::Sender<String>,
+        project_id: &str,
+        dept_id: &str,
+        agent_id: &str,
     ) -> Result<TaskResult> {
         let start = Instant::now();
 
@@ -92,6 +95,9 @@ impl TaskExecutor {
         // 3. Spawn stdout reader
         let tx_out = push_tx.clone();
         let task_id_out = task.id.clone();
+        let project_id_out = project_id.to_string();
+        let dept_id_out = dept_id.to_string();
+        let agent_id_out = agent_id.to_string();
         let stdout_handle = tokio::spawn(async move {
             let mut reader = BufReader::new(stdout).lines();
             let mut lines: Vec<String> = Vec::new();
@@ -101,11 +107,16 @@ impl TaskExecutor {
                     Ok(Some(line)) => {
                         if total_bytes < MAX_OUTPUT_BYTES {
                             total_bytes += line.len();
-                            // Broadcast — ignore errors (no subscribers is fine)
-                            let _ = tx_out.send(format!(
-                                "[{}:stdout] {}",
-                                task_id_out, line
-                            ));
+                            // Broadcast structured JSON — ignore errors (no subscribers is fine)
+                            let msg = serde_json::json!({
+                                "type": "agent:stdout",
+                                "projectId": project_id_out,
+                                "departmentId": dept_id_out,
+                                "taskId": task_id_out,
+                                "agentId": agent_id_out,
+                                "line": line,
+                            });
+                            let _ = tx_out.send(msg.to_string());
                             lines.push(line);
                         }
                     }
@@ -126,6 +137,9 @@ impl TaskExecutor {
         // 4. Spawn stderr reader
         let tx_err = push_tx.clone();
         let task_id_err = task.id.clone();
+        let project_id_err = project_id.to_string();
+        let dept_id_err = dept_id.to_string();
+        let agent_id_err = agent_id.to_string();
         let stderr_handle = tokio::spawn(async move {
             let mut reader = BufReader::new(stderr).lines();
             let mut lines: Vec<String> = Vec::new();
@@ -135,10 +149,15 @@ impl TaskExecutor {
                     Ok(Some(line)) => {
                         if total_bytes < MAX_OUTPUT_BYTES {
                             total_bytes += line.len();
-                            let _ = tx_err.send(format!(
-                                "[{}:stderr] {}",
-                                task_id_err, line
-                            ));
+                            let msg = serde_json::json!({
+                                "type": "agent:stderr",
+                                "projectId": project_id_err,
+                                "departmentId": dept_id_err,
+                                "taskId": task_id_err,
+                                "agentId": agent_id_err,
+                                "line": line,
+                            });
+                            let _ = tx_err.send(msg.to_string());
                             lines.push(line);
                         }
                     }

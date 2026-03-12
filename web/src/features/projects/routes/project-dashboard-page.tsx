@@ -1,12 +1,14 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link } from "react-router-dom";
-import { useState } from "react";
+import { useState, useCallback } from "react";
 
 import {
   getDashboardSummary,
   listProposals,
   createDepartment,
   deleteDepartment,
+  startProjectExecution,
+  getExecutionStatus,
 } from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
 import type {
@@ -14,10 +16,14 @@ import type {
   CreateDepartmentRequest,
   DepartmentCategory,
   DepartmentOverview,
+  WsEvent,
 } from "@/shared/types/project-types";
 import { PageShell } from "@/shared/ui/components/page-shell";
 import { PathAutocomplete } from "@/shared/ui/components/path-autocomplete";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
+import { useProjectWebSocket } from "@/shared/ui/hooks/use-project-websocket";
+import { useExecutionStore } from "../store/execution-store";
+import { ChatOverlay } from "../ui/chat-overlay";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -83,11 +89,17 @@ function DepartmentCard({
   department,
   onDelete,
   isDeleting,
+  runningTaskCount,
+  isSelected,
+  onToggleTarget,
 }: {
   projectId: string;
   department: DepartmentOverview;
   onDelete: () => void;
   isDeleting: boolean;
+  runningTaskCount: number;
+  isSelected: boolean;
+  onToggleTarget: (deptId: string) => void;
 }) {
   const workingAgents = department.agents.filter(
     (a) => a.status === "working",
@@ -97,13 +109,23 @@ function DepartmentCard({
   const deptLink = `/projects/${encodeURIComponent(projectId)}/departments/${encodeURIComponent(department.id)}`;
 
   return (
-    <div className="section-card dept-card">
-      <Link to={deptLink} className="dept-card-link">
+    <article className={`section-card dept-card${isSelected ? " selected" : ""}`}>
+      <button
+        type="button"
+        className="dept-card-hitbox"
+        onClick={() => onToggleTarget(department.id)}
+        aria-pressed={isSelected}
+      >
         <div className="dept-card-header">
           <h3 style={{ margin: 0 }}>{department.name}</h3>
-          <span className="dept-card-category">
-            {formatCategory(department.category)}
-          </span>
+          <div className="dept-card-header-meta">
+            {isSelected ? (
+              <span className="dept-card-targeted">Targeted</span>
+            ) : null}
+            <span className="dept-card-category">
+              {formatCategory(department.category)}
+            </span>
+          </div>
         </div>
 
         <div style={{ marginBottom: "8px" }}>
@@ -125,8 +147,22 @@ function DepartmentCard({
         {currentTask ? (
           <p className="dept-card-task">Current: {currentTask}</p>
         ) : null}
-      </Link>
+
+        {runningTaskCount > 0 ? (
+          <div className="dept-card-running">
+            <span className="running-dot" />
+            {String(runningTaskCount)} task{runningTaskCount !== 1 ? "s" : ""} running
+          </div>
+        ) : null}
+      </button>
       <div className="dept-card-footer">
+        <Link
+          to={deptLink}
+          className="button secondary small"
+          style={{ textDecoration: "none" }}
+        >
+          Setting
+        </Link>
         <button
           type="button"
           className="button danger small"
@@ -136,7 +172,7 @@ function DepartmentCard({
           {isDeleting ? "Deleting..." : "Delete"}
         </button>
       </div>
-    </div>
+    </article>
   );
 }
 
@@ -304,6 +340,8 @@ export function ProjectDashboardPage() {
   const { projectId } = useParams<{ projectId: string }>();
   const safeProjectId = projectId ?? "";
   const [showAddDept, setShowAddDept] = useState(false);
+  const [chatOpen, setChatOpen] = useState(true);
+  const [selectedDeptIds, setSelectedDeptIds] = useState<string[]>([]);
   const queryClient = useQueryClient();
 
   usePageTitle("Project Dashboard");
@@ -329,6 +367,44 @@ export function ProjectDashboardPage() {
     }
     deleteDeptMutation.mutate(dept.id);
   }
+
+  const executionStore = useExecutionStore();
+
+  const handleWsEvent = useCallback(
+    (event: WsEvent) => {
+      executionStore.handleWsEvent(event);
+      if (
+        event.type === "task:completed" ||
+        event.type === "task:failed"
+      ) {
+        void queryClient.invalidateQueries({
+          queryKey: projectQueryKeys.dashboard.summary(safeProjectId),
+        });
+      }
+    },
+    [executionStore, queryClient, safeProjectId],
+  );
+
+  useProjectWebSocket(safeProjectId, { onEvent: handleWsEvent });
+
+  const startMutation = useMutation({
+    mutationFn: () => startProjectExecution(safeProjectId),
+    onSuccess: () => {
+      executionStore.setRunning(true);
+    },
+  });
+
+  // Sync execution status on mount (persists across refreshes)
+  useQuery({
+    queryKey: ["projects", safeProjectId, "execution", "status"],
+    queryFn: async () => {
+      const status = await getExecutionStatus(safeProjectId);
+      executionStore.setRunning(status.running);
+      return status;
+    },
+    enabled: safeProjectId.length > 0,
+    refetchInterval: 15_000,
+  });
 
   const dashboardQuery = useQuery({
     queryKey: projectQueryKeys.dashboard.summary(safeProjectId),
@@ -376,12 +452,47 @@ export function ProjectDashboardPage() {
   );
   const pendingCount = pendingProposals?.length ?? summary.pending_proposals;
 
+  function toggleTargetDepartment(deptId: string) {
+    setSelectedDeptIds((prev) => {
+      if (prev.includes(deptId)) {
+        return prev.filter((id) => id !== deptId);
+      }
+      return [...prev, deptId];
+    });
+    setChatOpen(true);
+  }
+
+  function clearTargetDepartments() {
+    setSelectedDeptIds([]);
+  }
+
   return (
+    <>
+    <ChatOverlay
+      projectId={safeProjectId}
+      departments={summary.departments}
+      isOpen={chatOpen}
+      onToggle={() => setChatOpen((prev) => !prev)}
+      selectedDeptIds={selectedDeptIds}
+      onToggleDept={toggleTargetDepartment}
+      onClearTargets={clearTargetDepartments}
+    />
     <PageShell
       title={summary.project.name}
       description={`Active tasks: ${String(summary.active_tasks)} | Completed today: ${String(summary.completed_tasks_today)}`}
       actions={
         <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+          <button
+            className={`button${executionStore.isRunning ? " secondary" : ""}`}
+            onClick={() => startMutation.mutate()}
+            disabled={startMutation.isPending || executionStore.isRunning}
+          >
+            {executionStore.isRunning
+              ? "Running..."
+              : startMutation.isPending
+                ? "Starting..."
+                : "Start Execution"}
+          </button>
           <button
             className="button"
             onClick={() => setShowAddDept((prev) => !prev)}
@@ -434,21 +545,31 @@ export function ProjectDashboardPage() {
           </div>
         ) : (
           <div className="dept-grid">
-            {summary.departments.map((dept) => (
-              <DepartmentCard
-                key={dept.id}
-                projectId={safeProjectId}
-                department={dept}
-                onDelete={() => handleDeleteDept(dept)}
-                isDeleting={
-                  deleteDeptMutation.isPending &&
-                  deleteDeptMutation.variables === dept.id
-                }
-              />
-            ))}
+            {summary.departments.map((dept) => {
+              const runningTaskCount = Array.from(
+                executionStore.runningTasks.values(),
+              ).filter((t) => t.deptId === dept.id).length;
+              return (
+                <DepartmentCard
+                  key={dept.id}
+                  projectId={safeProjectId}
+                  department={dept}
+                  onDelete={() => handleDeleteDept(dept)}
+                  isDeleting={
+                    deleteDeptMutation.isPending &&
+                    deleteDeptMutation.variables === dept.id
+                  }
+                  runningTaskCount={runningTaskCount}
+                  isSelected={selectedDeptIds.includes(dept.id)}
+                  onToggleTarget={toggleTargetDepartment}
+                />
+              );
+            })}
           </div>
         )}
       </section>
+
     </PageShell>
+    </>
   );
 }

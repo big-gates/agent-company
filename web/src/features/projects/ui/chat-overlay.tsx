@@ -1,0 +1,294 @@
+import { useState, useRef, useEffect, useCallback, useMemo } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { sendChatMessage } from "@/shared/api/project-api";
+import type { TaskAssignment } from "@/shared/api/project-api";
+import type { DepartmentOverview } from "@/shared/types/project-types";
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+interface ChatMessage {
+  id: string;
+  role: "user" | "system";
+  content: string;
+  tasks?: TaskAssignment[];
+  timestamp: Date;
+}
+
+interface ChatOverlayProps {
+  projectId: string;
+  departments: DepartmentOverview[];
+  isOpen: boolean;
+  onToggle: () => void;
+  selectedDeptIds: string[];
+  onToggleDept: (deptId: string) => void;
+  onClearTargets: () => void;
+}
+
+// ---------------------------------------------------------------------------
+// Component
+// ---------------------------------------------------------------------------
+
+export function ChatOverlay({
+  projectId,
+  departments,
+  isOpen,
+  onToggle,
+  selectedDeptIds,
+  onToggleDept,
+  onClearTargets,
+}: ChatOverlayProps) {
+  const [input, setInput] = useState("");
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [showTargets, setShowTargets] = useState(false);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const selectedDeptIdSet = useMemo(
+    () => new Set(selectedDeptIds),
+    [selectedDeptIds],
+  );
+
+  const scrollToBottom = useCallback(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, []);
+
+  useEffect(() => {
+    scrollToBottom();
+  }, [messages, scrollToBottom]);
+
+  useEffect(() => {
+    if (isOpen) {
+      const timer = setTimeout(() => inputRef.current?.focus(), 100);
+      return () => clearTimeout(timer);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      return undefined;
+    }
+
+    function handleEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        onToggle();
+      }
+    }
+
+    window.addEventListener("keydown", handleEscape);
+    return () => window.removeEventListener("keydown", handleEscape);
+  }, [isOpen, onToggle]);
+
+  useEffect(() => {
+    if (selectedDeptIds.length > 0) {
+      setShowTargets(true);
+    }
+  }, [selectedDeptIds.length]);
+
+  const chatMutation = useMutation({
+    mutationFn: (message: string) => {
+      const deptIds =
+        selectedDeptIds.length > 0
+          ? selectedDeptIds
+          : undefined;
+      return sendChatMessage(projectId, message, deptIds);
+    },
+    onSuccess: (data) => {
+      const systemMsg: ChatMessage = {
+        id: `sys-${Date.now()}`,
+        role: "system",
+        content: data.summary,
+        tasks: data.tasks_created,
+        timestamp: new Date(),
+      };
+      setMessages((prev) => [...prev, systemMsg]);
+    },
+    onError: (error) => {
+      const systemMsg: ChatMessage = {
+        id: `sys-${Date.now()}`,
+        role: "system",
+        content:
+          error instanceof Error
+            ? error.message
+            : "Failed to process message.",
+        timestamp: new Date(),
+      };
+      setMessages((prev) => [...prev, systemMsg]);
+    },
+  });
+
+  function handleSubmit() {
+    const trimmed = input.trim();
+    if (!trimmed || chatMutation.isPending) return;
+
+    const userMsg: ChatMessage = {
+      id: `usr-${Date.now()}`,
+      role: "user",
+      content: trimmed,
+      timestamp: new Date(),
+    };
+    setMessages((prev) => [...prev, userMsg]);
+    setInput("");
+    chatMutation.mutate(trimmed);
+  }
+
+  function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      handleSubmit();
+    }
+  }
+
+  // Minimized: show FAB icon
+  if (!isOpen) {
+    return (
+      <button
+        className="chat-fab"
+        onClick={onToggle}
+        title="Open command bar"
+        type="button"
+      >
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+        </svg>
+      </button>
+    );
+  }
+
+  const hasMessages = messages.length > 0;
+
+  return (
+    <div className="chat-overlay">
+      <section
+        className={`chat-bar${hasMessages ? " has-messages" : ""}`}
+        role="dialog"
+        aria-modal="false"
+        aria-label="Project command chat"
+      >
+        <div className="chat-bar-header">
+          <span className="chat-overlay-title">Command</span>
+          {selectedDeptIds.length > 0 ? (
+            <span className="chat-target-badge">
+              {String(selectedDeptIds.length)} dept{selectedDeptIds.length !== 1 ? "s" : ""} selected
+            </span>
+          ) : (
+            <span className="chat-target-hint">Auto-route</span>
+          )}
+          <div className="chat-bar-spacer" />
+          <button
+            className="chat-overlay-btn"
+            onClick={() => setShowTargets((prev) => !prev)}
+            type="button"
+            title="Select targets"
+            aria-pressed={showTargets}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="10" />
+              <circle cx="12" cy="12" r="6" />
+              <circle cx="12" cy="12" r="2" />
+            </svg>
+          </button>
+          <button
+            className="chat-overlay-btn"
+            onClick={onToggle}
+            type="button"
+            title="Minimize"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <line x1="5" y1="12" x2="19" y2="12" />
+            </svg>
+          </button>
+        </div>
+
+        {showTargets ? (
+          <div className="chat-targets">
+            <div className="chat-targets-header">
+              <span>Target departments</span>
+              {selectedDeptIds.length > 0 ? (
+                <button
+                  className="chat-clear-btn"
+                  onClick={onClearTargets}
+                  type="button"
+                >
+                  Clear all
+                </button>
+              ) : null}
+            </div>
+            <div className="chat-target-chips">
+              {departments.map((dept) => (
+                <button
+                  key={dept.id}
+                  type="button"
+                  className={`chat-chip${selectedDeptIdSet.has(dept.id) ? " selected" : ""}`}
+                  onClick={() => onToggleDept(dept.id)}
+                >
+                  {dept.name}
+                  {dept.agents.length > 0 ? (
+                    <span className="chat-chip-count">
+                      {String(dept.agents.length)}
+                    </span>
+                  ) : null}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        {hasMessages ? (
+          <div className="chat-stage">
+            <div className="chat-messages">
+              {messages.map((msg) => (
+                <div key={msg.id} className={`chat-msg chat-msg-${msg.role}`}>
+                  <div className="chat-msg-content">{msg.content}</div>
+                  {msg.tasks && msg.tasks.length > 0 ? (
+                    <div className="chat-msg-tasks">
+                      {msg.tasks.map((t) => (
+                        <div key={t.task_id} className="chat-task-chip">
+                          <span className="chat-task-dept">{t.department_name}</span>
+                          <span className="chat-task-agent">{t.agent_name}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+              <div ref={messagesEndRef} />
+            </div>
+          </div>
+        ) : null}
+
+        <div className="chat-input-row">
+          <textarea
+            ref={inputRef}
+            className="chat-input"
+            placeholder={
+              selectedDeptIds.length > 0
+                ? "Describe the task..."
+                : "Describe the task (auto-routes to departments)..."
+            }
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={handleKeyDown}
+            rows={1}
+            disabled={chatMutation.isPending}
+          />
+          <button
+            className="chat-send-btn"
+            onClick={handleSubmit}
+            disabled={!input.trim() || chatMutation.isPending}
+            type="button"
+          >
+            {chatMutation.isPending ? (
+              <span className="chat-spinner" />
+            ) : (
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="22" y1="2" x2="11" y2="13" />
+                <polygon points="22 2 15 22 11 13 2 9 22 2" />
+              </svg>
+            )}
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}

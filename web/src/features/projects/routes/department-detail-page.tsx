@@ -1,6 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link } from "react-router-dom";
-import { useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 
 import {
   listAgents,
@@ -8,6 +8,7 @@ import {
   getDepartment,
   createAgent,
   createTask,
+  updateAgent,
   deleteAgent,
 } from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
@@ -20,9 +21,12 @@ import type {
   DepartmentCategory,
   Task,
   TaskStatus,
+  WsEvent,
 } from "@/shared/types/project-types";
 import { PageShell } from "@/shared/ui/components/page-shell";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
+import { useProjectWebSocket } from "@/shared/ui/hooks/use-project-websocket";
+import { useExecutionStore } from "../store/execution-store";
 
 const AGENT_TYPES: readonly AgentType[] = ["claude", "codex", "gemini"] as const;
 
@@ -65,56 +69,258 @@ function formatTimestamp(iso: string | null): string {
 }
 
 interface AgentRowProps {
+  projectId: string;
+  deptId: string;
   agent: Agent;
   onDelete: () => void;
   isDeleting: boolean;
 }
 
-function AgentRow({ agent, onDelete, isDeleting }: AgentRowProps) {
+function AgentRow({
+  projectId,
+  deptId,
+  agent,
+  onDelete,
+  isDeleting,
+}: AgentRowProps) {
+  const queryClient = useQueryClient();
+  const [isSettingsOpen, setSettingsOpen] = useState(false);
+  const [settingsName, setSettingsName] = useState(agent.name);
+  const [settingsAgentType, setSettingsAgentType] = useState<AgentType>(
+    agent.agent_type,
+  );
+  const [settingsRoleName, setSettingsRoleName] = useState(agent.role.name);
+  const [settingsModelOverride, setSettingsModelOverride] = useState(
+    agent.model_override ?? "",
+  );
+
+  useEffect(() => {
+    if (isSettingsOpen) {
+      return;
+    }
+
+    setSettingsName(agent.name);
+    setSettingsAgentType(agent.agent_type);
+    setSettingsRoleName(agent.role.name);
+    setSettingsModelOverride(agent.model_override ?? "");
+  }, [
+    agent.name,
+    agent.agent_type,
+    agent.role.name,
+    agent.model_override,
+    isSettingsOpen,
+  ]);
+
+  const updateMutation = useMutation({
+    mutationFn: () =>
+      updateAgent(projectId, deptId, agent.id, {
+        name: settingsName.trim(),
+        agent_type: settingsAgentType,
+        role: {
+          ...agent.role,
+          name: settingsRoleName.trim(),
+        },
+        model_override: settingsModelOverride.trim(),
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.agents.all(projectId, deptId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.departments.detail(projectId, deptId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.dashboard.summary(projectId),
+      });
+      setSettingsOpen(false);
+    },
+  });
+
+  function handleCloseSettings() {
+    setSettingsName(agent.name);
+    setSettingsAgentType(agent.agent_type);
+    setSettingsRoleName(agent.role.name);
+    setSettingsModelOverride(agent.model_override ?? "");
+    setSettingsOpen(false);
+  }
+
+  function handleSaveSettings() {
+    const trimmedName = settingsName.trim();
+    const trimmedRoleName = settingsRoleName.trim();
+    const trimmedModelOverride = settingsModelOverride.trim();
+    const currentModelOverride = agent.model_override ?? "";
+
+    if (!trimmedName || !trimmedRoleName) {
+      return;
+    }
+
+    if (
+      trimmedName === agent.name &&
+      settingsAgentType === agent.agent_type &&
+      trimmedRoleName === agent.role.name &&
+      trimmedModelOverride === currentModelOverride
+    ) {
+      setSettingsOpen(false);
+      return;
+    }
+
+    updateMutation.mutate();
+  }
+
   return (
-    <div className="agent-row">
-      <span
-        className={`agent-status-dot${agent.is_active ? " active" : ""}`}
-      />
-      <div className="agent-row-info">
-        <div className="agent-row-header">
-          <strong>{agent.name}</strong>
-          <span className="agent-type-chip">{agent.agent_type}</span>
-          {agent.model_override ? (
-            <span className="agent-model-chip">{agent.model_override}</span>
-          ) : null}
+    <>
+      <div className="agent-row">
+        <span
+          className={`agent-status-dot${agent.is_active ? " active" : ""}`}
+        />
+        <div className="agent-row-info">
+          <div className="agent-row-header">
+            <strong>{agent.name}</strong>
+            <span className="agent-type-chip">{agent.agent_type}</span>
+            {agent.model_override ? (
+              <span className="agent-model-chip">{agent.model_override}</span>
+            ) : null}
+          </div>
+          <div className="agent-row-meta">
+            <span className="agent-role-name">{agent.role.name}</span>
+            {agent.role.description ? (
+              <span className="agent-role-desc">{agent.role.description}</span>
+            ) : null}
+          </div>
         </div>
-        <div className="agent-row-meta">
-          <span className="agent-role-name">{agent.role.name}</span>
-          {agent.role.description ? (
-            <span className="agent-role-desc">{agent.role.description}</span>
-          ) : null}
+        <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+          <button
+            type="button"
+            className="button secondary small"
+            onClick={() => {
+              if (isSettingsOpen) {
+                handleCloseSettings();
+                return;
+              }
+              setSettingsOpen(true);
+            }}
+            disabled={updateMutation.isPending}
+          >
+            Setting
+          </button>
+          <button
+            type="button"
+            className="button danger small"
+            onClick={onDelete}
+            disabled={isDeleting || updateMutation.isPending}
+          >
+            {isDeleting ? "..." : "Delete"}
+          </button>
         </div>
       </div>
-      <button
-        type="button"
-        className="button danger small"
-        onClick={onDelete}
-        disabled={isDeleting}
-      >
-        {isDeleting ? "..." : "Delete"}
-      </button>
-    </div>
+
+      {isSettingsOpen ? (
+        <section
+          className="section-card"
+          style={{
+            margin: "0 12px 12px 34px",
+            padding: "14px",
+            display: "grid",
+            gap: "12px",
+          }}
+        >
+          <div style={{ display: "grid", gap: "6px" }}>
+            <label htmlFor={`agent-name-${agent.id}`}>Name</label>
+            <input
+              id={`agent-name-${agent.id}`}
+              value={settingsName}
+              onChange={(event) => setSettingsName(event.target.value)}
+              placeholder="Agent name"
+            />
+          </div>
+
+          <div style={{ display: "grid", gap: "6px" }}>
+            <label htmlFor={`agent-type-${agent.id}`}>Provider</label>
+            <select
+              id={`agent-type-${agent.id}`}
+              value={settingsAgentType}
+              onChange={(event) =>
+                setSettingsAgentType(event.target.value as AgentType)
+              }
+            >
+              {AGENT_TYPES.map((type) => (
+                <option key={type} value={type}>
+                  {type}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div style={{ display: "grid", gap: "6px" }}>
+            <label htmlFor={`agent-role-${agent.id}`}>Role name</label>
+            <input
+              id={`agent-role-${agent.id}`}
+              value={settingsRoleName}
+              onChange={(event) => setSettingsRoleName(event.target.value)}
+              placeholder="Role name"
+            />
+          </div>
+
+          <div style={{ display: "grid", gap: "6px" }}>
+            <label htmlFor={`agent-model-${agent.id}`}>Model override</label>
+            <input
+              id={`agent-model-${agent.id}`}
+              value={settingsModelOverride}
+              onChange={(event) => setSettingsModelOverride(event.target.value)}
+              placeholder="auto"
+            />
+          </div>
+
+          {updateMutation.isError ? (
+            <p style={{ margin: 0, color: "var(--md-sys-color-error, red)" }}>
+              Failed to update agent:{" "}
+              {updateMutation.error instanceof Error
+                ? updateMutation.error.message
+                : "Unknown error"}
+            </p>
+          ) : null}
+
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+            <button
+              type="button"
+              className="button secondary small"
+              onClick={handleCloseSettings}
+              disabled={updateMutation.isPending}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="button small"
+              onClick={handleSaveSettings}
+              disabled={
+                updateMutation.isPending ||
+                !settingsName.trim() ||
+                !settingsRoleName.trim()
+              }
+            >
+              {updateMutation.isPending ? "Saving..." : "Save"}
+            </button>
+          </div>
+        </section>
+      ) : null}
+    </>
   );
 }
 
 interface TaskRowProps {
   task: Task;
   agents: Agent[];
+  outputLines?: string[];
 }
 
-function TaskRow({ task, agents }: TaskRowProps) {
+function TaskRow({ task, agents, outputLines }: TaskRowProps) {
   const assignedAgent = agents.find((a) => a.id === task.assigned_agent_id);
 
   return (
     <div className="task-row">
       <span
-        className="task-status-badge"
+        className={`task-status-badge${task.status === "running" ? " running" : ""}`}
         style={{ backgroundColor: TASK_STATUS_COLORS[task.status] }}
       >
         {task.status}
@@ -123,6 +329,13 @@ function TaskRow({ task, agents }: TaskRowProps) {
         <strong>{task.title}</strong>
         {task.description ? (
           <p className="task-row-desc">{task.description}</p>
+        ) : null}
+        {task.status === "running" && outputLines && outputLines.length > 0 ? (
+          <div className="task-output-viewer">
+            <pre>
+              {outputLines.join("\n")}
+            </pre>
+          </div>
         ) : null}
       </div>
       <div className="task-row-meta">
@@ -143,8 +356,6 @@ function AddAgentForm({ projectId, deptId, onClose }: AddAgentFormProps) {
   const queryClient = useQueryClient();
   const [name, setName] = useState("");
   const [agentType, setAgentType] = useState<AgentType>("claude");
-  const [roleName, setRoleName] = useState("");
-  const [roleDescription, setRoleDescription] = useState("");
 
   const mutation = useMutation({
     mutationFn: (data: CreateAgentRequest) =>
@@ -161,9 +372,8 @@ function AddAgentForm({ projectId, deptId, onClose }: AddAgentFormProps) {
     event.preventDefault();
 
     const trimmedName = name.trim();
-    const trimmedRole = roleName.trim();
 
-    if (!trimmedName || !trimmedRole) {
+    if (!trimmedName) {
       return;
     }
 
@@ -171,8 +381,8 @@ function AddAgentForm({ projectId, deptId, onClose }: AddAgentFormProps) {
       name: trimmedName,
       agent_type: agentType,
       role: {
-        name: trimmedRole,
-        description: roleDescription.trim(),
+        name: agentType,
+        description: "",
         capabilities: [],
       },
     });
@@ -207,30 +417,11 @@ function AddAgentForm({ projectId, deptId, onClose }: AddAgentFormProps) {
           ))}
         </select>
       </div>
-      <div className="form-field">
-        <label htmlFor="role-name">Role Name</label>
-        <input
-          id="role-name"
-          placeholder="e.g. backend-developer"
-          value={roleName}
-          onChange={(event) => setRoleName(event.target.value)}
-          required
-        />
-      </div>
-      <div className="form-field">
-        <label htmlFor="role-description">Role Description</label>
-        <input
-          id="role-description"
-          placeholder="Brief description of the role"
-          value={roleDescription}
-          onChange={(event) => setRoleDescription(event.target.value)}
-        />
-      </div>
       <div style={{ display: "flex", gap: "8px", marginTop: "8px" }}>
         <button
           className="button"
           type="submit"
-          disabled={!name.trim() || !roleName.trim() || mutation.isPending}
+          disabled={!name.trim() || mutation.isPending}
         >
           {mutation.isPending ? "Adding..." : "Add Agent"}
         </button>
@@ -421,6 +612,29 @@ export function DepartmentDetailPage() {
     enabled: safeProjectId.length > 0 && safeDeptId.length > 0,
   });
 
+  const executionStore = useExecutionStore();
+
+  const handleWsEvent = useCallback(
+    (event: WsEvent) => {
+      executionStore.handleWsEvent(event);
+      if (
+        event.type === "task:started" ||
+        event.type === "task:completed" ||
+        event.type === "task:failed"
+      ) {
+        void queryClient.invalidateQueries({
+          queryKey: projectQueryKeys.tasks.all(safeProjectId, safeDeptId),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: projectQueryKeys.departments.detail(safeProjectId, safeDeptId),
+        });
+      }
+    },
+    [executionStore, queryClient, safeProjectId, safeDeptId],
+  );
+
+  useProjectWebSocket(safeProjectId, { onEvent: handleWsEvent });
+
   if (!safeProjectId || !safeDeptId) {
     return (
       <PageShell title="Department">
@@ -431,6 +645,7 @@ export function DepartmentDetailPage() {
 
   const agents = agentsQuery.data ?? [];
   const tasks = tasksQuery.data ?? [];
+  const hasAgentSlotAvailable = agents.length === 0;
 
   return (
     <PageShell
@@ -474,12 +689,19 @@ export function DepartmentDetailPage() {
           <button
             className="button"
             onClick={() => setShowAddAgent(!showAddAgent)}
+            disabled={!hasAgentSlotAvailable}
           >
-            {showAddAgent ? "Cancel" : "Add Agent"}
+            {showAddAgent ? "Cancel" : hasAgentSlotAvailable ? "Add Agent" : "Agent Assigned"}
           </button>
         </div>
 
-        {showAddAgent ? (
+        {!hasAgentSlotAvailable ? (
+          <p style={{ margin: "0 0 12px 0", color: "var(--ac-ref-color-slate400, #94a3b8)" }}>
+            Each node supports only one agent.
+          </p>
+        ) : null}
+
+        {showAddAgent && hasAgentSlotAvailable ? (
           <AddAgentForm
             projectId={safeProjectId}
             deptId={safeDeptId}
@@ -507,6 +729,8 @@ export function DepartmentDetailPage() {
         {agents.map((agent) => (
           <AgentRow
             key={agent.id}
+            projectId={safeProjectId}
+            deptId={safeDeptId}
             agent={agent}
             onDelete={() => handleDeleteAgent(agent)}
             isDeleting={
@@ -566,7 +790,12 @@ export function DepartmentDetailPage() {
           </p>
         ) : null}
         {tasks.map((task) => (
-          <TaskRow key={task.id} task={task} agents={agents} />
+          <TaskRow
+            key={task.id}
+            task={task}
+            agents={agents}
+            outputLines={executionStore.taskOutputs.get(task.id)}
+          />
         ))}
       </section>
     </PageShell>
