@@ -1100,10 +1100,11 @@ fn extract_list_items(text: &str, section_keyword: &str) -> Vec<String> {
     };
     let after = &text[idx..];
 
-    // 다음 섹션(##) 또는 끝까지
-    let end = after[1..]
+    // 다음 섹션(##) 또는 끝까지 (첫 줄 이후부터 검색하여 자기 자신의 헤딩을 무시)
+    let skip = after.find('\n').map(|i| i + 1).unwrap_or(after.len());
+    let end = after[skip..]
         .find("\n##")
-        .map(|i| i + 1)
+        .map(|i| i + skip)
         .unwrap_or(after.len());
     let section = &after[..end];
 
