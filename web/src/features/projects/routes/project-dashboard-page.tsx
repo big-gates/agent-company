@@ -204,13 +204,22 @@ export function ProjectDashboardPage() {
       title={summary.project.name}
       description={`Active tasks: ${String(summary.active_tasks)} | Completed today: ${String(summary.completed_tasks_today)}`}
       actions={
-        <Link
-          to={`/projects/${encodeURIComponent(safeProjectId)}/proposals`}
-          className="button secondary"
-          style={{ textDecoration: "none" }}
-        >
-          Proposals ({String(pendingCount)} pending)
-        </Link>
+        <div style={{ display: "flex", gap: "8px" }}>
+          <Link
+            to={`/projects/${encodeURIComponent(safeProjectId)}/graph`}
+            className="button secondary"
+            style={{ textDecoration: "none" }}
+          >
+            Direction Graph
+          </Link>
+          <Link
+            to={`/projects/${encodeURIComponent(safeProjectId)}/proposals`}
+            className="button secondary"
+            style={{ textDecoration: "none" }}
+          >
+            Proposals ({String(pendingCount)} pending)
+          </Link>
+        </div>
       }
     >
       <section>

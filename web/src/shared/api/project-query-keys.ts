@@ -36,4 +36,8 @@ export const projectQueryKeys = {
     summary: (projectId: string) =>
       ["projects", projectId, "dashboard", "summary"] as const,
   },
+  graph: {
+    detail: (projectId: string) =>
+      ["projects", projectId, "graph"] as const,
+  },
 };
