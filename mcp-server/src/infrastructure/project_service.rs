@@ -38,6 +38,7 @@ use crate::domain::project::task::*;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DashboardData {
+    pub project_id: String,
     pub project_name: String,
     pub departments: Vec<DepartmentData>,
     pub pending_proposals: u32,
@@ -656,6 +657,7 @@ impl ProjectService {
             .len() as u32;
 
         Ok(DashboardData {
+            project_id: project.id,
             project_name: project.name,
             departments: dept_data_list,
             pending_proposals,

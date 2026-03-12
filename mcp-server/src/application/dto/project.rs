@@ -185,8 +185,14 @@ pub struct TaskListResponse {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DashboardProjectInfo {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DashboardSummaryResponse {
-    pub project_name: String,
+    pub project: DashboardProjectInfo,
     pub departments: Vec<DepartmentOverviewDto>,
     pub pending_proposals: u32,
     pub active_tasks: u32,

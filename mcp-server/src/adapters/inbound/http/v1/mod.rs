@@ -22,10 +22,10 @@ use crate::{
     application::dto::project::{
         AgentListResponse, AgentResponse, ApproveProposalRequest,
         ApproveProposalResponse, CreateAgentRequest, CreateDepartmentRequest, CreateProjectRequest,
-        CreateTaskRequest, DashboardSummaryResponse, DepartmentListResponse, DepartmentOverviewDto,
-        DepartmentResponse, AgentOverviewDto, ProjectListResponse, ProjectResponse, ProjectStats,
-        ProjectSummary, ProposalListResponse, TaskListResponse, UpdateAgentRequest,
-        UpdateDepartmentRequest, UpdateProjectRequest,
+        CreateTaskRequest, DashboardProjectInfo, DashboardSummaryResponse, DepartmentListResponse,
+        DepartmentOverviewDto, DepartmentResponse, AgentOverviewDto, ProjectListResponse,
+        ProjectResponse, ProjectStats, ProjectSummary, ProposalListResponse, TaskListResponse,
+        UpdateAgentRequest, UpdateDepartmentRequest, UpdateProjectRequest,
     },
     domain::project::{
         entities::{
@@ -947,7 +947,10 @@ async fn dashboard_summary(
     Ok((
         StatusCode::OK,
         Json(DashboardSummaryResponse {
-            project_name: dashboard.project_name,
+            project: DashboardProjectInfo {
+                id: dashboard.project_id,
+                name: dashboard.project_name,
+            },
             departments: dept_overviews,
             pending_proposals: dashboard.pending_proposals,
             active_tasks: dashboard.active_tasks,
