@@ -173,6 +173,18 @@ export interface CreateProjectRequest {
   settings?: Partial<ProjectSettings>;
 }
 
+export interface ProjectResponse {
+  project: Project;
+  stats: ProjectStats;
+}
+
+export interface ProjectStats {
+  department_count: number;
+  agent_count: number;
+  active_tasks: number;
+  pending_proposals: number;
+}
+
 export interface ProjectListResponse {
   projects: ProjectSummary[];
 }

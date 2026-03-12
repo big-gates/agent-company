@@ -7,6 +7,7 @@ import {
   listTasks,
   createAgent,
   createTask,
+  deleteAgent,
 } from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
 import type {
@@ -40,9 +41,11 @@ function formatTimestamp(iso: string | null): string {
 
 interface AgentRowProps {
   agent: Agent;
+  onDelete: () => void;
+  isDeleting: boolean;
 }
 
-function AgentRow({ agent }: AgentRowProps) {
+function AgentRow({ agent, onDelete, isDeleting }: AgentRowProps) {
   const statusColor = agent.is_active ? "#4caf50" : "#9e9e9e";
 
   return (
@@ -86,6 +89,14 @@ function AgentRow({ agent }: AgentRowProps) {
       >
         {agent.role.name}
       </span>
+      <button
+        type="button"
+        className="button danger small"
+        onClick={onDelete}
+        disabled={isDeleting}
+      >
+        {isDeleting ? "..." : "Delete"}
+      </button>
     </div>
   );
 }
@@ -396,11 +407,30 @@ export function DepartmentDetailPage() {
   }>();
   const safeProjectId = projectId ?? "";
   const safeDeptId = deptId ?? "";
+  const queryClient = useQueryClient();
 
   usePageTitle("Department Detail");
 
   const [showAddAgent, setShowAddAgent] = useState(false);
   const [showAddTask, setShowAddTask] = useState(false);
+
+  const deleteAgentMutation = useMutation({
+    mutationFn: (agentId: string) =>
+      deleteAgent(safeProjectId, safeDeptId, agentId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.agents.all(safeProjectId, safeDeptId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.projects.all,
+      });
+    },
+  });
+
+  function handleDeleteAgent(agent: Agent) {
+    if (!window.confirm(`Delete agent "${agent.name}"?`)) return;
+    deleteAgentMutation.mutate(agent.id);
+  }
 
   const agentsQuery = useQuery({
     queryKey: projectQueryKeys.agents.all(safeProjectId, safeDeptId),
@@ -485,7 +515,15 @@ export function DepartmentDetailPage() {
           </p>
         ) : null}
         {agents.map((agent) => (
-          <AgentRow key={agent.id} agent={agent} />
+          <AgentRow
+            key={agent.id}
+            agent={agent}
+            onDelete={() => handleDeleteAgent(agent)}
+            isDeleting={
+              deleteAgentMutation.isPending &&
+              deleteAgentMutation.variables === agent.id
+            }
+          />
         ))}
       </section>
 

@@ -125,6 +125,13 @@ export async function requestRuntimeJson<T>(
   return payload as T;
 }
 
+export async function requestRuntimeVoid(
+  path: string,
+  init?: RequestInit,
+): Promise<void> {
+  await requestRuntime(path, init);
+}
+
 export async function requestRuntimeText(
   path: string,
   init?: RequestInit,

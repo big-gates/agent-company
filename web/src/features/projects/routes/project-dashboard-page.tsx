@@ -1,21 +1,53 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link } from "react-router-dom";
+import { useState } from "react";
 
-import { getDashboardSummary, listProposals } from "@/shared/api/project-api";
+import {
+  getDashboardSummary,
+  listProposals,
+  createDepartment,
+  deleteDepartment,
+} from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
 import type {
   AgentOverview,
+  CreateDepartmentRequest,
   DepartmentCategory,
   DepartmentOverview,
 } from "@/shared/types/project-types";
 import { PageShell } from "@/shared/ui/components/page-shell";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
 
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+const PRESET_CATEGORIES: readonly {
+  value: DepartmentCategory;
+  label: string;
+}[] = [
+  { value: "backend", label: "Backend" },
+  { value: "frontend", label: "Frontend" },
+  { value: "mobile", label: "Mobile (Android/iOS)" },
+  { value: "ml", label: "ML / AI" },
+  { value: "devops", label: "DevOps / Infra" },
+  { value: "qa", label: "QA / Testing" },
+  { value: "design", label: "Design" },
+  { value: "finance", label: "Finance" },
+  { value: "business", label: "Business" },
+  { value: "marketing", label: "Marketing" },
+  { value: "legal", label: "Legal" },
+  { value: "hr", label: "HR" },
+] as const;
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
 function formatCategory(category: DepartmentCategory): string {
   if (typeof category === "string") {
     return category;
   }
-
   return category.custom;
 }
 
@@ -25,11 +57,11 @@ const STATUS_COLORS: Record<AgentOverview["status"], string> = {
   error: "#f44336",
 };
 
-interface AgentDotProps {
-  agent: AgentOverview;
-}
+// ---------------------------------------------------------------------------
+// Sub-components
+// ---------------------------------------------------------------------------
 
-function AgentDot({ agent }: AgentDotProps) {
+function AgentDot({ agent }: { agent: AgentOverview }) {
   return (
     <span
       title={`${agent.name} (${agent.agent_type}) - ${agent.status}${agent.current_task ? `: ${agent.current_task}` : ""}`}
@@ -45,113 +77,257 @@ function AgentDot({ agent }: AgentDotProps) {
   );
 }
 
-interface DepartmentCardProps {
+function DepartmentCard({
+  projectId,
+  department,
+  onDelete,
+  isDeleting,
+}: {
   projectId: string;
   department: DepartmentOverview;
-}
-
-function DepartmentCard({ projectId, department }: DepartmentCardProps) {
+  onDelete: () => void;
+  isDeleting: boolean;
+}) {
   const workingAgents = department.agents.filter(
     (a) => a.status === "working",
   );
   const currentTask =
     workingAgents.length > 0 ? workingAgents[0]?.current_task : null;
+  const deptLink = `/projects/${encodeURIComponent(projectId)}/departments/${encodeURIComponent(department.id)}`;
 
   return (
-    <Link
-      to={`/projects/${encodeURIComponent(projectId)}/departments/${encodeURIComponent(department.id)}`}
-      className="section-card"
-      style={{
-        display: "block",
-        textDecoration: "none",
-        color: "inherit",
-        border: "1px solid var(--md-sys-color-outline-variant, #ccc)",
-        borderRadius: "12px",
-        padding: "16px",
-        background: "var(--md-sys-color-surface, #fff)",
-      }}
-    >
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          marginBottom: "8px",
-        }}
-      >
-        <h3 style={{ margin: 0 }}>{department.name}</h3>
-        <span
-          style={{
-            fontSize: "0.75rem",
-            padding: "2px 8px",
-            borderRadius: "8px",
-            background: "var(--md-sys-color-secondary-container, #e8e0f0)",
-            color: "var(--md-sys-color-on-secondary-container, #333)",
-          }}
-        >
-          {formatCategory(department.category)}
-        </span>
-      </div>
-
-      <div style={{ marginBottom: "8px" }}>
-        {department.agents.length > 0 ? (
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              flexWrap: "wrap",
-              gap: "2px",
-            }}
-          >
-            {department.agents.map((agent) => (
-              <AgentDot key={agent.id} agent={agent} />
-            ))}
-            <span
-              style={{
-                fontSize: "0.75rem",
-                marginLeft: "4px",
-                color: "var(--md-sys-color-on-surface-variant, #666)",
-              }}
-            >
-              {String(department.agents.length)} agent
-              {department.agents.length !== 1 ? "s" : ""}
-            </span>
-          </div>
-        ) : (
-          <span
-            style={{
-              fontSize: "0.75rem",
-              color: "var(--md-sys-color-on-surface-variant, #999)",
-            }}
-          >
-            No agents
+    <div className="section-card dept-card">
+      <Link to={deptLink} className="dept-card-link">
+        <div className="dept-card-header">
+          <h3 style={{ margin: 0 }}>{department.name}</h3>
+          <span className="dept-card-category">
+            {formatCategory(department.category)}
           </span>
-        )}
-      </div>
+        </div>
 
-      {currentTask ? (
-        <p
-          style={{
-            margin: 0,
-            fontSize: "0.8125rem",
-            color: "var(--md-sys-color-on-surface-variant, #666)",
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            whiteSpace: "nowrap",
-          }}
+        <div style={{ marginBottom: "8px" }}>
+          {department.agents.length > 0 ? (
+            <div className="dept-card-agents">
+              {department.agents.map((agent) => (
+                <AgentDot key={agent.id} agent={agent} />
+              ))}
+              <span className="dept-card-count">
+                {String(department.agents.length)} agent
+                {department.agents.length !== 1 ? "s" : ""}
+              </span>
+            </div>
+          ) : (
+            <span className="dept-card-empty">No agents</span>
+          )}
+        </div>
+
+        {currentTask ? (
+          <p className="dept-card-task">Current: {currentTask}</p>
+        ) : null}
+      </Link>
+      <div className="dept-card-footer">
+        <button
+          type="button"
+          className="button danger small"
+          onClick={onDelete}
+          disabled={isDeleting}
         >
-          Current: {currentTask}
-        </p>
-      ) : null}
-    </Link>
+          {isDeleting ? "Deleting..." : "Delete"}
+        </button>
+      </div>
+    </div>
   );
 }
+
+// ---------------------------------------------------------------------------
+// Add Department Form
+// ---------------------------------------------------------------------------
+
+interface AddDepartmentFormProps {
+  projectId: string;
+  onClose: () => void;
+}
+
+function AddDepartmentForm({ projectId, onClose }: AddDepartmentFormProps) {
+  const queryClient = useQueryClient();
+  const [name, setName] = useState("");
+  const [selectedCategory, setSelectedCategory] = useState("backend");
+  const [customCategory, setCustomCategory] = useState("");
+  const [workdir, setWorkdir] = useState("");
+  const [description, setDescription] = useState("");
+
+  const isCustom = selectedCategory === "__custom__";
+
+  const mutation = useMutation({
+    mutationFn: (data: CreateDepartmentRequest) =>
+      createDepartment(projectId, data),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.dashboard.summary(projectId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.departments.all(projectId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.projects.all,
+      });
+      onClose();
+    },
+  });
+
+  function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    const trimmedName = name.trim();
+    const trimmedWorkdir = workdir.trim();
+    if (!trimmedName || !trimmedWorkdir) return;
+
+    const category: DepartmentCategory = isCustom
+      ? { custom: customCategory.trim() || "custom" }
+      : (selectedCategory as DepartmentCategory);
+
+    mutation.mutate({
+      name: trimmedName,
+      category,
+      workdir: trimmedWorkdir,
+      description: description.trim() || undefined,
+    });
+  }
+
+  return (
+    <form onSubmit={handleSubmit} className="add-dept-form section-card">
+      <h4 style={{ margin: "0 0 12px 0" }}>Add Department</h4>
+
+      <div className="add-dept-grid">
+        <div className="form-field">
+          <label htmlFor="dept-name">Name</label>
+          <input
+            id="dept-name"
+            placeholder="e.g. Backend Team"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            required
+          />
+        </div>
+
+        <div className="form-field">
+          <label htmlFor="dept-category">Category</label>
+          <select
+            id="dept-category"
+            value={selectedCategory}
+            onChange={(e) => setSelectedCategory(e.target.value)}
+          >
+            {PRESET_CATEGORIES.map((c) => (
+              <option
+                key={typeof c.value === "string" ? c.value : "custom"}
+                value={typeof c.value === "string" ? c.value : "__custom__"}
+              >
+                {c.label}
+              </option>
+            ))}
+            <option value="__custom__">Custom...</option>
+          </select>
+        </div>
+
+        {isCustom && (
+          <div className="form-field">
+            <label htmlFor="dept-custom-cat">Custom Category</label>
+            <input
+              id="dept-custom-cat"
+              placeholder="e.g. accounting"
+              value={customCategory}
+              onChange={(e) => setCustomCategory(e.target.value)}
+              required
+            />
+          </div>
+        )}
+
+        <div className="form-field" style={{ gridColumn: "1 / -1" }}>
+          <label htmlFor="dept-workdir">Working Directory</label>
+          <input
+            id="dept-workdir"
+            placeholder="/Users/you/project-backend"
+            value={workdir}
+            onChange={(e) => setWorkdir(e.target.value)}
+            required
+          />
+          <span className="form-hint">
+            The codebase directory this department works on
+          </span>
+        </div>
+
+        <div className="form-field" style={{ gridColumn: "1 / -1" }}>
+          <label htmlFor="dept-desc">Description (optional)</label>
+          <input
+            id="dept-desc"
+            placeholder="Brief description of the department"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+          />
+        </div>
+      </div>
+
+      <div style={{ display: "flex", gap: "8px", marginTop: "12px" }}>
+        <button
+          className="button"
+          type="submit"
+          disabled={!name.trim() || !workdir.trim() || mutation.isPending}
+        >
+          {mutation.isPending ? "Creating..." : "Create Department"}
+        </button>
+        <button
+          className="button secondary"
+          type="button"
+          onClick={onClose}
+        >
+          Cancel
+        </button>
+      </div>
+
+      {mutation.isError && (
+        <p style={{ color: "var(--md-sys-color-error, red)", marginTop: "8px" }}>
+          {mutation.error instanceof Error
+            ? mutation.error.message
+            : "Failed to create department"}
+        </p>
+      )}
+    </form>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Page
+// ---------------------------------------------------------------------------
 
 export function ProjectDashboardPage() {
   const { projectId } = useParams<{ projectId: string }>();
   const safeProjectId = projectId ?? "";
+  const [showAddDept, setShowAddDept] = useState(false);
+  const queryClient = useQueryClient();
 
   usePageTitle("Project Dashboard");
+
+  const deleteDeptMutation = useMutation({
+    mutationFn: (deptId: string) => deleteDepartment(safeProjectId, deptId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.dashboard.summary(safeProjectId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.departments.all(safeProjectId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.projects.all,
+      });
+    },
+  });
+
+  function handleDeleteDept(dept: DepartmentOverview) {
+    if (!window.confirm(`Delete department "${dept.name}"? All agents and tasks in it will be lost.`)) {
+      return;
+    }
+    deleteDeptMutation.mutate(dept.id);
+  }
 
   const dashboardQuery = useQuery({
     queryKey: projectQueryKeys.dashboard.summary(safeProjectId),
@@ -204,7 +380,13 @@ export function ProjectDashboardPage() {
       title={summary.project.name}
       description={`Active tasks: ${String(summary.active_tasks)} | Completed today: ${String(summary.completed_tasks_today)}`}
       actions={
-        <div style={{ display: "flex", gap: "8px" }}>
+        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+          <button
+            className="button"
+            onClick={() => setShowAddDept((prev) => !prev)}
+          >
+            {showAddDept ? "Cancel" : "+ Department"}
+          </button>
           <Link
             to={`/projects/${encodeURIComponent(safeProjectId)}/graph`}
             className="button secondary"
@@ -222,27 +404,45 @@ export function ProjectDashboardPage() {
         </div>
       }
     >
+      {/* Add Department Form */}
+      {showAddDept && (
+        <section style={{ marginBottom: "16px" }}>
+          <AddDepartmentForm
+            projectId={safeProjectId}
+            onClose={() => setShowAddDept(false)}
+          />
+        </section>
+      )}
+
+      {/* Department Grid */}
       <section>
-        {summary.departments.length === 0 ? (
+        {summary.departments.length === 0 && !showAddDept ? (
           <div
             className="section-card"
             style={{ textAlign: "center", padding: "40px 20px" }}
           >
-            <p>No departments yet. Add departments to get started.</p>
+            <p style={{ margin: "0 0 12px 0" }}>
+              No departments yet. Add departments to get started.
+            </p>
+            <button
+              className="button"
+              onClick={() => setShowAddDept(true)}
+            >
+              + Add First Department
+            </button>
           </div>
         ) : (
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))",
-              gap: "16px",
-            }}
-          >
+          <div className="dept-grid">
             {summary.departments.map((dept) => (
               <DepartmentCard
                 key={dept.id}
                 projectId={safeProjectId}
                 department={dept}
+                onDelete={() => handleDeleteDept(dept)}
+                isDeleting={
+                  deleteDeptMutation.isPending &&
+                  deleteDeptMutation.variables === dept.id
+                }
               />
             ))}
           </div>

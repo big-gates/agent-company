@@ -1,4 +1,4 @@
-import { requestRuntimeJson } from "./runtime-client";
+import { requestRuntimeJson, requestRuntimeVoid } from "./runtime-client";
 import type {
   Agent,
   AgentMemory,
@@ -16,8 +16,38 @@ import type {
   Proposal,
   Project,
   ProjectListResponse,
+  ProjectResponse,
   Task,
 } from "@/shared/types/project-types";
+
+// --- Backend wrapper types (not exported — unwrapped before returning) ---
+
+interface DepartmentResponse {
+  department: Department;
+  agent_count: number;
+  active_tasks: number;
+}
+
+interface DepartmentListResponse {
+  departments: DepartmentResponse[];
+}
+
+interface AgentResponse {
+  agent: Agent;
+  cli_available: boolean;
+}
+
+interface AgentListResponse {
+  agents: AgentResponse[];
+}
+
+interface ProposalListResponse {
+  proposals: Proposal[];
+}
+
+interface TaskListResponse {
+  tasks: Task[];
+}
 
 // --- Projects ---
 
@@ -27,14 +57,18 @@ export async function listProjects() {
 
 export async function getProject(projectId: string) {
   const encoded = encodeURIComponent(projectId);
-  return await requestRuntimeJson<Project>(`/api/v1/projects/${encoded}`);
+  const res = await requestRuntimeJson<ProjectResponse>(
+    `/api/v1/projects/${encoded}`,
+  );
+  return res.project;
 }
 
 export async function createProject(data: CreateProjectRequest) {
-  return await requestRuntimeJson<Project>("/api/v1/projects", {
+  const res = await requestRuntimeJson<ProjectResponse>("/api/v1/projects", {
     method: "POST",
     body: JSON.stringify(data),
   });
+  return res.project;
 }
 
 export async function updateProject(
@@ -42,35 +76,40 @@ export async function updateProject(
   data: Partial<Project>,
 ) {
   const encoded = encodeURIComponent(projectId);
-  return await requestRuntimeJson<Project>(`/api/v1/projects/${encoded}`, {
-    method: "PATCH",
-    body: JSON.stringify(data),
-  });
+  const res = await requestRuntimeJson<ProjectResponse>(
+    `/api/v1/projects/${encoded}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(data),
+    },
+  );
+  return res.project;
 }
 
 export async function deleteProject(projectId: string) {
   const encoded = encodeURIComponent(projectId);
-  return await requestRuntimeJson<{ ok: boolean }>(
-    `/api/v1/projects/${encoded}`,
-    { method: "DELETE" },
-  );
+  await requestRuntimeVoid(`/api/v1/projects/${encoded}`, {
+    method: "DELETE",
+  });
 }
 
 // --- Departments ---
 
 export async function listDepartments(projectId: string) {
   const encodedProject = encodeURIComponent(projectId);
-  return await requestRuntimeJson<Department[]>(
+  const res = await requestRuntimeJson<DepartmentListResponse>(
     `/api/v1/projects/${encodedProject}/departments`,
   );
+  return res.departments.map((d) => d.department);
 }
 
 export async function getDepartment(projectId: string, deptId: string) {
   const encodedProject = encodeURIComponent(projectId);
   const encodedDept = encodeURIComponent(deptId);
-  return await requestRuntimeJson<Department>(
+  const res = await requestRuntimeJson<DepartmentResponse>(
     `/api/v1/projects/${encodedProject}/departments/${encodedDept}`,
   );
+  return res.department;
 }
 
 export async function createDepartment(
@@ -78,13 +117,14 @@ export async function createDepartment(
   data: CreateDepartmentRequest,
 ) {
   const encodedProject = encodeURIComponent(projectId);
-  return await requestRuntimeJson<Department>(
+  const res = await requestRuntimeJson<DepartmentResponse>(
     `/api/v1/projects/${encodedProject}/departments`,
     {
       method: "POST",
       body: JSON.stringify(data),
     },
   );
+  return res.department;
 }
 
 export async function updateDepartment(
@@ -94,19 +134,20 @@ export async function updateDepartment(
 ) {
   const encodedProject = encodeURIComponent(projectId);
   const encodedDept = encodeURIComponent(deptId);
-  return await requestRuntimeJson<Department>(
+  const res = await requestRuntimeJson<DepartmentResponse>(
     `/api/v1/projects/${encodedProject}/departments/${encodedDept}`,
     {
-      method: "PATCH",
+      method: "PUT",
       body: JSON.stringify(data),
     },
   );
+  return res.department;
 }
 
 export async function deleteDepartment(projectId: string, deptId: string) {
   const encodedProject = encodeURIComponent(projectId);
   const encodedDept = encodeURIComponent(deptId);
-  return await requestRuntimeJson<{ ok: boolean }>(
+  await requestRuntimeVoid(
     `/api/v1/projects/${encodedProject}/departments/${encodedDept}`,
     { method: "DELETE" },
   );
@@ -117,9 +158,10 @@ export async function deleteDepartment(projectId: string, deptId: string) {
 export async function listAgents(projectId: string, deptId: string) {
   const encodedProject = encodeURIComponent(projectId);
   const encodedDept = encodeURIComponent(deptId);
-  return await requestRuntimeJson<Agent[]>(
+  const res = await requestRuntimeJson<AgentListResponse>(
     `/api/v1/projects/${encodedProject}/departments/${encodedDept}/agents`,
   );
+  return res.agents.map((a) => a.agent);
 }
 
 export async function getAgent(
@@ -130,9 +172,10 @@ export async function getAgent(
   const encodedProject = encodeURIComponent(projectId);
   const encodedDept = encodeURIComponent(deptId);
   const encodedAgent = encodeURIComponent(agentId);
-  return await requestRuntimeJson<Agent>(
+  const res = await requestRuntimeJson<AgentResponse>(
     `/api/v1/projects/${encodedProject}/departments/${encodedDept}/agents/${encodedAgent}`,
   );
+  return res.agent;
 }
 
 export async function createAgent(
@@ -142,13 +185,14 @@ export async function createAgent(
 ) {
   const encodedProject = encodeURIComponent(projectId);
   const encodedDept = encodeURIComponent(deptId);
-  return await requestRuntimeJson<Agent>(
+  const res = await requestRuntimeJson<AgentResponse>(
     `/api/v1/projects/${encodedProject}/departments/${encodedDept}/agents`,
     {
       method: "POST",
       body: JSON.stringify(data),
     },
   );
+  return res.agent;
 }
 
 export async function updateAgent(
@@ -160,13 +204,14 @@ export async function updateAgent(
   const encodedProject = encodeURIComponent(projectId);
   const encodedDept = encodeURIComponent(deptId);
   const encodedAgent = encodeURIComponent(agentId);
-  return await requestRuntimeJson<Agent>(
+  const res = await requestRuntimeJson<AgentResponse>(
     `/api/v1/projects/${encodedProject}/departments/${encodedDept}/agents/${encodedAgent}`,
     {
       method: "PATCH",
       body: JSON.stringify(data),
     },
   );
+  return res.agent;
 }
 
 export async function deleteAgent(
@@ -177,7 +222,7 @@ export async function deleteAgent(
   const encodedProject = encodeURIComponent(projectId);
   const encodedDept = encodeURIComponent(deptId);
   const encodedAgent = encodeURIComponent(agentId);
-  return await requestRuntimeJson<{ ok: boolean }>(
+  await requestRuntimeVoid(
     `/api/v1/projects/${encodedProject}/departments/${encodedDept}/agents/${encodedAgent}`,
     { method: "DELETE" },
   );
@@ -187,16 +232,18 @@ export async function deleteAgent(
 
 export async function listProposals(projectId: string) {
   const encodedProject = encodeURIComponent(projectId);
-  return await requestRuntimeJson<Proposal[]>(
+  const res = await requestRuntimeJson<ProposalListResponse>(
     `/api/v1/projects/${encodedProject}/proposals`,
   );
+  return res.proposals;
 }
 
 export async function listPendingProposals(projectId: string) {
   const encodedProject = encodeURIComponent(projectId);
-  return await requestRuntimeJson<Proposal[]>(
+  const res = await requestRuntimeJson<ProposalListResponse>(
     `/api/v1/projects/${encodedProject}/proposals?status=pending`,
   );
+  return res.proposals;
 }
 
 export async function approveProposal(
@@ -232,9 +279,10 @@ export async function rejectProposal(
 export async function listTasks(projectId: string, deptId: string) {
   const encodedProject = encodeURIComponent(projectId);
   const encodedDept = encodeURIComponent(deptId);
-  return await requestRuntimeJson<Task[]>(
+  const res = await requestRuntimeJson<TaskListResponse>(
     `/api/v1/projects/${encodedProject}/departments/${encodedDept}/tasks`,
   );
+  return res.tasks;
 }
 
 export async function createTask(

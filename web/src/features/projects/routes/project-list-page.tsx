@@ -2,9 +2,16 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 
-import { listProjects, createProject } from "@/shared/api/project-api";
+import {
+  listProjects,
+  createProject,
+  deleteProject,
+} from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
-import type { CreateProjectRequest, ProjectSummary } from "@/shared/types/project-types";
+import type {
+  CreateProjectRequest,
+  ProjectSummary,
+} from "@/shared/types/project-types";
 import { PageShell } from "@/shared/ui/components/page-shell";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
 
@@ -12,79 +19,68 @@ function formatRelativeTime(isoDate: string): string {
   const diff = Date.now() - new Date(isoDate).getTime();
   const minutes = Math.floor(diff / 60_000);
 
-  if (minutes < 1) {
-    return "just now";
-  }
-
-  if (minutes < 60) {
-    return `${String(minutes)}m ago`;
-  }
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${String(minutes)}m ago`;
 
   const hours = Math.floor(minutes / 60);
-
-  if (hours < 24) {
-    return `${String(hours)}h ago`;
-  }
+  if (hours < 24) return `${String(hours)}h ago`;
 
   const days = Math.floor(hours / 24);
   return `${String(days)}d ago`;
 }
 
+// ---------------------------------------------------------------------------
+// Project Card
+// ---------------------------------------------------------------------------
+
 interface ProjectCardProps {
   project: ProjectSummary;
   onClick: () => void;
+  onDelete: () => void;
+  isDeleting: boolean;
 }
 
-function ProjectCard({ project, onClick }: ProjectCardProps) {
+function ProjectCard({ project, onClick, onDelete, isDeleting }: ProjectCardProps) {
   return (
-    <button
-      className="section-card"
-      onClick={onClick}
-      style={{
-        cursor: "pointer",
-        textAlign: "left",
-        width: "100%",
-        border: "1px solid var(--md-sys-color-outline-variant, #ccc)",
-        borderRadius: "12px",
-        padding: "20px",
-        background: "var(--md-sys-color-surface, #fff)",
-      }}
-    >
-      <h3 style={{ margin: "0 0 12px 0" }}>{project.name}</h3>
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "1fr 1fr",
-          gap: "8px",
-          fontSize: "0.875rem",
-          color: "var(--md-sys-color-on-surface-variant, #666)",
-        }}
+    <div className="section-card project-card">
+      <button
+        type="button"
+        className="project-card-body"
+        onClick={onClick}
       >
-        <span>Departments: {String(project.department_count)}</span>
-        <span>Agents: {String(project.agent_count)}</span>
-        <span>Active tasks: {String(project.active_tasks)}</span>
-        <span>
-          Pending proposals: {String(project.pending_proposals)}
-        </span>
+        <h3 style={{ margin: "0 0 12px 0" }}>{project.name}</h3>
+        <div className="project-card-stats">
+          <span>Departments: {String(project.department_count)}</span>
+          <span>Agents: {String(project.agent_count)}</span>
+          <span>Active tasks: {String(project.active_tasks)}</span>
+          <span>Pending: {String(project.pending_proposals)}</span>
+        </div>
+        <p className="project-card-time">
+          Updated {formatRelativeTime(project.updated_at)}
+        </p>
+      </button>
+      <div className="project-card-actions">
+        <button
+          type="button"
+          className="button danger small"
+          onClick={(e) => {
+            e.stopPropagation();
+            onDelete();
+          }}
+          disabled={isDeleting}
+        >
+          {isDeleting ? "..." : "Delete"}
+        </button>
       </div>
-      <p
-        style={{
-          margin: "12px 0 0 0",
-          fontSize: "0.75rem",
-          color: "var(--md-sys-color-on-surface-variant, #999)",
-        }}
-      >
-        Updated {formatRelativeTime(project.updated_at)}
-      </p>
-    </button>
+    </div>
   );
 }
 
-interface CreateProjectFormProps {
-  onCancel: () => void;
-}
+// ---------------------------------------------------------------------------
+// Create Project Form
+// ---------------------------------------------------------------------------
 
-function CreateProjectForm({ onCancel }: CreateProjectFormProps) {
+function CreateProjectForm({ onCancel }: { onCancel: () => void }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [name, setName] = useState("");
@@ -102,12 +98,8 @@ function CreateProjectForm({ onCancel }: CreateProjectFormProps) {
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-
     const trimmedName = name.trim();
-    if (!trimmedName) {
-      return;
-    }
-
+    if (!trimmedName) return;
     createMutation.mutate({
       name: trimmedName,
       description: description.trim() || undefined,
@@ -122,7 +114,7 @@ function CreateProjectForm({ onCancel }: CreateProjectFormProps) {
           id="project-name"
           placeholder="Enter project name"
           value={name}
-          onChange={(event) => setName(event.target.value)}
+          onChange={(e) => setName(e.target.value)}
           required
         />
       </div>
@@ -132,7 +124,7 @@ function CreateProjectForm({ onCancel }: CreateProjectFormProps) {
           id="project-description"
           placeholder="Brief description"
           value={description}
-          onChange={(event) => setDescription(event.target.value)}
+          onChange={(e) => setDescription(e.target.value)}
         />
       </div>
       <div style={{ display: "flex", gap: "8px", marginTop: "8px" }}>
@@ -143,38 +135,55 @@ function CreateProjectForm({ onCancel }: CreateProjectFormProps) {
         >
           {createMutation.isPending ? "Creating..." : "Create Project"}
         </button>
-        <button
-          className="button secondary"
-          type="button"
-          onClick={onCancel}
-        >
+        <button className="button secondary" type="button" onClick={onCancel}>
           Cancel
         </button>
       </div>
-      {createMutation.isError ? (
+      {createMutation.isError && (
         <p style={{ color: "var(--md-sys-color-error, red)" }}>
           Failed to create project:{" "}
           {createMutation.error instanceof Error
             ? createMutation.error.message
             : "Unknown error"}
         </p>
-      ) : null}
+      )}
     </form>
   );
 }
+
+// ---------------------------------------------------------------------------
+// Page
+// ---------------------------------------------------------------------------
 
 export function ProjectListPage() {
   usePageTitle("Projects");
 
   const [showCreateForm, setShowCreateForm] = useState(false);
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
 
   const projectsQuery = useQuery({
     queryKey: projectQueryKeys.projects.all,
     queryFn: listProjects,
   });
 
+  const deleteMutation = useMutation({
+    mutationFn: (projectId: string) => deleteProject(projectId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.projects.all,
+      });
+    },
+  });
+
   const projects = projectsQuery.data?.projects ?? [];
+
+  function handleDelete(project: ProjectSummary) {
+    if (!window.confirm(`Delete project "${project.name}"? This cannot be undone.`)) {
+      return;
+    }
+    deleteMutation.mutate(project.id);
+  }
 
   return (
     <PageShell
@@ -189,19 +198,19 @@ export function ProjectListPage() {
         </button>
       }
     >
-      {showCreateForm ? (
+      {showCreateForm && (
         <CreateProjectForm onCancel={() => setShowCreateForm(false)} />
-      ) : null}
+      )}
 
       <section>
-        {projectsQuery.isPending ? <p>Loading projects...</p> : null}
-        {projectsQuery.isError ? (
+        {projectsQuery.isPending && <p>Loading projects...</p>}
+        {projectsQuery.isError && (
           <p style={{ color: "var(--md-sys-color-error, red)" }}>
             Failed to load projects.
           </p>
-        ) : null}
+        )}
 
-        {projectsQuery.isSuccess && projects.length === 0 ? (
+        {projectsQuery.isSuccess && projects.length === 0 && (
           <div
             className="section-card"
             style={{ textAlign: "center", padding: "40px 20px" }}
@@ -209,37 +218,30 @@ export function ProjectListPage() {
             <p style={{ fontSize: "1.125rem", marginBottom: "12px" }}>
               No projects yet
             </p>
-            <p
-              style={{
-                color: "var(--md-sys-color-on-surface-variant, #666)",
-              }}
-            >
+            <p style={{ color: "var(--md-sys-color-on-surface-variant, #666)" }}>
               Create your first project to get started.
             </p>
           </div>
-        ) : null}
+        )}
 
-        {projects.length > 0 ? (
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))",
-              gap: "16px",
-            }}
-          >
+        {projects.length > 0 && (
+          <div className="project-grid">
             {projects.map((project) => (
               <ProjectCard
                 key={project.id}
                 project={project}
                 onClick={() =>
-                  navigate(
-                    `/projects/${encodeURIComponent(project.id)}`,
-                  )
+                  navigate(`/projects/${encodeURIComponent(project.id)}`)
+                }
+                onDelete={() => handleDelete(project)}
+                isDeleting={
+                  deleteMutation.isPending &&
+                  deleteMutation.variables === project.id
                 }
               />
             ))}
           </div>
-        ) : null}
+        )}
       </section>
     </PageShell>
   );
