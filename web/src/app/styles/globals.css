@@ -608,6 +608,87 @@ body {
   margin-top: 2px;
 }
 
+/* Path Autocomplete */
+
+.pac-container {
+  position: relative;
+  width: 100%;
+}
+
+.pac-container input {
+  width: 100%;
+}
+
+.pac-dropdown {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 100;
+  max-height: 240px;
+  overflow-y: auto;
+  background: var(--md-sys-color-surface-container, #1e293b);
+  border: 1px solid var(--md-sys-color-outline-variant, rgba(148, 163, 184, 0.2));
+  border-top: none;
+  border-radius: 0 0 8px 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+}
+
+.pac-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 12px;
+  border: none;
+  background: none;
+  color: var(--md-sys-color-on-surface, #e2e8f0);
+  font-size: 0.8125rem;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.1s;
+}
+
+.pac-item:hover,
+.pac-item-selected {
+  background: rgba(129, 140, 248, 0.12);
+}
+
+.pac-icon {
+  font-size: 9px;
+  font-weight: 700;
+  flex-shrink: 0;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(148, 163, 184, 0.12);
+  color: var(--ac-ref-color-slate400, #94a3b8);
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+
+.pac-name {
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.pac-path {
+  color: var(--md-sys-color-on-surface-variant, #64748b);
+  font-size: 0.6875rem;
+  font-family: "SF Mono", "Fira Code", monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-left: auto;
+}
+
+.pac-loading {
+  display: block;
+  padding: 10px 12px;
+  font-size: 0.75rem;
+  color: var(--md-sys-color-on-surface-variant, #94a3b8);
+}
+
 .stats-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
@@ -782,6 +863,167 @@ body {
   border-top: 1px solid rgba(148, 163, 184, 0.1);
   display: flex;
   justify-content: flex-end;
+}
+
+/* Department detail info bar */
+
+.dept-info-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  margin-bottom: 16px;
+  border-radius: 8px;
+  background: var(--md-sys-color-surface-container-low, rgba(148, 163, 184, 0.06));
+  border: 1px solid var(--md-sys-color-outline-variant, rgba(148, 163, 184, 0.12));
+  font-size: 0.8125rem;
+}
+
+.dept-info-label {
+  color: var(--md-sys-color-on-surface-variant, #94a3b8);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.dept-info-path {
+  color: var(--md-sys-color-on-surface, #e2e8f0);
+  font-family: "SF Mono", "Fira Code", "Cascadia Code", monospace;
+  font-size: 0.75rem;
+  background: rgba(148, 163, 184, 0.08);
+  padding: 2px 8px;
+  border-radius: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Agent row in department detail */
+
+.agent-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+}
+
+.agent-row:last-child {
+  border-bottom: none;
+}
+
+.agent-status-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background-color: #64748b;
+  flex-shrink: 0;
+}
+
+.agent-status-dot.active {
+  background-color: #4caf50;
+}
+
+.agent-row-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.agent-row-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.agent-type-chip {
+  font-size: 0.6875rem;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(129, 140, 248, 0.15);
+  color: var(--ac-ref-color-indigo300, #a5b4fc);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.agent-model-chip {
+  font-size: 0.625rem;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.1);
+  color: var(--ac-ref-color-slate300, #cbd5e1);
+  font-family: "SF Mono", "Fira Code", monospace;
+}
+
+.agent-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 0.8125rem;
+}
+
+.agent-role-name {
+  color: var(--md-sys-color-on-surface-variant, #94a3b8);
+  font-weight: 500;
+}
+
+.agent-role-desc {
+  color: var(--md-sys-color-on-surface-variant, #64748b);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 300px;
+}
+
+/* Task row in department detail */
+
+.task-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+}
+
+.task-row:last-child {
+  border-bottom: none;
+}
+
+.task-status-badge {
+  font-size: 0.6875rem;
+  padding: 2px 8px;
+  border-radius: 4px;
+  color: #fff;
+  font-weight: 600;
+  flex-shrink: 0;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+
+.task-row-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.task-row-desc {
+  margin: 4px 0 0 0;
+  font-size: 0.8125rem;
+  color: var(--md-sys-color-on-surface-variant, #94a3b8);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-row-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  font-size: 0.75rem;
+  color: var(--md-sys-color-on-surface-variant, #64748b);
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .form-grid {

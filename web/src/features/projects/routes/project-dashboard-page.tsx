@@ -16,6 +16,7 @@ import type {
   DepartmentOverview,
 } from "@/shared/types/project-types";
 import { PageShell } from "@/shared/ui/components/page-shell";
+import { PathAutocomplete } from "@/shared/ui/components/path-autocomplete";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
 
 // ---------------------------------------------------------------------------
@@ -244,15 +245,15 @@ function AddDepartmentForm({ projectId, onClose }: AddDepartmentFormProps) {
 
         <div className="form-field" style={{ gridColumn: "1 / -1" }}>
           <label htmlFor="dept-workdir">Working Directory</label>
-          <input
+          <PathAutocomplete
             id="dept-workdir"
             placeholder="/Users/you/project-backend"
             value={workdir}
-            onChange={(e) => setWorkdir(e.target.value)}
+            onChange={setWorkdir}
             required
           />
           <span className="form-hint">
-            The codebase directory this department works on
+            Type a path to see directory suggestions from your filesystem
           </span>
         </div>
 

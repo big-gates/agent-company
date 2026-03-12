@@ -397,3 +397,23 @@ export async function startProjectExecution(projectId: string) {
     { method: "POST" },
   );
 }
+
+// --- Filesystem Browse ---
+
+export interface DirectoryEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+}
+
+export interface BrowseDirectoriesResponse {
+  entries: DirectoryEntry[];
+  parent: string;
+}
+
+export async function browseDirectories(path: string) {
+  const encoded = encodeURIComponent(path);
+  return await requestRuntimeJson<BrowseDirectoriesResponse>(
+    `/api/v1/system/browse-directories?path=${encoded}`,
+  );
+}

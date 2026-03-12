@@ -5,6 +5,7 @@ import { useState } from "react";
 import {
   listAgents,
   listTasks,
+  getDepartment,
   createAgent,
   createTask,
   deleteAgent,
@@ -15,6 +16,8 @@ import type {
   AgentType,
   CreateAgentRequest,
   CreateTaskRequest,
+  Department,
+  DepartmentCategory,
   Task,
   TaskStatus,
 } from "@/shared/types/project-types";
@@ -22,6 +25,28 @@ import { PageShell } from "@/shared/ui/components/page-shell";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
 
 const AGENT_TYPES: readonly AgentType[] = ["claude", "codex", "gemini"] as const;
+
+const CATEGORY_LABELS: Record<string, string> = {
+  backend: "Backend",
+  frontend: "Frontend",
+  mobile: "Mobile",
+  ml: "ML / AI",
+  devops: "DevOps",
+  qa: "QA",
+  design: "Design",
+  finance: "Finance",
+  business: "Business",
+  marketing: "Marketing",
+  legal: "Legal",
+  hr: "HR",
+};
+
+function formatCategory(category: DepartmentCategory): string {
+  if (typeof category === "string") {
+    return CATEGORY_LABELS[category] ?? category;
+  }
+  return category.custom;
+}
 
 const TASK_STATUS_COLORS: Record<TaskStatus, string> = {
   queued: "#9e9e9e",
@@ -46,49 +71,26 @@ interface AgentRowProps {
 }
 
 function AgentRow({ agent, onDelete, isDeleting }: AgentRowProps) {
-  const statusColor = agent.is_active ? "#4caf50" : "#9e9e9e";
-
   return (
-    <div
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: "12px",
-        padding: "12px",
-        borderBottom: "1px solid var(--md-sys-color-outline-variant, #eee)",
-      }}
-    >
+    <div className="agent-row">
       <span
-        style={{
-          width: "10px",
-          height: "10px",
-          borderRadius: "50%",
-          backgroundColor: statusColor,
-          flexShrink: 0,
-        }}
+        className={`agent-status-dot${agent.is_active ? " active" : ""}`}
       />
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <strong>{agent.name}</strong>
-        <span
-          style={{
-            marginLeft: "8px",
-            fontSize: "0.75rem",
-            padding: "2px 6px",
-            borderRadius: "4px",
-            background: "var(--md-sys-color-tertiary-container, #e0e0e0)",
-          }}
-        >
-          {agent.agent_type}
-        </span>
+      <div className="agent-row-info">
+        <div className="agent-row-header">
+          <strong>{agent.name}</strong>
+          <span className="agent-type-chip">{agent.agent_type}</span>
+          {agent.model_override ? (
+            <span className="agent-model-chip">{agent.model_override}</span>
+          ) : null}
+        </div>
+        <div className="agent-row-meta">
+          <span className="agent-role-name">{agent.role.name}</span>
+          {agent.role.description ? (
+            <span className="agent-role-desc">{agent.role.description}</span>
+          ) : null}
+        </div>
       </div>
-      <span
-        style={{
-          fontSize: "0.8125rem",
-          color: "var(--md-sys-color-on-surface-variant, #666)",
-        }}
-      >
-        {agent.role.name}
-      </span>
       <button
         type="button"
         className="button danger small"
@@ -110,54 +112,22 @@ function TaskRow({ task, agents }: TaskRowProps) {
   const assignedAgent = agents.find((a) => a.id === task.assigned_agent_id);
 
   return (
-    <div
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: "12px",
-        padding: "12px",
-        borderBottom: "1px solid var(--md-sys-color-outline-variant, #eee)",
-      }}
-    >
+    <div className="task-row">
       <span
-        style={{
-          fontSize: "0.75rem",
-          padding: "2px 8px",
-          borderRadius: "4px",
-          color: "#fff",
-          backgroundColor: TASK_STATUS_COLORS[task.status],
-          flexShrink: 0,
-        }}
+        className="task-status-badge"
+        style={{ backgroundColor: TASK_STATUS_COLORS[task.status] }}
       >
         {task.status}
       </span>
-      <div style={{ flex: 1, minWidth: 0 }}>
+      <div className="task-row-info">
         <strong>{task.title}</strong>
         {task.description ? (
-          <p
-            style={{
-              margin: "4px 0 0 0",
-              fontSize: "0.8125rem",
-              color: "var(--md-sys-color-on-surface-variant, #666)",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
-          >
-            {task.description}
-          </p>
+          <p className="task-row-desc">{task.description}</p>
         ) : null}
       </div>
-      <div
-        style={{
-          textAlign: "right",
-          fontSize: "0.75rem",
-          color: "var(--md-sys-color-on-surface-variant, #999)",
-          flexShrink: 0,
-        }}
-      >
-        <div>{assignedAgent?.name ?? "Unassigned"}</div>
-        <div>{formatTimestamp(task.created_at)}</div>
+      <div className="task-row-meta">
+        <span>{assignedAgent?.name ?? "Unassigned"}</span>
+        <span>{formatTimestamp(task.created_at)}</span>
       </div>
     </div>
   );
@@ -409,7 +379,14 @@ export function DepartmentDetailPage() {
   const safeDeptId = deptId ?? "";
   const queryClient = useQueryClient();
 
-  usePageTitle("Department Detail");
+  const deptQuery = useQuery({
+    queryKey: projectQueryKeys.departments.detail(safeProjectId, safeDeptId),
+    queryFn: () => getDepartment(safeProjectId, safeDeptId),
+    enabled: safeProjectId.length > 0 && safeDeptId.length > 0,
+  });
+
+  const dept: Department | undefined = deptQuery.data;
+  usePageTitle(dept?.name ?? "Department");
 
   const [showAddAgent, setShowAddAgent] = useState(false);
   const [showAddTask, setShowAddTask] = useState(false);
@@ -457,7 +434,12 @@ export function DepartmentDetailPage() {
 
   return (
     <PageShell
-      title="Department Detail"
+      title={dept?.name ?? "Department"}
+      description={
+        dept
+          ? `${formatCategory(dept.category)}${dept.description ? ` — ${dept.description}` : ""}`
+          : undefined
+      }
       actions={
         <Link
           to={`/projects/${encodeURIComponent(safeProjectId)}`}
@@ -468,6 +450,14 @@ export function DepartmentDetailPage() {
         </Link>
       }
     >
+      {/* Department Info */}
+      {dept?.workdir ? (
+        <div className="dept-info-bar">
+          <span className="dept-info-label">Working Directory</span>
+          <code className="dept-info-path">{dept.workdir}</code>
+        </div>
+      ) : null}
+
       {/* Agents Section */}
       <section className="section-card">
         <div

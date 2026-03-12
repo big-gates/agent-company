@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useParams } from "react-router-dom";
+import { useParams, Link } from "react-router-dom";
 import { useState } from "react";
 
 import {
@@ -326,6 +326,15 @@ export function ProposalListPage() {
     <PageShell
       title="Proposals"
       description={`${String(pending.length)} pending, ${String(resolved.length)} resolved`}
+      actions={
+        <Link
+          to={`/projects/${encodeURIComponent(safeProjectId)}`}
+          className="button secondary"
+          style={{ textDecoration: "none" }}
+        >
+          Back to Project
+        </Link>
+      }
     >
       {/* Pending Proposals */}
       <section>

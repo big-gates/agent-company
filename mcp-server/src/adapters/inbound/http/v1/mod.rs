@@ -2,11 +2,12 @@ use std::path::PathBuf;
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::IntoResponse,
     routing::{get, post},
 };
+use serde::Deserialize;
 use chrono::Utc;
 use serde_json::json;
 use tracing::error;
@@ -50,6 +51,7 @@ fn system_routes() -> Router<AppState> {
     Router::new()
         .route("/migration/status", get(migration_status))
         .route("/migration/run", post(run_migration))
+        .route("/browse-directories", get(browse_directories))
 }
 
 fn project_routes() -> Router<AppState> {
@@ -1073,4 +1075,112 @@ async fn get_project_graph(
     )
     .await?;
     Ok(Json(graph))
+}
+
+// ---------------------------------------------------------------------------
+// Browse directories handler
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+struct BrowseQuery {
+    path: Option<String>,
+}
+
+async fn browse_directories(
+    Query(query): Query<BrowseQuery>,
+) -> impl IntoResponse {
+    let input = query.path.unwrap_or_default();
+
+    // Expand ~ to home directory
+    let expanded = if input.starts_with('~') {
+        if let Ok(home) = std::env::var("HOME") {
+            format!("{}{}", home, &input[1..])
+        } else {
+            input.clone()
+        }
+    } else {
+        input.clone()
+    };
+
+    let path = PathBuf::from(&expanded);
+
+    // Determine the parent dir to scan and the prefix to filter by
+    let (scan_dir, prefix) = if path.is_dir() && expanded.ends_with('/') {
+        // User typed a complete directory with trailing slash — list its children
+        (path.clone(), String::new())
+    } else if path.is_dir() {
+        // Complete directory without trailing slash — list children
+        (path.clone(), String::new())
+    } else {
+        // Partial path — scan parent, filter by filename prefix
+        let parent = path.parent().unwrap_or(&path).to_path_buf();
+        let prefix = path
+            .file_name()
+            .map(|f| f.to_string_lossy().to_string())
+            .unwrap_or_default();
+        (parent, prefix)
+    };
+
+    let mut entries: Vec<serde_json::Value> = Vec::new();
+
+    let Ok(mut read_dir) = tokio::fs::read_dir(&scan_dir).await else {
+        return Json(json!({
+            "entries": entries,
+            "parent": scan_dir.to_string_lossy(),
+        }));
+    };
+
+    let prefix_lower = prefix.to_lowercase();
+
+    while let Ok(Some(entry)) = read_dir.next_entry().await {
+        let name = entry.file_name().to_string_lossy().to_string();
+
+        // Skip hidden files unless user explicitly typed a dot prefix
+        if name.starts_with('.') && !prefix.starts_with('.') {
+            continue;
+        }
+
+        // Filter by prefix
+        if !prefix.is_empty() && !name.to_lowercase().starts_with(&prefix_lower) {
+            continue;
+        }
+
+        let Ok(file_type) = entry.file_type().await else {
+            continue;
+        };
+
+        let is_dir = file_type.is_dir();
+        let full_path = scan_dir.join(&name);
+
+        entries.push(json!({
+            "name": name,
+            "path": full_path.to_string_lossy(),
+            "is_dir": is_dir,
+        }));
+
+        // Limit results
+        if entries.len() >= 50 {
+            break;
+        }
+    }
+
+    // Sort: directories first, then alphabetical
+    entries.sort_by(|a, b| {
+        let a_dir = a["is_dir"].as_bool().unwrap_or(false);
+        let b_dir = b["is_dir"].as_bool().unwrap_or(false);
+        match (a_dir, b_dir) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            _ => {
+                let a_name = a["name"].as_str().unwrap_or("");
+                let b_name = b["name"].as_str().unwrap_or("");
+                a_name.to_lowercase().cmp(&b_name.to_lowercase())
+            }
+        }
+    });
+
+    Json(json!({
+        "entries": entries,
+        "parent": scan_dir.to_string_lossy(),
+    }))
 }
