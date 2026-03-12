@@ -59,10 +59,22 @@ struct LegacyAgentsFile {
     workdirs: std::collections::HashMap<String, LegacyWorkdirAgents>,
 }
 
+/// The workdir value can be either `[...agents]` (array directly)
+/// or `{ "agents": [...] }` (wrapped object). Support both.
 #[derive(Debug, Deserialize)]
-struct LegacyWorkdirAgents {
-    #[serde(default)]
-    agents: Vec<LegacyAgent>,
+#[serde(untagged)]
+enum LegacyWorkdirAgents {
+    Array(Vec<LegacyAgent>),
+    Object { #[serde(default)] agents: Vec<LegacyAgent> },
+}
+
+impl LegacyWorkdirAgents {
+    fn agents(self) -> Vec<LegacyAgent> {
+        match self {
+            Self::Array(v) => v,
+            Self::Object { agents } => agents,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -72,7 +84,7 @@ struct LegacyAgent {
     id: Option<String>,
     #[serde(default)]
     display_name: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "type")]
     agent_type: Option<String>,
     #[serde(default)]
     org_level: Option<String>,
@@ -226,7 +238,7 @@ async fn perform_migration(
     };
 
     // 2. Read legacy agents
-    let legacy_agents_file = if agents_path.exists() {
+    let mut legacy_agents_file = if agents_path.exists() {
         let raw = tokio::fs::read_to_string(agents_path).await?;
         serde_json::from_str::<LegacyAgentsFile>(&raw)
             .context("failed to parse legacy agents.json")?
@@ -318,8 +330,8 @@ async fn perform_migration(
         departments_created += 1;
 
         // 5. Migrate agents for this workdir
-        if let Some(workdir_agents) = legacy_agents_file.workdirs.get(workdir_str) {
-            for legacy_agent in &workdir_agents.agents {
+        if let Some(workdir_agents) = legacy_agents_file.workdirs.remove(workdir_str) {
+            for legacy_agent in &workdir_agents.agents() {
                 let agent_type = legacy_agent
                     .agent_type
                     .as_deref()

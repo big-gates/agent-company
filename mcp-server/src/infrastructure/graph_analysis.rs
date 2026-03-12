@@ -21,7 +21,7 @@ use crate::adapters::outbound::persistence::{
 };
 use crate::domain::project::direction_graph::*;
 use crate::domain::project::entities::*;
-use crate::domain::project::episode::{Episode, EpisodeOutcome};
+use crate::domain::project::episode::Episode;
 use crate::domain::project::task::TaskStatus;
 
 // ---------------------------------------------------------------------------
@@ -528,6 +528,7 @@ fn predict_expansions(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::project::episode::EpisodeOutcome;
     use chrono::Utc;
 
     fn make_episode(success: bool, days_ago: i64) -> Episode {
