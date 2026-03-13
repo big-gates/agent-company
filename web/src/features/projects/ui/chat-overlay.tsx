@@ -41,6 +41,47 @@ interface ChatOverlayProps {
 }
 
 // ---------------------------------------------------------------------------
+// Session persistence helpers
+// ---------------------------------------------------------------------------
+
+interface StoredMessage {
+  id: string;
+  role: "user" | "system";
+  content: string;
+  tasks?: TaskAssignment[];
+  reasoning?: string;
+  timestamp: string; // ISO string
+}
+
+const MAX_STORED_MESSAGES = 100;
+
+function chatStorageKey(projectId: string): string {
+  return `chat-messages:${projectId}`;
+}
+
+function loadMessages(projectId: string): ChatMessage[] {
+  try {
+    const raw = sessionStorage.getItem(chatStorageKey(projectId));
+    if (!raw) return [];
+    const stored: StoredMessage[] = JSON.parse(raw);
+    return stored.map((m) => ({ ...m, timestamp: new Date(m.timestamp) }));
+  } catch {
+    return [];
+  }
+}
+
+function saveMessages(projectId: string, messages: ChatMessage[]) {
+  try {
+    const toStore: StoredMessage[] = messages
+      .slice(-MAX_STORED_MESSAGES)
+      .map((m) => ({ ...m, timestamp: m.timestamp.toISOString() }));
+    sessionStorage.setItem(chatStorageKey(projectId), JSON.stringify(toStore));
+  } catch {
+    // sessionStorage full or unavailable — silently ignore
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
 
@@ -54,7 +95,9 @@ export function ChatOverlay({
   onClearTargets,
 }: ChatOverlayProps) {
   const [input, setInput] = useState("");
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>(() =>
+    loadMessages(projectId),
+  );
   const [showTargets, setShowTargets] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -123,6 +166,11 @@ export function ChatOverlay({
   useEffect(() => {
     scrollToBottom();
   }, [messages, scrollToBottom]);
+
+  // Persist messages to sessionStorage
+  useEffect(() => {
+    saveMessages(projectId, messages);
+  }, [projectId, messages]);
 
   useEffect(() => {
     if (isOpen) {

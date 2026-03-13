@@ -641,8 +641,8 @@ export function ProjectDashboardPage() {
         ) : (
           <div className="dept-grid">
             {summary.departments.map((dept) => {
-              const runningTaskCount = Array.from(
-                executionStore.runningTasks.values(),
+              const runningTaskCount = Object.values(
+                executionStore.runningTasks,
               ).filter((t) => t.deptId === dept.id).length;
               return (
                 <DepartmentCard
