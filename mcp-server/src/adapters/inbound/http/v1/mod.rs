@@ -108,6 +108,7 @@ fn task_routes() -> Router<AppState> {
     Router::new()
         .route("/", get(list_tasks).post(create_task))
         .route("/{task_id}", get(get_task))
+        .route("/{task_id}/retry", post(retry_task))
 }
 
 fn proposal_routes() -> Router<AppState> {
@@ -738,6 +739,26 @@ async fn get_task(
         )
             .into_response()),
     }
+}
+
+async fn retry_task(
+    State(state): State<AppState>,
+    Path((project_id, dept_id, task_id)): Path<(String, String, String)>,
+) -> Result<impl IntoResponse, AppError> {
+    let new_task = state
+        .project_service
+        .retry_task(&project_id, &dept_id, &task_id)
+        .await?;
+
+    // Start execution loop if not already running
+    if !state.project_service.is_project_running(&project_id).await {
+        state
+            .project_service
+            .start_all_department_loops(&project_id, std::time::Duration::from_secs(5))
+            .await;
+    }
+
+    Ok((StatusCode::CREATED, Json(new_task)))
 }
 
 // ---------------------------------------------------------------------------

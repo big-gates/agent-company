@@ -522,6 +522,45 @@ impl ProjectService {
         Ok(task)
     }
 
+    /// Re-create a failed/cancelled task as a new queued task and enqueue it.
+    pub async fn retry_task(
+        &self,
+        project_id: &str,
+        dept_id: &str,
+        task_id: &str,
+    ) -> Result<Task> {
+        let store = self.task_store();
+        let original = store
+            .get_task(project_id, dept_id, task_id)
+            .await?
+            .with_context(|| format!("task not found: {task_id}"))?;
+
+        if original.status != TaskStatus::Failed && original.status != TaskStatus::Cancelled {
+            bail!(
+                "can only retry failed or cancelled tasks (current status: {:?})",
+                original.status
+            );
+        }
+
+        let new_task = self
+            .submit_task(
+                project_id,
+                dept_id,
+                original.title,
+                original.description,
+                &original.assigned_agent_id,
+            )
+            .await?;
+
+        tracing::info!(
+            original_task_id = %task_id,
+            new_task_id = %new_task.id,
+            "retried failed task"
+        );
+
+        Ok(new_task)
+    }
+
     /// Dequeue and execute the next task for a department.
     ///
     /// Returns `Ok(Some(result))` on success, `Ok(None)` if no tasks are

@@ -8,6 +8,7 @@ import {
   getDepartment,
   createAgent,
   createTask,
+  retryTask,
   updateAgent,
   deleteAgent,
 } from "@/shared/api/project-api";
@@ -312,10 +313,13 @@ interface TaskRowProps {
   task: Task;
   agents: Agent[];
   outputLines?: string[];
+  onRetry?: (taskId: string) => void;
+  isRetrying?: boolean;
 }
 
-function TaskRow({ task, agents, outputLines }: TaskRowProps) {
+function TaskRow({ task, agents, outputLines, onRetry, isRetrying }: TaskRowProps) {
   const assignedAgent = agents.find((a) => a.id === task.assigned_agent_id);
+  const canRetry = task.status === "failed" || task.status === "cancelled";
 
   return (
     <div className="task-row">
@@ -327,8 +331,11 @@ function TaskRow({ task, agents, outputLines }: TaskRowProps) {
       </span>
       <div className="task-row-info">
         <strong>{task.title}</strong>
-        {task.description ? (
+        {task.description && task.description !== task.title ? (
           <p className="task-row-desc">{task.description}</p>
+        ) : null}
+        {task.result?.summary ? (
+          <p className="task-row-result">{task.result.summary}</p>
         ) : null}
         {task.status === "running" && outputLines && outputLines.length > 0 ? (
           <div className="task-output-viewer">
@@ -341,6 +348,16 @@ function TaskRow({ task, agents, outputLines }: TaskRowProps) {
       <div className="task-row-meta">
         <span>{assignedAgent?.name ?? "Unassigned"}</span>
         <span>{formatTimestamp(task.created_at)}</span>
+        {canRetry && onRetry ? (
+          <button
+            type="button"
+            className="button small task-retry-btn"
+            onClick={() => onRetry(task.id)}
+            disabled={isRetrying}
+          >
+            {isRetrying ? "Retrying..." : "Retry"}
+          </button>
+        ) : null}
       </div>
     </div>
   );
@@ -612,6 +629,16 @@ export function DepartmentDetailPage() {
     enabled: safeProjectId.length > 0 && safeDeptId.length > 0,
   });
 
+  const retryMutation = useMutation({
+    mutationFn: (taskId: string) =>
+      retryTask(safeProjectId, safeDeptId, taskId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.tasks.all(safeProjectId, safeDeptId),
+      });
+    },
+  });
+
   const executionStore = useExecutionStore();
 
   const handleWsEvent = useCallback(
@@ -795,6 +822,11 @@ export function DepartmentDetailPage() {
             task={task}
             agents={agents}
             outputLines={executionStore.taskOutputs.get(task.id)}
+            onRetry={(taskId) => retryMutation.mutate(taskId)}
+            isRetrying={
+              retryMutation.isPending &&
+              retryMutation.variables === task.id
+            }
           />
         ))}
       </section>

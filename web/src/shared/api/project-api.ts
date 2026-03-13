@@ -301,6 +301,20 @@ export async function createTask(
   );
 }
 
+export async function retryTask(
+  projectId: string,
+  deptId: string,
+  taskId: string,
+) {
+  const encodedProject = encodeURIComponent(projectId);
+  const encodedDept = encodeURIComponent(deptId);
+  const encodedTask = encodeURIComponent(taskId);
+  return await requestRuntimeJson<Task>(
+    `/api/v1/projects/${encodedProject}/departments/${encodedDept}/tasks/${encodedTask}/retry`,
+    { method: "POST" },
+  );
+}
+
 // --- Dashboard ---
 
 export async function getDashboardSummary(projectId: string) {
