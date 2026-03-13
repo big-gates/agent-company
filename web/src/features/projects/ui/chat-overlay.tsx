@@ -6,7 +6,8 @@ import {
   updateOrchestratorConfig,
 } from "@/shared/api/project-api";
 import type { TaskAssignment } from "@/shared/api/project-api";
-import type { DepartmentOverview, AgentType } from "@/shared/types/project-types";
+import type { DepartmentOverview, AgentType, WsEvent } from "@/shared/types/project-types";
+import { useProjectWebSocket } from "@/shared/ui/hooks/use-project-websocket";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -23,11 +24,12 @@ const ORCHESTRATOR_AGENTS: readonly AgentType[] = [
 
 interface ChatMessage {
   id: string;
-  role: "user" | "system";
+  role: "user" | "system" | "progress";
   content: string;
   tasks?: TaskAssignment[];
   reasoning?: string;
   timestamp: Date;
+  progressType?: "started" | "completed" | "failed" | "stdout";
 }
 
 interface ChatOverlayProps {
@@ -46,11 +48,12 @@ interface ChatOverlayProps {
 
 interface StoredMessage {
   id: string;
-  role: "user" | "system";
+  role: "user" | "system" | "progress";
   content: string;
   tasks?: TaskAssignment[];
   reasoning?: string;
   timestamp: string; // ISO string
+  progressType?: "started" | "completed" | "failed" | "stdout";
 }
 
 const MAX_STORED_MESSAGES = 100;
@@ -142,6 +145,107 @@ export function ChatOverlay({
 
   const isAutoRoute = selectedDeptIds.length === 0;
   const orchEnabled = orchConfig?.enabled ?? true;
+
+  // ---------------------------------------------------------------------------
+  // Resolve agent / dept names from IDs
+  // ---------------------------------------------------------------------------
+
+  const nameMap = useMemo(() => {
+    const agents = new Map<string, string>();
+    const depts = new Map<string, string>();
+    for (const d of departments) {
+      depts.set(d.id, d.name);
+      for (const a of d.agents) {
+        agents.set(a.id, a.name);
+      }
+    }
+    return { agents, depts };
+  }, [departments]);
+
+  // ---------------------------------------------------------------------------
+  // WebSocket: real-time task progress → chat messages
+  // ---------------------------------------------------------------------------
+
+  // Stable message ID per task — always the same so we can update in-place
+  const taskMsgId = useCallback((taskId: string) => `task-progress-${taskId}`, []);
+
+  const handleWsEvent = useCallback(
+    (event: WsEvent) => {
+      if (event.type === "task:started") {
+        const agentName = nameMap.agents.get(event.agentId) ?? "에이전트";
+        const title = event.title ?? "작업";
+        const id = taskMsgId(event.taskId);
+        setMessages((prev) => {
+          // Replace if exists, otherwise append
+          const exists = prev.some((m) => m.id === id);
+          const msg: ChatMessage = {
+            id,
+            role: "progress",
+            content: `${agentName}이(가) '${title}' 작업을 시작했어요`,
+            timestamp: new Date(),
+            progressType: "started",
+          };
+          return exists
+            ? prev.map((m) => (m.id === id ? msg : m))
+            : [...prev, msg];
+        });
+      } else if (event.type === "task:activity") {
+        const agentName = event.agentName || (nameMap.agents.get(event.agentId) ?? "에이전트");
+        const id = taskMsgId(event.taskId);
+        setMessages((prev) => {
+          const msg: ChatMessage = {
+            id,
+            role: "progress",
+            content: `${agentName}: ${event.message}`,
+            timestamp: new Date(),
+            progressType: "stdout",
+          };
+          const exists = prev.some((m) => m.id === id);
+          return exists
+            ? prev.map((m) => (m.id === id ? msg : m))
+            : [...prev, msg];
+        });
+      } else if (event.type === "task:completed") {
+        const agentName = nameMap.agents.get(event.agentId) ?? "에이전트";
+        const summary = event.result?.summary;
+        const id = taskMsgId(event.taskId);
+        setMessages((prev) => {
+          const msg: ChatMessage = {
+            id,
+            role: "progress",
+            content: summary
+              ? `${agentName}이(가) 작업을 마쳤어요 — ${summary}`
+              : `${agentName}이(가) 작업을 마쳤어요`,
+            timestamp: new Date(),
+            progressType: "completed",
+          };
+          const exists = prev.some((m) => m.id === id);
+          return exists
+            ? prev.map((m) => (m.id === id ? msg : m))
+            : [...prev, msg];
+        });
+      } else if (event.type === "task:failed") {
+        const agentName = nameMap.agents.get(event.agentId) ?? "에이전트";
+        const id = taskMsgId(event.taskId);
+        setMessages((prev) => {
+          const msg: ChatMessage = {
+            id,
+            role: "progress",
+            content: `${agentName}이(가) 작업에서 문제가 생겼어요. 다시 시도할 수 있어요.`,
+            timestamp: new Date(),
+            progressType: "failed",
+          };
+          const exists = prev.some((m) => m.id === id);
+          return exists
+            ? prev.map((m) => (m.id === id ? msg : m))
+            : [...prev, msg];
+        });
+      }
+    },
+    [nameMap, taskMsgId],
+  );
+
+  useProjectWebSocket(projectId, { onEvent: handleWsEvent });
 
   const resizeInput = useCallback(() => {
     const textarea = inputRef.current;
@@ -378,31 +482,46 @@ export function ChatOverlay({
         {hasMessages ? (
           <div className="chat-stage">
             <div className="chat-messages">
-              {messages.map((msg) => (
-                <div key={msg.id} className={`chat-msg chat-msg-${msg.role}`}>
-                  <div className="chat-msg-content">{msg.content}</div>
-                  {msg.reasoning ? (
-                    <div className="chat-msg-reasoning">
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, marginTop: "2px" }}>
-                        <circle cx="12" cy="12" r="3" />
-                        <path d="M12 1v4M12 19v4M4.22 4.22l2.83 2.83M16.95 16.95l2.83 2.83M1 12h4M19 12h4M4.22 19.78l2.83-2.83M16.95 7.05l2.83-2.83" />
-                      </svg>
-                      <span>{msg.reasoning}</span>
-                    </div>
-                  ) : null}
-                  {msg.tasks && msg.tasks.length > 0 ? (
-                    <div className="chat-msg-tasks">
-                      {msg.tasks.map((t) => (
-                        <div key={t.task_id} className="chat-task-chip">
-                          <span className="chat-task-dept">{t.department_name}</span>
-                          <span className="chat-task-agent">{t.agent_name}</span>
-                          <span className="chat-task-title">{t.title}</span>
-                        </div>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              ))}
+              {messages.map((msg) =>
+                msg.role === "progress" ? (
+                  <div
+                    key={msg.id}
+                    className={`chat-msg chat-msg-progress${msg.progressType ? ` chat-progress-${msg.progressType}` : ""}`}
+                  >
+                    <span className="chat-progress-icon">
+                      {msg.progressType === "started" && "\u25B6"}
+                      {msg.progressType === "completed" && "\u2714"}
+                      {msg.progressType === "failed" && "\u26A0"}
+                      {msg.progressType === "stdout" && "\u276F"}
+                    </span>
+                    <span className="chat-progress-text">{msg.content}</span>
+                  </div>
+                ) : (
+                  <div key={msg.id} className={`chat-msg chat-msg-${msg.role}`}>
+                    <div className="chat-msg-content">{msg.content}</div>
+                    {msg.reasoning ? (
+                      <div className="chat-msg-reasoning">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, marginTop: "2px" }}>
+                          <circle cx="12" cy="12" r="3" />
+                          <path d="M12 1v4M12 19v4M4.22 4.22l2.83 2.83M16.95 16.95l2.83 2.83M1 12h4M19 12h4M4.22 19.78l2.83-2.83M16.95 7.05l2.83-2.83" />
+                        </svg>
+                        <span>{msg.reasoning}</span>
+                      </div>
+                    ) : null}
+                    {msg.tasks && msg.tasks.length > 0 ? (
+                      <div className="chat-msg-tasks">
+                        {msg.tasks.map((t) => (
+                          <div key={t.task_id} className="chat-task-chip">
+                            <span className="chat-task-dept">{t.department_name}</span>
+                            <span className="chat-task-agent">{t.agent_name}</span>
+                            <span className="chat-task-title">{t.title}</span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ),
+              )}
               <div ref={messagesEndRef} />
             </div>
           </div>

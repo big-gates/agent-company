@@ -468,7 +468,8 @@ body {
   flex: 1;
   min-width: 0;
   height: 100vh;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .content.dashboard-content {
@@ -485,6 +486,8 @@ body {
   display: grid;
   gap: 20px;
   cursor: default;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .page-header {
@@ -515,6 +518,8 @@ body {
   backdrop-filter: blur(16px);
   border-radius: 16px;
   padding: 20px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 /* --- Department grid & cards --- */
@@ -4877,6 +4882,54 @@ body {
   background: rgba(255, 255, 255, 0.06);
   color: var(--ac-ref-color-slate200, #e2e8f0);
   border-bottom-left-radius: 8px;
+}
+
+.chat-msg-progress {
+  align-self: flex-start;
+  max-width: min(720px, 95%);
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  border: none;
+  background: transparent;
+  color: var(--ac-ref-color-slate400, #94a3b8);
+}
+
+.chat-progress-icon {
+  flex-shrink: 0;
+  font-size: 10px;
+  line-height: 1.8;
+  width: 14px;
+  text-align: center;
+}
+
+.chat-progress-text {
+  word-break: break-word;
+}
+
+.chat-progress-started {
+  color: #60a5fa;
+}
+
+.chat-progress-completed {
+  color: #4ade80;
+}
+
+.chat-progress-failed {
+  color: #f87171;
+}
+
+.chat-progress-stdout {
+  color: var(--ac-ref-color-slate500, #64748b);
+  font-size: 11px;
+}
+
+.chat-progress-stdout .chat-progress-text {
+  font-family: "SF Mono", "Fira Code", "Cascadia Code", monospace;
 }
 
 .chat-msg-content {

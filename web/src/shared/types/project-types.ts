@@ -439,6 +439,16 @@ export type WsEvent =
       line: string;
     }
   | {
+      type: "task:activity";
+      projectId: string;
+      departmentId: string;
+      taskId: string;
+      agentId: string;
+      agentName: string;
+      activity: "file" | "action" | "thinking";
+      message: string;
+    }
+  | {
       type: "chat:response";
       projectId: string;
       message: string;

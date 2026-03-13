@@ -21,6 +21,9 @@ const MAX_EXTRACTED_FILES: usize = 50;
 /// Default execution timeout in seconds if the department doesn't specify one.
 const DEFAULT_TIMEOUT_SEC: u64 = 600;
 
+/// Minimum interval between `task:activity` WS events (seconds).
+const ACTIVITY_INTERVAL_SECS: u64 = 3;
+
 // ---------------------------------------------------------------------------
 // TaskExecutor
 // ---------------------------------------------------------------------------
@@ -92,22 +95,24 @@ impl TaskExecutor {
             .take()
             .with_context(|| "Failed to capture stderr")?;
 
-        // 3. Spawn stdout reader
+        // 3. Spawn stdout reader (broadcasts raw lines + parsed activity events)
         let tx_out = push_tx.clone();
         let task_id_out = task.id.clone();
         let project_id_out = project_id.to_string();
         let dept_id_out = dept_id.to_string();
         let agent_id_out = agent_id.to_string();
+        let agent_name_out = agent.name.clone();
         let stdout_handle = tokio::spawn(async move {
             let mut reader = BufReader::new(stdout).lines();
             let mut lines: Vec<String> = Vec::new();
             let mut total_bytes: usize = 0;
+            let mut last_activity = Instant::now() - Duration::from_secs(ACTIVITY_INTERVAL_SECS);
             loop {
                 match reader.next_line().await {
                     Ok(Some(line)) => {
                         if total_bytes < MAX_OUTPUT_BYTES {
                             total_bytes += line.len();
-                            // Broadcast structured JSON — ignore errors (no subscribers is fine)
+                            // Broadcast raw line
                             let msg = serde_json::json!({
                                 "type": "agent:stdout",
                                 "projectId": project_id_out,
@@ -117,6 +122,25 @@ impl TaskExecutor {
                                 "line": line,
                             });
                             let _ = tx_out.send(msg.to_string());
+
+                            // Emit activity event if line is meaningful and rate-limit allows
+                            if last_activity.elapsed() >= Duration::from_secs(ACTIVITY_INTERVAL_SECS) {
+                                if let Some(activity) = classify_activity_line(&line) {
+                                    let activity_msg = serde_json::json!({
+                                        "type": "task:activity",
+                                        "projectId": project_id_out,
+                                        "departmentId": dept_id_out,
+                                        "taskId": task_id_out,
+                                        "agentId": agent_id_out,
+                                        "agentName": agent_name_out,
+                                        "activity": activity.kind,
+                                        "message": activity.message,
+                                    });
+                                    let _ = tx_out.send(activity_msg.to_string());
+                                    last_activity = Instant::now();
+                                }
+                            }
+
                             lines.push(line);
                         }
                     }
@@ -267,6 +291,138 @@ impl TaskExecutor {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Activity detection — parses agent stdout to emit structured progress events
+// ---------------------------------------------------------------------------
+
+struct ActivityLine {
+    kind: &'static str,
+    message: String,
+}
+
+/// Source extensions used for file-path detection.
+const FILE_EXTENSIONS: &[&str] = &[
+    ".rs", ".ts", ".tsx", ".py", ".js", ".jsx", ".json", ".md", ".toml",
+    ".yaml", ".yml", ".css", ".html", ".sql", ".sh", ".go", ".java",
+    ".swift", ".kt", ".rb", ".cpp", ".c", ".h",
+];
+
+/// Classify a stdout line into an activity event, or `None` if the line is
+/// noise (blank, code fences, indented code, repeated separators, etc.).
+fn classify_activity_line(line: &str) -> Option<ActivityLine> {
+    let trimmed = line.trim();
+
+    // Skip empty / noise
+    if trimmed.is_empty()
+        || trimmed.starts_with("```")
+        || trimmed.starts_with("---")
+        || trimmed.starts_with("===")
+        || trimmed.starts_with("|||")
+        || trimmed.chars().all(|c| c == '-' || c == '=' || c == ' ')
+    {
+        return None;
+    }
+
+    // Skip indented code (4+ spaces or tab at start)
+    if line.starts_with("    ") || line.starts_with('\t') {
+        return None;
+    }
+
+    // Skip JSON/code-like lines
+    if trimmed.starts_with('{') || trimmed.starts_with('[') || trimmed.starts_with("//") {
+        return None;
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+
+    // Detect file operations
+    let file_keywords = ["creat", "writ", "edit", "modif", "updat", "delet", "remov", "read"];
+    let has_file_keyword = file_keywords.iter().any(|kw| lower.contains(kw));
+    let has_file_path = trimmed.split_whitespace().any(|tok| {
+        let cleaned = tok.trim_matches(|c: char| {
+            c == '\'' || c == '"' || c == '`' || c == ',' || c == ':' || c == '('  || c == ')'
+        });
+        FILE_EXTENSIONS.iter().any(|ext| cleaned.ends_with(ext))
+            || (cleaned.contains('/') && cleaned.len() > 3 && !cleaned.starts_with("http"))
+    });
+
+    if has_file_keyword && has_file_path {
+        // Extract the file path token for a cleaner message
+        let path = extract_path_token(trimmed).unwrap_or(trimmed);
+        let msg = truncate_str(&format!("{} 파일을 수정하고 있어요", path), 200);
+        return Some(ActivityLine { kind: "file", message: msg });
+    }
+
+    // Detect build/test/install actions
+    let action_patterns: &[(&[&str], &str)] = &[
+        (&["running", "executing", "exec "], "명령을 실행하고 있어요"),
+        (&["installing", "install "], "패키지를 설치하고 있어요"),
+        (&["building", "compil", "bundl"], "빌드를 진행하고 있어요"),
+        (&["testing", "test ", "running test"], "테스트를 실행하고 있어요"),
+        (&["analyzing", "analyz", "scanning"], "코드를 분석하고 있어요"),
+        (&["searching", "looking", "finding"], "코드를 탐색하고 있어요"),
+        (&["refactor"], "코드를 리팩토링하고 있어요"),
+        (&["deploy", "publish"], "배포를 준비하고 있어요"),
+    ];
+
+    for (keywords, msg) in action_patterns {
+        if keywords.iter().any(|kw| lower.contains(kw)) {
+            return Some(ActivityLine {
+                kind: "action",
+                message: msg.to_string(),
+            });
+        }
+    }
+
+    // Detect thinking/reasoning lines (natural language, not code)
+    // Heuristic: starts with uppercase or is a sentence with spaces, no heavy punctuation
+    let word_count = trimmed.split_whitespace().count();
+    if word_count >= 4
+        && word_count <= 40
+        && !trimmed.contains("  ") // not indented/aligned
+        && !trimmed.starts_with('#')
+        && !trimmed.starts_with('*')
+        && !trimmed.starts_with('>')
+    {
+        // Looks like a natural language sentence — send it as-is
+        let msg = truncate_str(trimmed, 200);
+        return Some(ActivityLine {
+            kind: "thinking",
+            message: msg,
+        });
+    }
+
+    None
+}
+
+/// Try to extract a file-path-like token from a line.
+fn extract_path_token(line: &str) -> Option<&str> {
+    for token in line.split_whitespace() {
+        let cleaned = token.trim_matches(|c: char| {
+            c == '\'' || c == '"' || c == '`' || c == ',' || c == ':' || c == '(' || c == ')'
+        });
+        if FILE_EXTENSIONS.iter().any(|ext| cleaned.ends_with(ext)) && cleaned.len() > 3 {
+            return Some(cleaned);
+        }
+        if cleaned.contains('/') && cleaned.len() > 3 && !cleaned.starts_with("http") {
+            return Some(cleaned);
+        }
+    }
+    None
+}
+
+/// Truncate a string to `max` bytes at a char boundary.
+fn truncate_str(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &s[..end])
+}
 
 /// Scan stdout lines for references to changed files.
 ///
@@ -430,5 +586,52 @@ mod tests {
         let lines = vec![long_line];
         let summary = summarize_output(&lines, 5);
         assert!(summary.len() <= 2000);
+    }
+
+    #[test]
+    fn classify_file_activity() {
+        let line = "I'll now edit src/main.rs to fix the bug";
+        let activity = classify_activity_line(line);
+        assert!(activity.is_some());
+        let a = activity.unwrap();
+        assert_eq!(a.kind, "file");
+        assert!(a.message.contains("src/main.rs"));
+    }
+
+    #[test]
+    fn classify_action_activity() {
+        let line = "Installing dependencies for the project";
+        let activity = classify_activity_line(line);
+        assert!(activity.is_some());
+        let a = activity.unwrap();
+        assert_eq!(a.kind, "action");
+        assert!(a.message.contains("패키지"));
+    }
+
+    #[test]
+    fn classify_thinking_activity() {
+        let line = "The current implementation uses a HashMap to store the entries";
+        let activity = classify_activity_line(line);
+        assert!(activity.is_some());
+        let a = activity.unwrap();
+        assert_eq!(a.kind, "thinking");
+    }
+
+    #[test]
+    fn classify_skips_noise() {
+        assert!(classify_activity_line("").is_none());
+        assert!(classify_activity_line("```rust").is_none());
+        assert!(classify_activity_line("---").is_none());
+        assert!(classify_activity_line("    let x = 42;").is_none());
+        assert!(classify_activity_line("{\"key\": \"value\"}").is_none());
+    }
+
+    #[test]
+    fn truncate_str_basic() {
+        let s = "Hello, world!";
+        assert_eq!(truncate_str(s, 100), "Hello, world!");
+        let t = truncate_str(s, 5);
+        assert!(t.len() <= 8); // 5 + "..."
+        assert!(t.ends_with("..."));
     }
 }
