@@ -182,7 +182,7 @@ impl Default for DepartmentSettings {
             tech_stack: Vec::new(),
             rag_enabled: true,
             max_agents: 5,
-            execution_timeout_sec: 600,
+            execution_timeout_sec: 0, // 0 = no timeout (unlimited)
         }
     }
 }
@@ -372,7 +372,7 @@ mod tests {
         assert!(settings.tech_stack.is_empty());
         assert!(settings.rag_enabled);
         assert_eq!(settings.max_agents, 5);
-        assert_eq!(settings.execution_timeout_sec, 600);
+        assert_eq!(settings.execution_timeout_sec, 0);
     }
 
     #[test]

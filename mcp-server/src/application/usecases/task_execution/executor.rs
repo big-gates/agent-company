@@ -175,33 +175,37 @@ impl TaskExecutor {
             lines
         });
 
-        // 5. Wait with timeout
-        let timeout_sec = if dept.settings.execution_timeout_sec > 0 {
-            dept.settings.execution_timeout_sec
-        } else {
-            DEFAULT_TIMEOUT_SEC
-        };
-        let timeout = Duration::from_secs(timeout_sec);
+        // 5. Wait (with optional timeout)
+        // execution_timeout_sec == 0 means no timeout (unlimited).
+        let timeout_sec = dept.settings.execution_timeout_sec;
 
-        let exit_status = tokio::select! {
-            result = child.wait() => {
-                result.with_context(|| format!(
-                    "Failed to wait for {} process (task {})", binary, task.id
-                ))?
-            }
-            _ = tokio::time::sleep(timeout) => {
-                tracing::warn!(
-                    task_id = %task.id,
-                    timeout_sec = timeout_sec,
-                    "Task execution timed out, killing process"
-                );
-                // Best-effort kill
-                let _ = child.kill().await;
-                anyhow::bail!(
-                    "Task {} timed out after {}s",
-                    task.id,
-                    timeout_sec
-                );
+        let exit_status = if timeout_sec == 0 {
+            // No timeout — wait indefinitely
+            child.wait().await.with_context(|| format!(
+                "Failed to wait for {} process (task {})", binary, task.id
+            ))?
+        } else {
+            let secs = if timeout_sec > 0 { timeout_sec } else { DEFAULT_TIMEOUT_SEC };
+            let timeout = Duration::from_secs(secs);
+            tokio::select! {
+                result = child.wait() => {
+                    result.with_context(|| format!(
+                        "Failed to wait for {} process (task {})", binary, task.id
+                    ))?
+                }
+                _ = tokio::time::sleep(timeout) => {
+                    tracing::warn!(
+                        task_id = %task.id,
+                        timeout_sec = secs,
+                        "Task execution timed out, killing process"
+                    );
+                    let _ = child.kill().await;
+                    anyhow::bail!(
+                        "Task {} timed out after {}s",
+                        task.id,
+                        secs
+                    );
+                }
             }
         };
 
