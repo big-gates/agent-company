@@ -69,6 +69,7 @@ fn project_routes() -> Router<AppState> {
         .route("/{project_id}/execution/start", post(start_execution))
         .route("/{project_id}/execution/status", get(execution_status))
         .route("/{project_id}/chat", post(project_chat))
+        .route("/{project_id}/orchestrator", get(get_orchestrator_config).patch(update_orchestrator))
         .route("/{project_id}/graph", get(get_project_graph))
 }
 
@@ -1057,11 +1058,13 @@ async fn project_chat(
             req.target_dept_ids.as_deref(),
             req.target_agent_ids.as_deref(),
             std::time::Duration::from_secs(5),
+            req.orchestrator_type.as_deref(),
+            req.orchestrator_model.as_deref(),
         )
         .await;
 
     match results {
-        Ok(tasks) => {
+        Ok((tasks, orchestrator_reasoning)) => {
             let assignments: Vec<TaskAssignment> = tasks
                 .iter()
                 .map(|(task, dept_name, agent_name)| TaskAssignment {
@@ -1105,6 +1108,7 @@ async fn project_chat(
                 Json(ChatResponse {
                     tasks_created: assignments,
                     summary,
+                    orchestrator_reasoning,
                 }),
             )
                 .into_response())
@@ -1122,6 +1126,48 @@ async fn project_chat(
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Orchestrator handlers
+// ---------------------------------------------------------------------------
+
+async fn get_orchestrator_config(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let config = state
+        .project_service
+        .get_orchestrator_config(&project_id)
+        .await?;
+
+    Ok(Json(json!({
+        "enabled": config.enabled,
+        "agent_type": config.agent_type,
+        "model_override": config.model_override,
+    })))
+}
+
+async fn update_orchestrator(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Json(req): Json<crate::application::dto::project::UpdateOrchestratorRequest>,
+) -> Result<impl IntoResponse, AppError> {
+    let config = state
+        .project_service
+        .update_orchestrator_config(
+            &project_id,
+            req.enabled,
+            req.agent_type.as_deref(),
+            req.model_override.as_deref(),
+        )
+        .await?;
+
+    Ok(Json(json!({
+        "enabled": config.enabled,
+        "agent_type": config.agent_type,
+        "model_override": config.model_override,
+    })))
 }
 
 // ---------------------------------------------------------------------------

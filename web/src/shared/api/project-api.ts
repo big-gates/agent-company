@@ -419,6 +419,7 @@ export interface TaskAssignment {
 export interface ChatResponse {
   tasks_created: TaskAssignment[];
   summary: string;
+  orchestrator_reasoning?: string;
 }
 
 export async function sendChatMessage(
@@ -426,6 +427,8 @@ export async function sendChatMessage(
   message: string,
   targetDeptIds?: string[],
   targetAgentIds?: string[],
+  orchestratorType?: string,
+  orchestratorModel?: string,
 ) {
   const encodedProject = encodeURIComponent(projectId);
   return await requestRuntimeJson<ChatResponse>(
@@ -436,7 +439,42 @@ export async function sendChatMessage(
         message,
         target_dept_ids: targetDeptIds ?? null,
         target_agent_ids: targetAgentIds ?? null,
+        orchestrator_type: orchestratorType ?? null,
+        orchestrator_model: orchestratorModel ?? null,
       }),
+    },
+  );
+}
+
+// --- Orchestrator ---
+
+export interface OrchestratorConfigResponse {
+  enabled: boolean;
+  agent_type: string;
+  model_override: string | null;
+}
+
+export async function getOrchestratorConfig(projectId: string) {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<OrchestratorConfigResponse>(
+    `/api/v1/projects/${encoded}/orchestrator`,
+  );
+}
+
+export async function updateOrchestratorConfig(
+  projectId: string,
+  data: {
+    enabled?: boolean;
+    agent_type?: string;
+    model_override?: string;
+  },
+) {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<OrchestratorConfigResponse>(
+    `/api/v1/projects/${encoded}/orchestrator`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(data),
     },
   );
 }

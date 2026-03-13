@@ -1,8 +1,12 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
-import { useMutation } from "@tanstack/react-query";
-import { sendChatMessage } from "@/shared/api/project-api";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  sendChatMessage,
+  getOrchestratorConfig,
+  updateOrchestratorConfig,
+} from "@/shared/api/project-api";
 import type { TaskAssignment } from "@/shared/api/project-api";
-import type { DepartmentOverview } from "@/shared/types/project-types";
+import type { DepartmentOverview, AgentType } from "@/shared/types/project-types";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -11,11 +15,18 @@ import type { DepartmentOverview } from "@/shared/types/project-types";
 const CHAT_INPUT_MIN_HEIGHT = 56;
 const CHAT_INPUT_MAX_HEIGHT = 180;
 
+const ORCHESTRATOR_AGENTS: readonly AgentType[] = [
+  "claude",
+  "codex",
+  "gemini",
+] as const;
+
 interface ChatMessage {
   id: string;
   role: "user" | "system";
   content: string;
   tasks?: TaskAssignment[];
+  reasoning?: string;
   timestamp: Date;
 }
 
@@ -47,10 +58,47 @@ export function ChatOverlay({
   const [showTargets, setShowTargets] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const queryClient = useQueryClient();
   const selectedDeptIdSet = useMemo(
     () => new Set(selectedDeptIds),
     [selectedDeptIds],
   );
+
+  // Orchestrator config
+  const orchQuery = useQuery({
+    queryKey: ["projects", projectId, "orchestrator"],
+    queryFn: () => getOrchestratorConfig(projectId),
+    enabled: projectId.length > 0,
+    staleTime: 60_000,
+  });
+
+  const orchConfig = orchQuery.data;
+  const [orchAgentType, setOrchAgentType] = useState<AgentType | null>(null);
+
+  // Sync local orchestrator agent type with server config
+  useEffect(() => {
+    if (orchConfig && orchAgentType === null) {
+      setOrchAgentType(orchConfig.agent_type as AgentType);
+    }
+  }, [orchConfig, orchAgentType]);
+
+  const orchUpdateMutation = useMutation({
+    mutationFn: (agentType: AgentType) =>
+      updateOrchestratorConfig(projectId, { agent_type: agentType }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: ["projects", projectId, "orchestrator"],
+      });
+    },
+  });
+
+  function handleOrchAgentChange(agentType: AgentType) {
+    setOrchAgentType(agentType);
+    orchUpdateMutation.mutate(agentType);
+  }
+
+  const isAutoRoute = selectedDeptIds.length === 0;
+  const orchEnabled = orchConfig?.enabled ?? true;
 
   const resizeInput = useCallback(() => {
     const textarea = inputRef.current;
@@ -114,7 +162,8 @@ export function ChatOverlay({
         selectedDeptIds.length > 0
           ? selectedDeptIds
           : undefined;
-      return sendChatMessage(projectId, message, deptIds);
+      const orchType = isAutoRoute && orchEnabled ? (orchAgentType ?? undefined) : undefined;
+      return sendChatMessage(projectId, message, deptIds, undefined, orchType);
     },
     onSuccess: (data) => {
       const systemMsg: ChatMessage = {
@@ -122,6 +171,7 @@ export function ChatOverlay({
         role: "system",
         content: data.summary,
         tasks: data.tasks_created,
+        reasoning: data.orchestrator_reasoning ?? undefined,
         timestamp: new Date(),
       };
       setMessages((prev) => [...prev, systemMsg]);
@@ -194,6 +244,26 @@ export function ChatOverlay({
             <span className="chat-target-badge">
               {String(selectedDeptIds.length)} dept{selectedDeptIds.length !== 1 ? "s" : ""} selected
             </span>
+          ) : orchEnabled ? (
+            <span className="chat-orch-selector">
+              <svg className="chat-orch-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="12" cy="12" r="3" />
+                <path d="M12 1v4M12 19v4M4.22 4.22l2.83 2.83M16.95 16.95l2.83 2.83M1 12h4M19 12h4M4.22 19.78l2.83-2.83M16.95 7.05l2.83-2.83" />
+              </svg>
+              <select
+                className="chat-orch-select"
+                value={orchAgentType ?? "claude"}
+                onChange={(e) => handleOrchAgentChange(e.target.value as AgentType)}
+                disabled={orchUpdateMutation.isPending}
+                title="Orchestrator AI model"
+              >
+                {ORCHESTRATOR_AGENTS.map((agent) => (
+                  <option key={agent} value={agent}>
+                    {agent}
+                  </option>
+                ))}
+              </select>
+            </span>
           ) : (
             <span className="chat-target-hint">Auto-route</span>
           )}
@@ -263,12 +333,22 @@ export function ChatOverlay({
               {messages.map((msg) => (
                 <div key={msg.id} className={`chat-msg chat-msg-${msg.role}`}>
                   <div className="chat-msg-content">{msg.content}</div>
+                  {msg.reasoning ? (
+                    <div className="chat-msg-reasoning">
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, marginTop: "2px" }}>
+                        <circle cx="12" cy="12" r="3" />
+                        <path d="M12 1v4M12 19v4M4.22 4.22l2.83 2.83M16.95 16.95l2.83 2.83M1 12h4M19 12h4M4.22 19.78l2.83-2.83M16.95 7.05l2.83-2.83" />
+                      </svg>
+                      <span>{msg.reasoning}</span>
+                    </div>
+                  ) : null}
                   {msg.tasks && msg.tasks.length > 0 ? (
                     <div className="chat-msg-tasks">
                       {msg.tasks.map((t) => (
                         <div key={t.task_id} className="chat-task-chip">
                           <span className="chat-task-dept">{t.department_name}</span>
                           <span className="chat-task-agent">{t.agent_name}</span>
+                          <span className="chat-task-title">{t.title}</span>
                         </div>
                       ))}
                     </div>
@@ -287,7 +367,9 @@ export function ChatOverlay({
             placeholder={
               selectedDeptIds.length > 0
                 ? "Describe the task..."
-                : "Describe the task (auto-routes to departments)..."
+                : isAutoRoute && orchEnabled
+                  ? "Describe the task (AI orchestrator analyzes & routes)..."
+                  : "Describe the task (auto-routes to departments)..."
             }
             value={input}
             onChange={(e) => setInput(e.target.value)}

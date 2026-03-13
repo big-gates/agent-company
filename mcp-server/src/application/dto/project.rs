@@ -228,12 +228,31 @@ pub struct ChatRequest {
     pub message: String,
     pub target_dept_ids: Option<Vec<String>>,
     pub target_agent_ids: Option<Vec<String>>,
+    /// Override the orchestrator agent type for this single request.
+    #[serde(default)]
+    pub orchestrator_type: Option<String>,
+    /// Override the orchestrator model for this single request.
+    #[serde(default)]
+    pub orchestrator_model: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct ChatResponse {
     pub tasks_created: Vec<TaskAssignment>,
     pub summary: String,
+    /// Reasoning from the AI orchestrator (if used).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orchestrator_reasoning: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateOrchestratorRequest {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub agent_type: Option<String>,
+    #[serde(default)]
+    pub model_override: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

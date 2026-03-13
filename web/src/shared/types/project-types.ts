@@ -13,6 +13,13 @@ export interface ProjectSettings {
   auto_approve_proposals: boolean;
   cross_department_sharing: boolean;
   notification_level: NotificationLevel;
+  orchestrator: OrchestratorConfig;
+}
+
+export interface OrchestratorConfig {
+  enabled: boolean;
+  agent_type: AgentType;
+  model_override: string | null;
 }
 
 export type NotificationLevel = "all" | "important" | "critical" | "none";

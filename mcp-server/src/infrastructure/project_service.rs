@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, broadcast};
 use uuid::Uuid;
 
@@ -31,6 +31,102 @@ use crate::domain::project::entities::*;
 use crate::domain::project::proposal::*;
 use crate::domain::project::shared_context::*;
 use crate::domain::project::task::*;
+
+// ---------------------------------------------------------------------------
+// Orchestrator types
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct OrchestratorResult {
+    pub tasks: Vec<OrchestratorTaskPlan>,
+    pub reasoning: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct OrchestratorTaskPlan {
+    pub department_id: String,
+    pub title: String,
+    pub description: String,
+}
+
+/// Extract JSON object from a string that may contain markdown code fences
+/// or other surrounding text.
+fn extract_json_from_response(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+
+    // Try direct parse first
+    if trimmed.starts_with('{') {
+        if let Some(end) = find_matching_brace(trimmed) {
+            return Some(trimmed[..=end].to_string());
+        }
+    }
+
+    // Try extracting from markdown code fence
+    if let Some(start) = trimmed.find("```json") {
+        let after = &trimmed[start + 7..];
+        if let Some(end) = after.find("```") {
+            let json_str = after[..end].trim();
+            return Some(json_str.to_string());
+        }
+    }
+    if let Some(start) = trimmed.find("```") {
+        let after = &trimmed[start + 3..];
+        // Skip optional language tag on the same line
+        let after = if let Some(nl) = after.find('\n') {
+            &after[nl + 1..]
+        } else {
+            after
+        };
+        if let Some(end) = after.find("```") {
+            let json_str = after[..end].trim();
+            if json_str.starts_with('{') {
+                return Some(json_str.to_string());
+            }
+        }
+    }
+
+    // Last resort: find first { and last }
+    let first_brace = trimmed.find('{')?;
+    let last_brace = trimmed.rfind('}')?;
+    if first_brace < last_brace {
+        Some(trimmed[first_brace..=last_brace].to_string())
+    } else {
+        None
+    }
+}
+
+/// Find the index of the matching closing brace for an opening brace at index 0.
+fn find_matching_brace(s: &str) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut in_string = false;
+    let mut escape_next = false;
+    for (i, ch) in s.char_indices() {
+        if escape_next {
+            escape_next = false;
+            continue;
+        }
+        if ch == '\\' && in_string {
+            escape_next = true;
+            continue;
+        }
+        if ch == '"' {
+            in_string = !in_string;
+            continue;
+        }
+        if in_string {
+            continue;
+        }
+        if ch == '{' {
+            depth += 1;
+        } else if ch == '}' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
 
 // ---------------------------------------------------------------------------
 // DashboardData
@@ -709,7 +805,9 @@ impl ProjectService {
         message: &str,
         target_dept_ids: Option<&[String]>,
         target_agent_ids: Option<&[String]>,
-    ) -> Result<Vec<(Task, String, String)>> {
+        orchestrator_type_override: Option<&str>,
+        orchestrator_model_override: Option<&str>,
+    ) -> Result<(Vec<(Task, String, String)>, Option<String>)> {
         let dept_store = self.department_store();
         let agent_store = self.agent_store();
 
@@ -722,7 +820,10 @@ impl ProjectService {
             anyhow::bail!("no departments in project");
         }
 
-        // Determine which departments to target
+        // Determine which departments to target and per-department task info
+        let mut orchestrator_reasoning: Option<String> = None;
+        let mut ai_task_plan: Option<Vec<OrchestratorTaskPlan>> = None;
+
         let target_depts = if let Some(ids) = target_dept_ids {
             if ids.is_empty() {
                 all_depts.clone()
@@ -734,13 +835,56 @@ impl ProjectService {
                     .collect::<Vec<_>>()
             }
         } else {
-            // Auto-route: match message keywords to department categories
-            let matched = self.match_departments_by_intent(message, &all_depts);
-            if matched.is_empty() {
-                // Fallback: send to all departments
-                all_depts.clone()
+            // Try AI orchestration first, fall back to keyword matching
+            let project = self
+                .project_store()
+                .get_project(project_id)
+                .await
+                .ok()
+                .flatten();
+            let orch_config = project.as_ref().map(|p| &p.settings.orchestrator);
+            let orch_enabled = orch_config.is_some_and(|c| c.enabled);
+
+            if orch_enabled {
+                let config = orch_config.unwrap();
+                let agent_type = orchestrator_type_override
+                    .and_then(|s| s.parse::<AgentType>().ok())
+                    .unwrap_or_else(|| config.agent_type.clone());
+                let model = orchestrator_model_override
+                    .map(String::from)
+                    .or_else(|| config.model_override.clone());
+
+                match self
+                    .orchestrate_with_ai(message, &all_depts, &agent_type, model.as_deref())
+                    .await
+                {
+                    Ok(result) => {
+                        orchestrator_reasoning = Some(result.reasoning.clone());
+                        let matched: Vec<Department> = result
+                            .tasks
+                            .iter()
+                            .filter_map(|t| {
+                                all_depts.iter().find(|d| d.id == t.department_id).cloned()
+                            })
+                            .collect();
+                        if matched.is_empty() {
+                            tracing::warn!("AI orchestrator returned no valid departments, falling back to keyword matching");
+                            let kw = self.match_departments_by_intent(message, &all_depts);
+                            if kw.is_empty() { all_depts.clone() } else { kw }
+                        } else {
+                            ai_task_plan = Some(result.tasks);
+                            matched
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "AI orchestration failed, falling back to keyword matching");
+                        let matched = self.match_departments_by_intent(message, &all_depts);
+                        if matched.is_empty() { all_depts.clone() } else { matched }
+                    }
+                }
             } else {
-                matched
+                let matched = self.match_departments_by_intent(message, &all_depts);
+                if matched.is_empty() { all_depts.clone() } else { matched }
             }
         };
 
@@ -764,7 +908,6 @@ impl ProjectService {
                     .find(|a| a.is_active && agent_ids.contains(&a.id))
                     .or_else(|| agents.iter().find(|a| a.is_active))
             } else {
-                // Prefer an available agent from the scheduler
                 let selected_id = self.scheduler.select_available_agent(&agents).await;
                 match selected_id {
                     Some(ref id) => agents.iter().find(|a| a.id == *id),
@@ -780,12 +923,24 @@ impl ProjectService {
                 }
             };
 
+            // Use AI-generated task title/description if available
+            let (task_title, task_desc) =
+                if let Some(ref plans) = ai_task_plan {
+                    plans
+                        .iter()
+                        .find(|p| p.department_id == dept.id)
+                        .map(|p| (p.title.clone(), p.description.clone()))
+                        .unwrap_or_else(|| (message.to_string(), message.to_string()))
+                } else {
+                    (message.to_string(), message.to_string())
+                };
+
             let task = self
                 .submit_task(
                     project_id,
                     &dept.id,
-                    message.to_string(),
-                    message.to_string(),
+                    task_title,
+                    task_desc,
                     &agent.id,
                 )
                 .await?;
@@ -793,7 +948,7 @@ impl ProjectService {
             results.push((task, dept.name.clone(), agent.name.clone()));
         }
 
-        Ok(results)
+        Ok((results, orchestrator_reasoning))
     }
 
     /// Route a chat message into queued tasks and ensure execution loops
@@ -805,16 +960,25 @@ impl ProjectService {
         target_dept_ids: Option<&[String]>,
         target_agent_ids: Option<&[String]>,
         interval: Duration,
-    ) -> Result<Vec<(Task, String, String)>> {
-        let results = self
-            .route_chat_message(project_id, message, target_dept_ids, target_agent_ids)
+        orchestrator_type_override: Option<&str>,
+        orchestrator_model_override: Option<&str>,
+    ) -> Result<(Vec<(Task, String, String)>, Option<String>)> {
+        let (results, reasoning) = self
+            .route_chat_message(
+                project_id,
+                message,
+                target_dept_ids,
+                target_agent_ids,
+                orchestrator_type_override,
+                orchestrator_model_override,
+            )
             .await?;
 
         if !results.is_empty() && !self.is_project_running(project_id).await {
             self.start_all_department_loops(project_id, interval).await;
         }
 
-        Ok(results)
+        Ok((results, reasoning))
     }
 
     /// Simple keyword-based intent matching against department categories.
@@ -901,6 +1065,170 @@ impl ProjectService {
             .take(3)
             .map(|(_, dept)| dept.clone())
             .collect()
+    }
+
+    /// Use an AI agent to analyze user intent and produce a structured routing plan.
+    async fn orchestrate_with_ai(
+        &self,
+        message: &str,
+        departments: &[Department],
+        agent_type: &AgentType,
+        model_override: Option<&str>,
+    ) -> Result<OrchestratorResult> {
+        // Build the department list for the prompt
+        let dept_list: String = departments
+            .iter()
+            .map(|d| {
+                let desc = d.description.as_deref().unwrap_or("(no description)");
+                format!(
+                    "- id: \"{}\", name: \"{}\", category: \"{}\", description: \"{}\"",
+                    d.id, d.name, d.category, desc
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let prompt = format!(
+            r#"You are an orchestrator for a virtual AI company. Analyze the user's request and decide which departments should handle it. Break the request into specific sub-tasks per department.
+
+Available departments:
+{dept_list}
+
+User request: "{message}"
+
+Respond ONLY with valid JSON (no markdown, no explanation outside JSON):
+{{
+  "tasks": [
+    {{
+      "department_id": "<department id from the list>",
+      "title": "<concise task title>",
+      "description": "<detailed task description for the assigned agent>"
+    }}
+  ],
+  "reasoning": "<brief explanation of your routing decision>"
+}}
+
+Rules:
+- Only use department IDs from the list above.
+- Create 1 task per relevant department (not all departments, only those needed).
+- Task titles should be concise (under 80 chars).
+- Task descriptions should be actionable and specific.
+- If the request is ambiguous, route to the most likely department."#,
+        );
+
+        let binary = match agent_type {
+            AgentType::Claude => "claude",
+            AgentType::Codex => "codex",
+            AgentType::Gemini => "gemini",
+        };
+
+        let mut args: Vec<String> = vec!["-p".to_string()];
+
+        // Add model override if specified
+        if let Some(model) = model_override {
+            match agent_type {
+                AgentType::Claude => {
+                    args.push("--model".to_string());
+                    args.push(model.to_string());
+                }
+                AgentType::Gemini => {
+                    args.push("--model".to_string());
+                    args.push(model.to_string());
+                }
+                AgentType::Codex => {
+                    args.push("--model".to_string());
+                    args.push(model.to_string());
+                }
+            }
+        }
+
+        args.push(prompt);
+
+        tracing::info!(
+            binary = binary,
+            agent_type = %agent_type,
+            "Spawning AI orchestrator to analyze intent"
+        );
+
+        let output = tokio::process::Command::new(binary)
+            .args(&args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .await
+            .with_context(|| format!("failed to spawn orchestrator binary: {binary}"))?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            bail!("orchestrator process failed (exit {}): {}", output.status, stderr.chars().take(500).collect::<String>());
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+
+        // Extract JSON from response (handle possible markdown code fences)
+        let json_str = extract_json_from_response(&stdout)
+            .with_context(|| "failed to extract JSON from orchestrator response")?;
+
+        let result: OrchestratorResult = serde_json::from_str(&json_str)
+            .with_context(|| format!("failed to parse orchestrator JSON: {}", json_str.chars().take(300).collect::<String>()))?;
+
+        tracing::info!(
+            tasks = result.tasks.len(),
+            reasoning = %result.reasoning,
+            "AI orchestrator routing complete"
+        );
+
+        Ok(result)
+    }
+
+    /// Get the orchestrator configuration for a project.
+    pub async fn get_orchestrator_config(
+        &self,
+        project_id: &str,
+    ) -> Result<OrchestratorConfig> {
+        let project = self
+            .project_store()
+            .get_project(project_id)
+            .await?
+            .with_context(|| format!("project not found: {project_id}"))?;
+        Ok(project.settings.orchestrator)
+    }
+
+    /// Update the orchestrator configuration for a project.
+    pub async fn update_orchestrator_config(
+        &self,
+        project_id: &str,
+        enabled: Option<bool>,
+        agent_type: Option<&str>,
+        model_override: Option<&str>,
+    ) -> Result<OrchestratorConfig> {
+        let store = self.project_store();
+        let mut project = store
+            .get_project(project_id)
+            .await?
+            .with_context(|| format!("project not found: {project_id}"))?;
+
+        if let Some(e) = enabled {
+            project.settings.orchestrator.enabled = e;
+        }
+        if let Some(at) = agent_type {
+            project.settings.orchestrator.agent_type = at
+                .parse::<AgentType>()
+                .map_err(|e| anyhow::anyhow!(e))?;
+        }
+        if let Some(m) = model_override {
+            project.settings.orchestrator.model_override = if m.is_empty() {
+                None
+            } else {
+                Some(m.to_string())
+            };
+        }
+
+        project.updated_at = Utc::now();
+        store.save_project(&project).await?;
+
+        Ok(project.settings.orchestrator)
     }
 
     /// Build an aggregated dashboard view for a project.
@@ -1221,13 +1549,15 @@ mod tests {
             .await
             .unwrap();
 
-        let results = service
+        let (results, _reasoning) = service
             .route_chat_message_and_start_execution(
                 &project.id,
                 "Implement API endpoint",
                 Some(std::slice::from_ref(&dept.id)),
                 None,
                 Duration::from_secs(5),
+                None,
+                None,
             )
             .await
             .unwrap();

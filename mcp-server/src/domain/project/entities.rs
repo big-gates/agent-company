@@ -30,6 +30,7 @@ pub struct ProjectSettings {
     pub auto_approve_proposals: bool,
     pub cross_department_sharing: bool,
     pub notification_level: NotificationLevel,
+    pub orchestrator: OrchestratorConfig,
 }
 
 impl Default for ProjectSettings {
@@ -38,6 +39,30 @@ impl Default for ProjectSettings {
             auto_approve_proposals: false,
             cross_department_sharing: true,
             notification_level: NotificationLevel::Important,
+            orchestrator: OrchestratorConfig::default(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// OrchestratorConfig
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OrchestratorConfig {
+    pub enabled: bool,
+    pub agent_type: AgentType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_override: Option<String>,
+}
+
+impl Default for OrchestratorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            agent_type: AgentType::Claude,
+            model_override: None,
         }
     }
 }
@@ -314,6 +339,31 @@ mod tests {
         assert!(!settings.auto_approve_proposals);
         assert!(settings.cross_department_sharing);
         assert_eq!(settings.notification_level, NotificationLevel::Important);
+        assert!(settings.orchestrator.enabled);
+        assert_eq!(settings.orchestrator.agent_type, AgentType::Claude);
+        assert!(settings.orchestrator.model_override.is_none());
+    }
+
+    #[test]
+    fn orchestrator_config_serde_roundtrip() {
+        let config = OrchestratorConfig {
+            enabled: true,
+            agent_type: AgentType::Gemini,
+            model_override: Some("gemini-2.0-flash".into()),
+        };
+        let json = serde_json::to_string(&config).unwrap();
+        let parsed: OrchestratorConfig = serde_json::from_str(&json).unwrap();
+        assert!(parsed.enabled);
+        assert_eq!(parsed.agent_type, AgentType::Gemini);
+        assert_eq!(parsed.model_override.unwrap(), "gemini-2.0-flash");
+    }
+
+    #[test]
+    fn orchestrator_config_defaults_when_missing() {
+        let json = r#"{"auto_approve_proposals":false,"cross_department_sharing":true,"notification_level":"important"}"#;
+        let settings: ProjectSettings = serde_json::from_str(json).unwrap();
+        assert!(settings.orchestrator.enabled);
+        assert_eq!(settings.orchestrator.agent_type, AgentType::Claude);
     }
 
     #[test]
