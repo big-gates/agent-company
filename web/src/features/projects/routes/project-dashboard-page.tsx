@@ -1,6 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link } from "react-router-dom";
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
 
 import {
   getDashboardSummary,
@@ -72,6 +72,25 @@ const STATUS_COLORS: Record<AgentOverview["status"], string> = {
   error: "#f44336",
 };
 
+const STALE_THRESHOLD_MS = 30_000;
+
+function formatElapsed(ms: number): string {
+  const totalSec = Math.floor(ms / 1000);
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return min > 0 ? `${String(min)}m ${String(sec)}s` : `${String(sec)}s`;
+}
+
+function useNowTick(enabled: boolean, intervalMs = 1000): number {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!enabled) return;
+    const id = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(id);
+  }, [enabled, intervalMs]);
+  return now;
+}
+
 // ---------------------------------------------------------------------------
 // Sub-components
 // ---------------------------------------------------------------------------
@@ -92,12 +111,52 @@ function AgentDot({ agent }: { agent: AgentOverview }) {
   );
 }
 
+function DeptRunningInfo({
+  runningTaskCount,
+  runningTaskInfos,
+}: {
+  runningTaskCount: number;
+  runningTaskInfos: RunningTaskInfo[];
+}) {
+  const now = useNowTick(runningTaskCount > 0);
+  const primary = runningTaskInfos[0];
+  const elapsed = primary?.startedAt ? now - primary.startedAt : 0;
+  const isStale = primary?.lastActivityAt ? now - primary.lastActivityAt > STALE_THRESHOLD_MS : false;
+  const activityMsg = primary?.lastActivityMessage || null;
+
+  return (
+    <div className={`dept-card-running${isStale ? " stale" : ""}`}>
+      <span className={`running-dot${isStale ? " stale" : ""}`} />
+      <div className="dept-card-running-details">
+        <span className="dept-card-running-summary">
+          {String(runningTaskCount)} task{runningTaskCount !== 1 ? "s" : ""} running
+          {primary && elapsed > 0 ? ` · ${formatElapsed(elapsed)}` : ""}
+        </span>
+        {activityMsg ? (
+          <span className="dept-card-activity-msg">{activityMsg}</span>
+        ) : isStale ? (
+          <span className="dept-card-activity-msg stale">응답을 기다리고 있어요…</span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+interface RunningTaskInfo {
+  taskId: string;
+  title: string;
+  startedAt: number;
+  lastActivityAt: number;
+  lastActivityMessage: string;
+}
+
 function DepartmentCard({
   projectId,
   department,
   onDelete,
   isDeleting,
   runningTaskCount,
+  runningTaskInfos,
   isSelected,
   onToggleTarget,
 }: {
@@ -106,6 +165,7 @@ function DepartmentCard({
   onDelete: () => void;
   isDeleting: boolean;
   runningTaskCount: number;
+  runningTaskInfos: RunningTaskInfo[];
   isSelected: boolean;
   onToggleTarget: (deptId: string) => void;
 }) {
@@ -244,10 +304,10 @@ function DepartmentCard({
         ) : null}
 
         {runningTaskCount > 0 ? (
-          <div className="dept-card-running">
-            <span className="running-dot" />
-            {String(runningTaskCount)} task{runningTaskCount !== 1 ? "s" : ""} running
-          </div>
+          <DeptRunningInfo
+            runningTaskCount={runningTaskCount}
+            runningTaskInfos={runningTaskInfos}
+          />
         ) : null}
       </div>
       <div className="dept-card-footer">
@@ -641,9 +701,18 @@ export function ProjectDashboardPage() {
         ) : (
           <div className="dept-grid">
             {summary.departments.map((dept) => {
-              const runningTaskCount = Object.values(
+              const deptTasks = Object.entries(
                 executionStore.runningTasks,
-              ).filter((t) => t.deptId === dept.id).length;
+              ).filter(([, t]) => t.deptId === dept.id);
+              const runningTaskInfos: RunningTaskInfo[] = deptTasks.map(
+                ([taskId, t]) => ({
+                  taskId,
+                  title: t.title,
+                  startedAt: t.startedAt,
+                  lastActivityAt: t.lastActivityAt,
+                  lastActivityMessage: t.lastActivityMessage,
+                }),
+              );
               return (
                 <DepartmentCard
                   key={dept.id}
@@ -654,7 +723,8 @@ export function ProjectDashboardPage() {
                     deleteDeptMutation.isPending &&
                     deleteDeptMutation.variables === dept.id
                   }
-                  runningTaskCount={runningTaskCount}
+                  runningTaskCount={deptTasks.length}
+                  runningTaskInfos={runningTaskInfos}
                   isSelected={selectedDeptIds.includes(dept.id)}
                   onToggleTarget={toggleTargetDepartment}
                 />

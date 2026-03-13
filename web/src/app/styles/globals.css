@@ -4654,6 +4654,79 @@ body {
   word-break: break-all;
 }
 
+/* --- Running task details (dashboard card + task row) --- */
+
+.dept-card-running.stale {
+  color: #f59e0b;
+}
+
+.running-dot.stale {
+  background-color: #f59e0b;
+}
+
+.dept-card-running-details {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.dept-card-running-summary {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.dept-card-activity-msg {
+  font-size: 11px;
+  color: var(--ac-ref-color-slate400, #94a3b8);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dept-card-activity-msg.stale {
+  color: #f59e0b;
+}
+
+.task-row-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.task-elapsed {
+  font-size: 11px;
+  color: #4caf50;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.task-elapsed.stale {
+  color: #f59e0b;
+}
+
+.task-activity-msg {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--ac-ref-color-slate400, #94a3b8);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-activity-msg.stale {
+  color: #f59e0b;
+}
+
+.task-status-badge.stale {
+  animation: pulse-stale 2s ease-in-out infinite;
+}
+
+@keyframes pulse-stale {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
+
 /* ===================================================================
    Chat Overlay
    =================================================================== */

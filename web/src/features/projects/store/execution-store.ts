@@ -6,6 +6,9 @@ interface RunningTask {
   agentId: string;
   deptId: string;
   title: string;
+  startedAt: number;        // Date.now() epoch ms
+  lastActivityAt: number;   // epoch ms — updated on stdout / task:activity
+  lastActivityMessage: string;
 }
 
 interface ExecutionState {
@@ -44,11 +47,15 @@ export const useExecutionStore = create<ExecutionState>()(
               return { isRunning: true, recentEvents };
             }
             case "task:started": {
+              const now = Date.now();
               const runningTasks = { ...state.runningTasks };
               runningTasks[event.taskId] = {
                 agentId: event.agentId,
                 deptId: event.departmentId,
                 title: event.title ?? "",
+                startedAt: now,
+                lastActivityAt: now,
+                lastActivityMessage: "",
               };
               return { runningTasks, recentEvents, isRunning: true };
             }
@@ -82,7 +89,30 @@ export const useExecutionStore = create<ExecutionState>()(
                 lines.splice(0, lines.length - MAX_OUTPUT_LINES);
               }
               taskOutputs.set(event.taskId, lines);
+              // Update lastActivityAt
+              const existing = state.runningTasks[event.taskId];
+              if (existing) {
+                const runningTasks = { ...state.runningTasks };
+                runningTasks[event.taskId] = {
+                  ...existing,
+                  lastActivityAt: Date.now(),
+                };
+                return { taskOutputs, recentEvents, runningTasks };
+              }
               return { taskOutputs, recentEvents };
+            }
+            case "task:activity": {
+              const existing2 = state.runningTasks[event.taskId];
+              if (existing2) {
+                const runningTasks = { ...state.runningTasks };
+                runningTasks[event.taskId] = {
+                  ...existing2,
+                  lastActivityAt: Date.now(),
+                  lastActivityMessage: event.message,
+                };
+                return { runningTasks, recentEvents };
+              }
+              return { recentEvents };
             }
             default:
               return { recentEvents };

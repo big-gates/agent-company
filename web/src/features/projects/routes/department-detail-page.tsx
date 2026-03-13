@@ -309,35 +309,74 @@ function AgentRow({
   );
 }
 
+const STALE_THRESHOLD_MS = 30_000;
+
+function formatElapsed(ms: number): string {
+  const totalSec = Math.floor(ms / 1000);
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return min > 0 ? `${String(min)}m ${String(sec)}s` : `${String(sec)}s`;
+}
+
+function useNowTick(enabled: boolean, intervalMs = 1000): number {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!enabled) return;
+    const id = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(id);
+  }, [enabled, intervalMs]);
+  return now;
+}
+
 interface TaskRowProps {
   task: Task;
   agents: Agent[];
   outputLines?: string[];
+  startedAt?: number;
+  lastActivityAt?: number;
+  lastActivityMessage?: string;
   onRetry?: (taskId: string) => void;
   isRetrying?: boolean;
 }
 
-function TaskRow({ task, agents, outputLines, onRetry, isRetrying }: TaskRowProps) {
+function TaskRow({ task, agents, outputLines, startedAt, lastActivityAt, lastActivityMessage, onRetry, isRetrying }: TaskRowProps) {
   const assignedAgent = agents.find((a) => a.id === task.assigned_agent_id);
   const canRetry = task.status === "failed" || task.status === "cancelled";
+  const isRunning = task.status === "running";
+  const now = useNowTick(isRunning);
+  const elapsed = isRunning && startedAt && startedAt > 0 ? now - startedAt : 0;
+  const isStale = isRunning && lastActivityAt && lastActivityAt > 0 ? now - lastActivityAt > STALE_THRESHOLD_MS : false;
 
   return (
     <div className="task-row">
       <span
-        className={`task-status-badge${task.status === "running" ? " running" : ""}`}
-        style={{ backgroundColor: TASK_STATUS_COLORS[task.status] }}
+        className={`task-status-badge${isRunning ? " running" : ""}${isStale ? " stale" : ""}`}
+        style={{ backgroundColor: isStale ? "#f59e0b" : TASK_STATUS_COLORS[task.status] }}
       >
         {task.status}
       </span>
       <div className="task-row-info">
-        <strong>{task.title}</strong>
+        <div className="task-row-title-line">
+          <strong>{task.title}</strong>
+          {isRunning && elapsed > 0 && Number.isFinite(elapsed) ? (
+            <span className={`task-elapsed${isStale ? " stale" : ""}`}>
+              {formatElapsed(elapsed)}
+            </span>
+          ) : null}
+        </div>
         {task.description && task.description !== task.title ? (
           <p className="task-row-desc">{task.description}</p>
+        ) : null}
+        {isRunning && lastActivityMessage ? (
+          <p className={`task-activity-msg${isStale ? " stale" : ""}`}>{lastActivityMessage}</p>
+        ) : null}
+        {isRunning && isStale && !lastActivityMessage ? (
+          <p className="task-activity-msg stale">응답을 기다리고 있어요…</p>
         ) : null}
         {task.result?.summary ? (
           <p className="task-row-result">{task.result.summary}</p>
         ) : null}
-        {task.status === "running" && outputLines && outputLines.length > 0 ? (
+        {isRunning && outputLines && outputLines.length > 0 ? (
           <div className="task-output-viewer">
             <pre>
               {outputLines.join("\n")}
@@ -816,19 +855,25 @@ export function DepartmentDetailPage() {
             No tasks in this department.
           </p>
         ) : null}
-        {tasks.map((task) => (
-          <TaskRow
-            key={task.id}
-            task={task}
-            agents={agents}
-            outputLines={executionStore.taskOutputs.get(task.id)}
-            onRetry={(taskId) => retryMutation.mutate(taskId)}
-            isRetrying={
-              retryMutation.isPending &&
-              retryMutation.variables === task.id
-            }
-          />
-        ))}
+        {tasks.map((task) => {
+          const rt = executionStore.runningTasks[task.id];
+          return (
+            <TaskRow
+              key={task.id}
+              task={task}
+              agents={agents}
+              outputLines={executionStore.taskOutputs.get(task.id)}
+              startedAt={rt?.startedAt}
+              lastActivityAt={rt?.lastActivityAt}
+              lastActivityMessage={rt?.lastActivityMessage}
+              onRetry={(taskId) => retryMutation.mutate(taskId)}
+              isRetrying={
+                retryMutation.isPending &&
+                retryMutation.variables === task.id
+              }
+            />
+          );
+        })}
       </section>
     </PageShell>
   );
