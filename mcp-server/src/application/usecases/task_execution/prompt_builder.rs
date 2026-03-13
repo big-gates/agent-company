@@ -1,6 +1,28 @@
+use std::path::PathBuf;
+
 use crate::domain::project::entities::{Agent, AgentType, Department};
 use crate::domain::project::shared_context::SharedContext;
 use crate::domain::project::task::Task;
+
+// ---------------------------------------------------------------------------
+// Comms context types
+// ---------------------------------------------------------------------------
+
+/// Information about the comms system injected into the agent's system prompt.
+pub(crate) struct CommsInfo {
+    /// Absolute path to this department's comms node directory.
+    pub comms_node_path: PathBuf,
+    /// Names of other departments the agent can target.
+    pub other_dept_names: Vec<String>,
+}
+
+/// Comms messages from other departments injected into the task prompt.
+pub(crate) struct CommsContext {
+    /// (source_dept_name, title, content) from other departments' share/ dirs.
+    pub shares: Vec<(String, String, String)>,
+    /// (source_dept_name, title, content) from this department's received/ dir.
+    pub received: Vec<(String, String, String)>,
+}
 
 // ---------------------------------------------------------------------------
 // System prompt
@@ -8,7 +30,12 @@ use crate::domain::project::task::Task;
 
 /// Build a system prompt that tells the agent who it is, what department it
 /// belongs to, and the basic operating rules.
-pub(crate) fn build_system_prompt(agent: &Agent, dept: &Department, project_name: &str) -> String {
+pub(crate) fn build_system_prompt(
+    agent: &Agent,
+    dept: &Department,
+    project_name: &str,
+    comms_info: Option<&CommsInfo>,
+) -> String {
     let capabilities = if agent.role.capabilities.is_empty() {
         String::from("(none specified)")
     } else {
@@ -48,6 +75,48 @@ pub(crate) fn build_system_prompt(agent: &Agent, dept: &Department, project_name
         prompt.push_str(custom);
     }
 
+    // Comms instructions
+    if let Some(info) = comms_info {
+        let dept_list = if info.other_dept_names.is_empty() {
+            "(none)".to_string()
+        } else {
+            info.other_dept_names.join(", ")
+        };
+        prompt.push_str(&format!(
+            "\n\n\
+             ## Inter-department communication\n\
+             \n\
+             You can communicate with other departments by writing markdown files.\n\
+             \n\
+             Write files to: {path}/\n\
+             - share/   → Share information with other departments\n\
+             - propose/ → Propose changes that need other departments to act\n\
+             - suggest/ → Suggest improvements for your own department\n\
+             \n\
+             File format:\n\
+             ```markdown\n\
+             ---\n\
+             type: share | propose | suggest\n\
+             targets: [{depts}]\n\
+             impact: low | medium | high\n\
+             ---\n\
+             \n\
+             ## Title\n\
+             \n\
+             Content describing the change, proposal, or suggestion.\n\
+             ```\n\
+             \n\
+             Other departments: {depts}\n\
+             \n\
+             Write comms files when you:\n\
+             - Change an API interface or shared schema\n\
+             - Need another department to update their code\n\
+             - Find an improvement opportunity for your own department",
+            path = info.comms_node_path.display(),
+            depts = dept_list,
+        ));
+    }
+
     prompt
 }
 
@@ -61,6 +130,7 @@ pub(crate) fn build_task_prompt(
     task: &Task,
     pending_contexts: &[SharedContext],
     recent_results: &[String],
+    comms_context: Option<&CommsContext>,
 ) -> String {
     let mut prompt = format!("## Task: {}\n\n{}", task.title, task.description);
 
@@ -86,6 +156,28 @@ pub(crate) fn build_task_prompt(
         prompt.push_str("\n## Recent activity in this department\n");
         for result in recent_results.iter().take(3) {
             prompt.push_str(&format!("- {}\n", result));
+        }
+    }
+
+    // Comms messages from other departments
+    if let Some(comms) = comms_context {
+        if !comms.shares.is_empty() {
+            prompt.push_str("\n## Messages from other departments\n");
+            for (dept, title, content) in &comms.shares {
+                prompt.push_str(&format!(
+                    "\n### [{}] {}\n{}\n---\n",
+                    dept, title, content
+                ));
+            }
+        }
+        if !comms.received.is_empty() {
+            prompt.push_str("\n## Proposals requiring your action\n");
+            for (dept, title, content) in &comms.received {
+                prompt.push_str(&format!(
+                    "\n### [from {}] {}\n{}\n---\n",
+                    dept, title, content
+                ));
+            }
         }
     }
 
@@ -248,7 +340,7 @@ mod tests {
     fn system_prompt_contains_agent_and_dept_info() {
         let agent = make_agent(AgentType::Claude, None);
         let dept = make_dept();
-        let prompt = build_system_prompt(&agent, &dept, "MyProject");
+        let prompt = build_system_prompt(&agent, &dept, "MyProject", None);
 
         assert!(prompt.contains("Test Agent"));
         assert!(prompt.contains("backend-dev"));
@@ -265,9 +357,9 @@ mod tests {
         let mut agent = make_agent(AgentType::Claude, None);
         agent.settings.custom_system_prompt = Some("Always write tests first.".into());
         let dept = make_dept();
-        let prompt = build_system_prompt(&agent, &dept, "Proj");
+        let prompt = build_system_prompt(&agent, &dept, "Proj", None);
 
-        assert!(prompt.ends_with("Always write tests first."));
+        assert!(prompt.contains("Always write tests first."));
     }
 
     #[test]
@@ -275,7 +367,7 @@ mod tests {
         let mut agent = make_agent(AgentType::Claude, None);
         agent.role.capabilities = vec![];
         let dept = make_dept();
-        let prompt = build_system_prompt(&agent, &dept, "Proj");
+        let prompt = build_system_prompt(&agent, &dept, "Proj", None);
 
         assert!(prompt.contains("(none specified)"));
     }
@@ -285,7 +377,7 @@ mod tests {
     #[test]
     fn task_prompt_basic() {
         let task = make_task();
-        let prompt = build_task_prompt(&task, &[], &[]);
+        let prompt = build_task_prompt(&task, &[], &[], None);
 
         assert!(prompt.contains("## Task: Add healthcheck endpoint"));
         assert!(prompt.contains("GET /healthz"));
@@ -308,7 +400,7 @@ mod tests {
             consumed_by: vec![],
         };
         let recent = vec!["Fixed auth module".into(), "Added tests".into()];
-        let prompt = build_task_prompt(&task, &[ctx], &recent);
+        let prompt = build_task_prompt(&task, &[ctx], &recent, None);
 
         assert!(prompt.contains("Context from other departments"));
         assert!(prompt.contains("dept-frontend"));
@@ -322,7 +414,7 @@ mod tests {
     fn task_prompt_limits_recent_to_three() {
         let task = make_task();
         let recent: Vec<String> = (0..5).map(|i| format!("Result {}", i)).collect();
-        let prompt = build_task_prompt(&task, &[], &recent);
+        let prompt = build_task_prompt(&task, &[], &recent, None);
 
         assert!(prompt.contains("Result 0"));
         assert!(prompt.contains("Result 2"));

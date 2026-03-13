@@ -59,9 +59,9 @@ impl TaskExecutor {
 
         // 1. Build prompts
         let system_prompt =
-            prompt_builder::build_system_prompt(agent, dept, &self.project_name);
+            prompt_builder::build_system_prompt(agent, dept, &self.project_name, None);
         let task_prompt =
-            prompt_builder::build_task_prompt(task, pending_contexts, &[]);
+            prompt_builder::build_task_prompt(task, pending_contexts, &[], None);
         let cli_args =
             prompt_builder::build_cli_args(agent, &system_prompt, &task_prompt);
         let binary = prompt_builder::agent_type_to_binary(&agent.agent_type);

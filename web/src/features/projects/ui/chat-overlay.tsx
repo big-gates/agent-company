@@ -30,6 +30,8 @@ interface ChatMessage {
   reasoning?: string;
   timestamp: Date;
   progressType?: "started" | "completed" | "failed" | "stdout";
+  /** Accumulated activity lines for progress messages */
+  activityLog?: string[];
 }
 
 interface ChatOverlayProps {
@@ -54,6 +56,7 @@ interface StoredMessage {
   reasoning?: string;
   timestamp: string; // ISO string
   progressType?: "started" | "completed" | "failed" | "stdout";
+  activityLog?: string[];
 }
 
 const MAX_STORED_MESSAGES = 100;
@@ -87,6 +90,61 @@ function saveMessages(projectId: string, messages: ChatMessage[]) {
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
+
+const PREVIEW_LINES = 3;
+
+function ProgressMessage({ msg }: { msg: ChatMessage }) {
+  const [expanded, setExpanded] = useState(false);
+  const log = msg.activityLog ?? [];
+  const hasLog = log.length > 0;
+  const needsExpand = log.length > PREVIEW_LINES;
+  const visibleLog = expanded ? log : log.slice(-PREVIEW_LINES);
+
+  const icon =
+    msg.progressType === "completed"
+      ? "\u2714"
+      : msg.progressType === "failed"
+        ? "\u26A0"
+        : "\u25B6";
+
+  return (
+    <div
+      className={`chat-msg chat-msg-progress${msg.progressType ? ` chat-progress-${msg.progressType}` : ""}`}
+    >
+      <span className="chat-progress-icon">{icon}</span>
+      <div className="chat-progress-body">
+        <span className="chat-progress-text">{msg.content}</span>
+        {hasLog ? (
+          <div className="chat-progress-log">
+            {needsExpand && !expanded ? (
+              <button
+                type="button"
+                className="chat-progress-expand-btn"
+                onClick={() => setExpanded(true)}
+              >
+                +{String(log.length - PREVIEW_LINES)}개 더 보기
+              </button>
+            ) : null}
+            {visibleLog.map((line, i) => (
+              <div key={i} className="chat-progress-log-line">
+                {line}
+              </div>
+            ))}
+            {expanded && needsExpand ? (
+              <button
+                type="button"
+                className="chat-progress-expand-btn"
+                onClick={() => setExpanded(false)}
+              >
+                접기
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
 
 export function ChatOverlay({
   projectId,
@@ -169,14 +227,17 @@ export function ChatOverlay({
   // Stable message ID per task — always the same so we can update in-place
   const taskMsgId = useCallback((taskId: string) => `task-progress-${taskId}`, []);
 
+  // Remember task titles so completed/failed can reference them
+  const taskTitlesRef = useRef<Map<string, string>>(new Map());
+
   const handleWsEvent = useCallback(
     (event: WsEvent) => {
       if (event.type === "task:started") {
         const agentName = nameMap.agents.get(event.agentId) ?? "에이전트";
         const title = event.title ?? "작업";
+        taskTitlesRef.current.set(event.taskId, title);
         const id = taskMsgId(event.taskId);
         setMessages((prev) => {
-          // Replace if exists, otherwise append
           const exists = prev.some((m) => m.id === id);
           const msg: ChatMessage = {
             id,
@@ -184,6 +245,7 @@ export function ChatOverlay({
             content: `${agentName}이(가) '${title}' 작업을 시작했어요`,
             timestamp: new Date(),
             progressType: "started",
+            activityLog: [],
           };
           return exists
             ? prev.map((m) => (m.id === id ? msg : m))
@@ -192,32 +254,64 @@ export function ChatOverlay({
       } else if (event.type === "task:activity") {
         const agentName = event.agentName || (nameMap.agents.get(event.agentId) ?? "에이전트");
         const id = taskMsgId(event.taskId);
+        const line = `${agentName}: ${event.message}`;
         setMessages((prev) => {
+          const existing = prev.find((m) => m.id === id);
+          if (existing) {
+            const log = [...(existing.activityLog ?? []), line].slice(-50);
+            return prev.map((m) =>
+              m.id === id
+                ? { ...m, activityLog: log, timestamp: new Date() }
+                : m,
+            );
+          }
           const msg: ChatMessage = {
             id,
             role: "progress",
-            content: `${agentName}: ${event.message}`,
+            content: line,
             timestamp: new Date(),
-            progressType: "stdout",
+            progressType: "started",
+            activityLog: [line],
           };
-          const exists = prev.some((m) => m.id === id);
-          return exists
-            ? prev.map((m) => (m.id === id ? msg : m))
-            : [...prev, msg];
+          return [...prev, msg];
         });
       } else if (event.type === "task:completed") {
         const agentName = nameMap.agents.get(event.agentId) ?? "에이전트";
+        const title = taskTitlesRef.current.get(event.taskId) ?? "작업";
         const summary = event.result?.summary;
+        const filesChanged = event.result?.files_changed ?? [];
+        const durationSec = event.result?.duration_sec ?? 0;
         const id = taskMsgId(event.taskId);
+
+        // Human-readable header
+        let header = `${agentName}이(가) '${title}' 작업을 마쳤어요`;
+        const details: string[] = [];
+        if (filesChanged.length > 0) {
+          details.push(`파일 ${String(filesChanged.length)}개를 수정했어요`);
+        }
+        if (durationSec > 0) {
+          const min = Math.floor(durationSec / 60);
+          const sec = Math.round(durationSec % 60);
+          details.push(min > 0 ? `${String(min)}분 ${String(sec)}초 걸렸어요` : `${String(sec)}초 걸렸어요`);
+        }
+        if (details.length > 0) {
+          header += ` (${details.join(", ")})`;
+        }
+
         setMessages((prev) => {
+          const existing = prev.find((m) => m.id === id);
+          const prevLog = [...(existing?.activityLog ?? [])];
+          // Push technical summary into log for those who want detail
+          if (summary) {
+            prevLog.push(`결과: ${summary}`);
+          }
           const msg: ChatMessage = {
             id,
             role: "progress",
-            content: summary
-              ? `${agentName}이(가) 작업을 마쳤어요 — ${summary}`
-              : `${agentName}이(가) 작업을 마쳤어요`,
+            content: header,
             timestamp: new Date(),
             progressType: "completed",
+            activityLog: prevLog,
           };
           const exists = prev.some((m) => m.id === id);
           return exists
@@ -226,14 +320,21 @@ export function ChatOverlay({
         });
       } else if (event.type === "task:failed") {
         const agentName = nameMap.agents.get(event.agentId) ?? "에이전트";
+        const title = taskTitlesRef.current.get(event.taskId) ?? "작업";
         const id = taskMsgId(event.taskId);
         setMessages((prev) => {
+          const existing = prev.find((m) => m.id === id);
+          const prevLog = [...(existing?.activityLog ?? [])];
+          if (event.error) {
+            prevLog.push(`오류: ${event.error}`);
+          }
           const msg: ChatMessage = {
             id,
             role: "progress",
-            content: `${agentName}이(가) 작업에서 문제가 생겼어요. 다시 시도할 수 있어요.`,
+            content: `${agentName}이(가) '${title}' 작업에서 문제가 생겼어요. 다시 시도할 수 있어요.`,
             timestamp: new Date(),
             progressType: "failed",
+            activityLog: prevLog,
           };
           const exists = prev.some((m) => m.id === id);
           return exists
@@ -484,18 +585,7 @@ export function ChatOverlay({
             <div className="chat-messages">
               {messages.map((msg) =>
                 msg.role === "progress" ? (
-                  <div
-                    key={msg.id}
-                    className={`chat-msg chat-msg-progress${msg.progressType ? ` chat-progress-${msg.progressType}` : ""}`}
-                  >
-                    <span className="chat-progress-icon">
-                      {msg.progressType === "started" && "\u25B6"}
-                      {msg.progressType === "completed" && "\u2714"}
-                      {msg.progressType === "failed" && "\u26A0"}
-                      {msg.progressType === "stdout" && "\u276F"}
-                    </span>
-                    <span className="chat-progress-text">{msg.content}</span>
-                  </div>
+                  <ProgressMessage key={msg.id} msg={msg} />
                 ) : (
                   <div key={msg.id} className={`chat-msg chat-msg-${msg.role}`}>
                     <div className="chat-msg-content">{msg.content}</div>

@@ -17,6 +17,9 @@ use crate::adapters::outbound::persistence::{
     shared_context_store::SharedContextStore,
     task_store::TaskStore,
 };
+use crate::application::usecases::comms::{
+    archiver, guide, router, scanner,
+};
 use crate::application::usecases::cross_department::{
     event_bus::{ProjectEvent, ProjectEventBus},
     impact_detector,
@@ -332,6 +335,12 @@ impl ProjectService {
             "queuedTasks": total_requeued,
         });
         let _ = self.ws_tx.send(ws_msg.to_string());
+
+        // Initialize comms directories for all departments
+        let dept_slugs: Vec<String> = depts.iter()
+            .map(|d| router::slugify(&d.name))
+            .collect();
+        self.ensure_comms_dirs(project_id, &dept_slugs).await;
 
         for dept in depts {
             self.start_department_loop(
@@ -660,6 +669,9 @@ impl ProjectService {
                 self.process_cross_department_impacts(
                     project_id, dept_id, &dept, &result,
                 ).await;
+
+                // 10b. Process comms messages written by the agent
+                self.process_comms_messages(project_id, dept_id, &dept).await;
 
                 // 11. Publish task completed event
                 self.event_bus.publish(project_id, ProjectEvent::TaskCompleted {
@@ -1315,6 +1327,165 @@ Rules:
             pending_proposals,
             active_tasks: total_active_tasks,
         })
+    }
+
+    // -- Comms helpers -----------------------------------------------------
+
+    fn comms_root(&self, project_id: &str) -> PathBuf {
+        self.base_dir.join("projects").join(project_id).join("comms")
+    }
+
+    /// Ensure comms directory structure exists for all departments.
+    async fn ensure_comms_dirs(&self, project_id: &str, dept_slugs: &[String]) {
+        let root = self.comms_root(project_id);
+        let _ = tokio::fs::create_dir_all(root.join("board")).await;
+        let _ = tokio::fs::create_dir_all(root.join("archive")).await;
+
+        for slug in dept_slugs {
+            let node = root.join("nodes").join(slug);
+            for sub in &["share", "propose", "suggest", "received"] {
+                let _ = tokio::fs::create_dir_all(node.join(sub)).await;
+            }
+        }
+
+        // Write/refresh GUIDE.md
+        let guide_content = guide::generate_guide(dept_slugs);
+        let _ = tokio::fs::write(root.join("GUIDE.md"), guide_content).await;
+    }
+
+    /// After a task completes, scan the department's comms outbox,
+    /// route proposals, create domain entities, and archive processed files.
+    async fn process_comms_messages(
+        &self,
+        project_id: &str,
+        dept_id: &str,
+        dept: &Department,
+    ) {
+        let root = self.comms_root(project_id);
+        let dept_slug = router::slugify(&dept.name);
+        let node_dir = root.join("nodes").join(&dept_slug);
+
+        // 1. Scan outbox
+        let messages = match scanner::scan_department_outbox(&node_dir).await {
+            Ok(msgs) => msgs,
+            Err(e) => {
+                tracing::debug!(
+                    dept = %dept.name,
+                    error = %e,
+                    "no comms to process"
+                );
+                return;
+            }
+        };
+
+        if messages.is_empty() {
+            return;
+        }
+
+        tracing::info!(
+            dept = %dept.name,
+            count = messages.len(),
+            "processing comms messages"
+        );
+
+        // 2. Create domain entities for each message
+        let context_store = self.context_store();
+        let proposal_store = self.proposal_store();
+
+        for msg in &messages {
+            match msg.message_type {
+                scanner::CommsType::Share => {
+                    let ctx = SharedContext {
+                        id: Uuid::new_v4().to_string(),
+                        project_id: project_id.to_string(),
+                        source_department_id: dept_id.to_string(),
+                        context_type: ContextType::Custom("comms-share".into()),
+                        title: msg.title.clone(),
+                        content: msg.content.clone(),
+                        relevant_files: vec![],
+                        created_at: Utc::now(),
+                        consumed_by: vec![],
+                    };
+                    if let Err(e) = context_store.save_context(&ctx).await {
+                        tracing::error!(error = %e, "failed to save comms SharedContext");
+                    }
+                }
+                scanner::CommsType::Propose => {
+                    // Resolve target dept IDs
+                    let all_depts = self.department_store()
+                        .list_departments(project_id).await
+                        .unwrap_or_default();
+                    let target_ids: Vec<String> = msg.targets.iter().filter_map(|name| {
+                        all_depts.iter()
+                            .find(|d| router::slugify(&d.name) == router::slugify(name))
+                            .map(|d| d.id.clone())
+                    }).collect();
+
+                    let impact = match msg.impact {
+                        scanner::CommsImpact::Low => Impact::Low,
+                        scanner::CommsImpact::Medium => Impact::Medium,
+                        scanner::CommsImpact::High => Impact::High,
+                    };
+
+                    let proposal = Proposal {
+                        id: Uuid::new_v4().to_string(),
+                        project_id: project_id.to_string(),
+                        source_department_id: dept_id.to_string(),
+                        source_agent_id: String::new(),
+                        target_department_ids: target_ids,
+                        title: msg.title.clone(),
+                        description: msg.content.clone(),
+                        reason: format!("Auto-generated from comms by {}", dept.name),
+                        estimated_impact: impact,
+                        status: ProposalStatus::Pending,
+                        user_comment: None,
+                        created_at: Utc::now(),
+                        reviewed_at: None,
+                    };
+                    if let Err(e) = proposal_store.save_proposal(&proposal).await {
+                        tracing::error!(error = %e, "failed to save comms Proposal");
+                    } else {
+                        // Broadcast proposal:created
+                        let ws_msg = serde_json::json!({
+                            "type": "proposal:created",
+                            "proposal": proposal,
+                        });
+                        let _ = self.ws_tx.send(ws_msg.to_string());
+                    }
+                }
+                scanner::CommsType::Suggest => {
+                    let ctx = SharedContext {
+                        id: Uuid::new_v4().to_string(),
+                        project_id: project_id.to_string(),
+                        source_department_id: dept_id.to_string(),
+                        context_type: ContextType::Custom("self-improvement".into()),
+                        title: msg.title.clone(),
+                        content: msg.content.clone(),
+                        relevant_files: vec![],
+                        created_at: Utc::now(),
+                        consumed_by: vec![],
+                    };
+                    if let Err(e) = context_store.save_context(&ctx).await {
+                        tracing::error!(error = %e, "failed to save comms suggest context");
+                    }
+                }
+            }
+        }
+
+        // 3. Route proposals to target departments
+        if let Err(e) = router::route_messages(&root, &dept_slug, &messages).await {
+            tracing::error!(error = %e, "failed to route comms proposals");
+        }
+
+        // 4. Archive processed messages
+        match archiver::archive_messages(&root, &dept_slug, &messages).await {
+            Ok(count) => {
+                if count > 0 {
+                    tracing::info!(dept = %dept.name, archived = count, "comms archived");
+                }
+            }
+            Err(e) => tracing::error!(error = %e, "failed to archive comms"),
+        }
     }
 
     // -- Private helpers ---------------------------------------------------
