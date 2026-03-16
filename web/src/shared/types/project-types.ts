@@ -196,6 +196,19 @@ export type ContextType =
   | "announcement"
   | { custom: string };
 
+// === Comms ===
+
+export interface CommsMessage {
+  id: string;
+  message_type: "share" | "propose" | "suggest";
+  direction: "outgoing" | "incoming";
+  targets: string[];
+  impact: "low" | "medium" | "high";
+  title: string;
+  content: string;
+  source_department: string;
+}
+
 // === API Request/Response types ===
 
 export interface CreateProjectRequest {
@@ -470,6 +483,7 @@ export type WsEvent =
   | { type: "task:progress"; taskId: string; percent: number; message: string }
   | { type: "task:completed"; projectId: string; departmentId: string; taskId: string; agentId: string; result: TaskResult }
   | { type: "task:failed"; projectId: string; departmentId: string; taskId: string; agentId: string; error: string }
+  | { type: "task:cancelled"; projectId: string; departmentId: string; taskId: string }
   | {
       type: "task:retrying";
       projectId: string;

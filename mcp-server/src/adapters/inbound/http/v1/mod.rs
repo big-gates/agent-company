@@ -19,7 +19,7 @@ use crate::{
     },
     application::dto::project::{
         AgentListResponse, AgentOverviewDto, AgentResponse, ApproveProposalRequest,
-        ApproveProposalResponse, ChatRequest, ChatResponse, CreateAgentRequest,
+        ApproveProposalResponse, ChatRequest, ChatResponse, CommsListResponse, CreateAgentRequest,
         CreateDepartmentRequest, CreateProjectRequest, CreateTaskRequest, DashboardProjectInfo,
         DashboardSummaryResponse, DepartmentListResponse, DepartmentOverviewDto,
         DepartmentResponse, EnrichedTaskDto, ProjectListResponse, ProjectResponse, ProjectStats,
@@ -85,6 +85,11 @@ fn project_routes() -> Router<AppState> {
             post(run_patrol),
         )
         .route("/{project_id}/loop-status", get(get_loop_statuses))
+        .route(
+            "/{project_id}/departments/{dept_id}/comms",
+            get(list_department_comms),
+        )
+        .route("/{project_id}/execution/history", get(execution_history))
 }
 
 fn learning_routes() -> Router<AppState> {
@@ -125,6 +130,7 @@ fn task_routes() -> Router<AppState> {
         .route("/", get(list_tasks).post(create_task))
         .route("/{task_id}", get(get_task))
         .route("/{task_id}/retry", post(retry_task))
+        .route("/{task_id}/cancel", post(cancel_task))
 }
 
 fn proposal_routes() -> Router<AppState> {
@@ -792,6 +798,21 @@ async fn retry_task(
     Ok((StatusCode::CREATED, Json(new_task)))
 }
 
+async fn cancel_task(
+    State(state): State<AppState>,
+    Path((project_id, dept_id, task_id)): Path<(String, String, String)>,
+) -> Result<impl IntoResponse, AppError> {
+    state
+        .project_service
+        .cancel_task(&project_id, &dept_id, &task_id)
+        .await?;
+
+    Ok(Json(json!({
+        "status": "cancelled",
+        "taskId": task_id,
+    })))
+}
+
 // ---------------------------------------------------------------------------
 // Project-level task handlers
 // ---------------------------------------------------------------------------
@@ -1396,6 +1417,50 @@ async fn get_project_graph(Path(project_id): Path<String>) -> Result<impl IntoRe
     let graph =
         crate::infrastructure::graph_analysis::build_project_graph(&project_id, &base).await?;
     Ok(Json(graph))
+}
+
+// ---------------------------------------------------------------------------
+// Comms handler
+// ---------------------------------------------------------------------------
+
+async fn list_department_comms(
+    State(state): State<AppState>,
+    Path((project_id, dept_id)): Path<(String, String)>,
+) -> Result<impl IntoResponse, AppError> {
+    let messages = state
+        .project_service
+        .list_department_comms(&project_id, &dept_id)
+        .await?;
+
+    Ok(Json(CommsListResponse { messages }))
+}
+
+// ---------------------------------------------------------------------------
+// Execution history handler
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+struct ExecutionHistoryQuery {
+    #[serde(default = "default_history_limit")]
+    limit: usize,
+}
+
+fn default_history_limit() -> usize {
+    20
+}
+
+async fn execution_history(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Query(query): Query<ExecutionHistoryQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    let limit = query.limit.min(100);
+    let history = state
+        .project_service
+        .list_execution_history(&project_id, limit)
+        .await?;
+
+    Ok(Json(ProjectTaskListResponse { tasks: history }))
 }
 
 // ---------------------------------------------------------------------------

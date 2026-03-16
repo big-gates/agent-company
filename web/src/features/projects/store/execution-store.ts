@@ -82,6 +82,16 @@ export const useExecutionStore = create<ExecutionState>()(
                 isRunning: stillRunning,
               };
             }
+            case "task:cancelled": {
+              const runningTasks = { ...state.runningTasks };
+              delete runningTasks[event.taskId];
+              const stillRunning = Object.keys(runningTasks).length > 0;
+              return {
+                runningTasks,
+                recentEvents,
+                isRunning: stillRunning,
+              };
+            }
             case "agent:stdout": {
               const taskOutputs = new Map(state.taskOutputs);
               const lines = [

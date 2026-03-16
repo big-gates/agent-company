@@ -316,3 +316,24 @@ pub struct TaskAssignment {
     pub agent_name: String,
     pub title: String,
 }
+
+// ---------------------------------------------------------------------------
+// Comms DTOs
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CommsMessageDto {
+    pub id: String,
+    pub message_type: String,
+    pub direction: String,
+    pub targets: Vec<String>,
+    pub impact: String,
+    pub title: String,
+    pub content: String,
+    pub source_department: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CommsListResponse {
+    pub messages: Vec<CommsMessageDto>,
+}

@@ -3,6 +3,7 @@ import type {
   Agent,
   AgentMemory,
   ApproveProposalRequest,
+  CommsMessage,
   CreateAgentRequest,
   CreateDepartmentRequest,
   CreateProjectRequest,
@@ -322,6 +323,20 @@ export async function retryTask(
   );
 }
 
+export async function cancelTask(
+  projectId: string,
+  deptId: string,
+  taskId: string,
+) {
+  const encodedProject = encodeURIComponent(projectId);
+  const encodedDept = encodeURIComponent(deptId);
+  const encodedTask = encodeURIComponent(taskId);
+  return await requestRuntimeJson<{ status: string; taskId: string }>(
+    `/api/v1/projects/${encodedProject}/departments/${encodedDept}/tasks/${encodedTask}/cancel`,
+    { method: "POST" },
+  );
+}
+
 export async function listProjectTasks(
   projectId: string,
   query?: { status?: string; department_id?: string; priority?: string },
@@ -334,6 +349,17 @@ export async function listProjectTasks(
   const qs = params.toString();
   const url = `/api/v1/projects/${encodedProject}/tasks${qs ? `?${qs}` : ""}`;
   const res = await requestRuntimeJson<ProjectTaskListResponse>(url);
+  return res.tasks;
+}
+
+export async function listExecutionHistory(
+  projectId: string,
+  limit = 20,
+): Promise<EnrichedTask[]> {
+  const encodedProject = encodeURIComponent(projectId);
+  const res = await requestRuntimeJson<ProjectTaskListResponse>(
+    `/api/v1/projects/${encodedProject}/execution/history?limit=${String(limit)}`,
+  );
   return res.tasks;
 }
 
@@ -403,6 +429,18 @@ export async function runPatrol(projectId: string, deptId: string) {
     `/api/v1/projects/${encodedProject}/departments/${encodedDept}/patrol`,
     { method: "POST" },
   );
+}
+
+export async function listDepartmentComms(
+  projectId: string,
+  deptId: string,
+): Promise<CommsMessage[]> {
+  const encodedProject = encodeURIComponent(projectId);
+  const encodedDept = encodeURIComponent(deptId);
+  const res = await requestRuntimeJson<{ messages: CommsMessage[] }>(
+    `/api/v1/projects/${encodedProject}/departments/${encodedDept}/comms`,
+  );
+  return res.messages;
 }
 
 // --- Graph ---

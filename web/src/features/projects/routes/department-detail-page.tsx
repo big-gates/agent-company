@@ -9,16 +9,19 @@ import {
   createAgent,
   createTask,
   retryTask,
+  cancelTask,
   updateAgent,
   deleteAgent,
   getAgentMemory,
   runPatrol,
+  listDepartmentComms,
 } from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
 import type {
   Agent,
   AgentMemory,
   AgentType,
+  CommsMessage,
   CreateAgentRequest,
   CreateTaskRequest,
   Department,
@@ -358,9 +361,11 @@ interface TaskRowProps {
   lastActivityMessage?: string;
   onRetry?: (taskId: string) => void;
   isRetrying?: boolean;
+  onCancel?: (taskId: string) => void;
+  isCancelling?: boolean;
 }
 
-function TaskRow({ task, agents, outputLines, startedAt, lastActivityAt, lastActivityMessage, onRetry, isRetrying }: TaskRowProps) {
+function TaskRow({ task, agents, outputLines, startedAt, lastActivityAt, lastActivityMessage, onRetry, isRetrying, onCancel, isCancelling }: TaskRowProps) {
   const assignedAgent = agents.find((a) => a.id === task.assigned_agent_id);
   const canRetry = task.status === "failed" || task.status === "cancelled";
   const isRunning = task.status === "running";
@@ -506,6 +511,17 @@ function TaskRow({ task, agents, outputLines, startedAt, lastActivityAt, lastAct
             disabled={isRetrying}
           >
             {isRetrying ? "Retrying..." : "Retry"}
+          </button>
+        ) : null}
+        {isRunning && onCancel ? (
+          <button
+            type="button"
+            className="button small"
+            style={{ backgroundColor: "#ff9800", color: "#fff" }}
+            onClick={() => onCancel(task.id)}
+            disabled={isCancelling}
+          >
+            {isCancelling ? "Cancelling..." : "Cancel"}
           </button>
         ) : null}
       </div>
@@ -852,6 +868,115 @@ function AgentMemorySection({
   );
 }
 
+function CommsBrowser({ projectId, deptId }: { projectId: string; deptId: string }) {
+  const [expanded, setExpanded] = useState(true);
+
+  const commsQuery = useQuery({
+    queryKey: projectQueryKeys.comms.all(projectId, deptId),
+    queryFn: () => listDepartmentComms(projectId, deptId),
+    enabled: projectId.length > 0 && deptId.length > 0,
+    staleTime: 30_000,
+  });
+
+  const messages: CommsMessage[] = commsQuery.data ?? [];
+
+  if (messages.length === 0) {
+    return null;
+  }
+
+  const directionColors: Record<string, string> = { outgoing: "#2196f3", incoming: "#4caf50" };
+  const typeColors: Record<string, string> = { share: "#9c27b0", propose: "#ff9800", suggest: "#00bcd4" };
+  const impactColors: Record<string, string> = { low: "#9e9e9e", medium: "#ff9800", high: "#f44336" };
+
+  return (
+    <section className="section-card" style={{ marginTop: "16px" }}>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          marginBottom: expanded ? "12px" : 0,
+          cursor: "pointer",
+        }}
+        onClick={() => setExpanded((prev) => !prev)}
+      >
+        <h3 style={{ margin: 0 }}>
+          Communications ({String(messages.length)})
+        </h3>
+        <span style={{ fontSize: "12px", color: "var(--ac-ref-color-slate400, #94a3b8)" }}>
+          {expanded ? "Collapse" : "Expand"}
+        </span>
+      </div>
+
+      {expanded ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+          {messages.map((msg) => (
+            <div
+              key={msg.id}
+              style={{
+                padding: "8px 12px",
+                borderRadius: "6px",
+                background: "var(--ac-ref-color-slate900, #0f172a)",
+                display: "flex",
+                flexDirection: "column",
+                gap: "4px",
+              }}
+            >
+              <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
+                <span
+                  style={{
+                    fontSize: "10px",
+                    fontWeight: 600,
+                    padding: "2px 6px",
+                    borderRadius: "4px",
+                    color: "#fff",
+                    backgroundColor: directionColors[msg.direction] ?? "#666",
+                    textTransform: "uppercase",
+                  }}
+                >
+                  {msg.direction}
+                </span>
+                <span
+                  style={{
+                    fontSize: "10px",
+                    fontWeight: 600,
+                    padding: "2px 6px",
+                    borderRadius: "4px",
+                    color: "#fff",
+                    backgroundColor: typeColors[msg.message_type] ?? "#666",
+                    textTransform: "uppercase",
+                  }}
+                >
+                  {msg.message_type}
+                </span>
+                <span
+                  style={{
+                    fontSize: "10px",
+                    fontWeight: 600,
+                    padding: "2px 6px",
+                    borderRadius: "4px",
+                    color: "#fff",
+                    backgroundColor: impactColors[msg.impact] ?? "#666",
+                    textTransform: "uppercase",
+                  }}
+                >
+                  {msg.impact}
+                </span>
+                <strong style={{ fontSize: "13px", flex: 1 }}>{msg.title}</strong>
+              </div>
+              {msg.targets.length > 0 ? (
+                <div style={{ fontSize: "11px", color: "var(--ac-ref-color-slate400, #94a3b8)" }}>
+                  Targets: {msg.targets.join(", ")}
+                </div>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 export function DepartmentDetailPage() {
   const { projectId, deptId } = useParams<{
     projectId: string;
@@ -913,6 +1038,16 @@ export function DepartmentDetailPage() {
     },
   });
 
+  const cancelMutation = useMutation({
+    mutationFn: (taskId: string) =>
+      cancelTask(safeProjectId, safeDeptId, taskId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.tasks.all(safeProjectId, safeDeptId),
+      });
+    },
+  });
+
   const [patrolResult, setPatrolResult] = useState<PatrolResult | null>(null);
 
   const patrolMutation = useMutation({
@@ -934,6 +1069,7 @@ export function DepartmentDetailPage() {
         event.type === "task:started" ||
         event.type === "task:completed" ||
         event.type === "task:failed" ||
+        event.type === "task:cancelled" ||
         event.type === "task:retrying"
       ) {
         void queryClient.invalidateQueries({
@@ -1175,10 +1311,18 @@ export function DepartmentDetailPage() {
                 retryMutation.isPending &&
                 retryMutation.variables === task.id
               }
+              onCancel={(taskId) => cancelMutation.mutate(taskId)}
+              isCancelling={
+                cancelMutation.isPending &&
+                cancelMutation.variables === task.id
+              }
             />
           );
         })}
       </section>
+
+      {/* Communications Browser */}
+      <CommsBrowser projectId={safeProjectId} deptId={safeDeptId} />
     </PageShell>
   );
 }

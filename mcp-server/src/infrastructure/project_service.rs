@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::{Mutex, Notify, broadcast};
 use uuid::Uuid;
 
 use crate::adapters::outbound::persistence::{
@@ -176,6 +176,8 @@ pub struct ProjectService {
     active_loops: Arc<Mutex<HashSet<String>>>,
     /// Tracks which department loops are paused.
     paused_loops: Arc<Mutex<HashSet<String>>>,
+    /// Tracks cancel signals for running tasks.
+    cancel_signals: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
 }
 
 impl ProjectService {
@@ -190,6 +192,7 @@ impl ProjectService {
             ws_tx,
             active_loops: Arc::new(Mutex::new(HashSet::new())),
             paused_loops: Arc::new(Mutex::new(HashSet::new())),
+            cancel_signals: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -244,6 +247,50 @@ impl ProjectService {
         self.paused_loops.lock().await.contains(&loop_key)
     }
 
+    /// Cancel a running task by task ID.
+    pub async fn cancel_task(&self, project_id: &str, dept_id: &str, task_id: &str) -> Result<()> {
+        // 1. Check if cancel signal exists (task is running)
+        let signal = {
+            let signals = self.cancel_signals.lock().await;
+            signals.get(task_id).cloned()
+        };
+
+        if let Some(signal) = signal {
+            // 2. Notify the executor to cancel
+            signal.notify_waiters();
+
+            // 3. Update task status
+            let task_store = self.task_store();
+            if let Some(mut task) = task_store.get_task(project_id, dept_id, task_id).await? {
+                task.status = TaskStatus::Cancelled;
+                task.completed_at = Some(chrono::Utc::now());
+                task_store.save_task(&task).await?;
+            }
+
+            // 4. Remove signal
+            self.cancel_signals.lock().await.remove(task_id);
+
+            // 5. Broadcast WS event
+            let ws_msg = serde_json::json!({
+                "type": "task:cancelled",
+                "projectId": project_id,
+                "departmentId": dept_id,
+                "taskId": task_id,
+            });
+            let _ = self.ws_tx.send(ws_msg.to_string());
+
+            tracing::info!(
+                project_id = %project_id,
+                dept_id = %dept_id,
+                task_id = %task_id,
+                "task cancelled by user"
+            );
+            Ok(())
+        } else {
+            bail!("task {} is not currently running", task_id)
+        }
+    }
+
     /// Get loop statuses for all departments in a project
     pub async fn get_loop_statuses(&self, project_id: &str) -> Vec<DepartmentLoopStatus> {
         let active = self.active_loops.lock().await;
@@ -264,6 +311,164 @@ impl ProjectService {
             }
         }
         statuses
+    }
+
+    /// List communication messages for a department (outgoing from outbox + incoming from received/).
+    pub async fn list_department_comms(
+        &self,
+        project_id: &str,
+        dept_id: &str,
+    ) -> Result<Vec<crate::application::dto::project::CommsMessageDto>> {
+        use crate::application::dto::project::CommsMessageDto;
+
+        let dept_store = self.department_store();
+        let dept = dept_store
+            .get_department(project_id, dept_id)
+            .await?
+            .with_context(|| format!("department not found: {dept_id}"))?;
+
+        let mut messages = Vec::new();
+
+        // Outgoing messages
+        let outgoing = scanner::scan_department_outbox(&std::path::PathBuf::from(&dept.workdir))
+            .await
+            .unwrap_or_default();
+        for msg in outgoing {
+            messages.push(CommsMessageDto {
+                id: msg
+                    .file_path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string(),
+                message_type: match msg.message_type {
+                    scanner::CommsType::Share => "share".to_string(),
+                    scanner::CommsType::Propose => "propose".to_string(),
+                    scanner::CommsType::Suggest => "suggest".to_string(),
+                },
+                direction: "outgoing".to_string(),
+                targets: msg.targets,
+                impact: match msg.impact {
+                    scanner::CommsImpact::Low => "low".to_string(),
+                    scanner::CommsImpact::Medium => "medium".to_string(),
+                    scanner::CommsImpact::High => "high".to_string(),
+                },
+                title: msg.title,
+                content: msg.content,
+                source_department: dept.name.clone(),
+            });
+        }
+
+        // Incoming messages (received/ directory)
+        let received_dir = std::path::PathBuf::from(&dept.workdir).join("received");
+        if received_dir.is_dir() {
+            if let Ok(mut entries) = tokio::fs::read_dir(&received_dir).await {
+                while let Ok(Some(entry)) = entries.next_entry().await {
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) != Some("md") {
+                        continue;
+                    }
+                    // Try to parse as comms message
+                    let raw = match tokio::fs::read_to_string(&path).await {
+                        Ok(r) => r,
+                        Err(_) => continue,
+                    };
+                    let filename = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
+                    // Simple parse: use filename as id, content as-is
+                    messages.push(CommsMessageDto {
+                        id: filename,
+                        message_type: "share".to_string(),
+                        direction: "incoming".to_string(),
+                        targets: vec![],
+                        impact: "medium".to_string(),
+                        title: raw
+                            .lines()
+                            .find(|l| !l.trim().is_empty())
+                            .unwrap_or("(untitled)")
+                            .trim()
+                            .to_string(),
+                        content: raw,
+                        source_department: "unknown".to_string(),
+                    });
+                }
+            }
+        }
+
+        Ok(messages)
+    }
+
+    /// List recent completed/failed/cancelled tasks across all departments.
+    pub async fn list_execution_history(
+        &self,
+        project_id: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::application::dto::project::EnrichedTaskDto>> {
+        use crate::application::dto::project::EnrichedTaskDto;
+
+        let dept_store = self.department_store();
+        let agent_store = self.agent_store();
+        let task_store = self.task_store();
+
+        let departments = dept_store.list_departments(project_id).await?;
+
+        // Build name lookups
+        let mut dept_map: HashMap<String, String> = HashMap::new();
+        let mut agent_map: HashMap<String, String> = HashMap::new();
+        for dept in &departments {
+            dept_map.insert(dept.id.clone(), dept.name.clone());
+            let agents = agent_store
+                .list_agents(project_id, &dept.id)
+                .await
+                .unwrap_or_default();
+            for agent in agents {
+                agent_map.insert(agent.id.clone(), agent.name.clone());
+            }
+        }
+
+        // Collect terminal-state tasks
+        let mut history: Vec<EnrichedTaskDto> = Vec::new();
+        for dept in &departments {
+            let tasks = task_store
+                .list_tasks(project_id, &dept.id)
+                .await
+                .unwrap_or_default();
+            for task in tasks {
+                if matches!(
+                    task.status,
+                    TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled
+                ) {
+                    let department_name = dept_map
+                        .get(&task.department_id)
+                        .cloned()
+                        .unwrap_or_else(|| "Unknown".to_string());
+                    let agent_name = agent_map
+                        .get(&task.assigned_agent_id)
+                        .cloned()
+                        .unwrap_or_else(|| "Unknown".to_string());
+                    history.push(EnrichedTaskDto {
+                        task,
+                        department_name,
+                        agent_name,
+                    });
+                }
+            }
+        }
+
+        // Sort by completed_at descending (most recent first)
+        history.sort_by(|a, b| {
+            let a_time = a.task.completed_at.as_ref();
+            let b_time = b.task.completed_at.as_ref();
+            b_time.cmp(&a_time)
+        });
+
+        // Limit
+        history.truncate(limit);
+
+        Ok(history)
     }
 
     // -- Migration ----------------------------------------------------------
@@ -808,6 +1013,14 @@ impl ProjectService {
         // 7. Execute
         let exec_start = std::time::Instant::now();
         let executor = TaskExecutor::new(project_name, self.base_dir.clone());
+
+        // Create cancel signal for this task
+        let cancel_signal = Arc::new(Notify::new());
+        self.cancel_signals
+            .lock()
+            .await
+            .insert(task_id.clone(), cancel_signal.clone());
+
         let exec_result = executor
             .execute_task(
                 &task,
@@ -821,8 +1034,13 @@ impl ProjectService {
                 agent_memory.as_ref(),
                 autonomy_level,
                 &dept_insights,
+                cancel_signal,
             )
             .await;
+
+        // Clean up cancel signal
+        self.cancel_signals.lock().await.remove(&task_id);
+
         let duration_sec = exec_start.elapsed().as_secs();
 
         // 8. Update task based on result

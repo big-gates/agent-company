@@ -1,10 +1,11 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::broadcast;
+use tokio::sync::{Notify, broadcast};
 
 use crate::domain::project::entities::{Agent, Department};
 use crate::domain::project::episode::{AgentMemory, LearningInsight};
@@ -58,6 +59,7 @@ impl TaskExecutor {
         memory: Option<&AgentMemory>,
         autonomy_level: u8,
         insights: &[LearningInsight],
+        cancel: Arc<Notify>,
     ) -> Result<TaskResult> {
         let start = Instant::now();
 
@@ -209,15 +211,23 @@ impl TaskExecutor {
             lines
         });
 
-        // 5. Wait (with optional timeout)
-        // execution_timeout_sec == 0 means no timeout (unlimited).
+        // 5. Wait (with optional timeout + cancel support)
         let timeout_sec = dept.settings.execution_timeout_sec;
 
         let exit_status = if timeout_sec == 0 {
-            // No timeout — wait indefinitely
-            child.wait().await.with_context(|| {
-                format!("Failed to wait for {} process (task {})", binary, task.id)
-            })?
+            // No timeout — wait with cancel only
+            tokio::select! {
+                result = child.wait() => {
+                    result.with_context(|| format!(
+                        "Failed to wait for {} process (task {})", binary, task.id
+                    ))?
+                }
+                _ = cancel.notified() => {
+                    tracing::info!(task_id = %task.id, "Task cancelled by user, killing process");
+                    let _ = child.kill().await;
+                    anyhow::bail!("Task {} cancelled by user", task.id);
+                }
+            }
         } else {
             let secs = if timeout_sec > 0 {
                 timeout_sec
@@ -243,6 +253,11 @@ impl TaskExecutor {
                         task.id,
                         secs
                     );
+                }
+                _ = cancel.notified() => {
+                    tracing::info!(task_id = %task.id, "Task cancelled by user, killing process");
+                    let _ = child.kill().await;
+                    anyhow::bail!("Task {} cancelled by user", task.id);
                 }
             }
         };

@@ -40,7 +40,9 @@ import { PathAutocomplete } from "@/shared/ui/components/path-autocomplete";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
 import { useProjectWebSocket } from "@/shared/ui/hooks/use-project-websocket";
 import { useExecutionStore } from "../store/execution-store";
+import { ActivityFeed } from "../ui/activity-feed";
 import { ChatOverlay } from "../ui/chat-overlay";
+import { ExecutionTimeline } from "../ui/execution-timeline";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -1277,6 +1279,9 @@ export function ProjectDashboardPage() {
         successRate={successRate}
       />
 
+      {/* Activity Feed */}
+      <ActivityFeed />
+
       {/* Approval Gate (Step 1) */}
       <ApprovalGateSection
         projectId={safeProjectId}
@@ -1356,6 +1361,9 @@ export function ProjectDashboardPage() {
 
       {/* Department Analytics (Step 4) */}
       <DepartmentAnalyticsTable analytics={departmentAnalytics} />
+
+      {/* Execution History */}
+      <ExecutionTimeline projectId={safeProjectId} />
 
       {/* Learning Insights (Step 2) */}
       <LearningInsightsSection

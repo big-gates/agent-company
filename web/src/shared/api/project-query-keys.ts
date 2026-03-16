@@ -62,4 +62,12 @@ export const projectQueryKeys = {
     statuses: (projectId: string) =>
       ["projects", projectId, "loop", "statuses"] as const,
   },
+  comms: {
+    all: (projectId: string, deptId: string) =>
+      ["projects", projectId, "departments", deptId, "comms"] as const,
+  },
+  execution: {
+    history: (projectId: string) =>
+      ["projects", projectId, "execution", "history"] as const,
+  },
 };
