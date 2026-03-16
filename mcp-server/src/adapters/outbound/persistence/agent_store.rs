@@ -44,8 +44,9 @@ impl AgentStore {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => {
-                return Err(e)
-                    .with_context(|| format!("failed to read agents directory: {}", dir.display()));
+                return Err(e).with_context(|| {
+                    format!("failed to read agents directory: {}", dir.display())
+                });
             }
         };
 

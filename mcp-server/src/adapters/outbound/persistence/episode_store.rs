@@ -129,6 +129,30 @@ impl EpisodeStore {
             .collect())
     }
 
+    /// List all episodes across all departments for a project.
+    pub async fn list_all_project_episodes(&self, project_id: &str) -> Result<Vec<Episode>> {
+        let depts_dir = self
+            .base_dir
+            .join("projects")
+            .join(project_id)
+            .join("departments");
+        if !depts_dir.exists() {
+            return Ok(Vec::new());
+        }
+        let mut all_episodes = Vec::new();
+        let mut dept_entries = fs::read_dir(&depts_dir).await?;
+        while let Some(dept_entry) = dept_entries.next_entry().await? {
+            if !dept_entry.file_type().await?.is_dir() {
+                continue;
+            }
+            let dept_id = dept_entry.file_name().to_string_lossy().to_string();
+            let mut episodes = self.list_episodes(project_id, &dept_id).await?;
+            all_episodes.append(&mut episodes);
+        }
+        all_episodes.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        Ok(all_episodes)
+    }
+
     // -- Agent Memory -------------------------------------------------------
 
     pub async fn save_memory(&self, memory: &AgentMemory) -> Result<()> {

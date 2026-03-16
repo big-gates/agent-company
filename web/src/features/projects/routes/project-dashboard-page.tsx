@@ -21,6 +21,7 @@ import type {
   AgentType,
   AutonomyLevel,
   CreateDepartmentRequest,
+  DepartmentAnalytics,
   DepartmentCategory,
   DepartmentOverview,
   LearningInsight,
@@ -125,6 +126,19 @@ function useNowTick(enabled: boolean, intervalMs = 1000): number {
 // Summary Cards (Step 5)
 // ---------------------------------------------------------------------------
 
+function successRateColor(rate: number): string {
+  if (rate >= 80) return "#4caf50";
+  if (rate >= 60) return "#ff9800";
+  return "#f44336";
+}
+
+function formatDuration(sec: number): string {
+  if (sec < 60) return `${String(sec)}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return s > 0 ? `${String(m)}m ${String(s)}s` : `${String(m)}m`;
+}
+
 function SummaryCards({
   activeTasks,
   completedToday,
@@ -133,6 +147,7 @@ function SummaryCards({
   totalAgents,
   workingAgents,
   pendingProposals,
+  successRate,
 }: {
   activeTasks: number;
   completedToday: number;
@@ -141,6 +156,7 @@ function SummaryCards({
   totalAgents: number;
   workingAgents: number;
   pendingProposals: number;
+  successRate: number;
 }) {
   return (
     <div className="summary-cards-row">
@@ -161,6 +177,15 @@ function SummaryCards({
       <div className="summary-card">
         <span className="summary-card-value">{String(totalTasks)}</span>
         <span className="summary-card-label">Total Tasks</span>
+      </div>
+      <div className="summary-card">
+        <span
+          className="summary-card-value"
+          style={{ color: totalTasks > 0 ? successRateColor(successRate) : undefined }}
+        >
+          {totalTasks > 0 ? `${successRate.toFixed(0)}%` : "-"}
+        </span>
+        <span className="summary-card-label">Success Rate</span>
       </div>
       <div className="summary-card">
         <span className="summary-card-value">
@@ -797,6 +822,54 @@ function AddDepartmentForm({ projectId, onClose }: AddDepartmentFormProps) {
 }
 
 // ---------------------------------------------------------------------------
+// Department Analytics Table (Step 4)
+// ---------------------------------------------------------------------------
+
+function DepartmentAnalyticsTable({
+  analytics,
+}: {
+  analytics: DepartmentAnalytics[];
+}) {
+  if (analytics.length === 0) return null;
+
+  return (
+    <section className="section-card" style={{ marginTop: "16px" }}>
+      <h3 style={{ margin: "0 0 12px 0" }}>Department Analytics</h3>
+      <div style={{ overflowX: "auto" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px" }}>
+          <thead>
+            <tr style={{ borderBottom: "1px solid var(--ac-ref-color-slate700, #334155)" }}>
+              <th style={{ textAlign: "left", padding: "8px 12px" }}>Department</th>
+              <th style={{ textAlign: "right", padding: "8px 12px" }}>Tasks</th>
+              <th style={{ textAlign: "right", padding: "8px 12px" }}>Completed</th>
+              <th style={{ textAlign: "right", padding: "8px 12px" }}>Failed</th>
+              <th style={{ textAlign: "right", padding: "8px 12px" }}>Success Rate</th>
+              <th style={{ textAlign: "right", padding: "8px 12px" }}>Avg Duration</th>
+            </tr>
+          </thead>
+          <tbody>
+            {analytics.map((dept) => (
+              <tr key={dept.department_id} style={{ borderBottom: "1px solid var(--ac-ref-color-slate800, #1e293b)" }}>
+                <td style={{ padding: "8px 12px", fontWeight: 500 }}>{dept.department_name}</td>
+                <td style={{ textAlign: "right", padding: "8px 12px" }}>{String(dept.total_tasks)}</td>
+                <td style={{ textAlign: "right", padding: "8px 12px", color: "#4caf50" }}>{String(dept.completed)}</td>
+                <td style={{ textAlign: "right", padding: "8px 12px", color: dept.failed > 0 ? "#f44336" : undefined }}>{String(dept.failed)}</td>
+                <td style={{ textAlign: "right", padding: "8px 12px", color: dept.total_tasks > 0 ? successRateColor(dept.success_rate) : undefined }}>
+                  {dept.total_tasks > 0 ? `${dept.success_rate.toFixed(0)}%` : "-"}
+                </td>
+                <td style={{ textAlign: "right", padding: "8px 12px" }}>
+                  {dept.avg_duration_sec > 0 ? formatDuration(dept.avg_duration_sec) : "-"}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Page
 // ---------------------------------------------------------------------------
 
@@ -924,6 +997,8 @@ export function ProjectDashboardPage() {
   );
   const totalTasks = summary.total_tasks ?? summary.active_tasks + summary.completed_tasks_today;
   const failedTasks = summary.failed_tasks ?? 0;
+  const successRate = summary.success_rate ?? 0;
+  const departmentAnalytics = summary.department_analytics ?? [];
   const autonomyLevel: AutonomyLevel = (summary.project.settings?.autonomy_level ?? 0) as AutonomyLevel;
 
   function toggleTargetDepartment(deptId: string) {
@@ -1003,6 +1078,7 @@ export function ProjectDashboardPage() {
         totalAgents={totalAgents}
         workingAgents={workingAgents}
         pendingProposals={pendingCount}
+        successRate={successRate}
       />
 
       {/* Approval Gate (Step 1) */}
@@ -1073,6 +1149,9 @@ export function ProjectDashboardPage() {
           </div>
         )}
       </section>
+
+      {/* Department Analytics (Step 4) */}
+      <DepartmentAnalyticsTable analytics={departmentAnalytics} />
 
       {/* Learning Insights (Step 2) */}
       <LearningInsightsSection

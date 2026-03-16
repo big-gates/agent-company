@@ -140,6 +140,16 @@ export interface Task {
   created_at: string;
   started_at: string | null;
   completed_at: string | null;
+  retry_count: number;
+  max_retries: number;
+  retry_context: RetryContext | null;
+}
+
+export interface RetryContext {
+  previous_error: string;
+  previous_files_changed: string[];
+  attempt: number;
+  max_attempts: number;
 }
 
 export type TaskStatus =
@@ -234,6 +244,7 @@ export interface CreateTaskRequest {
   description: string;
   assigned_agent_id: string;
   priority?: TaskPriority;
+  max_retries?: number;
 }
 
 export interface ApproveProposalRequest {
@@ -250,6 +261,18 @@ export interface DashboardSummary {
   failed_tasks?: number;
   total_agents?: number;
   working_agents?: number;
+  success_rate?: number;
+  department_analytics?: DepartmentAnalytics[];
+}
+
+export interface DepartmentAnalytics {
+  department_id: string;
+  department_name: string;
+  total_tasks: number;
+  completed: number;
+  failed: number;
+  success_rate: number;
+  avg_duration_sec: number;
 }
 
 export interface DepartmentOverview {
@@ -426,6 +449,16 @@ export type WsEvent =
   | { type: "task:progress"; taskId: string; percent: number; message: string }
   | { type: "task:completed"; projectId: string; departmentId: string; taskId: string; agentId: string; result: TaskResult }
   | { type: "task:failed"; projectId: string; departmentId: string; taskId: string; agentId: string; error: string }
+  | {
+      type: "task:retrying";
+      projectId: string;
+      departmentId: string;
+      taskId: string;
+      retryCount: number;
+      maxRetries: number;
+      nextRetryMs: number;
+      previousError: string;
+    }
   | { type: "proposal:created"; proposal: Proposal }
   | { type: "context:shared"; context: SharedContext }
   | {

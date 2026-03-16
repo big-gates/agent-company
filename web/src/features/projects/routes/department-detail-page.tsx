@@ -21,6 +21,7 @@ import type {
   Department,
   DepartmentCategory,
   Task,
+  TaskPriority,
   TaskStatus,
   WsEvent,
 } from "@/shared/types/project-types";
@@ -60,6 +61,22 @@ const TASK_STATUS_COLORS: Record<TaskStatus, string> = {
   failed: "#f44336",
   cancelled: "#ff9800",
 };
+
+const PRIORITY_ORDER: Record<TaskPriority, number> = {
+  critical: 3,
+  high: 2,
+  normal: 1,
+  low: 0,
+};
+
+const PRIORITY_COLORS: Record<TaskPriority, string> = {
+  critical: "#f44336",
+  high: "#ff9800",
+  normal: "#2196f3",
+  low: "#9e9e9e",
+};
+
+const PRIORITY_OPTIONS: readonly TaskPriority[] = ["low", "normal", "high", "critical"] as const;
 
 function formatTimestamp(iso: string | null): string {
   if (!iso) {
@@ -364,6 +381,23 @@ function TaskRow({ task, agents, outputLines, startedAt, lastActivityAt, lastAct
       >
         {task.status}
       </span>
+      {task.priority !== "normal" ? (
+        <span
+          className="task-priority-badge"
+          style={{ backgroundColor: PRIORITY_COLORS[task.priority], color: "#fff", fontSize: "10px", padding: "2px 6px", borderRadius: "4px", fontWeight: 600, textTransform: "uppercase" }}
+        >
+          {task.priority}
+        </span>
+      ) : null}
+      {task.retry_count > 0 ? (
+        <span
+          className="task-retry-indicator"
+          style={{ fontSize: "11px", color: "#ff9800", fontWeight: 500 }}
+          title={task.retry_context?.previous_error ?? ""}
+        >
+          Retry {String(task.retry_count)}/{String(task.max_retries)}
+        </span>
+      ) : null}
       <div className="task-row-info">
         <div className="task-row-title-line">
           <strong>{task.title}</strong>
@@ -588,6 +622,8 @@ function AddTaskForm({ projectId, deptId, agents, onClose }: AddTaskFormProps) {
   const [assignedAgentId, setAssignedAgentId] = useState(
     agents.length > 0 ? agents[0]?.id ?? "" : "",
   );
+  const [priority, setPriority] = useState<TaskPriority>("normal");
+  const [maxRetries, setMaxRetries] = useState(0);
 
   const mutation = useMutation({
     mutationFn: (data: CreateTaskRequest) =>
@@ -614,6 +650,8 @@ function AddTaskForm({ projectId, deptId, agents, onClose }: AddTaskFormProps) {
       title: trimmedTitle,
       description: trimmedDescription,
       assigned_agent_id: assignedAgentId,
+      priority: priority !== "normal" ? priority : undefined,
+      max_retries: maxRetries > 0 ? maxRetries : undefined,
     });
   }
 
@@ -656,6 +694,31 @@ function AddTaskForm({ projectId, deptId, agents, onClose }: AddTaskFormProps) {
             </option>
           ))}
         </select>
+      </div>
+      <div style={{ display: "flex", gap: "12px" }}>
+        <div className="form-field" style={{ flex: 1 }}>
+          <label htmlFor="task-priority">Priority</label>
+          <select
+            id="task-priority"
+            value={priority}
+            onChange={(event) => setPriority(event.target.value as TaskPriority)}
+          >
+            {PRIORITY_OPTIONS.map((p) => (
+              <option key={p} value={p}>{p}</option>
+            ))}
+          </select>
+        </div>
+        <div className="form-field" style={{ flex: 1 }}>
+          <label htmlFor="task-retries">Max Retries</label>
+          <input
+            id="task-retries"
+            type="number"
+            min={0}
+            max={5}
+            value={maxRetries}
+            onChange={(event) => setMaxRetries(Math.min(5, Math.max(0, Number(event.target.value))))}
+          />
+        </div>
       </div>
       <div style={{ display: "flex", gap: "8px", marginTop: "8px" }}>
         <button
@@ -759,7 +822,8 @@ export function DepartmentDetailPage() {
       if (
         event.type === "task:started" ||
         event.type === "task:completed" ||
-        event.type === "task:failed"
+        event.type === "task:failed" ||
+        event.type === "task:retrying"
       ) {
         void queryClient.invalidateQueries({
           queryKey: projectQueryKeys.tasks.all(safeProjectId, safeDeptId),
@@ -928,7 +992,7 @@ export function DepartmentDetailPage() {
             No tasks in this department.
           </p>
         ) : null}
-        {tasks.map((task) => {
+        {[...tasks].sort((a, b) => PRIORITY_ORDER[b.priority] - PRIORITY_ORDER[a.priority]).map((task) => {
           const rt = executionStore.runningTasks[task.id];
           return (
             <TaskRow

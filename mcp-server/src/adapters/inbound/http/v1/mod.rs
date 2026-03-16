@@ -725,6 +725,7 @@ async fn create_task(
     Json(req): Json<CreateTaskRequest>,
 ) -> Result<impl IntoResponse, AppError> {
     let priority = req.priority.unwrap_or_default();
+    let max_retries = req.max_retries.unwrap_or(0).min(5);
     let task = state
         .project_service
         .submit_task_with_priority(
@@ -735,6 +736,7 @@ async fn create_task(
             &req.assigned_agent_id,
             None,
             priority,
+            max_retries,
         )
         .await?;
     Ok((StatusCode::CREATED, Json(task)))
@@ -993,6 +995,8 @@ async fn dashboard_summary(
             failed_tasks: dashboard.failed_tasks,
             total_agents: dashboard.total_agents,
             working_agents: dashboard.working_agents,
+            success_rate: dashboard.success_rate,
+            department_analytics: dashboard.department_analytics,
         }),
     )
         .into_response())

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use crate::domain::project::entities::{Agent, AgentType, Department};
-use crate::domain::project::episode::AgentMemory;
+use crate::domain::project::episode::{AgentMemory, InsightType, LearningInsight};
 use crate::domain::project::shared_context::SharedContext;
 use crate::domain::project::task::Task;
 
@@ -38,6 +38,7 @@ pub(crate) fn build_system_prompt(
     comms_info: Option<&CommsInfo>,
     memory: Option<&AgentMemory>,
     autonomy_level: u8,
+    insights: &[LearningInsight],
 ) -> String {
     let capabilities = if agent.role.capabilities.is_empty() {
         String::from("(none specified)")
@@ -125,6 +126,21 @@ pub(crate) fn build_system_prompt(
         autonomy_level, autonomy_guidance,
     ));
 
+    // Learning insights
+    if !insights.is_empty() {
+        prompt.push_str("\n\n## Learning insights\n");
+        for insight in insights.iter().take(5) {
+            let prefix = match insight.insight_type {
+                InsightType::FailurePattern => "WARNING",
+                InsightType::FileHotspot => "NOTE",
+                InsightType::DurationAnomaly => "NOTE",
+                InsightType::CrossDepartmentCorrelation => "CROSS-DEPT",
+                InsightType::SuccessPattern => "OK",
+            };
+            prompt.push_str(&format!("- {}: {}\n", prefix, insight.description));
+        }
+    }
+
     // Comms instructions
     if let Some(info) = comms_info {
         let dept_list = if info.other_dept_names.is_empty() {
@@ -183,6 +199,25 @@ pub(crate) fn build_task_prompt(
     comms_context: Option<&CommsContext>,
 ) -> String {
     let mut prompt = format!("## Task: {}\n\n{}", task.title, task.description);
+
+    // Inject retry context if this is a retry attempt
+    if let Some(ref ctx) = task.retry_context {
+        prompt.push_str(&format!(
+            "\n\n## Previous attempt failed (attempt {}/{})\n\n\
+             Error: {}\n",
+            ctx.attempt, ctx.max_attempts, ctx.previous_error
+        ));
+        if !ctx.previous_files_changed.is_empty() {
+            prompt.push_str(&format!(
+                "Files changed before failure: {}\n",
+                ctx.previous_files_changed.join(", ")
+            ));
+        }
+        prompt.push_str(
+            "\nAnalyze what went wrong in the previous attempt and take a different approach.\n\
+             Do NOT repeat the same mistake.\n",
+        );
+    }
 
     if !pending_contexts.is_empty() {
         prompt.push_str("\n\n## Context from other departments\n");
@@ -379,6 +414,9 @@ mod tests {
             created_at: Utc::now(),
             started_at: None,
             completed_at: None,
+            retry_count: 0,
+            max_retries: 0,
+            retry_context: None,
         }
     }
 
@@ -388,7 +426,7 @@ mod tests {
     fn system_prompt_contains_agent_and_dept_info() {
         let agent = make_agent(AgentType::Claude, None);
         let dept = make_dept();
-        let prompt = build_system_prompt(&agent, &dept, "MyProject", None, None, 0);
+        let prompt = build_system_prompt(&agent, &dept, "MyProject", None, None, 0, &[]);
 
         assert!(prompt.contains("Test Agent"));
         assert!(prompt.contains("backend-dev"));
@@ -405,7 +443,7 @@ mod tests {
         let mut agent = make_agent(AgentType::Claude, None);
         agent.settings.custom_system_prompt = Some("Always write tests first.".into());
         let dept = make_dept();
-        let prompt = build_system_prompt(&agent, &dept, "Proj", None, None, 0);
+        let prompt = build_system_prompt(&agent, &dept, "Proj", None, None, 0, &[]);
 
         assert!(prompt.contains("Always write tests first."));
     }
@@ -415,7 +453,7 @@ mod tests {
         let mut agent = make_agent(AgentType::Claude, None);
         agent.role.capabilities = vec![];
         let dept = make_dept();
-        let prompt = build_system_prompt(&agent, &dept, "Proj", None, None, 0);
+        let prompt = build_system_prompt(&agent, &dept, "Proj", None, None, 0, &[]);
 
         assert!(prompt.contains("(none specified)"));
     }

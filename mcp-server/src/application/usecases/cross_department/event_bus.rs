@@ -134,6 +134,9 @@ mod tests {
             created_at: Utc::now(),
             started_at: None,
             completed_at: None,
+            retry_count: 0,
+            max_retries: 0,
+            retry_context: None,
         }
     }
 

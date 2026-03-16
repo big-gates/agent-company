@@ -177,6 +177,9 @@ pub struct CreateTaskRequest {
     pub assigned_agent_id: String,
     #[serde(default)]
     pub priority: Option<TaskPriority>,
+    /// Maximum number of automatic retries on failure (0-5).
+    #[serde(default)]
+    pub max_retries: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -211,6 +214,23 @@ pub struct DashboardSummaryResponse {
     pub total_agents: u32,
     #[serde(default)]
     pub working_agents: u32,
+    /// Overall success rate as a percentage (0-100).
+    #[serde(default)]
+    pub success_rate: f64,
+    /// Per-department analytics.
+    #[serde(default)]
+    pub department_analytics: Vec<DepartmentAnalytics>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DepartmentAnalytics {
+    pub department_id: String,
+    pub department_name: String,
+    pub total_tasks: u32,
+    pub completed: u32,
+    pub failed: u32,
+    pub success_rate: f64,
+    pub avg_duration_sec: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

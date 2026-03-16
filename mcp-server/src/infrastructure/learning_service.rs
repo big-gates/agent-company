@@ -107,7 +107,7 @@ impl LearningService {
             .list_agent_episodes(project_id, dept_id, agent_id)
             .await?;
 
-        let existing = self
+        let _existing = self
             .store
             .get_memory(project_id, dept_id, agent_id)
             .await?
@@ -148,14 +148,20 @@ impl LearningService {
             })
             .collect();
 
+        // Extract conventions from episodes
+        let conventions = Self::extract_conventions(&episodes);
+
+        // Derive preferred approaches from successful episodes
+        let preferred_approaches = Self::derive_preferred_approaches(&episodes);
+
         let memory = AgentMemory {
             agent_id: agent_id.to_string(),
             project_id: project_id.to_string(),
             department_id: dept_id.to_string(),
-            conventions: existing.conventions,
+            conventions,
             familiar_files,
             task_summaries,
-            preferred_approaches: existing.preferred_approaches,
+            preferred_approaches,
             total_completed,
             total_failed,
             updated_at: Some(Utc::now()),
@@ -244,6 +250,20 @@ impl LearningService {
             }
         }
 
+        // 4. Cross-department correlation analysis
+        // Load all project episodes across departments for cross-dept insights
+        let all_project_episodes = self
+            .store
+            .list_all_project_episodes(project_id)
+            .await
+            .unwrap_or_default();
+        if all_project_episodes.len() >= 5 {
+            let cross_insights = self
+                .extract_cross_department_insights(project_id, &all_project_episodes)
+                .await;
+            insights.extend(cross_insights);
+        }
+
         // Save insights
         for insight in &insights {
             self.store.save_insight(insight).await?;
@@ -259,6 +279,187 @@ impl LearningService {
         }
 
         Ok(insights)
+    }
+
+    /// Extract coding conventions from episode patterns.
+    fn extract_conventions(episodes: &[Episode]) -> Vec<Convention> {
+        let mut conventions = Vec::new();
+
+        // Convention: frequently modified file patterns in failed tasks
+        let mut failure_files: HashMap<String, u32> = HashMap::new();
+        for ep in episodes.iter().filter(|e| !e.outcome.is_success()) {
+            for f in &ep.files_changed {
+                *failure_files.entry(f.clone()).or_default() += 1;
+            }
+        }
+        for (file, count) in &failure_files {
+            if *count >= 2 {
+                conventions.push(Convention {
+                    pattern: file.clone(),
+                    description: format!(
+                        "Frequently fails when modifying this file ({} failures)",
+                        count
+                    ),
+                    frequency: *count,
+                });
+            }
+        }
+
+        // Convention: commonly modified file groups (files that change together)
+        let mut cooccurrence: HashMap<(String, String), u32> = HashMap::new();
+        for ep in episodes.iter().filter(|e| e.files_changed.len() >= 2) {
+            let files = &ep.files_changed;
+            for i in 0..files.len().min(5) {
+                for j in (i + 1)..files.len().min(5) {
+                    let pair = if files[i] < files[j] {
+                        (files[i].clone(), files[j].clone())
+                    } else {
+                        (files[j].clone(), files[i].clone())
+                    };
+                    *cooccurrence.entry(pair).or_default() += 1;
+                }
+            }
+        }
+        for ((a, b), count) in &cooccurrence {
+            if *count >= 3 {
+                conventions.push(Convention {
+                    pattern: format!("{} + {}", a, b),
+                    description: format!(
+                        "These files are often modified together ({} times)",
+                        count
+                    ),
+                    frequency: *count,
+                });
+            }
+        }
+
+        // Keep top 10 conventions by frequency
+        conventions.sort_by(|a, b| b.frequency.cmp(&a.frequency));
+        conventions.truncate(10);
+        conventions
+    }
+
+    /// Derive preferred approaches from successful episodes.
+    fn derive_preferred_approaches(episodes: &[Episode]) -> Vec<String> {
+        let mut approaches = Vec::new();
+        let success_episodes: Vec<_> = episodes.iter().filter(|e| e.outcome.is_success()).collect();
+
+        if success_episodes.is_empty() {
+            return approaches;
+        }
+
+        // Check if test files are commonly included in successful tasks
+        let test_file_patterns = ["test", "spec", "_test.", ".test."];
+        let tasks_with_tests = success_episodes
+            .iter()
+            .filter(|ep| {
+                ep.files_changed.iter().any(|f| {
+                    let lower = f.to_ascii_lowercase();
+                    test_file_patterns.iter().any(|p| lower.contains(p))
+                })
+            })
+            .count();
+        let test_ratio = tasks_with_tests as f64 / success_episodes.len() as f64;
+        if test_ratio > 0.5 {
+            approaches
+                .push("test-first approach — most successful tasks include test files".to_string());
+        }
+
+        // Check for small-change pattern (fewer files = more successful)
+        let avg_files = success_episodes
+            .iter()
+            .map(|e| e.files_changed.len())
+            .sum::<usize>() as f64
+            / success_episodes.len() as f64;
+        if avg_files <= 3.0 && success_episodes.len() >= 3 {
+            approaches.push(format!(
+                "small focused changes — successful tasks average {:.1} files",
+                avg_files
+            ));
+        }
+
+        // Check for fast execution pattern
+        let avg_duration = success_episodes.iter().map(|e| e.duration_sec).sum::<u64>() as f64
+            / success_episodes.len() as f64;
+        if avg_duration < 120.0 && success_episodes.len() >= 3 {
+            approaches.push(format!(
+                "quick iterations — successful tasks average {:.0}s",
+                avg_duration
+            ));
+        }
+
+        approaches.truncate(5);
+        approaches
+    }
+
+    /// Extract cross-department insights from all departments in a project.
+    async fn extract_cross_department_insights(
+        &self,
+        project_id: &str,
+        all_episodes: &[Episode],
+    ) -> Vec<LearningInsight> {
+        let mut insights = Vec::new();
+
+        // Group episodes by department and sort by time
+        let mut dept_episodes: HashMap<&str, Vec<&Episode>> = HashMap::new();
+        for ep in all_episodes {
+            dept_episodes
+                .entry(ep.department_id.as_str())
+                .or_default()
+                .push(ep);
+        }
+
+        // Only analyze if we have multiple departments
+        if dept_episodes.len() < 2 {
+            return insights;
+        }
+
+        // Detect correlation: dept A completion followed by dept B failure within 5 minutes
+        let dept_ids: Vec<&str> = dept_episodes.keys().copied().collect();
+        for i in 0..dept_ids.len() {
+            for j in 0..dept_ids.len() {
+                if i == j {
+                    continue;
+                }
+                let dept_a = dept_ids[i];
+                let dept_b = dept_ids[j];
+                let a_completions: Vec<_> = dept_episodes[dept_a]
+                    .iter()
+                    .filter(|e| e.outcome.is_success())
+                    .collect();
+                let b_failures: Vec<_> = dept_episodes[dept_b]
+                    .iter()
+                    .filter(|e| !e.outcome.is_success())
+                    .collect();
+
+                let mut correlated = 0u32;
+                for a_ep in &a_completions {
+                    for b_ep in &b_failures {
+                        let diff = b_ep.created_at.signed_duration_since(a_ep.created_at);
+                        if diff.num_seconds() > 0 && diff.num_seconds() < 300 {
+                            correlated += 1;
+                        }
+                    }
+                }
+
+                if correlated >= 2 {
+                    insights.push(LearningInsight {
+                        id: Uuid::new_v4().to_string(),
+                        project_id: project_id.to_string(),
+                        department_id: dept_b.to_string(),
+                        insight_type: InsightType::CrossDepartmentCorrelation,
+                        description: format!(
+                            "Department '{}' failures correlate with department '{}' completions ({} occurrences within 5 min window)",
+                            dept_b, dept_a, correlated
+                        ),
+                        evidence_count: correlated,
+                        created_at: Utc::now(),
+                    });
+                }
+            }
+        }
+
+        insights
     }
 
     /// Get all episodes for a department.

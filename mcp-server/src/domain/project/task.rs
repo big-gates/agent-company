@@ -39,6 +39,15 @@ pub struct Task {
     pub started_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_at: Option<DateTime<Utc>>,
+    /// Number of times this task has been retried.
+    #[serde(default)]
+    pub retry_count: u32,
+    /// Maximum number of automatic retries (0 = no auto-retry).
+    #[serde(default)]
+    pub max_retries: u32,
+    /// Context from previous failure — injected into prompt on retry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_context: Option<RetryContext>,
 }
 
 // ---------------------------------------------------------------------------
@@ -53,6 +62,33 @@ pub enum TaskStatus {
     Completed,
     Failed,
     Cancelled,
+}
+
+// ---------------------------------------------------------------------------
+// RetryContext
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RetryContext {
+    pub previous_error: String,
+    pub previous_files_changed: Vec<String>,
+    /// Current attempt number (1-indexed).
+    pub attempt: u32,
+    /// Total allowed attempts (1 + max_retries).
+    pub max_attempts: u32,
+}
+
+impl Task {
+    /// Whether this task can be automatically retried.
+    pub fn can_auto_retry(&self) -> bool {
+        self.max_retries > 0 && self.retry_count < self.max_retries
+    }
+
+    /// Exponential backoff delay for the next retry: 10s, 20s, 40s, ..., max 300s.
+    pub fn next_retry_delay(&self) -> std::time::Duration {
+        let secs = std::cmp::min(2u64.pow(self.retry_count) * 10, 300);
+        std::time::Duration::from_secs(secs)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -136,6 +172,9 @@ mod tests {
             created_at: Utc::now(),
             started_at: None,
             completed_at: None,
+            retry_count: 0,
+            max_retries: 0,
+            retry_context: None,
         };
         let json = serde_json::to_string(&task).unwrap();
         let parsed: Task = serde_json::from_str(&json).unwrap();
@@ -144,6 +183,9 @@ mod tests {
         assert_eq!(parsed.priority, TaskPriority::Normal);
         assert!(parsed.result.is_none());
         assert!(parsed.started_at.is_none());
+        assert_eq!(parsed.retry_count, 0);
+        assert_eq!(parsed.max_retries, 0);
+        assert!(parsed.retry_context.is_none());
     }
 
     #[test]
@@ -175,6 +217,9 @@ mod tests {
             created_at: Utc::now(),
             started_at: Some(Utc::now()),
             completed_at: Some(Utc::now()),
+            retry_count: 0,
+            max_retries: 0,
+            retry_context: None,
         };
         let json = serde_json::to_string(&task).unwrap();
         let parsed: Task = serde_json::from_str(&json).unwrap();
@@ -183,5 +228,63 @@ mod tests {
         assert!(parsed.result.is_some());
         let result = parsed.result.as_ref().unwrap();
         assert_eq!(result.duration_sec, 45);
+    }
+
+    #[test]
+    fn task_auto_retry_logic() {
+        let mut task = Task {
+            id: "t".into(),
+            project_id: "p".into(),
+            department_id: "d".into(),
+            proposal_id: None,
+            assigned_agent_id: "a".into(),
+            title: "T".into(),
+            description: "D".into(),
+            status: TaskStatus::Failed,
+            priority: TaskPriority::Normal,
+            result: None,
+            created_at: Utc::now(),
+            started_at: None,
+            completed_at: None,
+            retry_count: 0,
+            max_retries: 3,
+            retry_context: None,
+        };
+        assert!(task.can_auto_retry());
+        assert_eq!(task.next_retry_delay().as_secs(), 10);
+
+        task.retry_count = 1;
+        assert!(task.can_auto_retry());
+        assert_eq!(task.next_retry_delay().as_secs(), 20);
+
+        task.retry_count = 2;
+        assert!(task.can_auto_retry());
+        assert_eq!(task.next_retry_delay().as_secs(), 40);
+
+        task.retry_count = 3;
+        assert!(!task.can_auto_retry());
+    }
+
+    #[test]
+    fn task_retry_delay_caps_at_300() {
+        let task = Task {
+            id: "t".into(),
+            project_id: "p".into(),
+            department_id: "d".into(),
+            proposal_id: None,
+            assigned_agent_id: "a".into(),
+            title: "T".into(),
+            description: "D".into(),
+            status: TaskStatus::Failed,
+            priority: TaskPriority::Normal,
+            result: None,
+            created_at: Utc::now(),
+            started_at: None,
+            completed_at: None,
+            retry_count: 10,
+            max_retries: 20,
+            retry_context: None,
+        };
+        assert!(task.next_retry_delay().as_secs() <= 300);
     }
 }

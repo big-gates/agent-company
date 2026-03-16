@@ -140,6 +140,8 @@ pub struct DashboardData {
     pub failed_tasks: u32,
     pub total_agents: u32,
     pub working_agents: u32,
+    pub success_rate: f64,
+    pub department_analytics: Vec<crate::application::dto::project::DepartmentAnalytics>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -518,6 +520,7 @@ impl ProjectService {
             agent_id,
             None,
             TaskPriority::default(),
+            0,
         )
         .await
     }
@@ -532,6 +535,7 @@ impl ProjectService {
         agent_id: &str,
         proposal_id: Option<String>,
         priority: TaskPriority,
+        max_retries: u32,
     ) -> Result<Task> {
         let now = Utc::now();
         let task = Task {
@@ -548,6 +552,9 @@ impl ProjectService {
             created_at: now,
             started_at: None,
             completed_at: None,
+            retry_count: 0,
+            max_retries,
+            retry_context: None,
         };
 
         self.task_store()
@@ -697,6 +704,26 @@ impl ProjectService {
             .ok()
             .flatten();
 
+        // 6c. Load project-level insights for prompt injection
+        let all_insights = self
+            .learning
+            .list_insights(project_id)
+            .await
+            .unwrap_or_default();
+        // Prioritize own-department insights, then include cross-dept, cap at 5
+        let mut dept_insights: Vec<_> = all_insights
+            .iter()
+            .filter(|i| i.department_id == dept_id)
+            .cloned()
+            .collect();
+        let cross_insights: Vec<_> = all_insights
+            .iter()
+            .filter(|i| i.department_id != dept_id)
+            .cloned()
+            .collect();
+        dept_insights.extend(cross_insights);
+        dept_insights.truncate(5);
+
         // 7. Execute
         let exec_start = std::time::Instant::now();
         let executor = TaskExecutor::new(project_name, self.base_dir.clone());
@@ -712,6 +739,7 @@ impl ProjectService {
                 &agent_id,
                 agent_memory.as_ref(),
                 autonomy_level,
+                &dept_insights,
             )
             .await;
         let duration_sec = exec_start.elapsed().as_secs();
@@ -774,9 +802,6 @@ impl ProjectService {
                 Ok(Some(result))
             }
             Err(e) => {
-                task.status = TaskStatus::Failed;
-                task.completed_at = Some(Utc::now());
-                task_store.save_task(&task).await?;
                 self.scheduler.mark_completed(&agent_id).await;
 
                 // Record failed episode
@@ -799,6 +824,67 @@ impl ProjectService {
                         false,
                     )
                     .await;
+
+                // Smart auto-retry if configured
+                if task.can_auto_retry() {
+                    let retry_ctx = RetryContext {
+                        previous_error: e.to_string(),
+                        previous_files_changed: fail_result.files_changed.clone(),
+                        attempt: task.retry_count + 2, // next attempt (1-indexed)
+                        max_attempts: task.max_retries + 1,
+                    };
+                    task.retry_count += 1;
+                    task.retry_context = Some(retry_ctx);
+                    task.status = TaskStatus::Queued;
+                    task.started_at = None;
+                    task.completed_at = None;
+                    task_store.save_task(&task).await?;
+
+                    let delay = task.next_retry_delay();
+                    let next_retry_ms = delay.as_millis() as u64;
+
+                    // Broadcast task:retrying via WebSocket
+                    let ws_retrying = serde_json::json!({
+                        "type": "task:retrying",
+                        "projectId": project_id,
+                        "departmentId": dept_id,
+                        "taskId": task_id,
+                        "retryCount": task.retry_count,
+                        "maxRetries": task.max_retries,
+                        "nextRetryMs": next_retry_ms,
+                        "previousError": e.to_string(),
+                    });
+                    let _ = self.ws_tx.send(ws_retrying.to_string());
+
+                    tracing::info!(
+                        task_id = %task_id,
+                        retry_count = task.retry_count,
+                        max_retries = task.max_retries,
+                        next_retry_ms = next_retry_ms,
+                        "task auto-retrying after failure"
+                    );
+
+                    // Re-enqueue after delay (async)
+                    let scheduler = self.scheduler.clone();
+                    let dept_id_owned = dept_id.to_string();
+                    let task_id_owned = task_id.clone();
+                    let priority = task.priority.clone();
+                    let created_at = task.created_at;
+                    tokio::spawn(async move {
+                        tokio::time::sleep(delay).await;
+                        scheduler
+                            .enqueue(&dept_id_owned, &task_id_owned, priority, created_at)
+                            .await;
+                    });
+
+                    // Return Ok(None) since we're retrying, not a terminal failure
+                    return Ok(None);
+                }
+
+                // Terminal failure — no more retries
+                task.status = TaskStatus::Failed;
+                task.completed_at = Some(Utc::now());
+                task_store.save_task(&task).await?;
 
                 tracing::error!(
                     task_id = %task_id,
@@ -916,6 +1002,9 @@ impl ProjectService {
                 created_at: now,
                 started_at: None,
                 completed_at: None,
+                retry_count: 0,
+                max_retries: 0,
+                retry_context: None,
             };
 
             self.task_store().save_task(&task).await?;
@@ -1577,9 +1666,11 @@ Rules:
         let mut total_active_tasks: u32 = 0;
         let mut total_tasks: u32 = 0;
         let mut failed_tasks: u32 = 0;
+        let mut completed_tasks: u32 = 0;
         let mut total_agents: u32 = 0;
         let mut working_agents: u32 = 0;
         let mut dept_data_list = Vec::with_capacity(departments.len());
+        let mut dept_analytics_list = Vec::with_capacity(departments.len());
 
         for dept in &departments {
             let agents = self
@@ -1598,11 +1689,18 @@ Rules:
                 .filter(|t| t.status == TaskStatus::Running || t.status == TaskStatus::Queued)
                 .count() as u32;
             total_active_tasks += active;
-            total_tasks += tasks.len() as u32;
-            failed_tasks += tasks
+            let dept_total = tasks.len() as u32;
+            total_tasks += dept_total;
+            let dept_failed = tasks
                 .iter()
                 .filter(|t| t.status == TaskStatus::Failed)
                 .count() as u32;
+            failed_tasks += dept_failed;
+            let dept_completed = tasks
+                .iter()
+                .filter(|t| t.status == TaskStatus::Completed)
+                .count() as u32;
+            completed_tasks += dept_completed;
 
             let running_agent_ids: std::collections::HashSet<&str> = tasks
                 .iter()
@@ -1611,6 +1709,34 @@ Rules:
                 .collect();
             working_agents += running_agent_ids.len() as u32;
             total_agents += agents.len() as u32;
+
+            // Compute per-department analytics
+            let finished = dept_completed + dept_failed;
+            let dept_success_rate = if finished > 0 {
+                (dept_completed as f64 / finished as f64) * 100.0
+            } else {
+                0.0
+            };
+            let completed_durations: Vec<u64> = tasks
+                .iter()
+                .filter(|t| t.status == TaskStatus::Completed)
+                .filter_map(|t| t.result.as_ref().map(|r| r.duration_sec))
+                .collect();
+            let avg_duration = if completed_durations.is_empty() {
+                0
+            } else {
+                completed_durations.iter().sum::<u64>() / completed_durations.len() as u64
+            };
+
+            dept_analytics_list.push(crate::application::dto::project::DepartmentAnalytics {
+                department_id: dept.id.clone(),
+                department_name: dept.name.clone(),
+                total_tasks: dept_total,
+                completed: dept_completed,
+                failed: dept_failed,
+                success_rate: dept_success_rate,
+                avg_duration_sec: avg_duration,
+            });
 
             dept_data_list.push(DepartmentData {
                 department: dept.clone(),
@@ -1626,6 +1752,13 @@ Rules:
             .unwrap_or_default()
             .len() as u32;
 
+        let finished_total = completed_tasks + failed_tasks;
+        let success_rate = if finished_total > 0 {
+            (completed_tasks as f64 / finished_total as f64) * 100.0
+        } else {
+            0.0
+        };
+
         Ok(DashboardData {
             project_id: project.id,
             project_name: project.name,
@@ -1637,6 +1770,8 @@ Rules:
             failed_tasks,
             total_agents,
             working_agents,
+            success_rate,
+            department_analytics: dept_analytics_list,
         })
     }
 

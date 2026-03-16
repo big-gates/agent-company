@@ -39,6 +39,7 @@ impl PartialOrd for PrioritizedTask {
 // ---------------------------------------------------------------------------
 
 /// Per-department priority-based task scheduler that tracks agent availability.
+#[derive(Clone)]
 pub(crate) struct TaskScheduler {
     /// department_id -> priority queue of pending tasks
     queues: Arc<Mutex<HashMap<String, BinaryHeap<PrioritizedTask>>>>,

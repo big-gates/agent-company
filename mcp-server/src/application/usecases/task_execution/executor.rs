@@ -7,7 +7,7 @@ use tokio::process::Command;
 use tokio::sync::broadcast;
 
 use crate::domain::project::entities::{Agent, Department};
-use crate::domain::project::episode::AgentMemory;
+use crate::domain::project::episode::{AgentMemory, LearningInsight};
 use crate::domain::project::shared_context::SharedContext;
 use crate::domain::project::task::{Task, TaskResult};
 
@@ -57,6 +57,7 @@ impl TaskExecutor {
         agent_id: &str,
         memory: Option<&AgentMemory>,
         autonomy_level: u8,
+        insights: &[LearningInsight],
     ) -> Result<TaskResult> {
         let start = Instant::now();
 
@@ -68,6 +69,7 @@ impl TaskExecutor {
             None,
             memory,
             autonomy_level,
+            insights,
         );
         let task_prompt = prompt_builder::build_task_prompt(task, pending_contexts, &[], None);
         let cli_args = prompt_builder::build_cli_args(agent, &system_prompt, &task_prompt);
