@@ -28,7 +28,7 @@ mod application;
 mod domain;
 mod infrastructure;
 
-use std::{env, path::PathBuf, process::Stdio, sync::Arc, time::Duration};
+use std::{env, path::PathBuf, process::Stdio, time::Duration};
 
 use anyhow::Context;
 use tokio::{
@@ -36,12 +36,9 @@ use tokio::{
     process::{Child, Command},
     time::timeout,
 };
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 
-use crate::{
-    application::usecases::runtime_control::RuntimeControlService,
-    infrastructure::{bootstrap::build_app, config::AppConfig, observability::init_tracing},
-};
+use crate::infrastructure::{bootstrap::build_app, config::AppConfig, observability::init_tracing};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -69,7 +66,7 @@ async fn main() -> anyhow::Result<()> {
 
     info!("[agent-company-api] listening on http://{}", bind_address);
     info!(
-        "[agent-company-api] websocket on ws://{}/ws/runtime",
+        "[agent-company-api] websocket on ws://{}/ws/projects/{{id}}",
         bind_address
     );
     if let Some(web_dist_dir) = config.web_dist_dir.as_ref() {
@@ -91,10 +88,8 @@ async fn main() -> anyhow::Result<()> {
         Err(e) => warn!("[agent-company-api] migration failed (non-fatal): {e}"),
     }
 
-    let runtime_service = bootstrap.state.runtime_service.clone();
-    runtime_service.start_configured_runtimes().await;
     let serve_result = axum::serve(listener, bootstrap.app)
-        .with_graceful_shutdown(shutdown_signal(runtime_service))
+        .with_graceful_shutdown(shutdown_signal())
         .await
         .context("HTTP 서버 실행 실패");
 
@@ -105,7 +100,7 @@ async fn main() -> anyhow::Result<()> {
     serve_result
 }
 
-async fn shutdown_signal(runtime_service: Arc<RuntimeControlService>) {
+async fn shutdown_signal() {
     tokio::select! {
         _ = async {
             let _ = tokio::signal::ctrl_c().await;
@@ -114,9 +109,6 @@ async fn shutdown_signal(runtime_service: Arc<RuntimeControlService>) {
     }
 
     info!("종료 신호 수신");
-    if let Err(error) = runtime_service.stop(None).await {
-        error!("runtime stop during shutdown failed: {}", error);
-    }
 }
 
 #[cfg(unix)]

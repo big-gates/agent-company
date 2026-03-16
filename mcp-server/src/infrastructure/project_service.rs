@@ -896,8 +896,7 @@ impl ProjectService {
             let orch_config = project.as_ref().map(|p| &p.settings.orchestrator);
             let orch_enabled = orch_config.is_some_and(|c| c.enabled);
 
-            if orch_enabled {
-                let config = orch_config.unwrap();
+            if let (true, Some(config)) = (orch_enabled, orch_config) {
                 let agent_type = orchestrator_type_override
                     .and_then(|s| s.parse::<AgentType>().ok())
                     .unwrap_or_else(|| config.agent_type.clone());

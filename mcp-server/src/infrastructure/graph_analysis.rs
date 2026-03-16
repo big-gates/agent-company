@@ -6,7 +6,7 @@
 //! (adapters layer). Same pattern as `learning_service.rs`.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::Path;
 
 use anyhow::Result;
 use chrono::{Duration, Utc};
@@ -31,14 +31,14 @@ use crate::domain::project::task::TaskStatus;
 /// Build the full direction graph for a project.
 pub async fn build_project_graph(
     project_id: &str,
-    base_dir: &PathBuf,
+    base_dir: &Path,
 ) -> Result<ProjectDirectionGraph> {
-    let project_store = ProjectStore::new(base_dir.clone());
-    let dept_store = DepartmentStore::new(base_dir.clone());
-    let agent_store = AgentStore::new(base_dir.clone());
-    let task_store = TaskStore::new(base_dir.clone());
-    let episode_store = EpisodeStore::new(base_dir.clone());
-    let context_store = SharedContextStore::new(base_dir.clone());
+    let project_store = ProjectStore::new(base_dir.to_path_buf());
+    let dept_store = DepartmentStore::new(base_dir.to_path_buf());
+    let agent_store = AgentStore::new(base_dir.to_path_buf());
+    let task_store = TaskStore::new(base_dir.to_path_buf());
+    let episode_store = EpisodeStore::new(base_dir.to_path_buf());
+    let context_store = SharedContextStore::new(base_dir.to_path_buf());
 
     // 1. Load project
     let project = project_store

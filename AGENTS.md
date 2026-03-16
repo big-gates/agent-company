@@ -1,11 +1,10 @@
 # AGENTS.md
 
-> **⚠️ PIVOT COMPLETE → NEXT PHASE**
-> 이 프로젝트는 단일 워크스페이스 + 고정 사이클 구조에서
-> **멀티 프로젝트 + 부서 기반 자율 에이전트 협업 시스템**으로 전환 완료했다 (Phase 0~7).
+> **Phase 6 레거시 정리 완료**
+> 이 프로젝트는 **멀티 프로젝트 + 부서 기반 자율 에이전트 협업 시스템**이다.
+> 기존 단일 워크스페이스 + 고정 사이클(Chief→Lead→Member) 레거시 코드는 Phase 6에서 제거되었다.
 > 다음 단계: **자율성 강화 + 멀티 도메인 확장 + 자체 모델 구축** — [24개월 로드맵](./roadmap/external-to-own-llm-24month-roadmap.md)
 > 피벗 로드맵: [roadmap/pivot-roadmap.md](./roadmap/pivot-roadmap.md)
-> 아래 기존 내용 중 레거시 부분은 점진적으로 정리 중이다.
 
 이 문서는 로컬 웹 기반 `Virtual AI Agent Company` 프로젝트의 공통 운영 기준이다.
 
@@ -119,20 +118,19 @@
 
 | 목표 | 설명 |
 |---|---|
-| 에이전트 생성·관리 | 사용자가 다양한 AI 에이전트를 생성하고, `이름`, `페르소나`, `역할`, `목표`, `모델`을 부여 |
-| 조직 위임 체계 | 사용자(CEO) → Dashboard에서 `directive` 입력 → `Chief → Lead → Member` 체계로 위임 |
-| 멀티 스테이지 실행 | `PLAN → WORK → REVIEW → COMPOUND → CYCLE_END` 5단계 사이클로 작업 실행 |
-| 탄력 스케일링 | `Chief`는 고정, `Lead/Member`는 backlog/SLA/risk 기준 자동 증감 |
-| 승인·전결 게이트 | 단계 전환별 orgLevel 기반 승인 검증, `governed`/`silicon-valley` 운영 모드 |
-| RAG 기반 컨텍스트 | 역할×단계별 36가지 쿼리 패턴으로 Knowledge Base에서 필요한 청크만 동적 검색 |
-| 자기 학습 | 에피소드 기록 → 리플렉션 → 인사이트 축적 → 진화적 프롬프트 최적화 |
-| 실시간 모니터링 | WebSocket 스트림으로 에이전트별 진행률, 로그, 산출물 실시간 추적 |
+| 멀티 프로젝트 관리 | 여러 프로젝트를 생성하고, 각 프로젝트에 부서와 에이전트를 배치 |
+| 부서 기반 협업 | 프로젝트 → 부서 → 에이전트 계층으로 조직, 부서 간 협업은 제안(Proposal) 시스템으로 관리 |
+| 태스크 기반 실행 | 부서별 태스크를 생성·실행·추적, 에이전트가 자율적으로 태스크를 처리 |
+| 자연어 채팅 인터페이스 | 프로젝트별 채팅으로 지시를 내리면 자동으로 태스크 생성·분배·실행 |
+| RAG 기반 컨텍스트 | Knowledge Base에서 필요한 청크만 동적 검색 |
+| 자기 학습 | 에피소드 기록 → 인사이트 축적 → 프롬프트 최적화 |
+| 실시간 모니터링 | WebSocket 스트림으로 프로젝트별 진행률, 로그 실시간 추적 |
 
 ### 기술 스택 요약
 
 | 모듈 | 기술 | 역할 |
 |---|---|---|
-| `mcp-server` | Rust 2024 + Axum 0.8 + Tokio 1.44 | 런타임 오케스트레이션, REST/WebSocket API (`:4070`) |
+| `mcp-server` | Rust 2024 + Axum 0.8 + Tokio 1.44 | 프로젝트 오케스트레이션, REST/WebSocket API (`:4070`) |
 | `web` | React 19 + Vite 7 + Zustand 5 + TanStack Query 5 | 운영 대시보드 (`:5173`) |
 | `rag-engine` | Python 3.10+ + ChromaDB + BM25 | 하이브리드 검색 파이프라인 (Dense + Sparse RRF) |
 | `rag-agent-core` | Markdown/YAML | RAG 컨텍스트 모델 (36 쿼리 패턴, 역할별 검색 설정) |
@@ -148,7 +146,7 @@
 
 | 디렉토리 | 역할 | 기술 | 세부 지침 |
 |---|---|---|---|
-| `mcp-server/` | 런타임 오케스트레이션, REST/WebSocket API | Rust 2024, Axum 0.8, Tokio 1.44 | [mcp-server/AGENTS.md](./mcp-server/AGENTS.md) |
+| `mcp-server/` | 프로젝트 오케스트레이션, REST/WebSocket API | Rust 2024, Axum 0.8, Tokio 1.44 | [mcp-server/AGENTS.md](./mcp-server/AGENTS.md) |
 | `web/` | 운영 대시보드 UI | React 19, Vite 7, Zustand 5, TanStack Query 5 | [web/AGENTS.md](./web/AGENTS.md) |
 | `rag-engine/` | 하이브리드 검색 파이프라인 | Python, ChromaDB, BM25, uv | [rag-engine/AGENTS.md](./rag-engine/AGENTS.md) |
 | `rag-agent-core/` | RAG 컨텍스트 모델 (36 쿼리 패턴) | Markdown/YAML | [rag-agent-core/AGENTS.md](./rag-agent-core/AGENTS.md) |
@@ -205,34 +203,27 @@
 - 포맷: Node.js ESM CLI + JSON 템플릿
 - 주요 유틸리티: KPI 집계(`benchmark-ab-kpi.mjs`), 벤치마크 실행(`run-benchmark-ab.mjs`), 태스크셋 검증(`validate-benchmark-set.mjs`)
 
-## 2-1) `.agentCompany/` 워크스페이스 구조 규칙 (CRITICAL — 절대 위반 금지)
+## 2-1) `.agentCompany/` 데이터 구조
 
-> **배경:** 배포 바이너리를 받은 B/C 사용자는 소스 레포가 없다.
-> `init_workspace` 시 바이너리에 내장된 파일을 추출하여 소스 레포와 **동일한 경로 구조**를 재현해야 한다.
-> 이 규칙을 깨면 AGENTS.md 7-5 섹션의 모든 링크가 배포 환경에서 작동하지 않는다.
+> 프로젝트 데이터는 `~/.agentCompany/projects/` 하위에 저장된다.
 
-### 필수 추출 경로 (변경 불가)
-
-| 소스 (바이너리 내장) | 추출 대상 경로 | 비고 |
-|---|---|---|
-| `knowledge-base/` | `{workdir}/.agentCompany/knowledge-base/` | RAG KB Root |
-| `rag-agent-core/` | `{workdir}/.agentCompany/rag-agent-core/` | RAG 컨텍스트 모델 |
-
-### 절대 금지 사항
-
-- `knowledge-base/` 내용을 `docs/` 등 **다른 이름**으로 추출하는 것 — **절대 금지**
-- 경로 변경 시 반드시 아래를 모두 함께 수정해야 한다:
-  1. `persistence/mod.rs` — `extract_embedded_*` 추출 경로
-  2. `runtime_control.rs` — `join("knowledge-base")` 모든 참조
-  3. `RAG_ENGINE_KB_ROOT` 환경변수 전달 경로
-  4. 이 AGENTS.md 7-5 섹션 링크
-
-### RAG 환경변수 (변경 불가)
+### 프로젝트 데이터 경로
 
 ```
-RAG_ENGINE_DATA_DIR = {workdir}/.agentCompany/rag-engine-data
-RAG_ENGINE_KB_ROOT  = {workdir}/.agentCompany/knowledge-base
+~/.agentCompany/projects/{project-id}/
+├── project.json
+├── departments/{dept-id}/
+│   ├── department.json
+│   ├── agents/{agent-id}.json
+│   ├── tasks/{task-id}.json
+│   └── episodes/
+├── proposals/{proposal-id}.json
+└── shared-contexts/{context-id}.json
 ```
+
+### 마이그레이션
+
+서버 시작 시 기존 `settings.json`/`agents.json`이 있으면 자동으로 새 프로젝트 구조로 마이그레이션한다.
 
 ---
 
@@ -269,76 +260,47 @@ RAG_ENGINE_KB_ROOT  = {workdir}/.agentCompany/knowledge-base
   ```
 - KB 문서 추가 시 `knowledge-base/_rag-config/index-manifest.yaml`에 엔트리를 등록한다.
 
-## 4) 에이전트 정의 최소 항목
+## 4) 에이전트 정의
 
-### 페르소나 문서 (`knowledge-base/agents/personas/*.md`)
+에이전트는 프로젝트 내 부서에 소속된다. API: `POST /api/v1/projects/{id}/departments/{dept_id}/agents`
 
-| 필드 | 필수 | 설명 | 예시 |
-|---|---|---|---|
-| Agent Type | Y | 사용할 AI 프로바이더 | `claude`, `gemini`, `codex` |
-| Display Name | Y | 표시 이름 | `Strategy Chief` |
-| Org Level | Y | 조직 계층 | `chief`, `lead`, `member` |
-| Persona Summary | Y | 역할 요약 (1~2문장) | "전략 의사결정과 작업 위임을 총괄한다" |
-| Tone / Communication Style | Y | 소통 스타일 | `formal`, `concise`, `collaborative` |
-| Strengths | Y | 강점 (3~5개) | "아키텍처 설계, 리스크 평가" |
-| Limitations | Y | 제한 사항 (2~3개) | "UI 구현 세부사항은 Lead에게 위임" |
-| Primary KPIs | Y | 핵심 성과 지표 (2~4개) | "계획 달성률, 사이클 완료 시간" |
-| Model Override | N | 모델 지정 (미지정 시 org_level 기본값 적용) | `claude-opus-4-20250514` |
-
-### 역할 문서 (`knowledge-base/agents/roles/*.md`)
+### 에이전트 필드 (API)
 
 | 필드 | 필수 | 설명 |
 |---|---|---|
-| Role Name | Y | 역할 이름 (kebab-case) |
-| Org Level | Y | `chief` / `lead` / `member` |
-| Responsibilities | Y | 담당 업무 목록 |
-| Decision Scope | Y | 자율 판단 가능 범위와 에스컬레이션 조건 |
-| Input / Output Contract | Y | 이전/다음 단계와의 인터페이스 |
-| Handoff Rules | Y | 위임 조건, 위임 대상, 위임 시 전달 정보 |
-| Expertise Domains | N | 전문 영역 (work routing 가중치에 반영) |
+| `name` | Y | 에이전트 이름 |
+| `agent_type` | Y | AI 프로바이더 (`claude`, `gemini`, `codex`) |
+| `role` | Y | 부서 내 역할 |
+| `persona` | N | 페르소나 요약 |
+| `model_id` | N | 모델 지정 |
 
-### 런타임 에이전트 필드 (API 등록 시)
+### Knowledge Base 문서 (선택)
 
-mcp-server의 `RuntimeUserAgent` 구조체와 대응하는 필드:
-
-| API 필드 | KB 문서 필드 | 설명 |
-|---|---|---|
-| `agent_type` | Agent Type | `claude` / `gemini` / `codex` |
-| `display_name` | Display Name | UI 표시 이름 |
-| `org_level` | Org Level | `chief` / `lead` / `member` |
-| `role_name` | Role Name | 역할 식별자 |
-| `tone` | Tone | 소통 스타일 |
-| `strengths` | Strengths | 강점 목록 |
-| `limitations` | Limitations | 제한 사항 목록 |
-| `primary_kpis` | Primary KPIs | 성과 지표 목록 |
-| `model_override` | Model Override | 모델 지정 (선택) |
+에이전트 페르소나·역할 정보를 KB에 보관할 수 있다:
+- 페르소나: `knowledge-base/agents/personas/<agent-name>.md`
+- 역할: `knowledge-base/agents/roles/<role-name>.md`
 
 ## 5) 협업 규칙
 
-### 런타임 사이클
+### 태스크 기반 실행 모델
 
-| 단계 | 담당 | 핵심 산출물 |
-|---|---|---|
-| PLAN | Chief | `execution-plan.md` (목표, DoD, Workstream 테이블, 검증 명령) |
-| WORK | Lead/Member | 소스 코드 변경, 테스트 통과, 검증 명령 실행 결과 |
-| REVIEW | Chief/Lead | 코드 리뷰, 계획 대비 달성도 평가, 추가 작업 여부 판단 |
-| COMPOUND | Chief | 통합 보고 (PLAN/WORK/REVIEW 산출물 체인, 커밋 해시, DoD 충족 증빙) |
-| CYCLE_END | Orchestrator + 사용자 | 사이클 종료 승인, 후속 directive 제안 |
+| 단계 | 설명 |
+|---|---|
+| 태스크 생성 | 사용자가 채팅 또는 API로 지시 → 부서별 태스크 자동 생성 |
+| 태스크 실행 | 부서 내 에이전트가 태스크를 자율적으로 처리 |
+| 크로스 부서 협업 | 부서 간 의존성은 제안(Proposal) 시스템으로 조율 |
+| 학습 피드백 | 에피소드 기록 → 인사이트 축적 |
 
 ### 실행 규칙
 
-- 에이전트 간 의사소통은 추적 가능한 기록(`experience_store` 에피소드)으로 남긴다.
-- 목표 단위 작업은 담당 에이전트와 완료 조건(DoD)을 `execution-plan.md`에 명시한다.
-- 충돌하는 결정이 발생하면 역할 문서와 이 AGENTS.md를 우선 기준으로 해소한다.
-- `COMPOUND → CYCLE_END` 전에는 각 담당 에이전트가 본인 변경분을 커밋하고, 커밋 해시를 최종 보고에 포함한다.
-- 멀티 에이전트 모드(`selected_agents.len() > 1`)에서는 Lead가 먼저 실행 후 Member들이 격리된 worktree에서 병렬 실행한다.
+- 에이전트 간 의사소통은 부서 내 메시지 시스템과 에피소드 기록으로 추적한다.
+- 크로스 부서 의존성 발생 시 Proposal을 생성하여 승인 후 실행한다.
+- 충돌하는 결정이 발생하면 이 AGENTS.md를 우선 기준으로 해소한다.
 
 ### 학습 루프
 
-- 매 사이클 종료 시 `reflection_engine`이 에피소드를 기록하고 인사이트를 축적한다.
-- 5회 에피소드마다 인사이트를 통합(`consolidate_insights`)하여 패턴을 정리한다.
-- 10회 에피소드마다 성과 보고서(`performance-report-YYYY-WW.md`)를 자동 생성한다.
-- 실패 에피소드는 다음 사이클 PLAN 단계에 `failure_hints_block`으로 주입된다.
+- 태스크 완료 시 에피소드를 기록하고 인사이트를 축적한다.
+- 에피소드 기반으로 에이전트 메모리를 업데이트한다.
 
 ## 6) 우선순위 규칙
 
@@ -401,21 +363,21 @@ mcp-server의 `RuntimeUserAgent` 구조체와 대응하는 필드:
 
 ---
 
-## 8) 전결 매트릭스
+## 8) 제안(Proposal) 시스템
 
-> 에이전트 사이클의 단계 전환 시 어떤 orgLevel이 승인해야 하는지 정의한다.
-> 런타임이 이 섹션의 마크다운 테이블을 직접 파싱하므로 형식을 유지해야 한다.
-> 실행 모드(Solo/Standard/Full)에 따라 사이클에 포함되는 단계가 다르다.
+> 크로스 부서 협업이 필요할 때 Proposal을 생성하여 승인 흐름을 거친다.
 
-### 4-1) 전결 매트릭스 (adaptive)
+### API
 
-| 전환 | 필요 orgLevel | 비고 |
-|---|---|---|
-| `SOLO_EXECUTE -> CYCLE_END` | `orchestrator` (사용자 승인 필요) | Solo 모드 단일 실행 후 사이클 종료 |
-| `PLAN -> WORK` | `orchestrator` | orchestrator가 WORK 착수를 승인한다 |
-| `WORK -> REVIEW` | `orchestrator` 또는 `worker` | worker가 검토 승인; 부재 시 orchestrator 대행 |
-| `REVIEW -> ADDITIONAL_WORK` | `orchestrator` | 추가 작업 복귀는 orchestrator 승인 필수 |
-| `ADDITIONAL_WORK -> REVIEW` | `orchestrator` 또는 `worker` | worker가 검토 승인; 부재 시 orchestrator 대행 |
-| `REVIEW -> CYCLE_END` | `orchestrator` (사용자 승인 필요) | Standard 모드: REVIEW 후 바로 사이클 종료 |
-| `REVIEW -> COMPOUND` | `orchestrator` | Full 모드: 최종 통합 단계는 orchestrator 승인 필수 |
-| `COMPOUND -> CYCLE_END` | `orchestrator` (사용자 승인 필요) | Full 모드: 사이클 종료는 orchestrator + 사용자 확인 필수 |
+| 엔드포인트 | 설명 |
+|---|---|
+| `POST /api/v1/projects/{id}/proposals` | 제안 생성 |
+| `GET /api/v1/projects/{id}/proposals` | 제안 목록 |
+| `POST /api/v1/projects/{id}/proposals/{pid}/approve` | 제안 승인 → 관련 태스크 자동 생성 |
+
+### 흐름
+
+1. 부서 A의 에이전트가 부서 B의 리소스/작업이 필요하다고 판단
+2. Proposal 생성 (source_department, target_department, description)
+3. 사용자 또는 시스템이 Proposal 승인
+4. 승인 시 target_department에 태스크가 자동 생성됨

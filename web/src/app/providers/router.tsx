@@ -65,47 +65,6 @@ const router = createBrowserRouter([
           },
         ],
       },
-      // Legacy routes — redirect to projects
-      {
-        path: "dashboard",
-        lazy: async () => {
-          const module = await import("@/app/routes/dashboard");
-          return {
-            loader: module.dashboardLoader,
-            Component: module.DashboardPage,
-          };
-        },
-      },
-      {
-        path: "agents",
-        lazy: async () => {
-          const module = await import("@/app/routes/agents");
-          return { Component: module.AgentsPage };
-        },
-      },
-      {
-        path: "organization",
-        lazy: async () => {
-          const module = await import("@/app/routes/organization");
-          return { Component: module.OrganizationRoutePage };
-        },
-      },
-      {
-        path: "goals",
-        lazy: async () => {
-          const module = await import("@/app/routes/goals");
-          return { Component: module.GoalsPage };
-        },
-      },
-      {
-        path: "logs",
-        lazy: async () => {
-          const module = await import(
-            "@/features/communication-log/routes/communication-log-page"
-          );
-          return { Component: module.CommunicationLogPage };
-        },
-      },
     ],
   },
 ]);
