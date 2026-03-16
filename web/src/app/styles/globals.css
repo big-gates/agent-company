@@ -5738,6 +5738,67 @@ body {
   }
 }
 
+/* ── Icon action buttons (dashboard header) ── */
+.icon-action-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid var(--ac-ref-color-slate700, #334155);
+  background: var(--ac-ref-color-slate800, #1e293b);
+  color: var(--ac-ref-color-slate100, #f1f5f9);
+  font-size: 18px;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background 0.15s, border-color 0.15s;
+  line-height: 1;
+}
+.icon-action-btn:hover {
+  background: var(--ac-ref-color-slate700, #334155);
+  border-color: var(--md-sys-color-primary, #818cf8);
+}
+.icon-action-btn[data-tooltip]::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--ac-ref-color-slate900, #0f172a);
+  border: 1px solid var(--ac-ref-color-slate700, #334155);
+  color: var(--ac-ref-color-slate100, #f1f5f9);
+  font-size: 11px;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s;
+  z-index: 10;
+}
+.icon-action-btn[data-tooltip]:hover::after {
+  opacity: 1;
+}
+.icon-action-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: #f44336;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
 /* ── WebSocket connection indicator ── */
 .ws-connection-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 .ws-connection-dot[data-status="connected"] { background: #4caf50; }

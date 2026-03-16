@@ -11,8 +11,6 @@ import {
   deleteDepartment,
   updateAgent,
   updateProject,
-  startProjectExecution,
-  getExecutionStatus,
   getLearningInsights,
   pauseDepartmentLoop,
   resumeDepartmentLoop,
@@ -954,13 +952,6 @@ export function ProjectDashboardPage() {
 
   const { connectionStatus } = useProjectWebSocket(safeProjectId, { onEvent: handleWsEvent });
 
-  const startMutation = useMutation({
-    mutationFn: () => startProjectExecution(safeProjectId),
-    onSuccess: () => {
-      executionStore.setRunning(true);
-    },
-  });
-
   const pauseMutation = useMutation({
     mutationFn: (deptId: string) => pauseDepartmentLoop(safeProjectId, deptId),
     onSuccess: () => {
@@ -977,18 +968,6 @@ export function ProjectDashboardPage() {
         queryKey: projectQueryKeys.loop.statuses(safeProjectId),
       });
     },
-  });
-
-  // Sync execution status on mount (persists across refreshes)
-  useQuery({
-    queryKey: ["projects", safeProjectId, "execution", "status"],
-    queryFn: async () => {
-      const status = await getExecutionStatus(safeProjectId);
-      executionStore.setRunning(status.running);
-      return status;
-    },
-    enabled: safeProjectId.length > 0,
-    refetchInterval: 15_000,
   });
 
   const dashboardQuery = useQuery({
@@ -1095,7 +1074,7 @@ export function ProjectDashboardPage() {
       title={summary.project.name}
       description={AUTONOMY_LABELS[autonomyLevel].description}
       actions={
-        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+        <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
           <span
             className="ws-connection-dot"
             data-status={connectionStatus}
@@ -1106,49 +1085,42 @@ export function ProjectDashboardPage() {
             currentLevel={autonomyLevel}
           />
           <button
-            className={`button${executionStore.isRunning ? " secondary" : ""}`}
-            onClick={() => startMutation.mutate()}
-            disabled={startMutation.isPending || executionStore.isRunning}
-          >
-            {executionStore.isRunning
-              ? "Running..."
-              : startMutation.isPending
-                ? "Starting..."
-                : "Start Execution"}
-          </button>
-          <button
-            className="button"
+            className="icon-action-btn"
             onClick={() => setShowAddDept((prev) => !prev)}
+            data-tooltip={showAddDept ? "Cancel" : "Add Department"}
           >
-            {showAddDept ? "Cancel" : "+ Department"}
+            {showAddDept ? "\u2715" : "\u002B"}
           </button>
           <Link
             to={`/projects/${encodeURIComponent(safeProjectId)}/graph`}
-            className="button secondary"
-            style={{ textDecoration: "none" }}
+            className="icon-action-btn"
+            data-tooltip="Graph"
           >
-            Direction Graph
+            {"\u{1F310}"}
           </Link>
           <Link
             to={`/projects/${encodeURIComponent(safeProjectId)}/kanban`}
-            className="button secondary"
-            style={{ textDecoration: "none" }}
+            className="icon-action-btn"
+            data-tooltip="Kanban"
           >
-            Kanban Board
+            {"\u{1F4CB}"}
           </Link>
           <Link
             to={`/projects/${encodeURIComponent(safeProjectId)}/learning`}
-            className="button secondary"
-            style={{ textDecoration: "none" }}
+            className="icon-action-btn"
+            data-tooltip="Learning"
           >
-            Learning
+            {"\u{1F9E0}"}
           </Link>
           <Link
             to={`/projects/${encodeURIComponent(safeProjectId)}/proposals`}
-            className="button secondary"
-            style={{ textDecoration: "none" }}
+            className="icon-action-btn"
+            data-tooltip={`Proposals (${String(pendingCount)})`}
           >
-            Proposals ({String(pendingCount)} pending)
+            {"\u{1F4E5}"}
+            {pendingCount > 0 ? (
+              <span className="icon-action-badge">{String(pendingCount)}</span>
+            ) : null}
           </Link>
         </div>
       }
@@ -1246,6 +1218,9 @@ export function ProjectDashboardPage() {
         projectId={safeProjectId}
         departments={summary.departments}
       />
+
+      {/* Spacer so content isn't hidden behind the fixed ChatOverlay */}
+      <div style={{ height: "140px" }} aria-hidden />
 
     </PageShell>
     </>
