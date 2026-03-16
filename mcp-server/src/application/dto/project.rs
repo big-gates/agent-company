@@ -187,6 +187,26 @@ pub struct TaskListResponse {
     pub tasks: Vec<Task>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProjectTasksQuery {
+    pub status: Option<String>,
+    pub department_id: Option<String>,
+    pub priority: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EnrichedTaskDto {
+    #[serde(flatten)]
+    pub task: Task,
+    pub department_name: String,
+    pub agent_name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProjectTaskListResponse {
+    pub tasks: Vec<EnrichedTaskDto>,
+}
+
 // ---------------------------------------------------------------------------
 // Dashboard DTOs
 // ---------------------------------------------------------------------------

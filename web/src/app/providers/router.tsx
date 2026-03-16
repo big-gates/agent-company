@@ -46,6 +46,15 @@ const router = createBrowserRouter([
             },
           },
           {
+            path: ":projectId/kanban",
+            lazy: async () => {
+              const m = await import(
+                "@/features/projects/routes/project-kanban-page"
+              );
+              return { Component: m.ProjectKanbanPage };
+            },
+          },
+          {
             path: ":projectId/departments/:deptId",
             lazy: async () => {
               const m = await import(

@@ -82,6 +82,48 @@ impl TaskStore {
         }
         Ok(())
     }
+
+    /// List all tasks across all departments in a project.
+    pub async fn list_all_project_tasks(&self, project_id: &str) -> Result<Vec<Task>> {
+        let depts_dir = self
+            .base_dir
+            .join("projects")
+            .join(project_id)
+            .join("departments");
+        if !depts_dir.exists() {
+            return Ok(Vec::new());
+        }
+
+        let mut all_tasks = Vec::new();
+        let mut entries = match fs::read_dir(&depts_dir).await {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => {
+                return Err(e).with_context(|| {
+                    format!("failed to read departments dir: {}", depts_dir.display())
+                });
+            }
+        };
+
+        while let Some(entry) = entries
+            .next_entry()
+            .await
+            .with_context(|| "failed to iterate departments")?
+        {
+            let dept_path = entry.path();
+            if !dept_path.is_dir() {
+                continue;
+            }
+            let dept_id = match dept_path.file_name().and_then(|n| n.to_str()) {
+                Some(name) => name.to_string(),
+                None => continue,
+            };
+            let tasks = self.list_tasks(project_id, &dept_id).await?;
+            all_tasks.extend(tasks);
+        }
+
+        Ok(all_tasks)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -233,6 +275,37 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = TaskStore::new(tmp.path().to_path_buf());
         store.delete_task("p1", "d1", "nope").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn list_all_project_tasks_across_departments() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = TaskStore::new(tmp.path().to_path_buf());
+
+        store
+            .save_task(&sample_task("p1", "d1", "t1"))
+            .await
+            .unwrap();
+        store
+            .save_task(&sample_task("p1", "d1", "t2"))
+            .await
+            .unwrap();
+        store
+            .save_task(&sample_task("p1", "d2", "t3"))
+            .await
+            .unwrap();
+
+        let all = store.list_all_project_tasks("p1").await.unwrap();
+        assert_eq!(all.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn list_all_project_tasks_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = TaskStore::new(tmp.path().to_path_buf());
+
+        let all = store.list_all_project_tasks("nonexistent").await.unwrap();
+        assert!(all.is_empty());
     }
 
     #[tokio::test]

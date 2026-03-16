@@ -126,18 +126,21 @@ pub(crate) fn build_system_prompt(
         autonomy_level, autonomy_guidance,
     ));
 
-    // Learning insights
+    // Learning insights (deduplicated against conventions)
     if !insights.is_empty() {
-        prompt.push_str("\n\n## Learning insights\n");
-        for insight in insights.iter().take(5) {
-            let prefix = match insight.insight_type {
-                InsightType::FailurePattern => "WARNING",
-                InsightType::FileHotspot => "NOTE",
-                InsightType::DurationAnomaly => "NOTE",
-                InsightType::CrossDepartmentCorrelation => "CROSS-DEPT",
-                InsightType::SuccessPattern => "OK",
-            };
-            prompt.push_str(&format!("- {}: {}\n", prefix, insight.description));
+        let filtered = deduplicate_insights(insights, memory);
+        if !filtered.is_empty() {
+            prompt.push_str("\n\n## Learning insights\n");
+            for insight in filtered.iter().take(5) {
+                let prefix = match insight.insight_type {
+                    InsightType::FailurePattern => "WARNING",
+                    InsightType::FileHotspot => "NOTE",
+                    InsightType::DurationAnomaly => "NOTE",
+                    InsightType::CrossDepartmentCorrelation => "CROSS-DEPT",
+                    InsightType::SuccessPattern => "OK",
+                };
+                prompt.push_str(&format!("- {}: {}\n", prefix, insight.description));
+            }
         }
     }
 
@@ -197,6 +200,7 @@ pub(crate) fn build_task_prompt(
     pending_contexts: &[SharedContext],
     recent_results: &[String],
     comms_context: Option<&CommsContext>,
+    insights: &[LearningInsight],
 ) -> String {
     let mut prompt = format!("## Task: {}\n\n{}", task.title, task.description);
 
@@ -217,6 +221,38 @@ pub(crate) fn build_task_prompt(
             "\nAnalyze what went wrong in the previous attempt and take a different approach.\n\
              Do NOT repeat the same mistake.\n",
         );
+        // Inject relevant insights for retry
+        let retry_insights: Vec<_> = insights
+            .iter()
+            .filter(|i| {
+                ctx.previous_files_changed
+                    .iter()
+                    .any(|f| i.description.contains(f))
+            })
+            .take(3)
+            .collect();
+        if !retry_insights.is_empty() {
+            prompt.push_str("\n## Relevant warnings for this retry\n");
+            for insight in &retry_insights {
+                prompt.push_str(&format!("- {}\n", insight.description));
+            }
+        }
+    }
+
+    // Inject relevant insights (keyword-matched, non-retry path)
+    if task.retry_context.is_none() && !insights.is_empty() {
+        let task_keywords = extract_keywords(&task.title, &task.description);
+        let relevant: Vec<_> = insights
+            .iter()
+            .filter(|i| score_relevance(&task_keywords, &i.description) > 0)
+            .take(3)
+            .collect();
+        if !relevant.is_empty() {
+            prompt.push_str("\n\n## Relevant warnings\n");
+            for insight in &relevant {
+                prompt.push_str(&format!("- {}\n", insight.description));
+            }
+        }
     }
 
     if !pending_contexts.is_empty() {
@@ -341,6 +377,54 @@ pub(crate) fn agent_type_to_binary(agent_type: &AgentType) -> &'static str {
     }
 }
 
+/// Filter out insights that are already covered by conventions in agent memory.
+fn deduplicate_insights<'a>(
+    insights: &'a [LearningInsight],
+    memory: Option<&AgentMemory>,
+) -> Vec<&'a LearningInsight> {
+    let conventions = match memory {
+        Some(m) => &m.conventions,
+        None => return insights.iter().collect(),
+    };
+    insights
+        .iter()
+        .filter(|i| {
+            !conventions
+                .iter()
+                .any(|c| i.description.contains(&c.pattern))
+        })
+        .collect()
+}
+
+/// Extract keywords from task title and description for relevance matching.
+fn extract_keywords(title: &str, description: &str) -> Vec<String> {
+    let stop_words = [
+        "the", "a", "an", "is", "are", "was", "were", "be", "been", "being", "have", "has", "had",
+        "do", "does", "did", "will", "would", "could", "should", "may", "might", "shall", "can",
+        "need", "must", "and", "or", "but", "if", "then", "else", "when", "at", "by", "for",
+        "with", "about", "to", "from", "in", "on", "of", "that", "this", "it", "not", "no", "so",
+        "up", "out", "just",
+    ];
+    let combined = format!("{} {}", title, description);
+    combined
+        .split_whitespace()
+        .map(|w| {
+            w.to_lowercase()
+                .replace(|c: char| !c.is_alphanumeric() && c != '_' && c != '.', "")
+        })
+        .filter(|w| w.len() >= 3 && !stop_words.contains(&w.as_str()))
+        .collect()
+}
+
+/// Score how relevant an insight is to a set of keywords.
+fn score_relevance(keywords: &[String], description: &str) -> u32 {
+    let desc_lower = description.to_lowercase();
+    keywords
+        .iter()
+        .filter(|kw| desc_lower.contains(kw.as_str()))
+        .count() as u32
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -351,6 +435,7 @@ mod tests {
     use crate::domain::project::entities::{
         AgentRole, AgentSettings, DepartmentCategory, DepartmentSettings,
     };
+    use crate::domain::project::episode::{AgentMemory, Convention, InsightType, LearningInsight};
     use crate::domain::project::shared_context::ContextType;
     use crate::domain::project::task::{Task, TaskStatus};
     use chrono::Utc;
@@ -463,7 +548,7 @@ mod tests {
     #[test]
     fn task_prompt_basic() {
         let task = make_task();
-        let prompt = build_task_prompt(&task, &[], &[], None);
+        let prompt = build_task_prompt(&task, &[], &[], None, &[]);
 
         assert!(prompt.contains("## Task: Add healthcheck endpoint"));
         assert!(prompt.contains("GET /healthz"));
@@ -486,7 +571,7 @@ mod tests {
             consumed_by: vec![],
         };
         let recent = vec!["Fixed auth module".into(), "Added tests".into()];
-        let prompt = build_task_prompt(&task, &[ctx], &recent, None);
+        let prompt = build_task_prompt(&task, &[ctx], &recent, None, &[]);
 
         assert!(prompt.contains("Context from other departments"));
         assert!(prompt.contains("dept-frontend"));
@@ -500,7 +585,7 @@ mod tests {
     fn task_prompt_limits_recent_to_three() {
         let task = make_task();
         let recent: Vec<String> = (0..5).map(|i| format!("Result {}", i)).collect();
-        let prompt = build_task_prompt(&task, &[], &recent, None);
+        let prompt = build_task_prompt(&task, &[], &recent, None, &[]);
 
         assert!(prompt.contains("Result 0"));
         assert!(prompt.contains("Result 2"));
@@ -568,5 +653,48 @@ mod tests {
         assert_eq!(agent_type_to_binary(&AgentType::Claude), "claude");
         assert_eq!(agent_type_to_binary(&AgentType::Codex), "codex");
         assert_eq!(agent_type_to_binary(&AgentType::Gemini), "gemini");
+    }
+
+    // ── insight deduplication & keyword extraction ────────────────────
+
+    #[test]
+    fn deduplicate_insights_removes_convention_covered() {
+        let insights = vec![LearningInsight {
+            id: "i1".into(),
+            project_id: "proj-001".into(),
+            department_id: "dept-001".into(),
+            insight_type: InsightType::FailurePattern,
+            description: "File 'src/buggy.rs' appeared in 2 failed tasks".into(),
+            evidence_count: 2,
+            created_at: Utc::now(),
+        }];
+        let memory = AgentMemory {
+            agent_id: "a1".into(),
+            project_id: "proj-001".into(),
+            department_id: "dept-001".into(),
+            conventions: vec![Convention {
+                pattern: "src/buggy.rs".into(),
+                description: "Frequently fails".into(),
+                frequency: 2,
+            }],
+            ..Default::default()
+        };
+        let filtered = deduplicate_insights(&insights, Some(&memory));
+        assert!(filtered.is_empty());
+    }
+
+    #[test]
+    fn extract_keywords_filters_short_and_stop_words() {
+        let keywords = extract_keywords("Fix the API", "Update to handle errors in auth module");
+        assert!(keywords.contains(&"fix".to_string()));
+        assert!(keywords.contains(&"api".to_string()));
+        assert!(keywords.contains(&"update".to_string()));
+        assert!(keywords.contains(&"handle".to_string()));
+        assert!(keywords.contains(&"errors".to_string()));
+        assert!(keywords.contains(&"auth".to_string()));
+        assert!(keywords.contains(&"module".to_string()));
+        assert!(!keywords.contains(&"the".to_string()));
+        assert!(!keywords.contains(&"to".to_string()));
+        assert!(!keywords.contains(&"in".to_string()));
     }
 }

@@ -46,4 +46,8 @@ export const projectQueryKeys = {
     stats: (projectId: string, deptId: string) =>
       ["projects", projectId, "learning", deptId, "stats"] as const,
   },
+  kanban: {
+    tasks: (projectId: string) =>
+      ["projects", projectId, "kanban", "tasks"] as const,
+  },
 };

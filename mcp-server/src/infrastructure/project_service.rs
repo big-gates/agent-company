@@ -704,25 +704,36 @@ impl ProjectService {
             .ok()
             .flatten();
 
-        // 6c. Load project-level insights for prompt injection
+        // 6c. Load project-level insights with relevance filtering
         let all_insights = self
             .learning
             .list_insights(project_id)
             .await
             .unwrap_or_default();
-        // Prioritize own-department insights, then include cross-dept, cap at 5
-        let mut dept_insights: Vec<_> = all_insights
-            .iter()
-            .filter(|i| i.department_id == dept_id)
-            .cloned()
+        // Extract task keywords for relevance scoring
+        let task_keywords: Vec<String> = format!("{} {}", task.title, task.description)
+            .split_whitespace()
+            .map(|w| w.to_lowercase())
+            .filter(|w| w.len() >= 3)
             .collect();
-        let cross_insights: Vec<_> = all_insights
-            .iter()
-            .filter(|i| i.department_id != dept_id)
-            .cloned()
+        // Score and sort: own-dept first, then by keyword relevance
+        let mut scored: Vec<_> = all_insights
+            .into_iter()
+            .map(|i| {
+                let is_own_dept = i.department_id == dept_id;
+                let desc_lower = i.description.to_lowercase();
+                let relevance: u32 = task_keywords
+                    .iter()
+                    .filter(|kw| desc_lower.contains(kw.as_str()))
+                    .count() as u32;
+                (i, is_own_dept, relevance)
+            })
             .collect();
-        dept_insights.extend(cross_insights);
-        dept_insights.truncate(5);
+        scored.sort_by(|a, b| {
+            b.1.cmp(&a.1) // own-dept first
+                .then(b.2.cmp(&a.2)) // then by relevance
+        });
+        let dept_insights: Vec<_> = scored.into_iter().take(5).map(|(i, _, _)| i).collect();
 
         // 7. Execute
         let exec_start = std::time::Instant::now();

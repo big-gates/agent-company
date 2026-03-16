@@ -71,7 +71,8 @@ impl TaskExecutor {
             autonomy_level,
             insights,
         );
-        let task_prompt = prompt_builder::build_task_prompt(task, pending_contexts, &[], None);
+        let task_prompt =
+            prompt_builder::build_task_prompt(task, pending_contexts, &[], None, insights);
         let cli_args = prompt_builder::build_cli_args(agent, &system_prompt, &task_prompt);
         let binary = prompt_builder::agent_type_to_binary(&agent.agent_type);
 

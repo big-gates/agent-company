@@ -1060,6 +1060,13 @@ export function ProjectDashboardPage() {
             Direction Graph
           </Link>
           <Link
+            to={`/projects/${encodeURIComponent(safeProjectId)}/kanban`}
+            className="button secondary"
+            style={{ textDecoration: "none" }}
+          >
+            Kanban Board
+          </Link>
+          <Link
             to={`/projects/${encodeURIComponent(safeProjectId)}/proposals`}
             className="button secondary"
             style={{ textDecoration: "none" }}

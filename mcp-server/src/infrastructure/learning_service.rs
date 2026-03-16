@@ -333,6 +333,90 @@ impl LearningService {
             }
         }
 
+        // Categorical conventions: file extension patterns
+        let mut ext_stats: HashMap<String, (u32, u32)> = HashMap::new(); // (success, fail)
+        for ep in episodes {
+            for f in &ep.files_changed {
+                let ext = f.rsplit('.').next().unwrap_or("").to_lowercase();
+                if ext.is_empty() {
+                    continue;
+                }
+                let entry = ext_stats.entry(ext).or_insert((0, 0));
+                if ep.outcome.is_success() {
+                    entry.0 += 1;
+                } else {
+                    entry.1 += 1;
+                }
+            }
+        }
+        for (ext, (success, fail)) in &ext_stats {
+            let total = success + fail;
+            if total < 3 {
+                continue;
+            }
+            let rate = (*success as f64 / total as f64) * 100.0;
+            if rate <= 40.0 {
+                conventions.push(Convention {
+                    pattern: format!("*.{}", ext),
+                    description: format!(
+                        "{} files — risky, {:.0}% success rate ({}/{})",
+                        ext, rate, success, total
+                    ),
+                    frequency: total,
+                });
+            } else if rate >= 80.0 {
+                conventions.push(Convention {
+                    pattern: format!("*.{}", ext),
+                    description: format!(
+                        "{} files — reliable, {:.0}% success rate ({}/{})",
+                        ext, rate, success, total
+                    ),
+                    frequency: total,
+                });
+            }
+        }
+
+        // Categorical conventions: directory patterns
+        let mut dir_stats: HashMap<String, (u32, u32)> = HashMap::new();
+        for ep in episodes {
+            for f in &ep.files_changed {
+                if let Some(dir) = f.rsplit_once('/').map(|(d, _)| d.to_string()) {
+                    let entry = dir_stats.entry(dir).or_insert((0, 0));
+                    if ep.outcome.is_success() {
+                        entry.0 += 1;
+                    } else {
+                        entry.1 += 1;
+                    }
+                }
+            }
+        }
+        for (dir, (success, fail)) in &dir_stats {
+            let total = success + fail;
+            if total < 3 {
+                continue;
+            }
+            let rate = (*success as f64 / total as f64) * 100.0;
+            if rate <= 40.0 {
+                conventions.push(Convention {
+                    pattern: format!("{}/", dir),
+                    description: format!(
+                        "directory '{}' — risky, {:.0}% success rate ({}/{})",
+                        dir, rate, success, total
+                    ),
+                    frequency: total,
+                });
+            } else if rate >= 80.0 {
+                conventions.push(Convention {
+                    pattern: format!("{}/", dir),
+                    description: format!(
+                        "directory '{}' — reliable, {:.0}% success rate ({}/{})",
+                        dir, rate, success, total
+                    ),
+                    frequency: total,
+                });
+            }
+        }
+
         // Keep top 10 conventions by frequency
         conventions.sort_by(|a, b| b.frequency.cmp(&a.frequency));
         conventions.truncate(10);

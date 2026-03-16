@@ -166,6 +166,13 @@ export interface TaskResult {
   duration_sec: number;
 }
 
+// === Enriched Task (for Kanban) ===
+
+export interface EnrichedTask extends Task {
+  department_name: string;
+  agent_name: string;
+}
+
 // === SharedContext ===
 
 export interface SharedContext {

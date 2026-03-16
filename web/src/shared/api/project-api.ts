@@ -9,6 +9,7 @@ import type {
   CreateTaskRequest,
   DashboardSummary,
   Department,
+  EnrichedTask,
   Episode,
   LearningInsight,
   LearningStats,
@@ -47,6 +48,10 @@ interface ProposalListResponse {
 
 interface TaskListResponse {
   tasks: Task[];
+}
+
+interface ProjectTaskListResponse {
+  tasks: EnrichedTask[];
 }
 
 // --- Projects ---
@@ -313,6 +318,21 @@ export async function retryTask(
     `/api/v1/projects/${encodedProject}/departments/${encodedDept}/tasks/${encodedTask}/retry`,
     { method: "POST" },
   );
+}
+
+export async function listProjectTasks(
+  projectId: string,
+  query?: { status?: string; department_id?: string; priority?: string },
+): Promise<EnrichedTask[]> {
+  const encodedProject = encodeURIComponent(projectId);
+  const params = new URLSearchParams();
+  if (query?.status) params.set("status", query.status);
+  if (query?.department_id) params.set("department_id", query.department_id);
+  if (query?.priority) params.set("priority", query.priority);
+  const qs = params.toString();
+  const url = `/api/v1/projects/${encodedProject}/tasks${qs ? `?${qs}` : ""}`;
+  const res = await requestRuntimeJson<ProjectTaskListResponse>(url);
+  return res.tasks;
 }
 
 // --- Dashboard ---

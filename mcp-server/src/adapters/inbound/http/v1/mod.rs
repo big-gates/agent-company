@@ -22,9 +22,10 @@ use crate::{
         ApproveProposalResponse, ChatRequest, ChatResponse, CreateAgentRequest,
         CreateDepartmentRequest, CreateProjectRequest, CreateTaskRequest, DashboardProjectInfo,
         DashboardSummaryResponse, DepartmentListResponse, DepartmentOverviewDto,
-        DepartmentResponse, ProjectListResponse, ProjectResponse, ProjectStats, ProjectSummary,
-        ProposalListResponse, TaskAssignment, TaskListResponse, UpdateAgentRequest,
-        UpdateDepartmentRequest, UpdateProjectRequest,
+        DepartmentResponse, EnrichedTaskDto, ProjectListResponse, ProjectResponse, ProjectStats,
+        ProjectSummary, ProjectTaskListResponse, ProjectTasksQuery, ProposalListResponse,
+        TaskAssignment, TaskListResponse, UpdateAgentRequest, UpdateDepartmentRequest,
+        UpdateProjectRequest,
     },
     domain::project::{
         entities::{AgentRole, AgentType, DepartmentCategory},
@@ -58,6 +59,7 @@ fn project_routes() -> Router<AppState> {
             get(get_project).put(update_project).delete(delete_project),
         )
         .nest("/{project_id}/departments", department_routes())
+        .route("/{project_id}/tasks", get(list_project_tasks))
         .nest("/{project_id}/proposals", proposal_routes())
         .nest("/{project_id}/dashboard", dashboard_routes())
         .nest("/{project_id}/learning", learning_routes())
@@ -774,6 +776,82 @@ async fn retry_task(
     }
 
     Ok((StatusCode::CREATED, Json(new_task)))
+}
+
+// ---------------------------------------------------------------------------
+// Project-level task handlers
+// ---------------------------------------------------------------------------
+
+/// GET /api/v1/projects/{project_id}/tasks?status=...&department_id=...&priority=...
+async fn list_project_tasks(
+    Path(project_id): Path<String>,
+    Query(query): Query<ProjectTasksQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    let base = default_base_dir();
+    let task_store = TaskStore::new(base.clone());
+    let dept_store = DepartmentStore::new(base.clone());
+    let agent_store = AgentStore::new(base.clone());
+
+    // 1. Get all tasks across departments
+    let all_tasks = task_store.list_all_project_tasks(&project_id).await?;
+
+    // 2. Build department name lookup
+    let departments = dept_store.list_departments(&project_id).await?;
+    let dept_map: std::collections::HashMap<String, String> = departments
+        .iter()
+        .map(|d| (d.id.clone(), d.name.clone()))
+        .collect();
+
+    // 3. Build agent name lookup (across all departments)
+    let mut agent_map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for dept in &departments {
+        let agents = agent_store.list_agents(&project_id, &dept.id).await?;
+        for agent in agents {
+            agent_map.insert(agent.id.clone(), agent.name.clone());
+        }
+    }
+
+    // 4. Filter and enrich
+    let enriched: Vec<EnrichedTaskDto> = all_tasks
+        .into_iter()
+        .filter(|t| {
+            if let Some(ref s) = query.status {
+                let task_status = format!("{:?}", t.status).to_lowercase();
+                if task_status != s.to_lowercase() {
+                    return false;
+                }
+            }
+            if let Some(ref d) = query.department_id {
+                if t.department_id != *d {
+                    return false;
+                }
+            }
+            if let Some(ref p) = query.priority {
+                let task_priority = format!("{:?}", t.priority).to_lowercase();
+                if task_priority != p.to_lowercase() {
+                    return false;
+                }
+            }
+            true
+        })
+        .map(|t| {
+            let dept_name = dept_map
+                .get(&t.department_id)
+                .cloned()
+                .unwrap_or_else(|| t.department_id.clone());
+            let agent_name = agent_map
+                .get(&t.assigned_agent_id)
+                .cloned()
+                .unwrap_or_else(|| t.assigned_agent_id.clone());
+            EnrichedTaskDto {
+                task: t,
+                department_name: dept_name,
+                agent_name,
+            }
+        })
+        .collect();
+
+    Ok(Json(ProjectTaskListResponse { tasks: enriched }))
 }
 
 // ---------------------------------------------------------------------------
