@@ -506,4 +506,6 @@ export type WsEvent =
       message: string;
       summary: string;
       tasksCreated: number;
-    };
+    }
+  | { type: "department:paused"; projectId: string; departmentId: string }
+  | { type: "department:resumed"; projectId: string; departmentId: string };

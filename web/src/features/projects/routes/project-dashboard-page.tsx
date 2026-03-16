@@ -14,6 +14,9 @@ import {
   startProjectExecution,
   getExecutionStatus,
   getLearningInsights,
+  pauseDepartmentLoop,
+  resumeDepartmentLoop,
+  getLoopStatuses,
 } from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
 import type {
@@ -493,6 +496,10 @@ function DepartmentCard({
   runningTaskInfos,
   isSelected,
   onToggleTarget,
+  loopStatus,
+  onPause,
+  onResume,
+  isPauseResumeLoading,
 }: {
   projectId: string;
   department: DepartmentOverview;
@@ -502,6 +509,10 @@ function DepartmentCard({
   runningTaskInfos: RunningTaskInfo[];
   isSelected: boolean;
   onToggleTarget: (deptId: string) => void;
+  loopStatus: string | undefined;
+  onPause: () => void;
+  onResume: () => void;
+  isPauseResumeLoading: boolean;
 }) {
   const queryClient = useQueryClient();
   const [isAgentMenuOpen, setAgentMenuOpen] = useState(false);
@@ -645,6 +656,25 @@ function DepartmentCard({
         ) : null}
       </div>
       <div className="dept-card-footer">
+        {loopStatus === "paused" ? (
+          <button
+            type="button"
+            className="button small"
+            onClick={(e) => { e.stopPropagation(); onResume(); }}
+            disabled={isPauseResumeLoading}
+          >
+            Resume
+          </button>
+        ) : loopStatus === "running" ? (
+          <button
+            type="button"
+            className="button secondary small"
+            onClick={(e) => { e.stopPropagation(); onPause(); }}
+            disabled={isPauseResumeLoading}
+          >
+            Pause
+          </button>
+        ) : null}
         <Link
           to={deptLink}
           className="button secondary small"
@@ -922,12 +952,30 @@ export function ProjectDashboardPage() {
     [executionStore, queryClient, safeProjectId],
   );
 
-  useProjectWebSocket(safeProjectId, { onEvent: handleWsEvent });
+  const { connectionStatus } = useProjectWebSocket(safeProjectId, { onEvent: handleWsEvent });
 
   const startMutation = useMutation({
     mutationFn: () => startProjectExecution(safeProjectId),
     onSuccess: () => {
       executionStore.setRunning(true);
+    },
+  });
+
+  const pauseMutation = useMutation({
+    mutationFn: (deptId: string) => pauseDepartmentLoop(safeProjectId, deptId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.loop.statuses(safeProjectId),
+      });
+    },
+  });
+
+  const resumeMutation = useMutation({
+    mutationFn: (deptId: string) => resumeDepartmentLoop(safeProjectId, deptId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.loop.statuses(safeProjectId),
+      });
     },
   });
 
@@ -949,6 +997,23 @@ export function ProjectDashboardPage() {
     enabled: safeProjectId.length > 0,
     refetchInterval: 10_000,
   });
+
+  const loopStatusQuery = useQuery({
+    queryKey: projectQueryKeys.loop.statuses(safeProjectId),
+    queryFn: () => getLoopStatuses(safeProjectId),
+    enabled: safeProjectId.length > 0,
+    refetchInterval: 10_000,
+  });
+
+  useEffect(() => {
+    if (loopStatusQuery.data) {
+      const statuses: Record<string, string> = {};
+      for (const s of loopStatusQuery.data.statuses) {
+        statuses[s.department_id] = s.status;
+      }
+      useExecutionStore.setState({ loopStatuses: statuses });
+    }
+  }, [loopStatusQuery.data]);
 
   const proposalsQuery = useQuery({
     queryKey: projectQueryKeys.proposals.all(safeProjectId),
@@ -1031,6 +1096,11 @@ export function ProjectDashboardPage() {
       description={AUTONOMY_LABELS[autonomyLevel].description}
       actions={
         <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+          <span
+            className="ws-connection-dot"
+            data-status={connectionStatus}
+            title={`WebSocket: ${connectionStatus}`}
+          />
           <AutonomyLevelSelector
             projectId={safeProjectId}
             currentLevel={autonomyLevel}
@@ -1065,6 +1135,13 @@ export function ProjectDashboardPage() {
             style={{ textDecoration: "none" }}
           >
             Kanban Board
+          </Link>
+          <Link
+            to={`/projects/${encodeURIComponent(safeProjectId)}/learning`}
+            className="button secondary"
+            style={{ textDecoration: "none" }}
+          >
+            Learning
           </Link>
           <Link
             to={`/projects/${encodeURIComponent(safeProjectId)}/proposals`}
@@ -1150,6 +1227,10 @@ export function ProjectDashboardPage() {
                   runningTaskInfos={runningTaskInfos}
                   isSelected={selectedDeptIds.includes(dept.id)}
                   onToggleTarget={toggleTargetDepartment}
+                  loopStatus={executionStore.loopStatuses[dept.id]}
+                  onPause={() => pauseMutation.mutate(dept.id)}
+                  onResume={() => resumeMutation.mutate(dept.id)}
+                  isPauseResumeLoading={pauseMutation.isPending || resumeMutation.isPending}
                 />
               );
             })}

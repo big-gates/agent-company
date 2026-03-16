@@ -45,6 +45,12 @@ pub struct OrchestratorTaskPlan {
     pub description: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct DepartmentLoopStatus {
+    pub department_id: String,
+    pub status: String, // "running" | "paused"
+}
+
 /// Extract JSON object from a string that may contain markdown code fences
 /// or other surrounding text.
 fn extract_json_from_response(text: &str) -> Option<String> {
@@ -166,6 +172,8 @@ pub struct ProjectService {
     ws_tx: broadcast::Sender<String>,
     /// Tracks which departments have active execution loops.
     active_loops: Arc<Mutex<HashSet<String>>>,
+    /// Tracks which department loops are paused.
+    paused_loops: Arc<Mutex<HashSet<String>>>,
 }
 
 impl ProjectService {
@@ -179,6 +187,7 @@ impl ProjectService {
             learning,
             ws_tx,
             active_loops: Arc::new(Mutex::new(HashSet::new())),
+            paused_loops: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -199,6 +208,60 @@ impl ProjectService {
         let active = self.active_loops.lock().await;
         let prefix = format!("{project_id}:");
         active.iter().any(|key| key.starts_with(&prefix))
+    }
+
+    /// Pause a department's execution loop
+    pub async fn pause_department_loop(&self, project_id: &str, dept_id: &str) {
+        let loop_key = format!("{project_id}:{dept_id}");
+        self.paused_loops.lock().await.insert(loop_key);
+        let ws_msg = serde_json::json!({
+            "type": "department:paused",
+            "projectId": project_id,
+            "departmentId": dept_id,
+        });
+        let _ = self.ws_tx.send(ws_msg.to_string());
+        tracing::info!(project_id = %project_id, dept_id = %dept_id, "department loop paused");
+    }
+
+    /// Resume a department's execution loop
+    pub async fn resume_department_loop(&self, project_id: &str, dept_id: &str) {
+        let loop_key = format!("{project_id}:{dept_id}");
+        self.paused_loops.lock().await.remove(&loop_key);
+        let ws_msg = serde_json::json!({
+            "type": "department:resumed",
+            "projectId": project_id,
+            "departmentId": dept_id,
+        });
+        let _ = self.ws_tx.send(ws_msg.to_string());
+        tracing::info!(project_id = %project_id, dept_id = %dept_id, "department loop resumed");
+    }
+
+    /// Check if a department's loop is paused
+    pub async fn is_department_paused(&self, project_id: &str, dept_id: &str) -> bool {
+        let loop_key = format!("{project_id}:{dept_id}");
+        self.paused_loops.lock().await.contains(&loop_key)
+    }
+
+    /// Get loop statuses for all departments in a project
+    pub async fn get_loop_statuses(&self, project_id: &str) -> Vec<DepartmentLoopStatus> {
+        let active = self.active_loops.lock().await;
+        let paused = self.paused_loops.lock().await;
+        let prefix = format!("{project_id}:");
+        let mut statuses = Vec::new();
+        for key in active.iter() {
+            if let Some(dept_id) = key.strip_prefix(&prefix) {
+                let status = if paused.contains(key) {
+                    "paused".to_string()
+                } else {
+                    "running".to_string()
+                };
+                statuses.push(DepartmentLoopStatus {
+                    department_id: dept_id.to_string(),
+                    status,
+                });
+            }
+        }
+        statuses
     }
 
     // -- Migration ----------------------------------------------------------
@@ -253,6 +316,11 @@ impl ProjectService {
                     first_tick = false;
                 } else {
                     tokio::time::sleep(interval).await;
+                }
+
+                // Check if paused
+                if service.paused_loops.lock().await.contains(&loop_key) {
+                    continue;
                 }
 
                 // Check if department still exists
@@ -2440,5 +2508,54 @@ mod tests {
         assert_eq!(dashboard.departments.len(), 1);
         assert_eq!(dashboard.departments[0].agents.len(), 1);
         assert_eq!(dashboard.departments[0].department.name, "BE");
+    }
+
+    fn test_service() -> ProjectService {
+        ProjectService::new(PathBuf::from("/tmp/test-agent-company"))
+    }
+
+    #[tokio::test]
+    async fn pause_resume_department_loop() {
+        let svc = test_service();
+        assert!(!svc.is_department_paused("proj1", "dept1").await);
+        svc.pause_department_loop("proj1", "dept1").await;
+        assert!(svc.is_department_paused("proj1", "dept1").await);
+        svc.resume_department_loop("proj1", "dept1").await;
+        assert!(!svc.is_department_paused("proj1", "dept1").await);
+    }
+
+    #[tokio::test]
+    async fn loop_statuses_empty_when_no_loops() {
+        let svc = test_service();
+        let statuses = svc.get_loop_statuses("proj1").await;
+        assert!(statuses.is_empty());
+    }
+
+    #[tokio::test]
+    async fn loop_statuses_reflects_paused() {
+        let svc = test_service();
+        // Simulate an active loop
+        svc.active_loops
+            .lock()
+            .await
+            .insert("proj1:dept1".to_string());
+        svc.active_loops
+            .lock()
+            .await
+            .insert("proj1:dept2".to_string());
+        // Pause one
+        svc.pause_department_loop("proj1", "dept1").await;
+        let statuses = svc.get_loop_statuses("proj1").await;
+        assert_eq!(statuses.len(), 2);
+        let dept1 = statuses
+            .iter()
+            .find(|s| s.department_id == "dept1")
+            .unwrap();
+        let dept2 = statuses
+            .iter()
+            .find(|s| s.department_id == "dept2")
+            .unwrap();
+        assert_eq!(dept1.status, "paused");
+        assert_eq!(dept2.status, "running");
     }
 }

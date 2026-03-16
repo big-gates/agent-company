@@ -439,6 +439,39 @@ export async function getExecutionStatus(projectId: string) {
   );
 }
 
+// --- Loop Control ---
+
+export async function pauseDepartmentLoop(
+  projectId: string,
+  deptId: string,
+) {
+  const encodedProject = encodeURIComponent(projectId);
+  const encodedDept = encodeURIComponent(deptId);
+  return await requestRuntimeJson<{ status: string }>(
+    `/api/v1/projects/${encodedProject}/departments/${encodedDept}/loop/pause`,
+    { method: "POST" },
+  );
+}
+
+export async function resumeDepartmentLoop(
+  projectId: string,
+  deptId: string,
+) {
+  const encodedProject = encodeURIComponent(projectId);
+  const encodedDept = encodeURIComponent(deptId);
+  return await requestRuntimeJson<{ status: string }>(
+    `/api/v1/projects/${encodedProject}/departments/${encodedDept}/loop/resume`,
+    { method: "POST" },
+  );
+}
+
+export async function getLoopStatuses(projectId: string) {
+  const encodedProject = encodeURIComponent(projectId);
+  return await requestRuntimeJson<{
+    statuses: Array<{ department_id: string; status: string }>;
+  }>(`/api/v1/projects/${encodedProject}/loop-status`);
+}
+
 // --- Chat ---
 
 export interface TaskAssignment {

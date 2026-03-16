@@ -45,9 +45,17 @@ export const projectQueryKeys = {
       ["projects", projectId, "learning", "insights"] as const,
     stats: (projectId: string, deptId: string) =>
       ["projects", projectId, "learning", deptId, "stats"] as const,
+    episodes: (projectId: string, deptId: string) =>
+      ["projects", projectId, "learning", deptId, "episodes"] as const,
+    memory: (projectId: string, deptId: string, agentId: string) =>
+      ["projects", projectId, "learning", deptId, agentId, "memory"] as const,
   },
   kanban: {
     tasks: (projectId: string) =>
       ["projects", projectId, "kanban", "tasks"] as const,
+  },
+  loop: {
+    statuses: (projectId: string) =>
+      ["projects", projectId, "loop", "statuses"] as const,
   },
 };

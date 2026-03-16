@@ -18,6 +18,8 @@ interface ExecutionState {
   /** taskId → output lines (transient, not persisted) */
   taskOutputs: Map<string, string[]>;
   recentEvents: WsEvent[];
+  /** deptId → "running" | "paused" */
+  loopStatuses: Record<string, string>;
 
   handleWsEvent: (event: WsEvent) => void;
   setRunning: (running: boolean) => void;
@@ -34,6 +36,7 @@ export const useExecutionStore = create<ExecutionState>()(
       runningTasks: {},
       taskOutputs: new Map(),
       recentEvents: [],
+      loopStatuses: {},
 
       handleWsEvent: (event: WsEvent) => {
         set((state) => {
@@ -114,6 +117,16 @@ export const useExecutionStore = create<ExecutionState>()(
               }
               return { recentEvents };
             }
+            case "department:paused": {
+              const loopStatuses = { ...state.loopStatuses };
+              loopStatuses[event.departmentId] = "paused";
+              return { loopStatuses, recentEvents };
+            }
+            case "department:resumed": {
+              const loopStatuses = { ...state.loopStatuses };
+              loopStatuses[event.departmentId] = "running";
+              return { loopStatuses, recentEvents };
+            }
             default:
               return { recentEvents };
           }
@@ -128,6 +141,7 @@ export const useExecutionStore = create<ExecutionState>()(
           recentEvents: [],
           runningTasks: {},
           isRunning: false,
+          loopStatuses: {},
         }),
     }),
     {
@@ -149,6 +163,7 @@ export const useExecutionStore = create<ExecutionState>()(
         ({
           isRunning: state.isRunning,
           runningTasks: state.runningTasks,
+          loopStatuses: state.loopStatuses,
         }) as unknown as ExecutionState,
     },
   ),

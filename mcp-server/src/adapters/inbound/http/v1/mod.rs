@@ -71,6 +71,15 @@ fn project_routes() -> Router<AppState> {
             get(get_orchestrator_config).patch(update_orchestrator),
         )
         .route("/{project_id}/graph", get(get_project_graph))
+        .route(
+            "/{project_id}/departments/{dept_id}/loop/pause",
+            post(pause_department_loop),
+        )
+        .route(
+            "/{project_id}/departments/{dept_id}/loop/resume",
+            post(resume_department_loop),
+        )
+        .route("/{project_id}/loop-status", get(get_loop_statuses))
 }
 
 fn learning_routes() -> Router<AppState> {
@@ -1142,6 +1151,40 @@ async fn execution_status(
         "running": running,
         "projectId": project_id,
     })))
+}
+
+// ---------------------------------------------------------------------------
+// Loop control
+// ---------------------------------------------------------------------------
+
+async fn pause_department_loop(
+    State(state): State<AppState>,
+    Path((project_id, dept_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    state
+        .project_service
+        .pause_department_loop(&project_id, &dept_id)
+        .await;
+    (StatusCode::OK, Json(json!({ "status": "paused" })))
+}
+
+async fn resume_department_loop(
+    State(state): State<AppState>,
+    Path((project_id, dept_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    state
+        .project_service
+        .resume_department_loop(&project_id, &dept_id)
+        .await;
+    (StatusCode::OK, Json(json!({ "status": "resumed" })))
+}
+
+async fn get_loop_statuses(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> impl IntoResponse {
+    let statuses = state.project_service.get_loop_statuses(&project_id).await;
+    (StatusCode::OK, Json(json!({ "statuses": statuses })))
 }
 
 // ---------------------------------------------------------------------------

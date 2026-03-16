@@ -55,6 +55,15 @@ const router = createBrowserRouter([
             },
           },
           {
+            path: ":projectId/learning",
+            lazy: async () => {
+              const m = await import(
+                "@/features/projects/routes/agent-learning-page"
+              );
+              return { Component: m.AgentLearningPage };
+            },
+          },
+          {
             path: ":projectId/departments/:deptId",
             lazy: async () => {
               const m = await import(

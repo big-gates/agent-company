@@ -1,0 +1,515 @@
+import { useQuery } from "@tanstack/react-query";
+import { useParams, Link } from "react-router-dom";
+import { useState } from "react";
+
+import {
+  getDashboardSummary,
+  getEpisodes,
+  getAgentMemory,
+  getLearningInsights,
+  getLearningStats,
+} from "@/shared/api/project-api";
+import { projectQueryKeys } from "@/shared/api/project-query-keys";
+import type {
+  AgentMemory,
+  DepartmentOverview,
+  Episode,
+  EpisodeOutcome,
+  LearningInsight,
+  LearningStats,
+} from "@/shared/types/project-types";
+import { PageShell } from "@/shared/ui/components/page-shell";
+import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+const INSIGHT_ICONS: Record<LearningInsight["insight_type"], string> = {
+  failure_pattern: "\u26a0",
+  success_pattern: "\u2713",
+  file_hotspot: "\ud83d\udcdd",
+  duration_anomaly: "\u23f1",
+  cross_department_correlation: "\ud83d\udd17",
+};
+
+const INSIGHT_COLORS: Record<LearningInsight["insight_type"], string> = {
+  failure_pattern: "#f44336",
+  success_pattern: "#4caf50",
+  file_hotspot: "#ff9800",
+  duration_anomaly: "#2196f3",
+  cross_department_correlation: "#9c27b0",
+};
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function outcomeStatus(outcome: EpisodeOutcome): "success" | "failed" {
+  return outcome.status;
+}
+
+function formatDuration(sec: number): string {
+  if (sec < 60) return `${String(sec)}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return s > 0 ? `${String(m)}m ${String(s)}s` : `${String(m)}m`;
+}
+
+function formatTime(iso: string): string {
+  try {
+    const d = new Date(iso);
+    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  } catch {
+    return iso;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Episode Browser
+// ---------------------------------------------------------------------------
+
+function EpisodeBrowser({
+  episodes,
+  isLoading,
+  departments,
+}: {
+  episodes: Episode[];
+  isLoading: boolean;
+  departments: DepartmentOverview[];
+}) {
+  const deptMap = new Map(departments.map((d) => [d.id, d.name]));
+
+  if (isLoading) {
+    return <p style={{ color: "#999", fontSize: "13px" }}>Loading episodes...</p>;
+  }
+
+  if (episodes.length === 0) {
+    return (
+      <p style={{ color: "#999", fontSize: "13px" }}>
+        No episodes yet. Complete tasks to generate learning data.
+      </p>
+    );
+  }
+
+  const sorted = [...episodes].sort(
+    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+  );
+
+  return (
+    <div style={{ overflowX: "auto" }}>
+      <table className="episode-table">
+        <thead>
+          <tr>
+            <th>Time</th>
+            <th>Department</th>
+            <th>Task</th>
+            <th>Outcome</th>
+            <th>Duration</th>
+          </tr>
+        </thead>
+        <tbody>
+          {sorted.map((ep) => {
+            const status = outcomeStatus(ep.outcome);
+            return (
+              <tr key={ep.id}>
+                <td>{formatTime(ep.created_at)}</td>
+                <td>{deptMap.get(ep.department_id) ?? ep.department_id.slice(0, 8)}</td>
+                <td>{ep.task_title}</td>
+                <td>
+                  <span style={{
+                    color: status === "success" ? "#4caf50" : "#f44336",
+                    fontWeight: 600,
+                  }}>
+                    {status === "success" ? "\u2713" : "\u2717"}
+                  </span>
+                </td>
+                <td>{formatDuration(ep.duration_sec)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Agent Memory Viewer
+// ---------------------------------------------------------------------------
+
+function AgentMemoryViewer({
+  memory,
+  stats,
+  isLoading,
+}: {
+  memory: AgentMemory | null;
+  stats: LearningStats | null;
+  isLoading: boolean;
+}) {
+  if (isLoading) {
+    return <p style={{ color: "#999", fontSize: "13px" }}>Loading memory...</p>;
+  }
+
+  if (!memory) {
+    return (
+      <p style={{ color: "#999", fontSize: "13px" }}>
+        Select an agent to view memory.
+      </p>
+    );
+  }
+
+  return (
+    <div className="memory-card">
+      <div className="memory-stats-row">
+        <div>
+          <strong style={{ color: "#4caf50" }}>{String(memory.total_completed)}</strong>
+          <span style={{ color: "#999", marginLeft: "4px", fontSize: "12px" }}>completed</span>
+        </div>
+        <div>
+          <strong style={{ color: "#f44336" }}>{String(memory.total_failed)}</strong>
+          <span style={{ color: "#999", marginLeft: "4px", fontSize: "12px" }}>failed</span>
+        </div>
+        {stats ? (
+          <>
+            <div>
+              <strong>{stats.success_rate.toFixed(0)}%</strong>
+              <span style={{ color: "#999", marginLeft: "4px", fontSize: "12px" }}>success rate</span>
+            </div>
+            <div>
+              <strong>{formatDuration(stats.avg_duration_sec)}</strong>
+              <span style={{ color: "#999", marginLeft: "4px", fontSize: "12px" }}>avg duration</span>
+            </div>
+          </>
+        ) : null}
+      </div>
+
+      {memory.familiar_files.length > 0 ? (
+        <div style={{ marginTop: "12px" }}>
+          <h4 style={{ margin: "0 0 6px 0", fontSize: "13px", color: "#94a3b8" }}>
+            Familiar Files
+          </h4>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "4px" }}>
+            {memory.familiar_files.slice(0, 10).map((f) => (
+              <span key={f} className="memory-file-chip">{f}</span>
+            ))}
+            {memory.familiar_files.length > 10 ? (
+              <span style={{ color: "#999", fontSize: "12px" }}>
+                +{String(memory.familiar_files.length - 10)} more
+              </span>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {memory.conventions.length > 0 ? (
+        <div style={{ marginTop: "12px" }}>
+          <h4 style={{ margin: "0 0 6px 0", fontSize: "13px", color: "#94a3b8" }}>
+            Conventions
+          </h4>
+          <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+            {memory.conventions.slice(0, 5).map((c) => (
+              <div key={c.pattern} style={{ fontSize: "13px" }}>
+                <code style={{ color: "#818cf8" }}>{c.pattern}</code>
+                <span style={{ color: "#999", marginLeft: "8px" }}>{c.description}</span>
+                <span style={{ color: "#666", marginLeft: "8px" }}>({String(c.frequency)}x)</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {memory.preferred_approaches.length > 0 ? (
+        <div style={{ marginTop: "12px" }}>
+          <h4 style={{ margin: "0 0 6px 0", fontSize: "13px", color: "#94a3b8" }}>
+            Preferred Approaches
+          </h4>
+          <ul style={{ margin: 0, paddingLeft: "20px" }}>
+            {memory.preferred_approaches.map((a) => (
+              <li key={a} style={{ fontSize: "13px", color: "#cbd5e1" }}>{a}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Insight List
+// ---------------------------------------------------------------------------
+
+function InsightList({
+  insights,
+  isLoading,
+}: {
+  insights: LearningInsight[];
+  isLoading: boolean;
+}) {
+  if (isLoading) {
+    return <p style={{ color: "#999", fontSize: "13px" }}>Loading insights...</p>;
+  }
+
+  if (insights.length === 0) {
+    return (
+      <p style={{ color: "#999", fontSize: "13px" }}>
+        No insights yet.
+      </p>
+    );
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+      {insights.map((insight) => (
+        <div
+          key={insight.id}
+          style={{
+            display: "flex",
+            alignItems: "flex-start",
+            gap: "8px",
+            padding: "8px",
+            borderRadius: "6px",
+            background: "rgba(255,255,255,0.03)",
+          }}
+        >
+          <span style={{ color: INSIGHT_COLORS[insight.insight_type], fontSize: "16px" }}>
+            {INSIGHT_ICONS[insight.insight_type]}
+          </span>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontSize: "13px", fontWeight: 500 }}>
+              {insight.description}
+            </div>
+            <div style={{ fontSize: "11px", color: "#999", marginTop: "2px" }}>
+              {String(insight.evidence_count)} evidence(s)
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Main Page
+// ---------------------------------------------------------------------------
+
+export function AgentLearningPage() {
+  const { projectId } = useParams<{ projectId: string }>();
+  const safeProjectId = projectId ?? "";
+
+  const [selectedDeptId, setSelectedDeptId] = useState<string>("__all__");
+  const [selectedAgentId, setSelectedAgentId] = useState<string>("");
+  const [outcomeFilter, setOutcomeFilter] = useState<string>("all");
+
+  usePageTitle("Agent Learning");
+
+  const dashboardQuery = useQuery({
+    queryKey: projectQueryKeys.dashboard.summary(safeProjectId),
+    queryFn: () => getDashboardSummary(safeProjectId),
+    enabled: safeProjectId.length > 0,
+  });
+
+  const departments = dashboardQuery.data?.departments ?? [];
+  const activeDeptId = selectedDeptId === "__all__" ? null : selectedDeptId;
+
+  // Auto-select first department's first agent
+  const activeDept = departments.find((d) => d.id === activeDeptId);
+  const agents = activeDept?.agents ?? [];
+  const effectiveAgentId = selectedAgentId || (agents.length > 0 ? agents[0].id : "");
+
+  const episodesQuery = useQuery({
+    queryKey: projectQueryKeys.learning.episodes(safeProjectId, activeDeptId ?? "__all__"),
+    queryFn: async () => {
+      if (!activeDeptId) {
+        // Fetch episodes from all departments
+        const allEpisodes: Episode[] = [];
+        for (const dept of departments) {
+          try {
+            const res = await getEpisodes(safeProjectId, dept.id);
+            allEpisodes.push(...res.episodes);
+          } catch {
+            // skip dept on error
+          }
+        }
+        return allEpisodes;
+      }
+      const res = await getEpisodes(safeProjectId, activeDeptId);
+      return res.episodes;
+    },
+    enabled: safeProjectId.length > 0 && departments.length > 0,
+  });
+
+  const memoryQuery = useQuery({
+    queryKey: projectQueryKeys.learning.memory(
+      safeProjectId,
+      activeDeptId ?? "",
+      effectiveAgentId,
+    ),
+    queryFn: () => getAgentMemory(safeProjectId, activeDeptId!, effectiveAgentId),
+    enabled: safeProjectId.length > 0 && !!activeDeptId && effectiveAgentId.length > 0,
+  });
+
+  const insightsQuery = useQuery({
+    queryKey: projectQueryKeys.learning.insights(safeProjectId),
+    queryFn: () => getLearningInsights(safeProjectId),
+    enabled: safeProjectId.length > 0,
+  });
+
+  const statsQuery = useQuery({
+    queryKey: projectQueryKeys.learning.stats(safeProjectId, activeDeptId ?? ""),
+    queryFn: () => getLearningStats(safeProjectId, activeDeptId!),
+    enabled: safeProjectId.length > 0 && !!activeDeptId,
+  });
+
+  // Filter episodes by outcome
+  const episodes = (episodesQuery.data ?? []).filter((ep) => {
+    if (outcomeFilter === "all") return true;
+    return outcomeStatus(ep.outcome) === outcomeFilter;
+  });
+
+  const insights = insightsQuery.data?.insights ?? [];
+
+  if (!safeProjectId) {
+    return (
+      <PageShell title="Agent Learning">
+        <p>Invalid project ID.</p>
+      </PageShell>
+    );
+  }
+
+  return (
+    <PageShell
+      title="Agent Learning"
+      actions={
+        <Link
+          to={`/projects/${encodeURIComponent(safeProjectId)}`}
+          className="button secondary"
+          style={{ textDecoration: "none" }}
+        >
+          Back to Project
+        </Link>
+      }
+    >
+      <div className="learning-page-layout">
+        {/* Filters */}
+        <div className="learning-page-filters">
+          <div className="form-field" style={{ margin: 0 }}>
+            <label htmlFor="dept-filter" style={{ fontSize: "12px", color: "#94a3b8" }}>
+              Department
+            </label>
+            <select
+              id="dept-filter"
+              value={selectedDeptId}
+              onChange={(e) => {
+                setSelectedDeptId(e.target.value);
+                setSelectedAgentId("");
+              }}
+              style={{
+                background: "var(--ac-ref-color-slate800, #1e293b)",
+                color: "inherit",
+                border: "1px solid var(--ac-ref-color-slate700, #334155)",
+                borderRadius: "6px",
+                padding: "6px 10px",
+                fontSize: "13px",
+              }}
+            >
+              <option value="__all__">All Departments</option>
+              {departments.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {activeDept && agents.length > 0 ? (
+            <div className="form-field" style={{ margin: 0 }}>
+              <label htmlFor="agent-filter" style={{ fontSize: "12px", color: "#94a3b8" }}>
+                Agent
+              </label>
+              <select
+                id="agent-filter"
+                value={effectiveAgentId}
+                onChange={(e) => setSelectedAgentId(e.target.value)}
+                style={{
+                  background: "var(--ac-ref-color-slate800, #1e293b)",
+                  color: "inherit",
+                  border: "1px solid var(--ac-ref-color-slate700, #334155)",
+                  borderRadius: "6px",
+                  padding: "6px 10px",
+                  fontSize: "13px",
+                }}
+              >
+                {agents.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name} ({a.agent_type})
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+
+          <div className="form-field" style={{ margin: 0 }}>
+            <label htmlFor="outcome-filter" style={{ fontSize: "12px", color: "#94a3b8" }}>
+              Outcome
+            </label>
+            <select
+              id="outcome-filter"
+              value={outcomeFilter}
+              onChange={(e) => setOutcomeFilter(e.target.value)}
+              style={{
+                background: "var(--ac-ref-color-slate800, #1e293b)",
+                color: "inherit",
+                border: "1px solid var(--ac-ref-color-slate700, #334155)",
+                borderRadius: "6px",
+                padding: "6px 10px",
+                fontSize: "13px",
+              }}
+            >
+              <option value="all">All</option>
+              <option value="success">Success</option>
+              <option value="failed">Failed</option>
+            </select>
+          </div>
+        </div>
+
+        {/* Episode Browser */}
+        <section className="section-card">
+          <h3 style={{ margin: "0 0 12px 0" }}>
+            Episodes ({String(episodes.length)})
+          </h3>
+          <EpisodeBrowser
+            episodes={episodes}
+            isLoading={episodesQuery.isPending}
+            departments={departments}
+          />
+        </section>
+
+        {/* Bottom Row: Memory + Insights */}
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px" }}>
+          <section className="section-card">
+            <h3 style={{ margin: "0 0 12px 0" }}>
+              Agent Memory
+              {activeDept ? ` \u2014 ${activeDept.name}` : ""}
+            </h3>
+            <AgentMemoryViewer
+              memory={memoryQuery.data ?? null}
+              stats={statsQuery.data ?? null}
+              isLoading={memoryQuery.isPending && !!activeDeptId}
+            />
+          </section>
+
+          <section className="section-card">
+            <h3 style={{ margin: "0 0 12px 0" }}>
+              Insights ({String(insights.length)})
+            </h3>
+            <InsightList
+              insights={insights}
+              isLoading={insightsQuery.isPending}
+            />
+          </section>
+        </div>
+      </div>
+    </PageShell>
+  );
+}
