@@ -118,10 +118,7 @@ impl LearningService {
                 ..Default::default()
             });
 
-        let total_completed = episodes
-            .iter()
-            .filter(|ep| ep.outcome.is_success())
-            .count() as u32;
+        let total_completed = episodes.iter().filter(|ep| ep.outcome.is_success()).count() as u32;
         let total_failed = episodes.len() as u32 - total_completed;
 
         // Compute familiar files (most frequently changed)
@@ -133,11 +130,7 @@ impl LearningService {
         }
         let mut file_pairs: Vec<_> = file_freq.into_iter().collect();
         file_pairs.sort_by(|a, b| b.1.cmp(&a.1));
-        let familiar_files: Vec<String> = file_pairs
-            .into_iter()
-            .take(20)
-            .map(|(f, _)| f)
-            .collect();
+        let familiar_files: Vec<String> = file_pairs.into_iter().take(20).map(|(f, _)| f).collect();
 
         // Build task summaries (last 10)
         let task_summaries: Vec<TaskSummary> = episodes
@@ -269,11 +262,7 @@ impl LearningService {
     }
 
     /// Get all episodes for a department.
-    pub async fn list_episodes(
-        &self,
-        project_id: &str,
-        dept_id: &str,
-    ) -> Result<Vec<Episode>> {
+    pub async fn list_episodes(&self, project_id: &str, dept_id: &str) -> Result<Vec<Episode>> {
         self.store.list_episodes(project_id, dept_id).await
     }
 
@@ -370,7 +359,9 @@ mod tests {
 
         let result = make_result("Fixed the bug", vec!["src/main.rs".into()]);
         let ep = svc
-            .record_episode("proj-1", "dept-1", "agent-1", "task-1", "Fix bug", &result, 120, true)
+            .record_episode(
+                "proj-1", "dept-1", "agent-1", "task-1", "Fix bug", &result, 120, true,
+            )
             .await
             .unwrap();
 
@@ -386,12 +377,16 @@ mod tests {
         let svc = LearningService::new(tmp.path().to_path_buf());
 
         let result = make_result("done", vec!["src/lib.rs".into()]);
-        svc.record_episode("proj-1", "dept-1", "agent-1", "task-1", "Task A", &result, 60, true)
-            .await
-            .unwrap();
-        svc.record_episode("proj-1", "dept-1", "agent-1", "task-2", "Task B", &result, 90, false)
-            .await
-            .unwrap();
+        svc.record_episode(
+            "proj-1", "dept-1", "agent-1", "task-1", "Task A", &result, 60, true,
+        )
+        .await
+        .unwrap();
+        svc.record_episode(
+            "proj-1", "dept-1", "agent-1", "task-2", "Task B", &result, 90, false,
+        )
+        .await
+        .unwrap();
 
         let mem = svc
             .get_agent_memory("proj-1", "dept-1", "agent-1")
@@ -411,9 +406,14 @@ mod tests {
         let result = make_result("ok", vec![]);
         for i in 0..3 {
             svc.record_episode(
-                "proj-1", "dept-1", "agent-1",
-                &format!("task-{i}"), &format!("Task {i}"),
-                &result, 100, i < 2,
+                "proj-1",
+                "dept-1",
+                "agent-1",
+                &format!("task-{i}"),
+                &format!("Task {i}"),
+                &result,
+                100,
+                i < 2,
             )
             .await
             .unwrap();
@@ -435,9 +435,14 @@ mod tests {
         // Record 5 failures so insight extraction triggers
         for i in 0..5 {
             svc.record_episode(
-                "proj-1", "dept-1", "agent-1",
-                &format!("task-{i}"), &format!("Failing task {i}"),
-                &result, 60, false,
+                "proj-1",
+                "dept-1",
+                "agent-1",
+                &format!("task-{i}"),
+                &format!("Failing task {i}"),
+                &result,
+                60,
+                false,
             )
             .await
             .unwrap();

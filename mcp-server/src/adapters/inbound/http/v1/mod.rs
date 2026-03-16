@@ -7,32 +7,27 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
-use serde::Deserialize;
 use chrono::Utc;
+use serde::Deserialize;
 use serde_json::json;
 use tracing::error;
 
 use crate::{
     adapters::outbound::persistence::{
-        agent_store::AgentStore,
-        department_store::DepartmentStore,
-        project_store::ProjectStore,
-        proposal_store::ProposalStore,
-        task_store::TaskStore,
+        agent_store::AgentStore, department_store::DepartmentStore, project_store::ProjectStore,
+        proposal_store::ProposalStore, task_store::TaskStore,
     },
     application::dto::project::{
-        AgentListResponse, AgentResponse, ApproveProposalRequest,
+        AgentListResponse, AgentOverviewDto, AgentResponse, ApproveProposalRequest,
         ApproveProposalResponse, ChatRequest, ChatResponse, CreateAgentRequest,
         CreateDepartmentRequest, CreateProjectRequest, CreateTaskRequest, DashboardProjectInfo,
         DashboardSummaryResponse, DepartmentListResponse, DepartmentOverviewDto,
-        DepartmentResponse, AgentOverviewDto, ProjectListResponse, ProjectResponse, ProjectStats,
-        ProjectSummary, ProposalListResponse, TaskAssignment, TaskListResponse,
-        UpdateAgentRequest, UpdateDepartmentRequest, UpdateProjectRequest,
+        DepartmentResponse, ProjectListResponse, ProjectResponse, ProjectStats, ProjectSummary,
+        ProposalListResponse, TaskAssignment, TaskListResponse, UpdateAgentRequest,
+        UpdateDepartmentRequest, UpdateProjectRequest,
     },
     domain::project::{
-        entities::{
-            AgentRole, AgentType, DepartmentCategory,
-        },
+        entities::{AgentRole, AgentType, DepartmentCategory},
         task::{Task, TaskStatus},
     },
     infrastructure::bootstrap::AppState,
@@ -69,7 +64,10 @@ fn project_routes() -> Router<AppState> {
         .route("/{project_id}/execution/start", post(start_execution))
         .route("/{project_id}/execution/status", get(execution_status))
         .route("/{project_id}/chat", post(project_chat))
-        .route("/{project_id}/orchestrator", get(get_orchestrator_config).patch(update_orchestrator))
+        .route(
+            "/{project_id}/orchestrator",
+            get(get_orchestrator_config).patch(update_orchestrator),
+        )
         .route("/{project_id}/graph", get(get_project_graph))
 }
 
@@ -89,7 +87,9 @@ fn department_routes() -> Router<AppState> {
         .route("/", get(list_departments).post(create_department))
         .route(
             "/{dept_id}",
-            get(get_department).put(update_department).delete(delete_department),
+            get(get_department)
+                .put(update_department)
+                .delete(delete_department),
         )
         .nest("/{dept_id}/agents", agent_routes())
         .nest("/{dept_id}/tasks", task_routes())
@@ -224,7 +224,8 @@ async fn create_project(
     State(state): State<AppState>,
     Json(req): Json<CreateProjectRequest>,
 ) -> Result<impl IntoResponse, AppError> {
-    let project = state.project_service
+    let project = state
+        .project_service
         .create_project(req.name, req.description, req.settings)
         .await?;
     Ok((
@@ -236,9 +237,7 @@ async fn create_project(
     ))
 }
 
-async fn get_project(
-    Path(project_id): Path<String>,
-) -> Result<impl IntoResponse, AppError> {
+async fn get_project(Path(project_id): Path<String>) -> Result<impl IntoResponse, AppError> {
     let base = default_base_dir();
     let project_store = ProjectStore::new(base.clone());
     let dept_store = DepartmentStore::new(base.clone());
@@ -337,9 +336,7 @@ async fn update_project(
         .into_response())
 }
 
-async fn delete_project(
-    Path(project_id): Path<String>,
-) -> Result<impl IntoResponse, AppError> {
+async fn delete_project(Path(project_id): Path<String>) -> Result<impl IntoResponse, AppError> {
     let store = ProjectStore::new(default_base_dir());
     let exists = store.get_project(&project_id).await?.is_some();
     if !exists {
@@ -357,9 +354,7 @@ async fn delete_project(
 // Department handlers
 // ---------------------------------------------------------------------------
 
-async fn list_departments(
-    Path(project_id): Path<String>,
-) -> Result<impl IntoResponse, AppError> {
+async fn list_departments(Path(project_id): Path<String>) -> Result<impl IntoResponse, AppError> {
     let base = default_base_dir();
     let dept_store = DepartmentStore::new(base.clone());
     let agent_store = AgentStore::new(base.clone());
@@ -408,12 +403,16 @@ async fn create_department(
             .into_response());
     }
 
-    let category: DepartmentCategory = req.category.parse().unwrap_or_else(|_: std::convert::Infallible| {
-        // DepartmentCategory::FromStr is infallible, this branch is unreachable
-        unreachable!()
-    });
+    let category: DepartmentCategory =
+        req.category
+            .parse()
+            .unwrap_or_else(|_: std::convert::Infallible| {
+                // DepartmentCategory::FromStr is infallible, this branch is unreachable
+                unreachable!()
+            });
 
-    let department = state.project_service
+    let department = state
+        .project_service
         .create_department(
             &project_id,
             req.name,
@@ -577,7 +576,8 @@ async fn create_agent(
         capabilities: req.role.capabilities,
     };
 
-    let agent = state.project_service
+    let agent = state
+        .project_service
         .create_agent(
             &project_id,
             &dept_id,
@@ -617,7 +617,14 @@ async fn get_agent(
 
     let cli_name = agent.agent_type.to_string();
     let cli_available = check_cli_available(&cli_name).await;
-    Ok((StatusCode::OK, Json(AgentResponse { agent, cli_available })).into_response())
+    Ok((
+        StatusCode::OK,
+        Json(AgentResponse {
+            agent,
+            cli_available,
+        }),
+    )
+        .into_response())
 }
 
 async fn update_agent(
@@ -643,9 +650,7 @@ async fn update_agent(
         agent.name = name;
     }
     if let Some(agent_type) = req.agent_type {
-        agent.agent_type = agent_type
-            .parse()
-            .map_err(|e: String| anyhow::anyhow!(e))?;
+        agent.agent_type = agent_type.parse().map_err(|e: String| anyhow::anyhow!(e))?;
     }
     if let Some(role_dto) = req.role {
         agent.role = AgentRole {
@@ -671,7 +676,14 @@ async fn update_agent(
     agent_store.save_agent(&agent).await?;
     let cli_name = agent.agent_type.to_string();
     let cli_available = check_cli_available(&cli_name).await;
-    Ok((StatusCode::OK, Json(AgentResponse { agent, cli_available })).into_response())
+    Ok((
+        StatusCode::OK,
+        Json(AgentResponse {
+            agent,
+            cli_available,
+        }),
+    )
+        .into_response())
 }
 
 async fn delete_agent(
@@ -712,13 +724,17 @@ async fn create_task(
     Path((project_id, dept_id)): Path<(String, String)>,
     Json(req): Json<CreateTaskRequest>,
 ) -> Result<impl IntoResponse, AppError> {
-    let task = state.project_service
-        .submit_task(
+    let priority = req.priority.unwrap_or_default();
+    let task = state
+        .project_service
+        .submit_task_with_priority(
             &project_id,
             &dept_id,
             req.title,
             req.description,
             &req.assigned_agent_id,
+            None,
+            priority,
         )
         .await?;
     Ok((StatusCode::CREATED, Json(task)))
@@ -728,10 +744,7 @@ async fn get_task(
     Path((project_id, dept_id, task_id)): Path<(String, String, String)>,
 ) -> Result<impl IntoResponse, AppError> {
     let task_store = TaskStore::new(default_base_dir());
-    match task_store
-        .get_task(&project_id, &dept_id, &task_id)
-        .await?
-    {
+    match task_store.get_task(&project_id, &dept_id, &task_id).await? {
         Some(task) => Ok((StatusCode::OK, Json(json!(task))).into_response()),
         None => Ok((
             StatusCode::NOT_FOUND,
@@ -765,9 +778,7 @@ async fn retry_task(
 // Proposal handlers
 // ---------------------------------------------------------------------------
 
-async fn list_proposals(
-    Path(project_id): Path<String>,
-) -> Result<impl IntoResponse, AppError> {
+async fn list_proposals(Path(project_id): Path<String>) -> Result<impl IntoResponse, AppError> {
     let proposal_store = ProposalStore::new(default_base_dir());
     let proposals = proposal_store.list_proposals(&project_id).await?;
     Ok(Json(ProposalListResponse { proposals }))
@@ -804,29 +815,24 @@ async fn approve_proposal(
     body: Option<Json<ApproveProposalRequest>>,
 ) -> Result<impl IntoResponse, AppError> {
     let comment = body.and_then(|Json(req)| req.comment);
-    let tasks = state.project_service
+    let tasks = state
+        .project_service
         .approve_proposal(&project_id, &proposal_id, comment)
         .await;
 
     match tasks {
-        Ok(_created_tasks) => {
-            Ok((
-                StatusCode::OK,
-                Json(ApproveProposalResponse {
-                    proposal_id,
-                    status: "approved".to_string(),
-                }),
-            )
-                .into_response())
-        }
+        Ok(_created_tasks) => Ok((
+            StatusCode::OK,
+            Json(ApproveProposalResponse {
+                proposal_id,
+                status: "approved".to_string(),
+            }),
+        )
+            .into_response()),
         Err(e) => {
             let msg = e.to_string();
             if msg.contains("not found") {
-                Ok((
-                    StatusCode::NOT_FOUND,
-                    Json(json!({ "error": msg })),
-                )
-                    .into_response())
+                Ok((StatusCode::NOT_FOUND, Json(json!({ "error": msg }))).into_response())
             } else {
                 Err(AppError(e))
             }
@@ -844,9 +850,8 @@ async fn reject_proposal(
         if let Some(ref comment) = req.comment {
             // Save comment on the proposal before rejecting
             let proposal_store = ProposalStore::new(default_base_dir());
-            if let Ok(Some(mut proposal)) = proposal_store
-                .get_proposal(&project_id, &proposal_id)
-                .await
+            if let Ok(Some(mut proposal)) =
+                proposal_store.get_proposal(&project_id, &proposal_id).await
             {
                 proposal.user_comment = Some(comment.clone());
                 let _ = proposal_store.save_proposal(&proposal).await;
@@ -854,28 +859,23 @@ async fn reject_proposal(
         }
     }
 
-    match state.project_service
+    match state
+        .project_service
         .reject_proposal(&project_id, &proposal_id)
         .await
     {
-        Ok(()) => {
-            Ok((
-                StatusCode::OK,
-                Json(ApproveProposalResponse {
-                    proposal_id,
-                    status: "rejected".to_string(),
-                }),
-            )
-                .into_response())
-        }
+        Ok(()) => Ok((
+            StatusCode::OK,
+            Json(ApproveProposalResponse {
+                proposal_id,
+                status: "rejected".to_string(),
+            }),
+        )
+            .into_response()),
         Err(e) => {
             let msg = e.to_string();
             if msg.contains("not found") {
-                Ok((
-                    StatusCode::NOT_FOUND,
-                    Json(json!({ "error": msg })),
-                )
-                    .into_response())
+                Ok((StatusCode::NOT_FOUND, Json(json!({ "error": msg }))).into_response())
             } else {
                 Err(AppError(e))
             }
@@ -892,7 +892,8 @@ async fn dashboard_summary(
     Path(project_id): Path<String>,
 ) -> Result<impl IntoResponse, AppError> {
     // Use ProjectService for the core data aggregation
-    let dashboard = match state.project_service
+    let dashboard = match state
+        .project_service
         .get_dashboard_summary(&project_id)
         .await
     {
@@ -900,11 +901,7 @@ async fn dashboard_summary(
         Err(e) => {
             let msg = e.to_string();
             if msg.contains("not found") {
-                return Ok((
-                    StatusCode::NOT_FOUND,
-                    Json(json!({ "error": msg })),
-                )
-                    .into_response());
+                return Ok((StatusCode::NOT_FOUND, Json(json!({ "error": msg }))).into_response());
             }
             return Err(AppError(e));
         }
@@ -986,11 +983,16 @@ async fn dashboard_summary(
             project: DashboardProjectInfo {
                 id: dashboard.project_id,
                 name: dashboard.project_name,
+                settings: dashboard.settings,
             },
             departments: dept_overviews,
             pending_proposals: dashboard.pending_proposals,
             active_tasks: dashboard.active_tasks,
             completed_tasks_today: total_completed_today,
+            total_tasks: dashboard.total_tasks,
+            failed_tasks: dashboard.failed_tasks,
+            total_agents: dashboard.total_agents,
+            working_agents: dashboard.working_agents,
         }),
     )
         .into_response())
@@ -1000,24 +1002,28 @@ async fn dashboard_summary(
 // Migration handlers
 // ---------------------------------------------------------------------------
 
-async fn migration_status(
-    State(state): State<AppState>,
-) -> Result<impl IntoResponse, AppError> {
+async fn migration_status(State(state): State<AppState>) -> Result<impl IntoResponse, AppError> {
     let status = state.project_service.migration_status().await;
     Ok(Json(status))
 }
 
-async fn run_migration(
-    State(state): State<AppState>,
-) -> Result<impl IntoResponse, AppError> {
+async fn run_migration(State(state): State<AppState>) -> Result<impl IntoResponse, AppError> {
     match state.project_service.run_migration().await {
-        Ok(Some(result)) => Ok((StatusCode::OK, Json(json!({
-            "status": "migrated",
-            "result": result,
-        }))).into_response()),
-        Ok(None) => Ok((StatusCode::OK, Json(json!({
-            "status": "already_migrated",
-        }))).into_response()),
+        Ok(Some(result)) => Ok((
+            StatusCode::OK,
+            Json(json!({
+                "status": "migrated",
+                "result": result,
+            })),
+        )
+            .into_response()),
+        Ok(None) => Ok((
+            StatusCode::OK,
+            Json(json!({
+                "status": "already_migrated",
+            })),
+        )
+            .into_response()),
         Err(e) => Err(AppError(e)),
     }
 }
@@ -1031,15 +1037,18 @@ async fn start_execution(
     Path(project_id): Path<String>,
 ) -> Result<impl IntoResponse, AppError> {
     let interval = std::time::Duration::from_secs(5);
-    state.project_service.start_all_department_loops(
-        &project_id,
-        interval,
-    ).await;
+    state
+        .project_service
+        .start_all_department_loops(&project_id, interval)
+        .await;
 
-    Ok((StatusCode::OK, Json(json!({
-        "status": "started",
-        "projectId": project_id,
-    }))))
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "status": "started",
+            "projectId": project_id,
+        })),
+    ))
 }
 
 async fn execution_status(
@@ -1137,11 +1146,7 @@ async fn project_chat(
         Err(e) => {
             let msg = e.to_string();
             if msg.contains("no departments") {
-                Ok((
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({ "error": msg })),
-                )
-                    .into_response())
+                Ok((StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response())
             } else {
                 Err(AppError(e))
             }
@@ -1199,7 +1204,8 @@ async fn list_insights(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
 ) -> Result<impl IntoResponse, AppError> {
-    let insights = state.project_service
+    let insights = state
+        .project_service
         .learning()
         .list_insights(&project_id)
         .await?;
@@ -1210,7 +1216,8 @@ async fn learning_stats(
     State(state): State<AppState>,
     Path((project_id, dept_id)): Path<(String, String)>,
 ) -> Result<impl IntoResponse, AppError> {
-    let stats = state.project_service
+    let stats = state
+        .project_service
         .learning()
         .get_learning_stats(&project_id, &dept_id)
         .await?;
@@ -1221,7 +1228,8 @@ async fn list_episodes(
     State(state): State<AppState>,
     Path((project_id, dept_id)): Path<(String, String)>,
 ) -> Result<impl IntoResponse, AppError> {
-    let episodes = state.project_service
+    let episodes = state
+        .project_service
         .learning()
         .list_episodes(&project_id, &dept_id)
         .await?;
@@ -1232,15 +1240,20 @@ async fn agent_memory(
     State(state): State<AppState>,
     Path((project_id, dept_id, agent_id)): Path<(String, String, String)>,
 ) -> Result<impl IntoResponse, AppError> {
-    let memory = state.project_service
+    let memory = state
+        .project_service
         .learning()
         .get_agent_memory(&project_id, &dept_id, &agent_id)
         .await?;
     match memory {
         Some(m) => Ok((StatusCode::OK, Json(json!(m))).into_response()),
-        None => Ok((StatusCode::NOT_FOUND, Json(json!({
-            "error": format!("no memory found for agent {agent_id}")
-        }))).into_response()),
+        None => Ok((
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": format!("no memory found for agent {agent_id}")
+            })),
+        )
+            .into_response()),
     }
 }
 
@@ -1248,15 +1261,10 @@ async fn agent_memory(
 // Graph handler
 // ---------------------------------------------------------------------------
 
-async fn get_project_graph(
-    Path(project_id): Path<String>,
-) -> Result<impl IntoResponse, AppError> {
+async fn get_project_graph(Path(project_id): Path<String>) -> Result<impl IntoResponse, AppError> {
     let base = default_base_dir();
-    let graph = crate::infrastructure::graph_analysis::build_project_graph(
-        &project_id,
-        &base,
-    )
-    .await?;
+    let graph =
+        crate::infrastructure::graph_analysis::build_project_graph(&project_id, &base).await?;
     Ok(Json(graph))
 }
 
@@ -1269,9 +1277,7 @@ struct BrowseQuery {
     path: Option<String>,
 }
 
-async fn browse_directories(
-    Query(query): Query<BrowseQuery>,
-) -> impl IntoResponse {
+async fn browse_directories(Query(query): Query<BrowseQuery>) -> impl IntoResponse {
     let input = query.path.unwrap_or_default();
 
     // Expand ~ to home directory

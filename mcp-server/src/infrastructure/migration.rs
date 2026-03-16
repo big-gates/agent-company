@@ -28,9 +28,7 @@ use tracing::info;
 use uuid::Uuid;
 
 use crate::adapters::outbound::persistence::{
-    agent_store::AgentStore,
-    department_store::DepartmentStore,
-    project_store::ProjectStore,
+    agent_store::AgentStore, department_store::DepartmentStore, project_store::ProjectStore,
 };
 use crate::domain::project::entities::*;
 
@@ -65,7 +63,10 @@ struct LegacyAgentsFile {
 #[serde(untagged)]
 enum LegacyWorkdirAgents {
     Array(Vec<LegacyAgent>),
-    Object { #[serde(default)] agents: Vec<LegacyAgent> },
+    Object {
+        #[serde(default)]
+        agents: Vec<LegacyAgent>,
+    },
 }
 
 impl LegacyWorkdirAgents {
@@ -256,10 +257,7 @@ async fn perform_migration(
     // 3. Create a project per unique workdir (or a single default project)
     let workdirs: Vec<String> = if legacy_agents_file.workdirs.is_empty() {
         // Fallback: use the workdir from settings
-        legacy_settings
-            .workdir
-            .map(|w| vec![w])
-            .unwrap_or_default()
+        legacy_settings.workdir.map(|w| vec![w]).unwrap_or_default()
     } else {
         legacy_agents_file.workdirs.keys().cloned().collect()
     };
@@ -343,14 +341,15 @@ async fn perform_migration(
                     .role_name
                     .clone()
                     .or_else(|| {
-                        legacy_agent.org_level.as_ref().map(|level| {
-                            match level.as_str() {
+                        legacy_agent
+                            .org_level
+                            .as_ref()
+                            .map(|level| match level.as_str() {
                                 "chief" => "strategy-lead".to_string(),
                                 "lead" => "tech-lead".to_string(),
                                 "member" => "developer".to_string(),
                                 other => other.to_string(),
-                            }
-                        })
+                            })
                     })
                     .unwrap_or_else(|| "developer".to_string());
 
@@ -411,7 +410,11 @@ fn infer_category(dir_name: &str) -> DepartmentCategory {
         s if s.contains("mobile") || s.contains("android") || s.contains("ios") => {
             DepartmentCategory::Mobile
         }
-        s if s.contains("ml") || s.contains("machine") || s.contains("ai") || s.contains("data") => {
+        s if s.contains("ml")
+            || s.contains("machine")
+            || s.contains("ai")
+            || s.contains("data") =>
+        {
             DepartmentCategory::Ml
         }
         s if s.contains("devops") || s.contains("infra") || s.contains("deploy") => {
@@ -578,7 +581,9 @@ mod tests {
     #[tokio::test]
     async fn check_migration_status_legacy() {
         let tmp = tempfile::tempdir().unwrap();
-        tokio::fs::write(tmp.path().join("settings.json"), "{}").await.unwrap();
+        tokio::fs::write(tmp.path().join("settings.json"), "{}")
+            .await
+            .unwrap();
         let status = check_migration_status(tmp.path()).await;
         assert!(matches!(status, MigrationStatus::LegacyDataFound));
     }

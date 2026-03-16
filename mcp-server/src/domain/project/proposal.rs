@@ -53,6 +53,19 @@ pub enum Impact {
     Critical,
 }
 
+impl Impact {
+    /// Whether this impact level should be auto-approved at the given autonomy level.
+    pub fn should_auto_approve(&self, autonomy_level: u8) -> bool {
+        match autonomy_level {
+            0 => false,
+            1 => matches!(self, Impact::Low),
+            2 => matches!(self, Impact::Low | Impact::Medium),
+            3 => matches!(self, Impact::Low | Impact::Medium | Impact::High),
+            _ => true, // level 4+: approve everything including Critical
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,5 +113,28 @@ mod tests {
         assert_eq!(parsed.status, ProposalStatus::Pending);
         assert_eq!(parsed.estimated_impact, Impact::Medium);
         assert_eq!(parsed.target_department_ids.len(), 2);
+    }
+
+    #[test]
+    fn impact_auto_approve_levels() {
+        // Level 0: nothing auto-approved
+        assert!(!Impact::Low.should_auto_approve(0));
+        assert!(!Impact::Critical.should_auto_approve(0));
+
+        // Level 1: Low only
+        assert!(Impact::Low.should_auto_approve(1));
+        assert!(!Impact::Medium.should_auto_approve(1));
+
+        // Level 2: Low + Medium
+        assert!(Impact::Low.should_auto_approve(2));
+        assert!(Impact::Medium.should_auto_approve(2));
+        assert!(!Impact::High.should_auto_approve(2));
+
+        // Level 3: Low + Medium + High
+        assert!(Impact::High.should_auto_approve(3));
+        assert!(!Impact::Critical.should_auto_approve(3));
+
+        // Level 4: everything
+        assert!(Impact::Critical.should_auto_approve(4));
     }
 }

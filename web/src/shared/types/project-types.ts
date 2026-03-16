@@ -124,6 +124,8 @@ export type Impact = "low" | "medium" | "high" | "critical";
 
 // === Task ===
 
+export type TaskPriority = "low" | "normal" | "high" | "critical";
+
 export interface Task {
   id: string;
   project_id: string;
@@ -133,6 +135,7 @@ export interface Task {
   title: string;
   description: string;
   status: TaskStatus;
+  priority: TaskPriority;
   result: TaskResult | null;
   created_at: string;
   started_at: string | null;
@@ -230,6 +233,7 @@ export interface CreateTaskRequest {
   title: string;
   description: string;
   assigned_agent_id: string;
+  priority?: TaskPriority;
 }
 
 export interface ApproveProposalRequest {

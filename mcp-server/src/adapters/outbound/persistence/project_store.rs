@@ -53,8 +53,9 @@ impl ProjectStore {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => {
-                return Err(e)
-                    .with_context(|| format!("failed to read projects directory: {}", dir.display()))
+                return Err(e).with_context(|| {
+                    format!("failed to read projects directory: {}", dir.display())
+                });
             }
         };
 
@@ -111,9 +112,9 @@ impl ProjectStore {
     pub async fn delete_project(&self, project_id: &str) -> Result<()> {
         let dir = self.project_dir(project_id);
         if dir.exists() {
-            fs::remove_dir_all(&dir)
-                .await
-                .with_context(|| format!("failed to delete project directory: {}", dir.display()))?;
+            fs::remove_dir_all(&dir).await.with_context(|| {
+                format!("failed to delete project directory: {}", dir.display())
+            })?;
         }
         Ok(())
     }
@@ -144,8 +145,8 @@ async fn write_json<T: serde::Serialize>(path: &std::path::Path, value: &T) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
     use crate::domain::project::entities::ProjectSettings;
+    use chrono::Utc;
 
     fn sample_project(id: &str) -> Project {
         Project {

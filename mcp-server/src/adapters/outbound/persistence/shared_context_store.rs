@@ -57,14 +57,12 @@ impl SharedContextStore {
     /// Write (create or overwrite) `{context_id}.json`.
     pub async fn save_context(&self, ctx: &SharedContext) -> Result<()> {
         let dir = self.contexts_dir(&ctx.project_id);
-        fs::create_dir_all(&dir)
-            .await
-            .with_context(|| {
-                format!(
-                    "failed to create shared-contexts directory: {}",
-                    dir.display()
-                )
-            })?;
+        fs::create_dir_all(&dir).await.with_context(|| {
+            format!(
+                "failed to create shared-contexts directory: {}",
+                dir.display()
+            )
+        })?;
         let json_path = dir.join(format!("{}.json", ctx.id));
         write_json(&json_path, ctx)
             .await
@@ -112,9 +110,7 @@ async fn write_json<T: serde::Serialize>(path: &std::path::Path, value: &T) -> R
 }
 
 /// Read all JSON files in a directory, skipping malformed ones.
-async fn read_json_dir<T: serde::de::DeserializeOwned>(
-    dir: &std::path::Path,
-) -> Result<Vec<T>> {
+async fn read_json_dir<T: serde::de::DeserializeOwned>(dir: &std::path::Path) -> Result<Vec<T>> {
     if !dir.exists() {
         return Ok(Vec::new());
     }
@@ -124,8 +120,7 @@ async fn read_json_dir<T: serde::de::DeserializeOwned>(
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => {
-            return Err(e)
-                .with_context(|| format!("failed to read directory: {}", dir.display()))
+            return Err(e).with_context(|| format!("failed to read directory: {}", dir.display()));
         }
     };
 
@@ -153,8 +148,8 @@ async fn read_json_dir<T: serde::de::DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
     use crate::domain::project::shared_context::ContextType;
+    use chrono::Utc;
 
     fn sample_context(project_id: &str, context_id: &str) -> SharedContext {
         SharedContext {

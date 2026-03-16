@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::{Mutex, broadcast};
 
 use crate::domain::project::proposal::Proposal;
 use crate::domain::project::shared_context::{ContextType, SharedContext};
@@ -59,10 +59,7 @@ impl ProjectEventBus {
 
     /// Returns the broadcast sender for `project_id`, creating one if it does
     /// not already exist.
-    pub async fn get_or_create_channel(
-        &self,
-        project_id: &str,
-    ) -> broadcast::Sender<ProjectEvent> {
+    pub async fn get_or_create_channel(&self, project_id: &str) -> broadcast::Sender<ProjectEvent> {
         let mut channels = self.channels.lock().await;
         channels
             .entry(project_id.to_string())
@@ -132,6 +129,7 @@ mod tests {
             title: "Implement feature".into(),
             description: "Add new endpoint".into(),
             status: TaskStatus::Completed,
+            priority: Default::default(),
             result: None,
             created_at: Utc::now(),
             started_at: None,

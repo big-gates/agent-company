@@ -76,11 +76,7 @@ impl EpisodeStore {
         Ok(Some(episode))
     }
 
-    pub async fn list_episodes(
-        &self,
-        project_id: &str,
-        dept_id: &str,
-    ) -> Result<Vec<Episode>> {
+    pub async fn list_episodes(&self, project_id: &str, dept_id: &str) -> Result<Vec<Episode>> {
         let dir = self.episodes_dir(project_id, dept_id);
         if !dir.exists() {
             return Ok(Vec::new());
@@ -252,10 +248,7 @@ mod tests {
         let ep = test_episode("ep-1", "agent-1");
         store.save_episode(&ep).await.unwrap();
 
-        let found = store
-            .get_episode("proj-1", "dept-1", "ep-1")
-            .await
-            .unwrap();
+        let found = store.get_episode("proj-1", "dept-1", "ep-1").await.unwrap();
         assert!(found.is_some());
         assert_eq!(found.unwrap().task_title, "Task ep-1");
 
@@ -271,9 +264,18 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = EpisodeStore::new(tmp.path().to_path_buf());
 
-        store.save_episode(&test_episode("ep-1", "agent-a")).await.unwrap();
-        store.save_episode(&test_episode("ep-2", "agent-b")).await.unwrap();
-        store.save_episode(&test_episode("ep-3", "agent-a")).await.unwrap();
+        store
+            .save_episode(&test_episode("ep-1", "agent-a"))
+            .await
+            .unwrap();
+        store
+            .save_episode(&test_episode("ep-2", "agent-b"))
+            .await
+            .unwrap();
+        store
+            .save_episode(&test_episode("ep-3", "agent-a"))
+            .await
+            .unwrap();
 
         let agent_a_eps = store
             .list_agent_episodes("proj-1", "dept-1", "agent-a")

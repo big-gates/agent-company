@@ -83,10 +83,7 @@ impl ProposalStore {
             .join(format!("{proposal_id}.json"));
         if json_path.exists() {
             fs::remove_file(&json_path).await.with_context(|| {
-                format!(
-                    "failed to delete proposal file: {}",
-                    json_path.display()
-                )
+                format!("failed to delete proposal file: {}", json_path.display())
             })?;
         }
         Ok(())
@@ -116,9 +113,7 @@ async fn write_json<T: serde::Serialize>(path: &std::path::Path, value: &T) -> R
 }
 
 /// Read all JSON files in a directory, skipping malformed ones.
-async fn read_json_dir<T: serde::de::DeserializeOwned>(
-    dir: &std::path::Path,
-) -> Result<Vec<T>> {
+async fn read_json_dir<T: serde::de::DeserializeOwned>(dir: &std::path::Path) -> Result<Vec<T>> {
     if !dir.exists() {
         return Ok(Vec::new());
     }
@@ -128,8 +123,7 @@ async fn read_json_dir<T: serde::de::DeserializeOwned>(
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => {
-            return Err(e)
-                .with_context(|| format!("failed to read directory: {}", dir.display()))
+            return Err(e).with_context(|| format!("failed to read directory: {}", dir.display()));
         }
     };
 
@@ -157,8 +151,8 @@ async fn read_json_dir<T: serde::de::DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
     use crate::domain::project::proposal::Impact;
+    use chrono::Utc;
 
     fn sample_proposal(project_id: &str, proposal_id: &str, status: ProposalStatus) -> Proposal {
         Proposal {

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::project::entities::*;
 use crate::domain::project::proposal::Proposal;
-use crate::domain::project::task::Task;
+use crate::domain::project::task::{Task, TaskPriority};
 
 // ---------------------------------------------------------------------------
 // Project DTOs
@@ -175,6 +175,8 @@ pub struct CreateTaskRequest {
     pub title: String,
     pub description: String,
     pub assigned_agent_id: String,
+    #[serde(default)]
+    pub priority: Option<TaskPriority>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -190,6 +192,8 @@ pub struct TaskListResponse {
 pub struct DashboardProjectInfo {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub settings: ProjectSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -199,6 +203,14 @@ pub struct DashboardSummaryResponse {
     pub pending_proposals: u32,
     pub active_tasks: u32,
     pub completed_tasks_today: u32,
+    #[serde(default)]
+    pub total_tasks: u32,
+    #[serde(default)]
+    pub failed_tasks: u32,
+    #[serde(default)]
+    pub total_agents: u32,
+    #[serde(default)]
+    pub working_agents: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

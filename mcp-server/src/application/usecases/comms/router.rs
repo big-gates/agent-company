@@ -50,7 +50,9 @@ pub(crate) async fn route_messages(
 
             tokio::fs::create_dir_all(&dest_dir)
                 .await
-                .with_context(|| format!("failed to create received dir: {}", dest_dir.display()))?;
+                .with_context(|| {
+                    format!("failed to create received dir: {}", dest_dir.display())
+                })?;
 
             let file_name = msg
                 .file_path
@@ -117,7 +119,8 @@ mod tests {
             impact: CommsImpact::Medium,
             title: "타입 수정 요청".to_string(),
             content: "타입을 업데이트해주세요.".to_string(),
-            raw_content: "---\ntype: propose\ntargets: [frontend]\n---\n\n## 타입 수정 요청\n".to_string(),
+            raw_content: "---\ntype: propose\ntargets: [frontend]\n---\n\n## 타입 수정 요청\n"
+                .to_string(),
         };
 
         let routed = route_messages(comms_root, "backend", &[msg]).await.unwrap();
@@ -125,7 +128,9 @@ mod tests {
         assert_eq!(routed[0].target_dept, "frontend");
         assert!(routed[0].destination_path.exists());
 
-        let content = tokio::fs::read_to_string(&routed[0].destination_path).await.unwrap();
+        let content = tokio::fs::read_to_string(&routed[0].destination_path)
+            .await
+            .unwrap();
         assert!(content.contains("타입 수정 요청"));
     }
 

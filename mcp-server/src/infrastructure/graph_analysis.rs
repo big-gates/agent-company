@@ -12,12 +12,8 @@ use anyhow::Result;
 use chrono::{Duration, Utc};
 
 use crate::adapters::outbound::persistence::{
-    agent_store::AgentStore,
-    department_store::DepartmentStore,
-    episode_store::EpisodeStore,
-    project_store::ProjectStore,
-    shared_context_store::SharedContextStore,
-    task_store::TaskStore,
+    agent_store::AgentStore, department_store::DepartmentStore, episode_store::EpisodeStore,
+    project_store::ProjectStore, shared_context_store::SharedContextStore, task_store::TaskStore,
 };
 use crate::domain::project::direction_graph::*;
 use crate::domain::project::entities::*;
@@ -185,10 +181,8 @@ pub async fn build_project_graph(
     );
 
     // 5. Expansion predictions
-    let existing_categories: HashSet<String> = departments
-        .iter()
-        .map(|d| d.category.to_string())
-        .collect();
+    let existing_categories: HashSet<String> =
+        departments.iter().map(|d| d.category.to_string()).collect();
     let predictions = predict_expansions(&dept_stats, &context_counts, &existing_categories);
 
     Ok(ProjectDirectionGraph {
@@ -230,10 +224,7 @@ fn compute_assessment_from_refs(episodes: &[&Episode]) -> NodeAssessment {
     }
 
     let total = episodes.len() as f64;
-    let successes = episodes
-        .iter()
-        .filter(|e| e.outcome.is_success())
-        .count() as f64;
+    let successes = episodes.iter().filter(|e| e.outcome.is_success()).count() as f64;
     let failures = total - successes;
     let success_rate = if total > 0.0 { successes / total } else { 0.0 };
 
@@ -241,10 +232,7 @@ fn compute_assessment_from_refs(episodes: &[&Episode]) -> NodeAssessment {
     let now = Utc::now();
     let week_ago = now - Duration::days(7);
     let prev_week_start = week_ago - Duration::days(7);
-    let recent = episodes
-        .iter()
-        .filter(|e| e.created_at >= week_ago)
-        .count() as f64;
+    let recent = episodes.iter().filter(|e| e.created_at >= week_ago).count() as f64;
     let previous = episodes
         .iter()
         .filter(|e| e.created_at >= prev_week_start && e.created_at < week_ago)
@@ -397,7 +385,10 @@ fn predict_expansions(
     }
 
     // 1. Overloaded departments → suggest adding more agents
-    let avg_velocity: f64 = dept_stats.iter().map(|d| d.assessment.velocity).sum::<f64>()
+    let avg_velocity: f64 = dept_stats
+        .iter()
+        .map(|d| d.assessment.velocity)
+        .sum::<f64>()
         / dept_stats.len() as f64;
     for ds in dept_stats {
         if ds.assessment.velocity > avg_velocity * 1.5
@@ -421,7 +412,10 @@ fn predict_expansions(
     // 2. High failure rate → suggest QA department
     if !existing_categories.contains("qa") {
         let total_failures: u32 = dept_stats.iter().map(|d| d.assessment.total_failed).sum();
-        let total_completed: u32 = dept_stats.iter().map(|d| d.assessment.total_completed).sum();
+        let total_completed: u32 = dept_stats
+            .iter()
+            .map(|d| d.assessment.total_completed)
+            .sum();
         let total = total_failures + total_completed;
         if total >= 5 {
             let failure_rate = total_failures as f64 / total as f64;
@@ -467,9 +461,21 @@ fn predict_expansions(
     if has_backend && has_frontend {
         // Full-stack project — suggest common missing pieces
         let suggestions: Vec<(&str, DepartmentCategory, &str)> = vec![
-            ("devops", DepartmentCategory::DevOps, "No DevOps department for CI/CD and infrastructure management"),
-            ("qa", DepartmentCategory::Qa, "No QA department for systematic testing"),
-            ("design", DepartmentCategory::Design, "No design department for UI/UX consistency"),
+            (
+                "devops",
+                DepartmentCategory::DevOps,
+                "No DevOps department for CI/CD and infrastructure management",
+            ),
+            (
+                "qa",
+                DepartmentCategory::Qa,
+                "No QA department for systematic testing",
+            ),
+            (
+                "design",
+                DepartmentCategory::Design,
+                "No design department for UI/UX consistency",
+            ),
         ];
         for (cat_str, cat, reason) in suggestions {
             if !existing_categories.contains(cat_str) {
@@ -513,7 +519,11 @@ fn predict_expansions(
     }
 
     // Sort by confidence descending
-    predictions.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap_or(std::cmp::Ordering::Equal));
+    predictions.sort_by(|a, b| {
+        b.confidence
+            .partial_cmp(&a.confidence)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
 
     // Only show predictions above threshold
     predictions.retain(|p| p.confidence >= 0.3);
@@ -540,9 +550,13 @@ mod tests {
             task_id: "t1".into(),
             task_title: "Task".into(),
             outcome: if success {
-                EpisodeOutcome::Success { summary: "ok".into() }
+                EpisodeOutcome::Success {
+                    summary: "ok".into(),
+                }
             } else {
-                EpisodeOutcome::Failed { reason: "err".into() }
+                EpisodeOutcome::Failed {
+                    reason: "err".into(),
+                }
             },
             files_changed: vec!["src/lib.rs".into()],
             duration_sec: 60,

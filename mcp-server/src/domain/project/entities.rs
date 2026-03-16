@@ -318,12 +318,14 @@ mod tests {
 
     #[test]
     fn agent_type_display_and_from_str() {
-        for (input, expected) in [("claude", AgentType::Claude), ("CODEX", AgentType::Codex), ("Gemini", AgentType::Gemini)] {
+        for (input, expected) in [
+            ("claude", AgentType::Claude),
+            ("CODEX", AgentType::Codex),
+            ("Gemini", AgentType::Gemini),
+        ] {
             assert_eq!(input.parse::<AgentType>().unwrap(), expected);
         }
-        assert!(
-            "unknown".parse::<AgentType>().is_err()
-        );
+        assert!("unknown".parse::<AgentType>().is_err());
     }
 
     #[test]

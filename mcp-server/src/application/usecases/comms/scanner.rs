@@ -52,9 +52,7 @@ fn default_impact() -> String {
 // ---------------------------------------------------------------------------
 
 /// Scan a department's outbox directories for new `.md` files.
-pub(crate) async fn scan_department_outbox(
-    node_dir: &Path,
-) -> Result<Vec<CommsMessage>> {
+pub(crate) async fn scan_department_outbox(node_dir: &Path) -> Result<Vec<CommsMessage>> {
     let mut messages = Vec::new();
 
     for (dir_name, expected_type) in &[
@@ -213,7 +211,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let node = tmp.path().join("backend");
         tokio::fs::create_dir_all(node.join("share")).await.unwrap();
-        tokio::fs::create_dir_all(node.join("propose")).await.unwrap();
+        tokio::fs::create_dir_all(node.join("propose"))
+            .await
+            .unwrap();
 
         let share_file = node.join("share/20260313-api-change.md");
         tokio::fs::write(
@@ -234,12 +234,18 @@ mod tests {
         let msgs = scan_department_outbox(&node).await.unwrap();
         assert_eq!(msgs.len(), 2);
 
-        let share_msg = msgs.iter().find(|m| m.message_type == CommsType::Share).unwrap();
+        let share_msg = msgs
+            .iter()
+            .find(|m| m.message_type == CommsType::Share)
+            .unwrap();
         assert_eq!(share_msg.title, "API 변경");
         assert_eq!(share_msg.targets, vec!["frontend"]);
         assert_eq!(share_msg.impact, CommsImpact::High);
 
-        let propose_msg = msgs.iter().find(|m| m.message_type == CommsType::Propose).unwrap();
+        let propose_msg = msgs
+            .iter()
+            .find(|m| m.message_type == CommsType::Propose)
+            .unwrap();
         assert_eq!(propose_msg.title, "타입 수정 요청");
     }
 }

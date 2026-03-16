@@ -10,30 +10,23 @@ use tokio::sync::{Mutex, broadcast};
 use uuid::Uuid;
 
 use crate::adapters::outbound::persistence::{
-    agent_store::AgentStore,
-    department_store::DepartmentStore,
-    project_store::ProjectStore,
-    proposal_store::ProposalStore,
-    shared_context_store::SharedContextStore,
-    task_store::TaskStore,
+    agent_store::AgentStore, department_store::DepartmentStore, project_store::ProjectStore,
+    proposal_store::ProposalStore, shared_context_store::SharedContextStore, task_store::TaskStore,
 };
-use crate::application::usecases::comms::{
-    archiver, guide, router, scanner,
-};
+use crate::application::usecases::comms::{archiver, guide, router, scanner};
 use crate::application::usecases::cross_department::{
     event_bus::{ProjectEvent, ProjectEventBus},
     impact_detector,
 };
-use crate::infrastructure::learning_service::LearningService;
-use crate::infrastructure::migration;
 use crate::application::usecases::task_execution::{
-    executor::TaskExecutor,
-    scheduler::TaskScheduler,
+    executor::TaskExecutor, scheduler::TaskScheduler,
 };
 use crate::domain::project::entities::*;
 use crate::domain::project::proposal::*;
 use crate::domain::project::shared_context::*;
 use crate::domain::project::task::*;
+use crate::infrastructure::learning_service::LearningService;
+use crate::infrastructure::migration;
 
 // ---------------------------------------------------------------------------
 // Orchestrator types
@@ -139,9 +132,14 @@ fn find_matching_brace(s: &str) -> Option<usize> {
 pub struct DashboardData {
     pub project_id: String,
     pub project_name: String,
+    pub settings: ProjectSettings,
     pub departments: Vec<DepartmentData>,
     pub pending_proposals: u32,
     pub active_tasks: u32,
+    pub total_tasks: u32,
+    pub failed_tasks: u32,
+    pub total_agents: u32,
+    pub working_agents: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -298,8 +296,10 @@ impl ProjectService {
         project_id: &str,
         interval: Duration,
     ) {
-        let depts = self.department_store()
-            .list_departments(project_id).await
+        let depts = self
+            .department_store()
+            .list_departments(project_id)
+            .await
             .unwrap_or_default();
 
         // Re-hydrate scheduler queue from disk — tasks may have been
@@ -314,7 +314,9 @@ impl ProjectService {
                 .unwrap_or_default();
             for task in tasks {
                 if task.status == TaskStatus::Queued {
-                    self.scheduler.enqueue(&dept.id, &task.id).await;
+                    self.scheduler
+                        .enqueue(&dept.id, &task.id, task.priority.clone(), task.created_at)
+                        .await;
                     total_requeued += 1;
                 }
             }
@@ -337,17 +339,12 @@ impl ProjectService {
         let _ = self.ws_tx.send(ws_msg.to_string());
 
         // Initialize comms directories for all departments
-        let dept_slugs: Vec<String> = depts.iter()
-            .map(|d| router::slugify(&d.name))
-            .collect();
+        let dept_slugs: Vec<String> = depts.iter().map(|d| router::slugify(&d.name)).collect();
         self.ensure_comms_dirs(project_id, &dept_slugs).await;
 
         for dept in depts {
-            self.start_department_loop(
-                project_id.to_string(),
-                dept.id.clone(),
-                interval,
-            ).await;
+            self.start_department_loop(project_id.to_string(), dept.id.clone(), interval)
+                .await;
         }
     }
 
@@ -396,9 +393,13 @@ impl ProjectService {
             settings: settings.unwrap_or_default(),
         };
         let store = self.project_store();
-        store.ensure_dirs(&project.id).await
+        store
+            .ensure_dirs(&project.id)
+            .await
             .with_context(|| format!("failed to ensure dirs for project {}", project.id))?;
-        store.save_project(&project).await
+        store
+            .save_project(&project)
+            .await
             .with_context(|| format!("failed to save project {}", project.id))?;
 
         tracing::info!(project_id = %project.id, name = %project.name, "project created");
@@ -416,7 +417,8 @@ impl ProjectService {
         settings: Option<DepartmentSettings>,
     ) -> Result<Department> {
         // Validate workdir exists
-        tokio::fs::metadata(&workdir).await
+        tokio::fs::metadata(&workdir)
+            .await
             .with_context(|| format!("workdir does not exist: {}", workdir.display()))?;
 
         let now = Utc::now();
@@ -433,9 +435,13 @@ impl ProjectService {
         };
 
         let store = self.department_store();
-        store.ensure_dirs(project_id, &department.id).await
+        store
+            .ensure_dirs(project_id, &department.id)
+            .await
             .with_context(|| format!("failed to ensure dirs for department {}", department.id))?;
-        store.save_department(&department).await
+        store
+            .save_department(&department)
+            .await
             .with_context(|| format!("failed to save department {}", department.id))?;
 
         tracing::info!(
@@ -480,7 +486,9 @@ impl ProjectService {
             created_at: Utc::now(),
             settings: settings.unwrap_or_default(),
         };
-        self.agent_store().save_agent(&agent).await
+        self.agent_store()
+            .save_agent(&agent)
+            .await
             .with_context(|| format!("failed to save agent {}", agent.id))?;
 
         tracing::info!(
@@ -502,25 +510,53 @@ impl ProjectService {
         description: String,
         agent_id: &str,
     ) -> Result<Task> {
+        self.submit_task_with_priority(
+            project_id,
+            dept_id,
+            title,
+            description,
+            agent_id,
+            None,
+            TaskPriority::default(),
+        )
+        .await
+    }
+
+    /// Submit a new task with explicit priority.
+    pub async fn submit_task_with_priority(
+        &self,
+        project_id: &str,
+        dept_id: &str,
+        title: String,
+        description: String,
+        agent_id: &str,
+        proposal_id: Option<String>,
+        priority: TaskPriority,
+    ) -> Result<Task> {
         let now = Utc::now();
         let task = Task {
             id: Uuid::new_v4().to_string(),
             project_id: project_id.to_string(),
             department_id: dept_id.to_string(),
-            proposal_id: None,
+            proposal_id,
             assigned_agent_id: agent_id.to_string(),
             title,
             description,
             status: TaskStatus::Queued,
+            priority: priority.clone(),
             result: None,
             created_at: now,
             started_at: None,
             completed_at: None,
         };
 
-        self.task_store().save_task(&task).await
+        self.task_store()
+            .save_task(&task)
+            .await
             .with_context(|| format!("failed to save task {}", task.id))?;
-        self.scheduler.enqueue(dept_id, &task.id).await;
+        self.scheduler
+            .enqueue(dept_id, &task.id, priority, now)
+            .await;
 
         tracing::info!(
             project_id = %project_id,
@@ -532,12 +568,7 @@ impl ProjectService {
     }
 
     /// Re-create a failed/cancelled task as a new queued task and enqueue it.
-    pub async fn retry_task(
-        &self,
-        project_id: &str,
-        dept_id: &str,
-        task_id: &str,
-    ) -> Result<Task> {
+    pub async fn retry_task(&self, project_id: &str, dept_id: &str, task_id: &str) -> Result<Task> {
         let store = self.task_store();
         let original = store
             .get_task(project_id, dept_id, task_id)
@@ -595,28 +626,39 @@ impl ProjectService {
         };
 
         // 2. Find available agent
-        let agents = self.agent_store().list_agents(project_id, dept_id).await
+        let agents = self
+            .agent_store()
+            .list_agents(project_id, dept_id)
+            .await
             .unwrap_or_default();
         let agent_id = match self.scheduler.select_available_agent(&agents).await {
             Some(id) => id,
             None => {
                 // Re-enqueue the task since no agent is available
-                self.scheduler.enqueue(dept_id, &task_id).await;
+                self.scheduler
+                    .enqueue(dept_id, &task_id, task.priority.clone(), task.created_at)
+                    .await;
                 tracing::warn!(dept_id = %dept_id, "no available agent, task re-enqueued");
                 return Ok(None);
             }
         };
-        let agent = agents.iter().find(|a| a.id == agent_id)
+        let agent = agents
+            .iter()
+            .find(|a| a.id == agent_id)
             .with_context(|| format!("agent {agent_id} disappeared from list"))?;
 
         // 3. Load department
-        let dept = self.department_store()
-            .get_department(project_id, dept_id).await?
+        let dept = self
+            .department_store()
+            .get_department(project_id, dept_id)
+            .await?
             .with_context(|| format!("department not found: {dept_id}"))?;
 
         // 4. Load pending shared contexts for this project
-        let pending_contexts = self.context_store()
-            .list_contexts(project_id).await
+        let pending_contexts = self
+            .context_store()
+            .list_contexts(project_id)
+            .await
             .unwrap_or_default();
 
         // 5. Mark running
@@ -636,17 +678,41 @@ impl ProjectService {
         });
         let _ = self.ws_tx.send(ws_started.to_string());
 
-        // 6. Load project name for prompts
-        let project_name = self.project_store()
-            .get_project(project_id).await?
-            .map(|p| p.name)
+        // 6. Load project name and autonomy level for prompts
+        let project = self.project_store().get_project(project_id).await?;
+        let project_name = project
+            .as_ref()
+            .map(|p| p.name.clone())
             .unwrap_or_else(|| project_id.to_string());
+        let autonomy_level = project
+            .as_ref()
+            .map(|p| p.settings.autonomy_level)
+            .unwrap_or(0);
+
+        // 6b. Load agent memory for learned context
+        let agent_memory = self
+            .learning
+            .get_agent_memory(project_id, dept_id, &agent_id)
+            .await
+            .ok()
+            .flatten();
 
         // 7. Execute
         let exec_start = std::time::Instant::now();
         let executor = TaskExecutor::new(project_name, self.base_dir.clone());
         let exec_result = executor
-            .execute_task(&task, agent, &dept, &pending_contexts, &self.ws_tx, project_id, dept_id, &agent_id)
+            .execute_task(
+                &task,
+                agent,
+                &dept,
+                &pending_contexts,
+                &self.ws_tx,
+                project_id,
+                dept_id,
+                &agent_id,
+                agent_memory.as_ref(),
+                autonomy_level,
+            )
             .await;
         let duration_sec = exec_start.elapsed().as_secs();
 
@@ -660,25 +726,39 @@ impl ProjectService {
                 self.scheduler.mark_completed(&agent_id).await;
 
                 // 9. Record episode for learning
-                let _ = self.learning.record_episode(
-                    project_id, dept_id, &agent_id, &task_id,
-                    &task.title, &result, duration_sec, true,
-                ).await;
+                let _ = self
+                    .learning
+                    .record_episode(
+                        project_id,
+                        dept_id,
+                        &agent_id,
+                        &task_id,
+                        &task.title,
+                        &result,
+                        duration_sec,
+                        true,
+                    )
+                    .await;
 
                 // 10. Detect cross-department impacts
-                self.process_cross_department_impacts(
-                    project_id, dept_id, &dept, &result,
-                ).await;
+                self.process_cross_department_impacts(project_id, dept_id, &dept, &result)
+                    .await;
 
                 // 10b. Process comms messages written by the agent
-                self.process_comms_messages(project_id, dept_id, &dept).await;
+                self.process_comms_messages(project_id, dept_id, &dept)
+                    .await;
 
                 // 11. Publish task completed event
-                self.event_bus.publish(project_id, ProjectEvent::TaskCompleted {
-                    project_id: project_id.to_string(),
-                    department_id: dept_id.to_string(),
-                    task: task.clone(),
-                }).await;
+                self.event_bus
+                    .publish(
+                        project_id,
+                        ProjectEvent::TaskCompleted {
+                            project_id: project_id.to_string(),
+                            department_id: dept_id.to_string(),
+                            task: task.clone(),
+                        },
+                    )
+                    .await;
 
                 // 12. Broadcast task:completed via WebSocket
                 let ws_completed = serde_json::json!({
@@ -706,10 +786,19 @@ impl ProjectService {
                     stdout_excerpt: None,
                     duration_sec,
                 };
-                let _ = self.learning.record_episode(
-                    project_id, dept_id, &agent_id, &task_id,
-                    &task.title, &fail_result, duration_sec, false,
-                ).await;
+                let _ = self
+                    .learning
+                    .record_episode(
+                        project_id,
+                        dept_id,
+                        &agent_id,
+                        &task_id,
+                        &task.title,
+                        &fail_result,
+                        duration_sec,
+                        false,
+                    )
+                    .await;
 
                 tracing::error!(
                     task_id = %task_id,
@@ -742,7 +831,8 @@ impl ProjectService {
     ) -> Result<Vec<Task>> {
         let proposal_store = self.proposal_store();
         let mut proposal = proposal_store
-            .get_proposal(project_id, proposal_id).await?
+            .get_proposal(project_id, proposal_id)
+            .await?
             .with_context(|| format!("proposal not found: {proposal_id}"))?;
 
         proposal.status = ProposalStatus::Approved;
@@ -756,7 +846,10 @@ impl ProjectService {
 
         for target_dept_id in &proposal.target_department_ids {
             // Find departments to get their agents
-            let dept = match dept_store.get_department(project_id, target_dept_id).await? {
+            let dept = match dept_store
+                .get_department(project_id, target_dept_id)
+                .await?
+            {
                 Some(d) => d,
                 None => {
                     tracing::warn!(
@@ -767,10 +860,14 @@ impl ProjectService {
                 }
             };
 
-            let agents = agent_store.list_agents(project_id, &dept.id).await
+            let agents = agent_store
+                .list_agents(project_id, &dept.id)
+                .await
                 .unwrap_or_default();
-            let available_agent_id = self.scheduler
-                .select_available_agent(&agents).await
+            let available_agent_id = self
+                .scheduler
+                .select_available_agent(&agents)
+                .await
                 .or_else(|| agents.first().map(|a| a.id.clone()));
 
             let assigned_agent_id = match available_agent_id {
@@ -796,6 +893,15 @@ impl ProjectService {
                 )
             };
 
+            // Map impact to task priority
+            let priority = match &proposal.estimated_impact {
+                Impact::Critical => TaskPriority::Critical,
+                Impact::High => TaskPriority::High,
+                Impact::Medium => TaskPriority::Normal,
+                Impact::Low => TaskPriority::Low,
+            };
+
+            let now = Utc::now();
             let task = Task {
                 id: Uuid::new_v4().to_string(),
                 project_id: project_id.to_string(),
@@ -805,14 +911,17 @@ impl ProjectService {
                 title: format!("[Proposal] {}", proposal.title),
                 description: task_description,
                 status: TaskStatus::Queued,
+                priority: priority.clone(),
                 result: None,
-                created_at: Utc::now(),
+                created_at: now,
                 started_at: None,
                 completed_at: None,
             };
 
             self.task_store().save_task(&task).await?;
-            self.scheduler.enqueue(target_dept_id, &task.id).await;
+            self.scheduler
+                .enqueue(target_dept_id, &task.id, priority, now)
+                .await;
             created_tasks.push(task);
         }
 
@@ -825,14 +934,11 @@ impl ProjectService {
     }
 
     /// Reject a proposal.
-    pub async fn reject_proposal(
-        &self,
-        project_id: &str,
-        proposal_id: &str,
-    ) -> Result<()> {
+    pub async fn reject_proposal(&self, project_id: &str, proposal_id: &str) -> Result<()> {
         let proposal_store = self.proposal_store();
         let mut proposal = proposal_store
-            .get_proposal(project_id, proposal_id).await?
+            .get_proposal(project_id, proposal_id)
+            .await?
             .with_context(|| format!("proposal not found: {proposal_id}"))?;
 
         proposal.status = ProposalStatus::Rejected;
@@ -918,7 +1024,9 @@ impl ProjectService {
                             })
                             .collect();
                         if matched.is_empty() {
-                            tracing::warn!("AI orchestrator returned no valid departments, falling back to keyword matching");
+                            tracing::warn!(
+                                "AI orchestrator returned no valid departments, falling back to keyword matching"
+                            );
                             let kw = self.match_departments_by_intent(message, &all_depts);
                             if kw.is_empty() { all_depts.clone() } else { kw }
                         } else {
@@ -929,12 +1037,20 @@ impl ProjectService {
                     Err(e) => {
                         tracing::warn!(error = %e, "AI orchestration failed, falling back to keyword matching");
                         let matched = self.match_departments_by_intent(message, &all_depts);
-                        if matched.is_empty() { all_depts.clone() } else { matched }
+                        if matched.is_empty() {
+                            all_depts.clone()
+                        } else {
+                            matched
+                        }
                     }
                 }
             } else {
                 let matched = self.match_departments_by_intent(message, &all_depts);
-                if matched.is_empty() { all_depts.clone() } else { matched }
+                if matched.is_empty() {
+                    all_depts.clone()
+                } else {
+                    matched
+                }
             }
         };
 
@@ -974,25 +1090,18 @@ impl ProjectService {
             };
 
             // Use AI-generated task title/description if available
-            let (task_title, task_desc) =
-                if let Some(ref plans) = ai_task_plan {
-                    plans
-                        .iter()
-                        .find(|p| p.department_id == dept.id)
-                        .map(|p| (p.title.clone(), p.description.clone()))
-                        .unwrap_or_else(|| (message.to_string(), message.to_string()))
-                } else {
-                    (message.to_string(), message.to_string())
-                };
+            let (task_title, task_desc) = if let Some(ref plans) = ai_task_plan {
+                plans
+                    .iter()
+                    .find(|p| p.department_id == dept.id)
+                    .map(|p| (p.title.clone(), p.description.clone()))
+                    .unwrap_or_else(|| (message.to_string(), message.to_string()))
+            } else {
+                (message.to_string(), message.to_string())
+            };
 
             let task = self
-                .submit_task(
-                    project_id,
-                    &dept.id,
-                    task_title,
-                    task_desc,
-                    &agent.id,
-                )
+                .submit_task(project_id, &dept.id, task_title, task_desc, &agent.id)
                 .await?;
 
             results.push((task, dept.name.clone(), agent.name.clone()));
@@ -1041,18 +1150,184 @@ impl ProjectService {
 
         // Category keyword map
         let category_keywords: &[(&str, &[&str])] = &[
-            ("backend", &["api", "server", "database", "db", "backend", "rest", "endpoint", "migration", "schema", "sql", "rust", "python", "java", "go", "node"]),
-            ("frontend", &["ui", "frontend", "button", "page", "component", "css", "style", "layout", "react", "vue", "angular", "html", "ux"]),
-            ("mobile", &["mobile", "ios", "android", "app", "swift", "kotlin", "flutter", "react native"]),
-            ("ml", &["ml", "ai", "model", "training", "dataset", "neural", "prediction", "machine learning", "deep learning", "nlp", "llm"]),
-            ("devops", &["deploy", "ci", "cd", "docker", "kubernetes", "k8s", "pipeline", "infra", "terraform", "aws", "cloud", "devops", "monitoring"]),
-            ("qa", &["test", "qa", "quality", "bug", "regression", "e2e", "integration test", "unit test", "coverage"]),
-            ("design", &["design", "figma", "mockup", "wireframe", "prototype", "typography", "color", "icon", "illustration"]),
-            ("finance", &["finance", "budget", "cost", "revenue", "invoice", "payment", "accounting", "billing"]),
-            ("business", &["business", "strategy", "market", "growth", "analytics", "kpi", "metric", "roadmap", "planning"]),
-            ("marketing", &["marketing", "campaign", "seo", "content", "social media", "brand", "email", "promotion"]),
-            ("legal", &["legal", "compliance", "regulation", "contract", "license", "privacy", "gdpr", "terms"]),
-            ("hr", &["hr", "hiring", "recruit", "onboarding", "team", "culture", "performance review"]),
+            (
+                "backend",
+                &[
+                    "api",
+                    "server",
+                    "database",
+                    "db",
+                    "backend",
+                    "rest",
+                    "endpoint",
+                    "migration",
+                    "schema",
+                    "sql",
+                    "rust",
+                    "python",
+                    "java",
+                    "go",
+                    "node",
+                ],
+            ),
+            (
+                "frontend",
+                &[
+                    "ui",
+                    "frontend",
+                    "button",
+                    "page",
+                    "component",
+                    "css",
+                    "style",
+                    "layout",
+                    "react",
+                    "vue",
+                    "angular",
+                    "html",
+                    "ux",
+                ],
+            ),
+            (
+                "mobile",
+                &[
+                    "mobile",
+                    "ios",
+                    "android",
+                    "app",
+                    "swift",
+                    "kotlin",
+                    "flutter",
+                    "react native",
+                ],
+            ),
+            (
+                "ml",
+                &[
+                    "ml",
+                    "ai",
+                    "model",
+                    "training",
+                    "dataset",
+                    "neural",
+                    "prediction",
+                    "machine learning",
+                    "deep learning",
+                    "nlp",
+                    "llm",
+                ],
+            ),
+            (
+                "devops",
+                &[
+                    "deploy",
+                    "ci",
+                    "cd",
+                    "docker",
+                    "kubernetes",
+                    "k8s",
+                    "pipeline",
+                    "infra",
+                    "terraform",
+                    "aws",
+                    "cloud",
+                    "devops",
+                    "monitoring",
+                ],
+            ),
+            (
+                "qa",
+                &[
+                    "test",
+                    "qa",
+                    "quality",
+                    "bug",
+                    "regression",
+                    "e2e",
+                    "integration test",
+                    "unit test",
+                    "coverage",
+                ],
+            ),
+            (
+                "design",
+                &[
+                    "design",
+                    "figma",
+                    "mockup",
+                    "wireframe",
+                    "prototype",
+                    "typography",
+                    "color",
+                    "icon",
+                    "illustration",
+                ],
+            ),
+            (
+                "finance",
+                &[
+                    "finance",
+                    "budget",
+                    "cost",
+                    "revenue",
+                    "invoice",
+                    "payment",
+                    "accounting",
+                    "billing",
+                ],
+            ),
+            (
+                "business",
+                &[
+                    "business",
+                    "strategy",
+                    "market",
+                    "growth",
+                    "analytics",
+                    "kpi",
+                    "metric",
+                    "roadmap",
+                    "planning",
+                ],
+            ),
+            (
+                "marketing",
+                &[
+                    "marketing",
+                    "campaign",
+                    "seo",
+                    "content",
+                    "social media",
+                    "brand",
+                    "email",
+                    "promotion",
+                ],
+            ),
+            (
+                "legal",
+                &[
+                    "legal",
+                    "compliance",
+                    "regulation",
+                    "contract",
+                    "license",
+                    "privacy",
+                    "gdpr",
+                    "terms",
+                ],
+            ),
+            (
+                "hr",
+                &[
+                    "hr",
+                    "hiring",
+                    "recruit",
+                    "onboarding",
+                    "team",
+                    "culture",
+                    "performance review",
+                ],
+            ),
         ];
 
         let mut scored: Vec<(usize, &Department)> = Vec::new();
@@ -1211,7 +1486,11 @@ Rules:
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            bail!("orchestrator process failed (exit {}): {}", output.status, stderr.chars().take(500).collect::<String>());
+            bail!(
+                "orchestrator process failed (exit {}): {}",
+                output.status,
+                stderr.chars().take(500).collect::<String>()
+            );
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1220,8 +1499,12 @@ Rules:
         let json_str = extract_json_from_response(&stdout)
             .with_context(|| "failed to extract JSON from orchestrator response")?;
 
-        let result: OrchestratorResult = serde_json::from_str(&json_str)
-            .with_context(|| format!("failed to parse orchestrator JSON: {}", json_str.chars().take(300).collect::<String>()))?;
+        let result: OrchestratorResult = serde_json::from_str(&json_str).with_context(|| {
+            format!(
+                "failed to parse orchestrator JSON: {}",
+                json_str.chars().take(300).collect::<String>()
+            )
+        })?;
 
         tracing::info!(
             tasks = result.tasks.len(),
@@ -1233,10 +1516,7 @@ Rules:
     }
 
     /// Get the orchestrator configuration for a project.
-    pub async fn get_orchestrator_config(
-        &self,
-        project_id: &str,
-    ) -> Result<OrchestratorConfig> {
+    pub async fn get_orchestrator_config(&self, project_id: &str) -> Result<OrchestratorConfig> {
         let project = self
             .project_store()
             .get_project(project_id)
@@ -1263,9 +1543,8 @@ Rules:
             project.settings.orchestrator.enabled = e;
         }
         if let Some(at) = agent_type {
-            project.settings.orchestrator.agent_type = at
-                .parse::<AgentType>()
-                .map_err(|e| anyhow::anyhow!(e))?;
+            project.settings.orchestrator.agent_type =
+                at.parse::<AgentType>().map_err(|e| anyhow::anyhow!(e))?;
         }
         if let Some(m) = model_override {
             project.settings.orchestrator.model_override = if m.is_empty() {
@@ -1283,29 +1562,55 @@ Rules:
 
     /// Build an aggregated dashboard view for a project.
     pub async fn get_dashboard_summary(&self, project_id: &str) -> Result<DashboardData> {
-        let project = self.project_store()
-            .get_project(project_id).await?
+        let project = self
+            .project_store()
+            .get_project(project_id)
+            .await?
             .with_context(|| format!("project not found: {project_id}"))?;
 
-        let departments = self.department_store()
-            .list_departments(project_id).await
+        let departments = self
+            .department_store()
+            .list_departments(project_id)
+            .await
             .unwrap_or_default();
 
         let mut total_active_tasks: u32 = 0;
+        let mut total_tasks: u32 = 0;
+        let mut failed_tasks: u32 = 0;
+        let mut total_agents: u32 = 0;
+        let mut working_agents: u32 = 0;
         let mut dept_data_list = Vec::with_capacity(departments.len());
 
         for dept in &departments {
-            let agents = self.agent_store()
-                .list_agents(project_id, &dept.id).await
+            let agents = self
+                .agent_store()
+                .list_agents(project_id, &dept.id)
+                .await
                 .unwrap_or_default();
-            let tasks = self.task_store()
-                .list_tasks(project_id, &dept.id).await
+            let tasks = self
+                .task_store()
+                .list_tasks(project_id, &dept.id)
+                .await
                 .unwrap_or_default();
 
-            let active = tasks.iter()
+            let active = tasks
+                .iter()
                 .filter(|t| t.status == TaskStatus::Running || t.status == TaskStatus::Queued)
                 .count() as u32;
             total_active_tasks += active;
+            total_tasks += tasks.len() as u32;
+            failed_tasks += tasks
+                .iter()
+                .filter(|t| t.status == TaskStatus::Failed)
+                .count() as u32;
+
+            let running_agent_ids: std::collections::HashSet<&str> = tasks
+                .iter()
+                .filter(|t| t.status == TaskStatus::Running)
+                .map(|t| t.assigned_agent_id.as_str())
+                .collect();
+            working_agents += running_agent_ids.len() as u32;
+            total_agents += agents.len() as u32;
 
             dept_data_list.push(DepartmentData {
                 department: dept.clone(),
@@ -1314,24 +1619,34 @@ Rules:
             });
         }
 
-        let pending_proposals = self.proposal_store()
-            .list_pending_proposals(project_id).await
+        let pending_proposals = self
+            .proposal_store()
+            .list_pending_proposals(project_id)
+            .await
             .unwrap_or_default()
             .len() as u32;
 
         Ok(DashboardData {
             project_id: project.id,
             project_name: project.name,
+            settings: project.settings,
             departments: dept_data_list,
             pending_proposals,
             active_tasks: total_active_tasks,
+            total_tasks,
+            failed_tasks,
+            total_agents,
+            working_agents,
         })
     }
 
     // -- Comms helpers -----------------------------------------------------
 
     fn comms_root(&self, project_id: &str) -> PathBuf {
-        self.base_dir.join("projects").join(project_id).join("comms")
+        self.base_dir
+            .join("projects")
+            .join(project_id)
+            .join("comms")
     }
 
     /// Ensure comms directory structure exists for all departments.
@@ -1354,12 +1669,7 @@ Rules:
 
     /// After a task completes, scan the department's comms outbox,
     /// route proposals, create domain entities, and archive processed files.
-    async fn process_comms_messages(
-        &self,
-        project_id: &str,
-        dept_id: &str,
-        dept: &Department,
-    ) {
+    async fn process_comms_messages(&self, project_id: &str, dept_id: &str, dept: &Department) {
         let root = self.comms_root(project_id);
         let dept_slug = router::slugify(&dept.name);
         let node_dir = root.join("nodes").join(&dept_slug);
@@ -1411,14 +1721,21 @@ Rules:
                 }
                 scanner::CommsType::Propose => {
                     // Resolve target dept IDs
-                    let all_depts = self.department_store()
-                        .list_departments(project_id).await
+                    let all_depts = self
+                        .department_store()
+                        .list_departments(project_id)
+                        .await
                         .unwrap_or_default();
-                    let target_ids: Vec<String> = msg.targets.iter().filter_map(|name| {
-                        all_depts.iter()
-                            .find(|d| router::slugify(&d.name) == router::slugify(name))
-                            .map(|d| d.id.clone())
-                    }).collect();
+                    let target_ids: Vec<String> = msg
+                        .targets
+                        .iter()
+                        .filter_map(|name| {
+                            all_depts
+                                .iter()
+                                .find(|d| router::slugify(&d.name) == router::slugify(name))
+                                .map(|d| d.id.clone())
+                        })
+                        .collect();
 
                     let impact = match msg.impact {
                         scanner::CommsImpact::Low => Impact::Low,
@@ -1435,7 +1752,7 @@ Rules:
                         title: msg.title.clone(),
                         description: msg.content.clone(),
                         reason: format!("Auto-generated from comms by {}", dept.name),
-                        estimated_impact: impact,
+                        estimated_impact: impact.clone(),
                         status: ProposalStatus::Pending,
                         user_comment: None,
                         created_at: Utc::now(),
@@ -1450,6 +1767,43 @@ Rules:
                             "proposal": proposal,
                         });
                         let _ = self.ws_tx.send(ws_msg.to_string());
+
+                        // Auto-approve based on autonomy level
+                        let project = self
+                            .project_store()
+                            .get_project(project_id)
+                            .await
+                            .ok()
+                            .flatten();
+                        if let Some(project) = project {
+                            let autonomy = project.settings.autonomy_level;
+                            let auto_flag = project.settings.auto_approve_proposals;
+                            if auto_flag || impact.should_auto_approve(autonomy) {
+                                let comment = if auto_flag {
+                                    "Auto-approved by auto_approve_proposals setting".to_string()
+                                } else {
+                                    format!("Auto-approved by autonomy policy (level {})", autonomy)
+                                };
+                                match self
+                                    .approve_proposal(project_id, &proposal.id, Some(comment))
+                                    .await
+                                {
+                                    Ok(tasks) => {
+                                        tracing::info!(
+                                            proposal_id = %proposal.id,
+                                            tasks = tasks.len(),
+                                            "proposal auto-approved"
+                                        );
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            error = %e,
+                                            "failed to auto-approve proposal"
+                                        );
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 scanner::CommsType::Suggest => {
@@ -1528,9 +1882,14 @@ Rules:
             }
 
             // Publish internal event
-            self.event_bus.publish(project_id, ProjectEvent::ContextShared {
-                context: context.clone(),
-            }).await;
+            self.event_bus
+                .publish(
+                    project_id,
+                    ProjectEvent::ContextShared {
+                        context: context.clone(),
+                    },
+                )
+                .await;
 
             // Broadcast to WebSocket
             let ws_msg = serde_json::json!({
@@ -1560,10 +1919,7 @@ mod tests {
             .await
             .unwrap();
 
-        let dashboard = service
-            .get_dashboard_summary(&project.id)
-            .await
-            .unwrap();
+        let dashboard = service.get_dashboard_summary(&project.id).await.unwrap();
 
         assert_eq!(dashboard.project_name, "Test");
         assert!(dashboard.departments.is_empty());
@@ -1796,12 +2152,20 @@ mod tests {
             created_at: Utc::now(),
             reviewed_at: None,
         };
-        service.proposal_store().save_proposal(&proposal).await.unwrap();
+        service
+            .proposal_store()
+            .save_proposal(&proposal)
+            .await
+            .unwrap();
 
         service.reject_proposal("proj-1", "prop-1").await.unwrap();
 
-        let updated = service.proposal_store()
-            .get_proposal("proj-1", "prop-1").await.unwrap().unwrap();
+        let updated = service
+            .proposal_store()
+            .get_proposal("proj-1", "prop-1")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(updated.status, ProposalStatus::Rejected);
         assert!(updated.reviewed_at.is_some());
     }
@@ -1860,7 +2224,11 @@ mod tests {
             created_at: Utc::now(),
             reviewed_at: None,
         };
-        service.proposal_store().save_proposal(&proposal).await.unwrap();
+        service
+            .proposal_store()
+            .save_proposal(&proposal)
+            .await
+            .unwrap();
 
         // Approve
         let tasks = service
@@ -1874,8 +2242,12 @@ mod tests {
         assert_eq!(tasks[0].department_id, dept.id);
 
         // Verify proposal status
-        let updated = service.proposal_store()
-            .get_proposal(&project.id, "prop-2").await.unwrap().unwrap();
+        let updated = service
+            .proposal_store()
+            .get_proposal(&project.id, "prop-2")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(updated.status, ProposalStatus::Approved);
     }
 
@@ -1916,10 +2288,7 @@ mod tests {
             .await
             .unwrap();
 
-        let dashboard = service
-            .get_dashboard_summary(&project.id)
-            .await
-            .unwrap();
+        let dashboard = service.get_dashboard_summary(&project.id).await.unwrap();
 
         assert_eq!(dashboard.project_name, "Dashboard Test");
         assert_eq!(dashboard.departments.len(), 1);

@@ -26,11 +26,7 @@ async fn ws_project(
     ws.on_upgrade(move |socket| handle_project_socket(socket, state, project_id))
 }
 
-async fn handle_project_socket(
-    mut socket: WebSocket,
-    state: AppState,
-    project_id: String,
-) {
+async fn handle_project_socket(mut socket: WebSocket, state: AppState, project_id: String) {
     let mut project_rx = state.project_service.ws_sender().subscribe();
 
     let connected = serde_json::json!({
@@ -100,10 +96,7 @@ async fn handle_project_socket(
     }
 }
 
-async fn send_json(
-    socket: &mut WebSocket,
-    payload: serde_json::Value,
-) -> Result<(), String> {
+async fn send_json(socket: &mut WebSocket, payload: serde_json::Value) -> Result<(), String> {
     let text = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
     socket
         .send(Message::Text(text.into()))

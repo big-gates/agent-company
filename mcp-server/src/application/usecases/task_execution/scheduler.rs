@@ -1,18 +1,47 @@
-use std::collections::{HashMap, VecDeque};
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap};
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
 use tokio::sync::Mutex;
 
 use crate::domain::project::entities::Agent;
+use crate::domain::project::task::TaskPriority;
+
+// ---------------------------------------------------------------------------
+// PrioritizedTask — wrapper for BinaryHeap ordering
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PrioritizedTask {
+    priority: TaskPriority,
+    created_at: DateTime<Utc>,
+    task_id: String,
+}
+
+impl Ord for PrioritizedTask {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // Higher priority first, then older tasks first (ascending created_at)
+        self.priority
+            .cmp(&other.priority)
+            .then_with(|| other.created_at.cmp(&self.created_at))
+    }
+}
+
+impl PartialOrd for PrioritizedTask {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
 
 // ---------------------------------------------------------------------------
 // TaskScheduler
 // ---------------------------------------------------------------------------
 
-/// Simple per-department FIFO task scheduler that tracks agent availability.
+/// Per-department priority-based task scheduler that tracks agent availability.
 pub(crate) struct TaskScheduler {
-    /// department_id -> queue of pending task IDs
-    queues: Arc<Mutex<HashMap<String, VecDeque<String>>>>,
+    /// department_id -> priority queue of pending tasks
+    queues: Arc<Mutex<HashMap<String, BinaryHeap<PrioritizedTask>>>>,
     /// agent_id -> currently running task ID
     running: Arc<Mutex<HashMap<String, String>>>,
 }
@@ -25,19 +54,32 @@ impl TaskScheduler {
         }
     }
 
-    /// Add a task to the department's queue.
-    pub(crate) async fn enqueue(&self, dept_id: &str, task_id: &str) {
+    /// Add a task to the department's priority queue.
+    pub(crate) async fn enqueue(
+        &self,
+        dept_id: &str,
+        task_id: &str,
+        priority: TaskPriority,
+        created_at: DateTime<Utc>,
+    ) {
         let mut queues = self.queues.lock().await;
         queues
             .entry(dept_id.to_string())
             .or_default()
-            .push_back(task_id.to_string());
+            .push(PrioritizedTask {
+                priority,
+                created_at,
+                task_id: task_id.to_string(),
+            });
     }
 
-    /// Pop the next task from the department's queue (FIFO).
+    /// Pop the highest-priority task from the department's queue.
     pub(crate) async fn dequeue(&self, dept_id: &str) -> Option<String> {
         let mut queues = self.queues.lock().await;
-        queues.get_mut(dept_id).and_then(|q| q.pop_front())
+        queues
+            .get_mut(dept_id)
+            .and_then(|q| q.pop())
+            .map(|pt| pt.task_id)
     }
 
     /// Record that this agent is now running the given task.
@@ -66,10 +108,7 @@ impl TaskScheduler {
 
     /// Find the first agent that is active and not currently busy.
     /// Returns the agent's ID, or `None` if all agents are busy/inactive.
-    pub(crate) async fn select_available_agent(
-        &self,
-        agents: &[Agent],
-    ) -> Option<String> {
+    pub(crate) async fn select_available_agent(&self, agents: &[Agent]) -> Option<String> {
         let running = self.running.lock().await;
         for agent in agents {
             if agent.is_active && !running.contains_key(&agent.id) {
@@ -87,10 +126,8 @@ impl TaskScheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::project::entities::{
-        AgentRole, AgentSettings, AgentType,
-    };
-    use chrono::Utc;
+    use crate::domain::project::entities::{AgentRole, AgentSettings, AgentType};
+    use chrono::{Duration, Utc};
 
     fn make_agent(id: &str, active: bool) -> Agent {
         Agent {
@@ -112,14 +149,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn enqueue_and_dequeue_fifo() {
+    async fn enqueue_and_dequeue_fifo_same_priority() {
         let scheduler = TaskScheduler::new();
-        scheduler.enqueue("dept-1", "task-a").await;
-        scheduler.enqueue("dept-1", "task-b").await;
-        scheduler.enqueue("dept-1", "task-c").await;
+        let now = Utc::now();
+        scheduler
+            .enqueue("dept-1", "task-a", TaskPriority::Normal, now)
+            .await;
+        scheduler
+            .enqueue(
+                "dept-1",
+                "task-b",
+                TaskPriority::Normal,
+                now + Duration::seconds(1),
+            )
+            .await;
+        scheduler
+            .enqueue(
+                "dept-1",
+                "task-c",
+                TaskPriority::Normal,
+                now + Duration::seconds(2),
+            )
+            .await;
 
         assert_eq!(scheduler.get_queue_length("dept-1").await, 3);
 
+        // Same priority → older first (FIFO behavior)
         assert_eq!(scheduler.dequeue("dept-1").await, Some("task-a".into()));
         assert_eq!(scheduler.dequeue("dept-1").await, Some("task-b".into()));
         assert_eq!(scheduler.get_queue_length("dept-1").await, 1);
@@ -132,6 +187,53 @@ mod tests {
         let scheduler = TaskScheduler::new();
         assert_eq!(scheduler.dequeue("nonexistent").await, None);
         assert_eq!(scheduler.get_queue_length("nonexistent").await, 0);
+    }
+
+    #[tokio::test]
+    async fn higher_priority_dequeued_first() {
+        let scheduler = TaskScheduler::new();
+        let now = Utc::now();
+
+        // Enqueue in order: normal, then critical, then low
+        scheduler
+            .enqueue("dept-1", "task-normal", TaskPriority::Normal, now)
+            .await;
+        scheduler
+            .enqueue(
+                "dept-1",
+                "task-critical",
+                TaskPriority::Critical,
+                now + Duration::seconds(1),
+            )
+            .await;
+        scheduler
+            .enqueue(
+                "dept-1",
+                "task-low",
+                TaskPriority::Low,
+                now - Duration::seconds(10),
+            )
+            .await;
+        scheduler
+            .enqueue(
+                "dept-1",
+                "task-high",
+                TaskPriority::High,
+                now + Duration::seconds(2),
+            )
+            .await;
+
+        // Critical > High > Normal > Low
+        assert_eq!(
+            scheduler.dequeue("dept-1").await,
+            Some("task-critical".into())
+        );
+        assert_eq!(scheduler.dequeue("dept-1").await, Some("task-high".into()));
+        assert_eq!(
+            scheduler.dequeue("dept-1").await,
+            Some("task-normal".into())
+        );
+        assert_eq!(scheduler.dequeue("dept-1").await, Some("task-low".into()));
     }
 
     #[tokio::test]
@@ -176,9 +278,21 @@ mod tests {
     #[tokio::test]
     async fn separate_department_queues() {
         let scheduler = TaskScheduler::new();
-        scheduler.enqueue("dept-a", "task-1").await;
-        scheduler.enqueue("dept-b", "task-2").await;
-        scheduler.enqueue("dept-a", "task-3").await;
+        let now = Utc::now();
+        scheduler
+            .enqueue("dept-a", "task-1", TaskPriority::Normal, now)
+            .await;
+        scheduler
+            .enqueue("dept-b", "task-2", TaskPriority::Normal, now)
+            .await;
+        scheduler
+            .enqueue(
+                "dept-a",
+                "task-3",
+                TaskPriority::Normal,
+                now + Duration::seconds(1),
+            )
+            .await;
 
         assert_eq!(scheduler.get_queue_length("dept-a").await, 2);
         assert_eq!(scheduler.get_queue_length("dept-b").await, 1);

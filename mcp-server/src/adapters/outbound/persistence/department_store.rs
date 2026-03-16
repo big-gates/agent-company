@@ -66,7 +66,7 @@ impl DepartmentStore {
             Err(e) => {
                 return Err(e).with_context(|| {
                     format!("failed to read departments directory: {}", dir.display())
-                })
+                });
             }
         };
 
@@ -132,10 +132,7 @@ impl DepartmentStore {
         let dir = self.department_dir(project_id, dept_id);
         if dir.exists() {
             fs::remove_dir_all(&dir).await.with_context(|| {
-                format!(
-                    "failed to delete department directory: {}",
-                    dir.display()
-                )
+                format!("failed to delete department directory: {}", dir.display())
             })?;
         }
         Ok(())
@@ -167,9 +164,9 @@ async fn write_json<T: serde::Serialize>(path: &std::path::Path, value: &T) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::project::entities::{DepartmentCategory, DepartmentSettings};
     use chrono::Utc;
     use std::path::PathBuf;
-    use crate::domain::project::entities::{DepartmentCategory, DepartmentSettings};
 
     fn sample_department(project_id: &str, dept_id: &str) -> Department {
         Department {

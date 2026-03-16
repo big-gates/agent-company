@@ -7,6 +7,7 @@ use tokio::process::Command;
 use tokio::sync::broadcast;
 
 use crate::domain::project::entities::{Agent, Department};
+use crate::domain::project::episode::AgentMemory;
 use crate::domain::project::shared_context::SharedContext;
 use crate::domain::project::task::{Task, TaskResult};
 
@@ -54,16 +55,22 @@ impl TaskExecutor {
         project_id: &str,
         dept_id: &str,
         agent_id: &str,
+        memory: Option<&AgentMemory>,
+        autonomy_level: u8,
     ) -> Result<TaskResult> {
         let start = Instant::now();
 
         // 1. Build prompts
-        let system_prompt =
-            prompt_builder::build_system_prompt(agent, dept, &self.project_name, None);
-        let task_prompt =
-            prompt_builder::build_task_prompt(task, pending_contexts, &[], None);
-        let cli_args =
-            prompt_builder::build_cli_args(agent, &system_prompt, &task_prompt);
+        let system_prompt = prompt_builder::build_system_prompt(
+            agent,
+            dept,
+            &self.project_name,
+            None,
+            memory,
+            autonomy_level,
+        );
+        let task_prompt = prompt_builder::build_task_prompt(task, pending_contexts, &[], None);
+        let cli_args = prompt_builder::build_cli_args(agent, &system_prompt, &task_prompt);
         let binary = prompt_builder::agent_type_to_binary(&agent.agent_type);
 
         tracing::info!(
@@ -82,9 +89,7 @@ impl TaskExecutor {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
-            .with_context(|| {
-                format!("Failed to spawn {} for task {}", binary, task.id)
-            })?;
+            .with_context(|| format!("Failed to spawn {} for task {}", binary, task.id))?;
 
         let stdout = child
             .stdout
@@ -124,7 +129,9 @@ impl TaskExecutor {
                             let _ = tx_out.send(msg.to_string());
 
                             // Emit activity event if line is meaningful and rate-limit allows
-                            if last_activity.elapsed() >= Duration::from_secs(ACTIVITY_INTERVAL_SECS) {
+                            if last_activity.elapsed()
+                                >= Duration::from_secs(ACTIVITY_INTERVAL_SECS)
+                            {
                                 if let Some(activity) = classify_activity_line(&line) {
                                     let activity_msg = serde_json::json!({
                                         "type": "task:activity",
@@ -205,11 +212,15 @@ impl TaskExecutor {
 
         let exit_status = if timeout_sec == 0 {
             // No timeout — wait indefinitely
-            child.wait().await.with_context(|| format!(
-                "Failed to wait for {} process (task {})", binary, task.id
-            ))?
+            child.wait().await.with_context(|| {
+                format!("Failed to wait for {} process (task {})", binary, task.id)
+            })?
         } else {
-            let secs = if timeout_sec > 0 { timeout_sec } else { DEFAULT_TIMEOUT_SEC };
+            let secs = if timeout_sec > 0 {
+                timeout_sec
+            } else {
+                DEFAULT_TIMEOUT_SEC
+            };
             let timeout = Duration::from_secs(secs);
             tokio::select! {
                 result = child.wait() => {
@@ -303,9 +314,8 @@ struct ActivityLine {
 
 /// Source extensions used for file-path detection.
 const FILE_EXTENSIONS: &[&str] = &[
-    ".rs", ".ts", ".tsx", ".py", ".js", ".jsx", ".json", ".md", ".toml",
-    ".yaml", ".yml", ".css", ".html", ".sql", ".sh", ".go", ".java",
-    ".swift", ".kt", ".rb", ".cpp", ".c", ".h",
+    ".rs", ".ts", ".tsx", ".py", ".js", ".jsx", ".json", ".md", ".toml", ".yaml", ".yml", ".css",
+    ".html", ".sql", ".sh", ".go", ".java", ".swift", ".kt", ".rb", ".cpp", ".c", ".h",
 ];
 
 /// Classify a stdout line into an activity event, or `None` if the line is
@@ -337,11 +347,13 @@ fn classify_activity_line(line: &str) -> Option<ActivityLine> {
     let lower = trimmed.to_ascii_lowercase();
 
     // Detect file operations
-    let file_keywords = ["creat", "writ", "edit", "modif", "updat", "delet", "remov", "read"];
+    let file_keywords = [
+        "creat", "writ", "edit", "modif", "updat", "delet", "remov", "read",
+    ];
     let has_file_keyword = file_keywords.iter().any(|kw| lower.contains(kw));
     let has_file_path = trimmed.split_whitespace().any(|tok| {
         let cleaned = tok.trim_matches(|c: char| {
-            c == '\'' || c == '"' || c == '`' || c == ',' || c == ':' || c == '('  || c == ')'
+            c == '\'' || c == '"' || c == '`' || c == ',' || c == ':' || c == '(' || c == ')'
         });
         FILE_EXTENSIONS.iter().any(|ext| cleaned.ends_with(ext))
             || (cleaned.contains('/') && cleaned.len() > 3 && !cleaned.starts_with("http"))
@@ -351,7 +363,10 @@ fn classify_activity_line(line: &str) -> Option<ActivityLine> {
         // Extract the file path token for a cleaner message
         let path = extract_path_token(trimmed).unwrap_or(trimmed);
         let msg = truncate_str(&format!("{} 파일을 수정하고 있어요", path), 200);
-        return Some(ActivityLine { kind: "file", message: msg });
+        return Some(ActivityLine {
+            kind: "file",
+            message: msg,
+        });
     }
 
     // Detect build/test/install actions
@@ -359,9 +374,18 @@ fn classify_activity_line(line: &str) -> Option<ActivityLine> {
         (&["running", "executing", "exec "], "명령을 실행하고 있어요"),
         (&["installing", "install "], "패키지를 설치하고 있어요"),
         (&["building", "compil", "bundl"], "빌드를 진행하고 있어요"),
-        (&["testing", "test ", "running test"], "테스트를 실행하고 있어요"),
-        (&["analyzing", "analyz", "scanning"], "코드를 분석하고 있어요"),
-        (&["searching", "looking", "finding"], "코드를 탐색하고 있어요"),
+        (
+            &["testing", "test ", "running test"],
+            "테스트를 실행하고 있어요",
+        ),
+        (
+            &["analyzing", "analyz", "scanning"],
+            "코드를 분석하고 있어요",
+        ),
+        (
+            &["searching", "looking", "finding"],
+            "코드를 탐색하고 있어요",
+        ),
         (&["refactor"], "코드를 리팩토링하고 있어요"),
         (&["deploy", "publish"], "배포를 준비하고 있어요"),
     ];
@@ -436,8 +460,8 @@ fn extract_changed_files(stdout_lines: &[String]) -> Vec<String> {
 
     let change_keywords = ["created", "modified", "wrote", "updated"];
     let source_extensions = [
-        ".rs", ".ts", ".tsx", ".py", ".js", ".json", ".md", ".toml", ".yaml",
-        ".yml", ".css", ".html", ".jsx", ".sql", ".sh",
+        ".rs", ".ts", ".tsx", ".py", ".js", ".json", ".md", ".toml", ".yaml", ".yml", ".css",
+        ".html", ".jsx", ".sql", ".sh",
     ];
 
     let mut seen = HashSet::new();
@@ -470,9 +494,7 @@ fn extract_changed_files(stdout_lines: &[String]) -> Vec<String> {
                 let cleaned = token.trim_matches(|c: char| {
                     c == '\'' || c == '"' || c == '`' || c == ',' || c == ':'
                 });
-                if source_extensions.iter().any(|ext| cleaned.ends_with(ext))
-                    && cleaned.len() > 3
-                {
+                if source_extensions.iter().any(|ext| cleaned.ends_with(ext)) && cleaned.len() > 3 {
                     if seen.insert(cleaned.to_string()) {
                         files.push(cleaned.to_string());
                     }

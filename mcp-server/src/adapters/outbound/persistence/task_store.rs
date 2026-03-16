@@ -71,19 +71,14 @@ impl TaskStore {
     }
 
     /// Remove a task JSON file.
-    pub async fn delete_task(
-        &self,
-        project_id: &str,
-        dept_id: &str,
-        task_id: &str,
-    ) -> Result<()> {
+    pub async fn delete_task(&self, project_id: &str, dept_id: &str, task_id: &str) -> Result<()> {
         let json_path = self
             .tasks_dir(project_id, dept_id)
             .join(format!("{task_id}.json"));
         if json_path.exists() {
-            fs::remove_file(&json_path).await.with_context(|| {
-                format!("failed to delete task file: {}", json_path.display())
-            })?;
+            fs::remove_file(&json_path)
+                .await
+                .with_context(|| format!("failed to delete task file: {}", json_path.display()))?;
         }
         Ok(())
     }
@@ -112,9 +107,7 @@ async fn write_json<T: serde::Serialize>(path: &std::path::Path, value: &T) -> R
 }
 
 /// Read all JSON files in a directory, skipping malformed ones.
-async fn read_json_dir<T: serde::de::DeserializeOwned>(
-    dir: &std::path::Path,
-) -> Result<Vec<T>> {
+async fn read_json_dir<T: serde::de::DeserializeOwned>(dir: &std::path::Path) -> Result<Vec<T>> {
     if !dir.exists() {
         return Ok(Vec::new());
     }
@@ -124,8 +117,7 @@ async fn read_json_dir<T: serde::de::DeserializeOwned>(
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => {
-            return Err(e)
-                .with_context(|| format!("failed to read directory: {}", dir.display()))
+            return Err(e).with_context(|| format!("failed to read directory: {}", dir.display()));
         }
     };
 
@@ -153,8 +145,8 @@ async fn read_json_dir<T: serde::de::DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
     use crate::domain::project::task::TaskStatus;
+    use chrono::Utc;
 
     fn sample_task(project_id: &str, dept_id: &str, task_id: &str) -> Task {
         Task {
@@ -166,6 +158,7 @@ mod tests {
             title: format!("Task {task_id}"),
             description: "A test task".into(),
             status: TaskStatus::Queued,
+            priority: Default::default(),
             result: None,
             created_at: Utc::now(),
             started_at: None,

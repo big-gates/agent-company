@@ -45,7 +45,7 @@ impl AgentStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => {
                 return Err(e)
-                    .with_context(|| format!("failed to read agents directory: {}", dir.display()))
+                    .with_context(|| format!("failed to read agents directory: {}", dir.display()));
             }
         };
 
@@ -55,19 +55,14 @@ impl AgentStore {
             .with_context(|| "failed to iterate agents directory")?
         {
             let path = entry.path();
-            let is_json = path
-                .extension()
-                .is_some_and(|ext| ext == "json");
+            let is_json = path.extension().is_some_and(|ext| ext == "json");
             if !is_json {
                 continue;
             }
             match read_json::<Agent>(&path).await {
                 Ok(agent) => agents.push(agent),
                 Err(e) => {
-                    warn!(
-                        "skipping malformed agent file {}: {e:#}",
-                        path.display()
-                    );
+                    warn!("skipping malformed agent file {}: {e:#}", path.display());
                 }
             }
         }
@@ -118,9 +113,9 @@ impl AgentStore {
             .agents_dir(project_id, dept_id)
             .join(format!("{agent_id}.json"));
         if json_path.exists() {
-            fs::remove_file(&json_path).await.with_context(|| {
-                format!("failed to delete agent file: {}", json_path.display())
-            })?;
+            fs::remove_file(&json_path)
+                .await
+                .with_context(|| format!("failed to delete agent file: {}", json_path.display()))?;
         }
         Ok(())
     }
@@ -151,8 +146,8 @@ async fn write_json<T: serde::Serialize>(path: &std::path::Path, value: &T) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
     use crate::domain::project::entities::{AgentRole, AgentSettings, AgentType};
+    use chrono::Utc;
 
     fn sample_agent(project_id: &str, dept_id: &str, agent_id: &str) -> Agent {
         Agent {

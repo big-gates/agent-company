@@ -14,10 +14,7 @@ use tower_http::cors::{Any, CorsLayer};
 
 use crate::{
     adapters::inbound::{http, websocket},
-    infrastructure::{
-        config::AppConfig,
-        project_service::ProjectService,
-    },
+    infrastructure::{config::AppConfig, project_service::ProjectService},
 };
 
 #[derive(Clone)]

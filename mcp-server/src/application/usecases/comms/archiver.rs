@@ -94,7 +94,9 @@ mod tests {
             raw_content: "content".to_string(),
         };
 
-        let count = archive_messages(comms_root, "backend", &[msg]).await.unwrap();
+        let count = archive_messages(comms_root, "backend", &[msg])
+            .await
+            .unwrap();
         assert_eq!(count, 1);
         assert!(!source_file.exists(), "source file should be moved");
 

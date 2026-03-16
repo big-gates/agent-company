@@ -247,9 +247,11 @@ mod tests {
         let dept = make_dept(DepartmentCategory::Ml);
         let suggestions = PatrolAnalyzer::generate_patrol_suggestions(&dept, 50);
         assert!(suggestions.len() >= 2);
-        assert!(suggestions
-            .iter()
-            .any(|s| s.title.contains("Model performance")));
+        assert!(
+            suggestions
+                .iter()
+                .any(|s| s.title.contains("Model performance"))
+        );
     }
 
     #[test]
@@ -266,17 +268,17 @@ mod tests {
         let dept = make_dept(DepartmentCategory::Custom("data-eng".into()));
         let suggestions = PatrolAnalyzer::generate_patrol_suggestions(&dept, 30);
         assert!(suggestions.len() >= 1);
-        assert!(suggestions
-            .iter()
-            .any(|s| s.title.contains("Code quality")));
+        assert!(suggestions.iter().any(|s| s.title.contains("Code quality")));
     }
 
     #[test]
     fn finance_category_includes_data_integrity() {
         let dept = make_dept(DepartmentCategory::Finance);
         let suggestions = PatrolAnalyzer::generate_patrol_suggestions(&dept, 50);
-        assert!(suggestions
-            .iter()
-            .any(|s| s.title.contains("Data integrity")));
+        assert!(
+            suggestions
+                .iter()
+                .any(|s| s.title.contains("Data integrity"))
+        );
     }
 }

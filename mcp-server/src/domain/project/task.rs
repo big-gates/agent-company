@@ -2,6 +2,20 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
+// TaskPriority
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskPriority {
+    Low,
+    #[default]
+    Normal,
+    High,
+    Critical,
+}
+
+// ---------------------------------------------------------------------------
 // Task (new multi-project task model)
 // ---------------------------------------------------------------------------
 
@@ -16,6 +30,8 @@ pub struct Task {
     pub title: String,
     pub description: String,
     pub status: TaskStatus,
+    #[serde(default)]
+    pub priority: TaskPriority,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<TaskResult>,
     pub created_at: DateTime<Utc>,
@@ -86,6 +102,25 @@ mod tests {
     }
 
     #[test]
+    fn task_priority_serde() {
+        let p = TaskPriority::Critical;
+        let json = serde_json::to_string(&p).unwrap();
+        assert_eq!(json, r#""critical""#);
+
+        let parsed: TaskPriority = serde_json::from_str(r#""high""#).unwrap();
+        assert_eq!(parsed, TaskPriority::High);
+
+        assert_eq!(TaskPriority::default(), TaskPriority::Normal);
+    }
+
+    #[test]
+    fn task_priority_ordering() {
+        assert!(TaskPriority::Low < TaskPriority::Normal);
+        assert!(TaskPriority::Normal < TaskPriority::High);
+        assert!(TaskPriority::High < TaskPriority::Critical);
+    }
+
+    #[test]
     fn task_serde_roundtrip() {
         let task = Task {
             id: "task-001".into(),
@@ -96,6 +131,7 @@ mod tests {
             title: "Implement endpoint".into(),
             description: "Add GET /api/users endpoint".into(),
             status: TaskStatus::Queued,
+            priority: TaskPriority::Normal,
             result: None,
             created_at: Utc::now(),
             started_at: None,
@@ -105,8 +141,17 @@ mod tests {
         let parsed: Task = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.id, task.id);
         assert_eq!(parsed.status, TaskStatus::Queued);
+        assert_eq!(parsed.priority, TaskPriority::Normal);
         assert!(parsed.result.is_none());
         assert!(parsed.started_at.is_none());
+    }
+
+    #[test]
+    fn task_priority_defaults_when_missing() {
+        // Backward compat: old JSON without priority field
+        let json = r#"{"id":"t","project_id":"p","department_id":"d","assigned_agent_id":"a","title":"T","description":"D","status":"queued","created_at":"2026-01-01T00:00:00Z"}"#;
+        let parsed: Task = serde_json::from_str(json).unwrap();
+        assert_eq!(parsed.priority, TaskPriority::Normal);
     }
 
     #[test]
@@ -120,6 +165,7 @@ mod tests {
             title: "Fix bug".into(),
             description: "Fix null pointer in handler".into(),
             status: TaskStatus::Completed,
+            priority: TaskPriority::High,
             result: Some(TaskResult {
                 summary: "Fixed null check".into(),
                 files_changed: vec!["src/handler.rs".into()],
@@ -133,6 +179,7 @@ mod tests {
         let json = serde_json::to_string(&task).unwrap();
         let parsed: Task = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.status, TaskStatus::Completed);
+        assert_eq!(parsed.priority, TaskPriority::High);
         assert!(parsed.result.is_some());
         let result = parsed.result.as_ref().unwrap();
         assert_eq!(result.duration_sec, 45);

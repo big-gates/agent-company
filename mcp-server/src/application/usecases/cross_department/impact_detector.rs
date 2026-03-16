@@ -45,13 +45,7 @@ fn pattern_rules() -> Vec<PatternRule> {
             targets: &[DepartmentCategory::Frontend, DepartmentCategory::Mobile],
         },
         PatternRule {
-            substrings: &[
-                "migrations/",
-                "schema",
-                "models/",
-                ".sql",
-                ".prisma",
-            ],
+            substrings: &["migrations/", "schema", "models/", ".sql", ".prisma"],
             context_type: ContextType::SchemaChange,
             description: "Data schema changed — dependent services may need migration",
             targets: &[DepartmentCategory::Backend, DepartmentCategory::Ml],
@@ -204,12 +198,16 @@ mod tests {
         assert_eq!(impacts.len(), 1);
         assert_eq!(impacts[0].context_type, ContextType::ApiChange);
         assert_eq!(impacts[0].affected_files.len(), 2);
-        assert!(impacts[0]
-            .suggested_target_categories
-            .contains(&DepartmentCategory::Frontend));
-        assert!(impacts[0]
-            .suggested_target_categories
-            .contains(&DepartmentCategory::Mobile));
+        assert!(
+            impacts[0]
+                .suggested_target_categories
+                .contains(&DepartmentCategory::Frontend)
+        );
+        assert!(
+            impacts[0]
+                .suggested_target_categories
+                .contains(&DepartmentCategory::Mobile)
+        );
     }
 
     #[test]
@@ -223,12 +221,16 @@ mod tests {
         assert_eq!(impacts.len(), 1);
         assert_eq!(impacts[0].context_type, ContextType::SchemaChange);
         assert_eq!(impacts[0].affected_files.len(), 2);
-        assert!(impacts[0]
-            .suggested_target_categories
-            .contains(&DepartmentCategory::Backend));
-        assert!(impacts[0]
-            .suggested_target_categories
-            .contains(&DepartmentCategory::Ml));
+        assert!(
+            impacts[0]
+                .suggested_target_categories
+                .contains(&DepartmentCategory::Backend)
+        );
+        assert!(
+            impacts[0]
+                .suggested_target_categories
+                .contains(&DepartmentCategory::Ml)
+        );
     }
 
     #[test]
@@ -239,9 +241,11 @@ mod tests {
         assert_eq!(impacts.len(), 1);
         assert_eq!(impacts[0].context_type, ContextType::DependencyUpdate);
         // Should include all standard categories except Backend (the source).
-        assert!(!impacts[0]
-            .suggested_target_categories
-            .contains(&DepartmentCategory::Backend));
+        assert!(
+            !impacts[0]
+                .suggested_target_categories
+                .contains(&DepartmentCategory::Backend)
+        );
         assert!(impacts[0].suggested_target_categories.len() >= 10);
     }
 
@@ -252,13 +256,17 @@ mod tests {
         let impacts = detect_impacts(&files, &DepartmentCategory::Frontend);
 
         assert_eq!(impacts.len(), 1);
-        assert!(!impacts[0]
-            .suggested_target_categories
-            .contains(&DepartmentCategory::Frontend));
+        assert!(
+            !impacts[0]
+                .suggested_target_categories
+                .contains(&DepartmentCategory::Frontend)
+        );
         // Mobile should still be present.
-        assert!(impacts[0]
-            .suggested_target_categories
-            .contains(&DepartmentCategory::Mobile));
+        assert!(
+            impacts[0]
+                .suggested_target_categories
+                .contains(&DepartmentCategory::Mobile)
+        );
     }
 
     #[test]
@@ -278,12 +286,16 @@ mod tests {
         assert_eq!(impacts.len(), 1);
         assert_eq!(impacts[0].context_type, ContextType::DesignChange);
         assert_eq!(impacts[0].affected_files.len(), 2);
-        assert!(impacts[0]
-            .suggested_target_categories
-            .contains(&DepartmentCategory::Frontend));
-        assert!(impacts[0]
-            .suggested_target_categories
-            .contains(&DepartmentCategory::Mobile));
+        assert!(
+            impacts[0]
+                .suggested_target_categories
+                .contains(&DepartmentCategory::Frontend)
+        );
+        assert!(
+            impacts[0]
+                .suggested_target_categories
+                .contains(&DepartmentCategory::Mobile)
+        );
     }
 
     #[test]
@@ -309,10 +321,7 @@ mod tests {
 
     #[test]
     fn unmatched_files_produce_no_impacts() {
-        let files = vec![
-            "README.md".to_string(),
-            "src/utils/helpers.rs".to_string(),
-        ];
+        let files = vec!["README.md".to_string(), "src/utils/helpers.rs".to_string()];
         let impacts = detect_impacts(&files, &DepartmentCategory::Backend);
         assert!(impacts.is_empty());
     }
@@ -324,12 +333,16 @@ mod tests {
 
         assert_eq!(impacts.len(), 1);
         assert_eq!(impacts[0].context_type, ContextType::BusinessRule);
-        assert!(impacts[0]
-            .suggested_target_categories
-            .contains(&DepartmentCategory::Finance));
-        assert!(impacts[0]
-            .suggested_target_categories
-            .contains(&DepartmentCategory::Business));
+        assert!(
+            impacts[0]
+                .suggested_target_categories
+                .contains(&DepartmentCategory::Finance)
+        );
+        assert!(
+            impacts[0]
+                .suggested_target_categories
+                .contains(&DepartmentCategory::Business)
+        );
     }
 
     #[test]
@@ -340,20 +353,24 @@ mod tests {
         let impacts = detect_impacts(&files, &DepartmentCategory::Mobile);
 
         assert_eq!(impacts.len(), 1);
-        assert!(!impacts[0]
-            .suggested_target_categories
-            .contains(&DepartmentCategory::Mobile));
-        assert!(impacts[0]
-            .suggested_target_categories
-            .contains(&DepartmentCategory::Frontend));
+        assert!(
+            !impacts[0]
+                .suggested_target_categories
+                .contains(&DepartmentCategory::Mobile)
+        );
+        assert!(
+            impacts[0]
+                .suggested_target_categories
+                .contains(&DepartmentCategory::Frontend)
+        );
     }
 
     #[test]
     fn multiple_pattern_matches_produce_multiple_impacts() {
         let files = vec![
-            "src/routes/orders.rs".to_string(),  // API
+            "src/routes/orders.rs".to_string(),          // API
             "db/migrations/002_add_col.sql".to_string(), // Schema
-            "Cargo.toml".to_string(),             // Dependency
+            "Cargo.toml".to_string(),                    // Dependency
         ];
         let impacts = detect_impacts(&files, &DepartmentCategory::DevOps);
 

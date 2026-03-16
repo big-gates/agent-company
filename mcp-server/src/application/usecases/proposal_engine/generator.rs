@@ -33,10 +33,7 @@ impl ProposalGenerator {
             target_dept.name, truncated_content,
         );
 
-        let reason = format!(
-            "Triggered by {} in source department",
-            ct_display,
-        );
+        let reason = format!("Triggered by {} in source department", ct_display,);
 
         let estimated_impact = context_type_to_impact(&context.context_type);
 

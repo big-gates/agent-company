@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use crate::domain::project::entities::{Agent, AgentType, Department};
+use crate::domain::project::episode::AgentMemory;
 use crate::domain::project::shared_context::SharedContext;
 use crate::domain::project::task::Task;
 
@@ -35,6 +36,8 @@ pub(crate) fn build_system_prompt(
     dept: &Department,
     project_name: &str,
     comms_info: Option<&CommsInfo>,
+    memory: Option<&AgentMemory>,
+    autonomy_level: u8,
 ) -> String {
     let capabilities = if agent.role.capabilities.is_empty() {
         String::from("(none specified)")
@@ -74,6 +77,53 @@ pub(crate) fn build_system_prompt(
         prompt.push_str("\n\n");
         prompt.push_str(custom);
     }
+
+    // Learned context from agent memory
+    if let Some(mem) = memory {
+        prompt.push_str("\n\n## Your learned context\n");
+        if !mem.familiar_files.is_empty() {
+            let files = mem
+                .familiar_files
+                .iter()
+                .take(10)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            prompt.push_str(&format!("Familiar files: {}\n", files));
+        }
+        if !mem.conventions.is_empty() {
+            let patterns = mem
+                .conventions
+                .iter()
+                .take(5)
+                .map(|c| format!("{}: {}", c.pattern, c.description))
+                .collect::<Vec<_>>()
+                .join("; ");
+            prompt.push_str(&format!("Conventions: {}\n", patterns));
+        }
+        if !mem.preferred_approaches.is_empty() {
+            let approaches = mem
+                .preferred_approaches
+                .iter()
+                .take(5)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("; ");
+            prompt.push_str(&format!("Preferred approaches: {}\n", approaches));
+        }
+    }
+
+    // Autonomy level guidance
+    let autonomy_guidance = match autonomy_level {
+        0 | 1 => "Ask for clarification before making significant changes.",
+        2 => "Make routine decisions autonomously. Flag high-impact changes.",
+        3 => "Execute autonomously. Document decisions for post-hoc review.",
+        _ => "Full autonomy. Optimize for speed and quality.",
+    };
+    prompt.push_str(&format!(
+        "\n\n## Autonomy level: {}\n{}",
+        autonomy_level, autonomy_guidance,
+    ));
 
     // Comms instructions
     if let Some(info) = comms_info {
@@ -164,10 +214,7 @@ pub(crate) fn build_task_prompt(
         if !comms.shares.is_empty() {
             prompt.push_str("\n## Messages from other departments\n");
             for (dept, title, content) in &comms.shares {
-                prompt.push_str(&format!(
-                    "\n### [{}] {}\n{}\n---\n",
-                    dept, title, content
-                ));
+                prompt.push_str(&format!("\n### [{}] {}\n{}\n---\n", dept, title, content));
             }
         }
         if !comms.received.is_empty() {
@@ -327,6 +374,7 @@ mod tests {
             title: "Add healthcheck endpoint".into(),
             description: "Implement GET /healthz returning 200 OK".into(),
             status: TaskStatus::Queued,
+            priority: Default::default(),
             result: None,
             created_at: Utc::now(),
             started_at: None,
@@ -340,7 +388,7 @@ mod tests {
     fn system_prompt_contains_agent_and_dept_info() {
         let agent = make_agent(AgentType::Claude, None);
         let dept = make_dept();
-        let prompt = build_system_prompt(&agent, &dept, "MyProject", None);
+        let prompt = build_system_prompt(&agent, &dept, "MyProject", None, None, 0);
 
         assert!(prompt.contains("Test Agent"));
         assert!(prompt.contains("backend-dev"));
@@ -357,7 +405,7 @@ mod tests {
         let mut agent = make_agent(AgentType::Claude, None);
         agent.settings.custom_system_prompt = Some("Always write tests first.".into());
         let dept = make_dept();
-        let prompt = build_system_prompt(&agent, &dept, "Proj", None);
+        let prompt = build_system_prompt(&agent, &dept, "Proj", None, None, 0);
 
         assert!(prompt.contains("Always write tests first."));
     }
@@ -367,7 +415,7 @@ mod tests {
         let mut agent = make_agent(AgentType::Claude, None);
         agent.role.capabilities = vec![];
         let dept = make_dept();
-        let prompt = build_system_prompt(&agent, &dept, "Proj", None);
+        let prompt = build_system_prompt(&agent, &dept, "Proj", None, None, 0);
 
         assert!(prompt.contains("(none specified)"));
     }
