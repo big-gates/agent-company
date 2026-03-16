@@ -1,10 +1,11 @@
 # AGENTS.md
 
-> **⚠️ PIVOT IN PROGRESS**
+> **⚠️ PIVOT COMPLETE → NEXT PHASE**
 > 이 프로젝트는 단일 워크스페이스 + 고정 사이클 구조에서
-> **멀티 프로젝트 + 부서 기반 자율 에이전트 협업 시스템**으로 전환 중이다.
-> 새 아키텍처 로드맵: [roadmap/README.md](./roadmap/README.md)
-> 아래 기존 내용은 마이그레이션 완료 전까지 레거시 참조용으로 유지한다.
+> **멀티 프로젝트 + 부서 기반 자율 에이전트 협업 시스템**으로 전환 완료했다 (Phase 0~7).
+> 다음 단계: **자율성 강화 + 멀티 도메인 확장 + 자체 모델 구축** — [24개월 로드맵](./roadmap/external-to-own-llm-24month-roadmap.md)
+> 피벗 로드맵: [roadmap/pivot-roadmap.md](./roadmap/pivot-roadmap.md)
+> 아래 기존 내용 중 레거시 부분은 점진적으로 정리 중이다.
 
 이 문서는 로컬 웹 기반 `Virtual AI Agent Company` 프로젝트의 공통 운영 기준이다.
 

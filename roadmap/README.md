@@ -1,95 +1,38 @@
-# agentCompany Pivot Roadmap
+# Roadmap
 
-## 비전
+## 피벗 로드맵 (Phase 0-7 완료)
 
-> **여러 프로젝트를 만들고, 각 프로젝트 안에 부서(백엔드, 프론트, ML, 재무 등)를 구성하고,
-> 부서마다 워킹디렉터리와 AI 에이전트를 연결하여, 에이전트들이 서로 컨텍스트를 공유하며
-> 자율적으로 제안하고 실행하는 협업 플랫폼.**
+See [pivot-roadmap.md](./pivot-roadmap.md) for the pivot roadmap details.
 
-## AS-IS vs TO-BE
+Phase 0-7 핵심 구현 완료. 단일 워크스페이스 → 멀티 프로젝트/부서 기반 자율 에이전트 협업 전환 완료.
 
-| 구분 | AS-IS (현재) | TO-BE (피벗 후) |
-|------|-------------|-----------------|
-| 최상위 단위 | 단일 워크스페이스 | **여러 프로젝트** |
-| 조직 구조 | Chief → Lead → Member 고정 계층 | **사용자 정의 부서/팀** (자유 구성) |
-| 워킹디렉터리 | 1개 (전체 모노레포) | **부서마다 독립 디렉터리** |
-| 에이전트 배치 | 전체에 할당 | **부서별 자유 배치** |
-| 실행 방식 | directive → 고정 사이클 (PLAN→WORK→REVIEW→COMPOUND) | **에이전트 자율 제안 → 승인 → 실행** |
-| 협업 | 계층 내 위임 | **부서 간 크로스 컨텍스트 공유** |
-| 사용자 역할 | CEO (명령자) | **승인자 + 감독자** (제안 검토) |
+## 24개월 장기 로드맵
 
-## 핵심 컨셉
+See [external-to-own-llm-24month-roadmap.md](./external-to-own-llm-24month-roadmap.md) for the full 24-month roadmap.
 
-```
-사용자
- └─ 프로젝트 A ("내 스타트업")
- │   ├─ 백엔드팀     → /path/to/backend    → [claude, codex]
- │   ├─ 프론트팀     → /path/to/frontend   → [gemini, claude]
- │   ├─ ML팀        → /path/to/ml         → [claude]
- │   ├─ Android팀   → /path/to/android    → [gemini]
- │   ├─ 재무팀       → /path/to/finance    → [claude]
- │   └─ 사업팀       → /path/to/business   → [gemini]
- │
- └─ 프로젝트 B ("사이드 프로젝트")
-     ├─ 풀스택       → /path/to/fullstack  → [claude]
-     └─ 디자인       → /path/to/design     → [gemini]
-```
+자율 멀티 에이전트 협업 플랫폼 → 멀티 도메인 확장 → 자체 모델(회사 자산) 구축 → 사람 개입 최소화.
 
-## Phase 개요
+| Phase | 이름 | 시기 | 핵심 목표 |
+|-------|------|------|----------|
+| A | Web 기반 자율 에이전트 플랫폼 | 0~3개월 | Web Dashboard 관제 센터 확장, 자율성 Level 0→1 |
+| B | 벤치마크 + 데이터 플라이휠 | 3~6개월 | 사내 벤치마크, 데이터 축적, 자율성 Level 1→2 |
+| C | 검색 고도화 + 외부 연동 | 6~9개월 | RAG 코드 검색 강화, 이슈 트래커/CI/CD 연동, 자율성 Level 2→3 |
+| D | 자체 모델 구축 + 서빙 | 9~18개월 | 오픈소스 모델 SFT, vLLM 서빙, 비용 절감 |
+| E | 자기 진화 + 멀티 도메인 | 18~24개월 | 비개발 도메인 확장, 자기 진화 루프, 자율성 Level 4 |
 
-| Phase | 이름 | 핵심 목표 | 상세 문서 |
-|-------|------|----------|----------|
-| **0** | Foundation — 데이터 모델 재설계 | Project, Department, Agent 3-tier 모델 구축 | [01-data-model.md](./01-data-model.md) | **DONE** |
-| **1** | Backend API 재설계 | 새 데이터 모델 기반 REST API 전면 교체 | [02-backend-api.md](./02-backend-api.md) | **DONE** |
-| **2** | Agent Execution Engine | 부서별 독립 에이전트 실행 엔진 | [03-agent-execution.md](./03-agent-execution.md) | **DONE** |
-| **3** | Cross-Department Collaboration | 부서 간 컨텍스트 공유 + 이벤트 버스 | [04-cross-department.md](./04-cross-department.md) | **DONE** |
-| **4** | Proposal System | 에이전트 자율 제안 → 승인 → 실행 플로우 | [05-proposal-system.md](./05-proposal-system.md) | **DONE** |
-| **5** | Frontend Dashboard 재설계 | 멀티 프로젝트/부서 대시보드 UI | [06-frontend-dashboard.md](./06-frontend-dashboard.md) | **DONE** |
-| **6** | Migration & Cleanup | 기존 코드 정리, 데이터 마이그레이션 | [07-migration-plan.md](./07-migration-plan.md) | **DONE** |
-| **7** | Intelligence & Learning | 학습 루프, 제안 품질 개선, 자동화 고도화 | [08-future-vision.md](./08-future-vision.md) | **DONE** (7-1~7-3) |
+### Phase 6 구현 내역
+- Data migration module (`migration.rs`) — legacy settings.json/agents.json to new project structure
+- Auto-migration on server startup
+- Department execution loop — background task runner per department
+- Project WebSocket (`/ws/projects/:projectId`) — real-time event streaming
+- Frontend default route changed to `/projects`
+- Migration & execution API endpoints (`/api/v1/system/migration/*`, `/api/v1/projects/:id/execution/start`)
 
-## Phase 의존성
-
-```
-Phase 0 (Data Model)
-    │
-    ├──→ Phase 1 (Backend API)
-    │        │
-    │        ├──→ Phase 2 (Execution Engine)
-    │        │        │
-    │        │        ├──→ Phase 3 (Cross-Department)
-    │        │        │        │
-    │        │        │        └──→ Phase 4 (Proposal System)
-    │        │        │
-    │        │        └──→ Phase 5 (Frontend) ← Phase 1에도 의존
-    │        │
-    │        └──→ Phase 5 (Frontend)
-    │
-    └──→ Phase 6 (Migration) ← 모든 Phase 완료 후
-              │
-              └──→ Phase 7 (Intelligence)
-```
-
-## 재사용 가능한 기존 자산
-
-| 기존 모듈 | 재사용 부분 | 변경 필요 |
-|-----------|-----------|----------|
-| `mcp-server` (Rust/Axum) | HTTP 프레임워크, WebSocket 인프라 | API 라우트 전면 재설계 |
-| `web` (React/Vite) | 빌드 시스템, UI 컴포넌트 라이브러리 | 페이지 구조 전면 재설계 |
-| `auto_stage_executor.rs` | CLI 실행 로직 (claude/codex/gemini 호출) | 부서별 실행으로 리팩터링 |
-| `cli_resolution.rs` | 에이전트 타입별 CLI 인자 조립 | 거의 그대로 재사용 |
-| `experience_store.rs` | 에피소드 저장/로드 | 부서 단위로 스코프 변경 |
-| `reflection_engine.rs` | 리플렉션/인사이트 생성 | 제안 시스템에 통합 |
-| `project_analyzer.rs` | 프로젝트 구조 분석 | 부서별 워킹디렉터리 분석으로 확장 |
-| `designsystem` | Material3 토큰 | 그대로 재사용 |
-| `rag-engine` | 하이브리드 검색 | 프로젝트/부서별 인덱스로 확장 |
-
-## 기술 스택 (변경 없음)
-
-| 레이어 | 기술 |
-|--------|------|
-| Backend | Rust 2024 + Axum 0.8 + Tokio |
-| Frontend | React 19 + Vite 7 + Zustand + TanStack Query |
-| Storage | File-based JSON/Markdown (기존 유지) |
-| AI Agents | claude, codex, gemini CLI |
-| Search | RAG Engine (ChromaDB + BM25) |
+### Phase 7 구현 내역
+- Episode domain model (`domain::project::episode`) — Episode, EpisodeOutcome, AgentMemory, LearningInsight
+- Episode store (`persistence::episode_store`) — episodes, agent memory, insights persistence
+- Learning service (`infrastructure::learning_service`) — episode recording, agent memory updates, pattern extraction
+- Integrated into ProjectService — auto-records episodes after task execution (success/failure)
+- Insight extraction — failure patterns, file hotspots, duration anomalies (every 5 episodes)
+- Learning API endpoints — insights, stats, episodes, agent memory (`/api/v1/projects/:id/learning/*`)
+- Frontend TypeScript types + API functions for learning features

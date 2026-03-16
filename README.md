@@ -1,76 +1,73 @@
 # Virtual AI Agent Company
 
-> **Note:** This project is undergoing a major architectural pivot.
-> See [Roadmap](./roadmap/README.md) for details.
+> **자율 멀티 에이전트 협업 플랫폼** — 사람은 결정적 순간에만 개입하고, 에이전트들이 자율적으로 협업하여 업무를 수행한다.
 
-로컬 환경에서 여러 AI 에이전트(`codex`, `claude`, `gemini`)를 회사 조직처럼 운영하기 위한 프로젝트다.
-에이전트 생성, 역할/권한 분리, 승인 게이트, 런타임 제어, 운영 로그 추적까지 한 흐름으로 관리한다.
+여러 AI 에이전트(`codex`, `claude`, `gemini`)를 회사 조직처럼 운영하는 플랫폼이다.
+개발뿐 아니라 **재무/회계, 사업기획, 법무, HR** 등 어떤 업무 도메인이든 부서를 구성하면 에이전트들이 자율 협업한다.
 
 ## 왜 이 프로젝트를 만들었는가
 
-- 단일 AI 응답만으로는 복잡한 프로젝트에서 역할 분리와 책임 추적이 어렵다.
-- 실제 팀 운영처럼 `CEO(사용자) -> Chief(의사결정) -> Lead(실행 조율) -> Member(구현)`으로 책임을 분리해 품질과 속도를 함께 관리하려는 목적이다.
-- 상용화 관점에서 재현성(같은 입력 -> 같은 결과), 감사 가능성(누가/언제/왜 승인했는지), 안전성(고위험 변경 통제)을 기본 구조로 내장하려는 목적이다.
+- 단일 AI 에이전트로는 복잡한 업무에서 역할 분리와 품질 보증이 어렵다.
+- 전문 에이전트들이 **부서별로 분업**하여 계획→실행→검증을 자율적으로 수행하면, 단일 에이전트보다 높은 품질을 낸다.
+- 사람은 **방향 설정과 결정적 순간의 승인**만 하고, 나머지는 에이전트 조직이 자율 처리한다.
+- 장기적으로 **오픈소스 모델 기반 도메인 특화 자체 모델**을 구축하여 비용을 절감하고 회사 고유 자산을 확보한다.
+
+## 장기 비전
+
+> 상세: [24개월 로드맵](./roadmap/external-to-own-llm-24month-roadmap.md)
+
+1. **자율 에이전트 협업** — 에이전트 조직이 프로젝트 단위로 업무를 자율 수행, 사람은 결정적 순간에만 개입
+2. **멀티 도메인** — 개발, 재무/회계, 사업기획, 법무 등 어떤 도메인이든 부서를 구성하면 동작
+3. **자체 모델 = 회사 자산** — Opus/Codex로 시작하되, 데이터 플라이휠로 도메인 특화 자체 모델 구축
+4. **Web Dashboard 주력** — 멀티 프로젝트 × 멀티 부서를 웹에서 관제, CLI/IDE는 보조
 
 ## 현재 프로젝트 내용
 
-- Workdir 기반 멀티 프로젝트 관리
-  - 여러 워킹 디렉터리를 등록하고, 각 workdir를 독립된 런타임 컨텍스트로 운영
-  - 런타임 산출물은 `<workdir>/.agentCompany` 하위에 저장
-- 에이전트 조직 모델
-  - `orgLevel(chief|lead|member)` + `roleName` 분리 모델
-  - 에이전트 생성/수정/삭제, 역할 문서 기반 가이드라인 로딩
-- CEO 지시 오케스트레이션
-  - 사용자(CEO)는 Dashboard에서만 `directive`를 입력
-  - Orchestrator가 `Chief`로 라우팅하고 `Chief -> Lead -> Member`로 작업을 위임
-- 역할 탄력 스케일링
-  - `Chief`는 고정, `Lead/Member`는 backlog/SLA/risk 기준 자동 증감
-  - 스케일다운은 `drain -> stop` 절차로 안전하게 수행
-- 승인/전결 시스템
-  - 단계 전환(`PLAN/WORK/REVIEW/COMPOUND`)별 승인 규칙 검증
-  - `operatingMode(governed|silicon-valley)` + `riskLevel` 기반 정책 적용
-- 실시간 런타임 제어
-  - Rust MCP 서버 + WebSocket 스트림(`runtime:snapshot`, `runtime:agent_stream` 등)
-  - 에이전트별 명령 실행/취소 및 로그 추적
-- 문서 중심 운영(SoT)
-  - 운영 헌장: `AGENTS.md`
-  - 프로젝트 공통 정책: `knowledge-base/technical/`
+### 새 아키텍처 (피벗 완료)
+- **멀티 프로젝트 × 멀티 부서 × 멀티 에이전트** 구조
+  - Project → Department → Agent 3-tier 모델
+  - 부서별 독립 워킹디렉터리, 부서 간 크로스 컨텍스트 공유 (EventBus)
+  - 에이전트 자율 제안 → 승인 → 실행 플로우
+- **Web Dashboard (주력 인터페이스)**
+  - 프로젝트/부서/태스크 실시간 모니터링
+  - 승인 게이트 UI, 에이전트 협업 흐름 시각화
+  - 성능/비용 대시보드
+- **자율 에이전트 실행**
+  - 부서별 독립 에이전트 실행 엔진
+  - PLAN→WORK→REVIEW 사이클 자율 수행
+  - 실패 시 자동 재시도, 에스컬레이션, 크로스 부서 협업
+- **학습 시스템**
+  - 에피소드 기반 학습 (태스크 완료 → 패턴 추출 → 행동 최적화)
+  - 에이전트별 컨텍스트 메모리, 인사이트 축적
+- **RAG 기반 지식 관리**
+  - 도메인별 지식 검색 (knowledge-base + ChromaDB + BM25)
+  - 역할×단계별 36가지 표준 쿼리 패턴
 
-## 현재 운영 방향 (2026-02-27)
+### 레거시 (호환 유지)
+- 단일 워크스페이스 + Chief→Lead→Member 고정 계층 모드
+- `/api/runtime/*` 레거시 API (Strangler Fig 패턴으로 점진 교체)
 
-- PLAN 단계에서 Chief는 목표/DoD/전결 근거를 구조화해 확정하고, Lead에게 위임 근거를 명시해 전달한다.
-- WORK/REVIEW는 `chief -> lead -> member` 증빙 체인으로 추적되며, 의사결정 근거와 위임 포인트를 로그에 남긴다.
-- CEO Dashboard에는 단계 전환 승인 근거(`approvedBy`, `approvalGate`, `evidence`)가 일관되게 반영되어야 한다.
+## 현재 운영 방향 (2026-03-16)
 
-### 추론·계획 강화 원칙 (Plan-Act-Review)
+### 자율성 단계적 확대
 
-- `PLAN`은 `goal/assumptions/steps/successCriteria/risk/retryPlan`을 필수 필드로 가진 계획 스키마를 통해 생성한다.
-- `auto_stage_executor`는 스테이지 실행 전후 사전·사후 조건을 검사하고, 실패 시 `ADDITIONAL_WORK`로 자동 복귀한다.
-- `reflection_engine`은 각 단계 종료 시 신뢰도, 증거 링크, 누락 항목, 다음 수정 제안을 구조화해 저장한다.
-- RAG는 먼저 요약 컨텍스트(짧은 블록)로 추론하고, 핵심 판단 구간에서만 원본 청크를 추가 로딩해 추론 비용과 오답 가능성을 낮춘다.
+| 단계 | 사람 역할 | 에이전트 자율 범위 |
+|---|---|---|
+| Level 0: 도구 | 매 단계 승인 | 지시받은 작업만 수행 |
+| Level 1: 어시스턴트 | 최종 결과 승인 | 계획→구현→검증 자율 수행 |
+| Level 2: 자율 팀 | 위험 작업만 승인 | 대부분 자율, 위험 시만 에스컬레이션 |
+| Level 3: 자율 조직 | 방향 설정 + 예외 | 태스크 발견→할당→실행→검증까지 자율 |
+| Level 4: 자기 진화 | 전략 결정만 | 스스로 약점 파악→학습 데이터 생성→자기 개선 |
 
-### 운영 업데이트 (실제 반영 항목)
+### 멀티 도메인 확장 전략
 
-- 런타임 도메인 모델(`runtime_types`)에 단계별 상태 메타(단계 사유, 승인자, 증빙 키) 저장이 강화됨.
-- Dashboard와 Runtime 스냅샷이 단계 전환 근거를 함께 노출해 사용자 확인이 쉬워짐.
-- 실행 이력은 `experience_store` 기반으로 축적되어 유사 요청 대응에 재사용된다.
+플랫폼의 핵심은 "에이전트 협업 오케스트레이션"이므로 도메인에 관계없이 적용 가능하다.
+첫 진입은 **개발 도메인**, 이후 재무/회계, 사업기획, 법무 등으로 확장한다.
 
-## COMPOUND 통합 방향 (2026-02-27)
+### 자체 모델 전략
 
-- COMPOUND 단계에서 Chief는 PLAN/WORK/REVIEW 산출물을 단일 체인으로 통합하고 `COMPOUND -> CYCLE_END` 전결 게이트를 명시한다.
-- 통합 보고에는 DoD 3항목(Chief brief 확정, Lead/Member 리뷰 완료, Dashboard 완료 반영)과 즉시 실행 후속 액션을 함께 고정한다.
-- 후속 사이클 착수 전에는 검증 스크립트와 타입체크 결과를 묶어 감사 가능한 승인 패킷으로 보존한다.
-
-## 후속 작업 운영 보강 (2026-02-27)
-
-- FOLLOW-UP COMPOUND 산출물에는 `chief -> lead -> member` 증빙 링크 체인(PLAN/WORK/REVIEW)을 절대경로로 고정한다.
-- `COMPOUND -> CYCLE_END` 전환은 chief 승인과 사용자 승인을 분리 표기하고, 승인 지연 시 대체 채널(Slack/전화) 에스컬레이션을 즉시 실행한다.
-- 최종 `output.md`에는 `.agentCompany/` 밖 소스 변경 경로와 검증 명령 결과, 커밋 해시를 함께 기록해 감사 추적성을 유지한다.
-
-### 운영 모드 확장 (2026-02-27)
-
-- `governed`: 전결 매트릭스(AGENTS 8-1)를 기본값으로 적용, 위험 작업은 Chief 승인 우선.
-- `silicon-valley`: 실험적 속도 우선 모드. lead/member 자동 승인 범위를 늘리되, COMPOUND/CYCLE_END는 Chief 최종 승인으로 정합성 보장.
+초반에는 Opus/Codex 같은 외부 모델로 시작하되, 데이터 플라이휠을 돌려
+오픈소스 모델 기반 **도메인 특화 자체 모델(회사 자산)**로 점진 전환한다.
 
 ## 시스템 구성
 
@@ -80,23 +77,19 @@
 - `rag-engine/`: knowledge-base 하이브리드 검색 파이프라인
 - `designsystem/`: Material 3 디자인 토큰
 
-## 로드맵 요약
+## 로드맵
 
-상세는 `knowledge-base/technical/roadmap.md`를 기준으로 한다.
+### 피벗 로드맵 (Phase 0~7 완료)
+상세: [roadmap/pivot-roadmap.md](./roadmap/pivot-roadmap.md)
+- Phase 0~7 핵심 구현 완료 (데이터 모델 → API → 실행 엔진 → 크로스 부서 → 제안 시스템 → 대시보드 → 학습)
 
-### Phase
-
-- Phase 0 (MVP): 최소 기능 검증과 운영 리스크 확인
-- Phase 1 (Beta): 조직/역할별 정책 차등 적용과 변경 통제 강화
-- Phase 2 (GA): 멀티 테넌트, 감사 대응, 보안 운영 표준화
-
-### 확장 트랙
-
-- Track A: `governed`/`silicon-valley` 이중 운영 모드 정합성
-- Track B: 실리콘밸리식 속도 운영 실험 및 KPI 검증
-- Track C: 프로젝트 규모 확장 대비 workdir 간 협업(교차 핸드오프) 확장
-- Track D: CEO 지시 오케스트레이션 정식화
-- Track E: 역할 탄력 스케일링 자동화
+### 24개월 장기 로드맵
+상세: [external-to-own-llm-24month-roadmap.md](./roadmap/external-to-own-llm-24month-roadmap.md)
+- Phase A (0~3개월): Web 기반 자율 에이전트 플랫폼 구축
+- Phase B (3~6개월): 벤치마크 + 데이터 플라이휠 + 자율 팀
+- Phase C (6~9개월): 검색 고도화 + 외부 연동 + 자율 조직화
+- Phase D (9~18개월): 자체 모델 구축 + 서빙 — 회사 자산화
+- Phase E (18~24개월): 자기 진화 + 멀티 도메인 확장
 
 ## 빠른 실행
 
