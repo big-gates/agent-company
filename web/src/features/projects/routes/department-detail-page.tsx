@@ -11,15 +11,19 @@ import {
   retryTask,
   updateAgent,
   deleteAgent,
+  getAgentMemory,
+  runPatrol,
 } from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
 import type {
   Agent,
+  AgentMemory,
   AgentType,
   CreateAgentRequest,
   CreateTaskRequest,
   Department,
   DepartmentCategory,
+  PatrolResult,
   Task,
   TaskPriority,
   TaskStatus,
@@ -753,6 +757,101 @@ function AddTaskForm({ projectId, deptId, agents, onClose }: AddTaskFormProps) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Agent Memory Section
+// ---------------------------------------------------------------------------
+
+function AgentMemorySection({
+  projectId,
+  deptId,
+  agentId,
+}: {
+  projectId: string;
+  deptId: string;
+  agentId: string;
+}) {
+  const memoryQuery = useQuery({
+    queryKey: projectQueryKeys.learning.memory(projectId, deptId, agentId),
+    queryFn: () => getAgentMemory(projectId, deptId, agentId),
+    enabled: projectId.length > 0 && deptId.length > 0 && agentId.length > 0,
+    staleTime: 30_000,
+  });
+
+  const memory: AgentMemory | undefined = memoryQuery.data;
+
+  if (memoryQuery.isPending) return <p>Loading memory...</p>;
+  if (!memory) return null;
+
+  const hasData =
+    memory.familiar_files.length > 0 ||
+    memory.conventions.length > 0 ||
+    memory.preferred_approaches.length > 0;
+
+  if (!hasData && memory.total_completed === 0 && memory.total_failed === 0) {
+    return null;
+  }
+
+  return (
+    <section className="section-card agent-memory-section" style={{ marginTop: "16px" }}>
+      <h3 style={{ margin: "0 0 12px 0" }}>Agent Memory</h3>
+
+      <div className="memory-stats-row" style={{ marginBottom: "12px" }}>
+        <span style={{ color: "#4caf50" }}>
+          Completed: {String(memory.total_completed)}
+        </span>
+        <span style={{ color: memory.total_failed > 0 ? "#f44336" : undefined }}>
+          Failed: {String(memory.total_failed)}
+        </span>
+      </div>
+
+      {memory.familiar_files.length > 0 ? (
+        <div style={{ marginBottom: "12px" }}>
+          <h4 style={{ margin: "0 0 6px 0", fontSize: "13px", color: "#94a3b8" }}>
+            Familiar Files
+          </h4>
+          <div className="memory-files-list">
+            {memory.familiar_files.map((f) => (
+              <span key={f} className="memory-file-chip">{f}</span>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {memory.conventions.length > 0 ? (
+        <div style={{ marginBottom: "12px" }}>
+          <h4 style={{ margin: "0 0 6px 0", fontSize: "13px", color: "#94a3b8" }}>
+            Conventions
+          </h4>
+          <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+            {memory.conventions.map((c) => (
+              <div key={c.pattern} className="memory-convention-row">
+                <code>{c.pattern}</code>
+                <span>{c.description}</span>
+                <span style={{ color: "#64748b", fontSize: "11px" }}>
+                  ({String(c.frequency)}x)
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {memory.preferred_approaches.length > 0 ? (
+        <div>
+          <h4 style={{ margin: "0 0 6px 0", fontSize: "13px", color: "#94a3b8" }}>
+            Preferred Approaches
+          </h4>
+          <ul style={{ margin: 0, paddingLeft: "20px" }}>
+            {memory.preferred_approaches.map((a, i) => (
+              <li key={i} style={{ fontSize: "13px", marginBottom: "2px" }}>{a}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 export function DepartmentDetailPage() {
   const { projectId, deptId } = useParams<{
     projectId: string;
@@ -814,6 +913,18 @@ export function DepartmentDetailPage() {
     },
   });
 
+  const [patrolResult, setPatrolResult] = useState<PatrolResult | null>(null);
+
+  const patrolMutation = useMutation({
+    mutationFn: () => runPatrol(safeProjectId, safeDeptId),
+    onSuccess: (result) => {
+      setPatrolResult(result);
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.proposals.all(safeProjectId),
+      });
+    },
+  });
+
   const executionStore = useExecutionStore();
 
   const handleWsEvent = useCallback(
@@ -849,6 +960,7 @@ export function DepartmentDetailPage() {
   const agents = agentsQuery.data ?? [];
   const tasks = tasksQuery.data ?? [];
   const hasAgentSlotAvailable = agents.length === 0;
+  const queuedCount = tasks.filter((t) => t.status === "queued").length;
 
   return (
     <PageShell
@@ -859,13 +971,23 @@ export function DepartmentDetailPage() {
           : undefined
       }
       actions={
-        <Link
-          to={`/projects/${encodeURIComponent(safeProjectId)}`}
-          className="button secondary"
-          style={{ textDecoration: "none" }}
-        >
-          Back to Project
-        </Link>
+        <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+          <button
+            type="button"
+            className="button small"
+            onClick={() => patrolMutation.mutate()}
+            disabled={patrolMutation.isPending}
+          >
+            {patrolMutation.isPending ? "Running..." : "Run Patrol"}
+          </button>
+          <Link
+            to={`/projects/${encodeURIComponent(safeProjectId)}`}
+            className="button secondary"
+            style={{ textDecoration: "none" }}
+          >
+            Back to Project
+          </Link>
+        </div>
       }
     >
       {/* Department Info */}
@@ -873,6 +995,37 @@ export function DepartmentDetailPage() {
         <div className="dept-info-bar">
           <span className="dept-info-label">Working Directory</span>
           <code className="dept-info-path">{dept.workdir}</code>
+        </div>
+      ) : null}
+
+      {/* Patrol Result */}
+      {patrolResult ? (
+        <div
+          className="section-card"
+          style={{
+            marginBottom: "16px",
+            padding: "12px 16px",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+          }}
+        >
+          <span style={{ fontSize: "13px" }}>
+            Patrol: {String(patrolResult.suggestions_count)} suggestion(s), {String(patrolResult.proposals_created)} proposal(s) created
+          </span>
+          <button
+            type="button"
+            className="button secondary small"
+            onClick={() => setPatrolResult(null)}
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
+
+      {patrolMutation.isError ? (
+        <div className="section-card" style={{ marginBottom: "16px", padding: "12px 16px", color: "var(--md-sys-color-error, red)" }}>
+          Patrol failed: {patrolMutation.error instanceof Error ? patrolMutation.error.message : "Unknown error"}
         </div>
       ) : null}
 
@@ -944,6 +1097,15 @@ export function DepartmentDetailPage() {
         ))}
       </section>
 
+      {/* Agent Memory Section */}
+      {agents.length > 0 ? (
+        <AgentMemorySection
+          projectId={safeProjectId}
+          deptId={safeDeptId}
+          agentId={agents[0]?.id ?? ""}
+        />
+      ) : null}
+
       {/* Tasks Section */}
       <section className="section-card" style={{ marginTop: "16px" }}>
         <div
@@ -956,6 +1118,11 @@ export function DepartmentDetailPage() {
         >
           <h3 style={{ margin: 0 }}>
             Tasks ({String(tasks.length)})
+            {queuedCount > 0 ? (
+              <span style={{ fontSize: "12px", color: "#ff9800", marginLeft: "8px", fontWeight: 400 }}>
+                {String(queuedCount)} queued
+              </span>
+            ) : null}
           </h3>
           <button
             className="button"

@@ -13,11 +13,13 @@ import type {
   Episode,
   LearningInsight,
   LearningStats,
+  PatrolResult,
   ProjectDirectionGraph,
   Proposal,
   Project,
   ProjectListResponse,
   ProjectResponse,
+  SharedContext,
   Task,
 } from "@/shared/types/project-types";
 
@@ -379,6 +381,27 @@ export async function getAgentMemory(
   const encodedAgent = encodeURIComponent(agentId);
   return await requestRuntimeJson<AgentMemory>(
     `/api/v1/projects/${encodedProject}/learning/departments/${encodedDept}/agents/${encodedAgent}/memory`,
+  );
+}
+
+// --- SharedContexts ---
+
+export async function listSharedContexts(projectId: string) {
+  const encoded = encodeURIComponent(projectId);
+  const res = await requestRuntimeJson<{ contexts: SharedContext[] }>(
+    `/api/v1/projects/${encoded}/contexts`,
+  );
+  return res.contexts;
+}
+
+// --- Patrol ---
+
+export async function runPatrol(projectId: string, deptId: string) {
+  const encodedProject = encodeURIComponent(projectId);
+  const encodedDept = encodeURIComponent(deptId);
+  return await requestRuntimeJson<PatrolResult>(
+    `/api/v1/projects/${encodedProject}/departments/${encodedDept}/patrol`,
+    { method: "POST" },
   );
 }
 

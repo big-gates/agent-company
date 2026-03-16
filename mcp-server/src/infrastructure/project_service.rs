@@ -17,6 +17,8 @@ use crate::application::usecases::comms::{archiver, guide, router, scanner};
 use crate::application::usecases::cross_department::{
     event_bus::{ProjectEvent, ProjectEventBus},
     impact_detector,
+    patrol_analyzer::{self, PatrolResult},
+    proposal_generator,
 };
 use crate::application::usecases::task_execution::{
     executor::TaskExecutor, scheduler::TaskScheduler,
@@ -2055,6 +2057,73 @@ Rules:
         }
     }
 
+    // -- Patrol & SharedContext ------------------------------------------
+
+    /// Run patrol analysis on a department, generate improvement proposals,
+    /// save them, and broadcast results via WebSocket.
+    pub async fn run_patrol(&self, project_id: &str, dept_id: &str) -> Result<PatrolResult> {
+        let dept_store = self.department_store();
+        let dept = dept_store
+            .get_department(project_id, dept_id)
+            .await?
+            .context("department not found")?;
+
+        let task_store = self.task_store();
+        let tasks = task_store.list_tasks(project_id, dept_id).await?;
+
+        let agent_store = self.agent_store();
+        let agents = agent_store.list_agents(project_id, dept_id).await?;
+        let agent_id = agents.first().map(|a| a.id.as_str()).unwrap_or("system");
+
+        let total_completed = tasks
+            .iter()
+            .filter(|t| t.status == TaskStatus::Completed)
+            .count() as u32;
+        let total_failed = tasks
+            .iter()
+            .filter(|t| t.status == TaskStatus::Failed)
+            .count() as u32;
+
+        let suggestions = patrol_analyzer::analyze_department(
+            &dept.category,
+            &tasks,
+            total_completed,
+            total_failed,
+        );
+
+        let proposal_store = self.proposal_store();
+        let existing_proposals = proposal_store.list_proposals(project_id).await?;
+
+        let new_proposals = proposal_generator::generate_proposals_from_patrol(
+            project_id,
+            dept_id,
+            agent_id,
+            &suggestions,
+            &existing_proposals,
+        );
+
+        for proposal in &new_proposals {
+            proposal_store.save_proposal(proposal).await?;
+
+            let ws_msg = serde_json::json!({
+                "type": "proposal:created",
+                "proposal": proposal,
+            });
+            let _ = self.ws_tx.send(ws_msg.to_string());
+        }
+
+        Ok(PatrolResult {
+            suggestions_count: suggestions.len(),
+            proposals_created: new_proposals.len(),
+        })
+    }
+
+    /// List all shared contexts for a project.
+    pub async fn list_shared_contexts(&self, project_id: &str) -> Result<Vec<SharedContext>> {
+        let context_store = self.context_store();
+        context_store.list_contexts(project_id).await
+    }
+
     // -- Private helpers ---------------------------------------------------
 
     /// After a task completes successfully, detect cross-department impacts
@@ -2105,12 +2174,22 @@ Rules:
                 )
                 .await;
 
-            // Broadcast to WebSocket
+            // Broadcast context:shared to WebSocket
             let ws_msg = serde_json::json!({
                 "type": "context:shared",
                 "context": context,
             });
             let _ = self.ws_tx.send(ws_msg.to_string());
+
+            // Broadcast impact:detected to WebSocket
+            let ws_impact = serde_json::json!({
+                "type": "impact:detected",
+                "projectId": project_id,
+                "sourceDepartmentId": dept_id,
+                "description": &context.content,
+                "affectedFiles": &context.relevant_files,
+            });
+            let _ = self.ws_tx.send(ws_impact.to_string());
         }
     }
 }

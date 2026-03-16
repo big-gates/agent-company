@@ -40,6 +40,10 @@ export const projectQueryKeys = {
     detail: (projectId: string) =>
       ["projects", projectId, "graph"] as const,
   },
+  contexts: {
+    all: (projectId: string) =>
+      ["projects", projectId, "contexts"] as const,
+  },
   learning: {
     insights: (projectId: string) =>
       ["projects", projectId, "learning", "insights"] as const,

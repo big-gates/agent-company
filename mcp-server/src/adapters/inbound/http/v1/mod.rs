@@ -71,6 +71,7 @@ fn project_routes() -> Router<AppState> {
             get(get_orchestrator_config).patch(update_orchestrator),
         )
         .route("/{project_id}/graph", get(get_project_graph))
+        .route("/{project_id}/contexts", get(list_shared_contexts))
         .route(
             "/{project_id}/departments/{dept_id}/loop/pause",
             post(pause_department_loop),
@@ -78,6 +79,10 @@ fn project_routes() -> Router<AppState> {
         .route(
             "/{project_id}/departments/{dept_id}/loop/resume",
             post(resume_department_loop),
+        )
+        .route(
+            "/{project_id}/departments/{dept_id}/patrol",
+            post(run_patrol),
         )
         .route("/{project_id}/loop-status", get(get_loop_statuses))
 }
@@ -1391,6 +1396,28 @@ async fn get_project_graph(Path(project_id): Path<String>) -> Result<impl IntoRe
     let graph =
         crate::infrastructure::graph_analysis::build_project_graph(&project_id, &base).await?;
     Ok(Json(graph))
+}
+
+// ---------------------------------------------------------------------------
+// Patrol + SharedContext handlers
+// ---------------------------------------------------------------------------
+
+async fn run_patrol(
+    Path((project_id, dept_id)): Path<(String, String)>,
+) -> Result<impl IntoResponse, AppError> {
+    let base = default_base_dir();
+    let service = crate::infrastructure::project_service::ProjectService::new(base);
+    let result = service.run_patrol(&project_id, &dept_id).await?;
+    Ok(Json(result))
+}
+
+async fn list_shared_contexts(
+    Path(project_id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let base = default_base_dir();
+    let service = crate::infrastructure::project_service::ProjectService::new(base);
+    let contexts = service.list_shared_contexts(&project_id).await?;
+    Ok(Json(json!({ "contexts": contexts })))
 }
 
 // ---------------------------------------------------------------------------

@@ -12,6 +12,8 @@ import {
   updateAgent,
   updateProject,
   getLearningInsights,
+  listSharedContexts,
+  getProjectGraph,
   pauseDepartmentLoop,
   resumeDepartmentLoop,
   getLoopStatuses,
@@ -25,8 +27,12 @@ import type {
   DepartmentAnalytics,
   DepartmentCategory,
   DepartmentOverview,
+  GraphNode,
   LearningInsight,
+  NodeAssessment,
   Proposal,
+  SharedContext,
+  TrendDirection,
   WsEvent,
 } from "@/shared/types/project-types";
 import { PageShell } from "@/shared/ui/components/page-shell";
@@ -498,6 +504,7 @@ function DepartmentCard({
   onPause,
   onResume,
   isPauseResumeLoading,
+  healthAssessment,
 }: {
   projectId: string;
   department: DepartmentOverview;
@@ -511,6 +518,7 @@ function DepartmentCard({
   onPause: () => void;
   onResume: () => void;
   isPauseResumeLoading: boolean;
+  healthAssessment?: NodeAssessment;
 }) {
   const queryClient = useQueryClient();
   const [isAgentMenuOpen, setAgentMenuOpen] = useState(false);
@@ -564,7 +572,21 @@ function DepartmentCard({
         aria-pressed={isSelected}
       >
         <div className="dept-card-header">
-          <h3 style={{ margin: 0 }}>{department.name}</h3>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <h3 style={{ margin: 0 }}>{department.name}</h3>
+            {healthAssessment ? (
+              <span
+                className="health-indicator"
+                data-tooltip={`Health: ${String(healthAssessment.health_score)}% | Velocity: ${healthAssessment.velocity.toFixed(1)} tasks/day`}
+              >
+                <span
+                  className="health-dot"
+                  style={{ backgroundColor: healthColor(healthAssessment.health_score) }}
+                />
+                <span className="trend-arrow">{trendArrow(healthAssessment.trend)}</span>
+              </span>
+            ) : null}
+          </div>
           <div className="dept-card-header-meta">
             {isSelected ? (
               <span className="dept-card-targeted">Targeted</span>
@@ -898,6 +920,106 @@ function DepartmentAnalyticsTable({
 }
 
 // ---------------------------------------------------------------------------
+// Shared Context Section (Step 5)
+// ---------------------------------------------------------------------------
+
+const CONTEXT_TYPE_COLORS: Record<string, string> = {
+  api_change: "#818cf8",
+  schema_change: "#f59e0b",
+  dependency_update: "#06b6d4",
+  design_change: "#ec4899",
+  business_rule: "#10b981",
+  announcement: "#8b5cf6",
+};
+
+function contextTypeLabel(ct: SharedContext["context_type"]): string {
+  if (typeof ct === "string") return ct.replace(/_/g, " ");
+  return ct.custom;
+}
+
+function SharedContextSection({ projectId }: { projectId: string }) {
+  const [expanded, setExpanded] = useState(false);
+
+  const contextsQuery = useQuery({
+    queryKey: projectQueryKeys.contexts.all(projectId),
+    queryFn: () => listSharedContexts(projectId),
+    enabled: projectId.length > 0,
+    staleTime: 30_000,
+  });
+
+  const contexts = contextsQuery.data ?? [];
+  if (contexts.length === 0 && !contextsQuery.isPending) return null;
+
+  return (
+    <section className="section-card context-section" style={{ marginBottom: "16px" }}>
+      <button
+        type="button"
+        className="context-section-toggle"
+        onClick={() => setExpanded((p) => !p)}
+      >
+        <h3 style={{ margin: 0 }}>
+          Shared Contexts
+          <span className="context-count-badge">{String(contexts.length)}</span>
+        </h3>
+        <span>{expanded ? "\u25B2" : "\u25BC"}</span>
+      </button>
+      {expanded ? (
+        <div className="context-list">
+          {contextsQuery.isPending ? <p>Loading...</p> : null}
+          {contexts.map((ctx) => {
+            const typeKey = typeof ctx.context_type === "string" ? ctx.context_type : "custom";
+            return (
+              <div key={ctx.id} className="context-card">
+                <div className="context-card-header">
+                  <span
+                    className="context-type-badge"
+                    style={{ backgroundColor: CONTEXT_TYPE_COLORS[typeKey] ?? "#64748b" }}
+                  >
+                    {contextTypeLabel(ctx.context_type)}
+                  </span>
+                  <span className="context-card-time">
+                    {new Date(ctx.created_at).toLocaleString()}
+                  </span>
+                </div>
+                <p className="context-card-title">{ctx.title}</p>
+                {ctx.relevant_files.length > 0 ? (
+                  <p className="context-card-files">
+                    {String(ctx.relevant_files.length)} file(s)
+                  </p>
+                ) : null}
+                {ctx.consumed_by.length > 0 ? (
+                  <div className="context-card-consumers">
+                    {ctx.consumed_by.map((id) => (
+                      <span key={id} className="context-consumer-chip">{id}</span>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Health helpers (Step 7)
+// ---------------------------------------------------------------------------
+
+function healthColor(score: number): string {
+  if (score >= 70) return "#4caf50";
+  if (score >= 40) return "#ff9800";
+  return "#f44336";
+}
+
+function trendArrow(trend: TrendDirection): string {
+  if (trend === "up") return "\u2191";
+  if (trend === "down") return "\u2193";
+  return "\u2192";
+}
+
+// ---------------------------------------------------------------------------
 // Page
 // ---------------------------------------------------------------------------
 
@@ -1000,6 +1122,24 @@ export function ProjectDashboardPage() {
     enabled: safeProjectId.length > 0,
     refetchInterval: 10_000,
   });
+
+  const graphQuery = useQuery({
+    queryKey: projectQueryKeys.graph.detail(safeProjectId),
+    queryFn: () => getProjectGraph(safeProjectId),
+    enabled: safeProjectId.length > 0,
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+  });
+
+  // Build dept → NodeAssessment map from graph data
+  const deptHealthMap: Record<string, NodeAssessment> = {};
+  if (graphQuery.data?.nodes) {
+    for (const node of graphQuery.data.nodes) {
+      if (node.node_type === "department") {
+        deptHealthMap[node.id] = node.assessment;
+      }
+    }
+  }
 
   if (!safeProjectId) {
     return (
@@ -1143,6 +1283,9 @@ export function ProjectDashboardPage() {
         proposals={pendingProposals}
       />
 
+      {/* Shared Contexts (Step 5) */}
+      <SharedContextSection projectId={safeProjectId} />
+
       {/* Add Department Form */}
       {showAddDept && (
         <section style={{ marginBottom: "16px" }}>
@@ -1203,6 +1346,7 @@ export function ProjectDashboardPage() {
                   onPause={() => pauseMutation.mutate(dept.id)}
                   onResume={() => resumeMutation.mutate(dept.id)}
                   isPauseResumeLoading={pauseMutation.isPending || resumeMutation.isPending}
+                  healthAssessment={deptHealthMap[dept.id]}
                 />
               );
             })}

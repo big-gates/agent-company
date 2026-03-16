@@ -436,6 +436,20 @@ export interface ProjectDirectionGraph {
   computed_at: string;
 }
 
+// === Patrol ===
+
+export interface PatrolSuggestion {
+  title: string;
+  description: string;
+  estimated_impact: Impact;
+  suggestion_type: string;
+}
+
+export interface PatrolResult {
+  suggestions_count: number;
+  proposals_created: number;
+}
+
 // === WebSocket Events ===
 
 export type WsEvent =
@@ -508,4 +522,11 @@ export type WsEvent =
       tasksCreated: number;
     }
   | { type: "department:paused"; projectId: string; departmentId: string }
-  | { type: "department:resumed"; projectId: string; departmentId: string };
+  | { type: "department:resumed"; projectId: string; departmentId: string }
+  | {
+      type: "impact:detected";
+      projectId: string;
+      sourceDepartmentId: string;
+      description: string;
+      affectedFiles: string[];
+    };

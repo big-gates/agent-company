@@ -117,6 +117,9 @@ export const useExecutionStore = create<ExecutionState>()(
               }
               return { recentEvents };
             }
+            case "impact:detected": {
+              return { recentEvents };
+            }
             case "department:paused": {
               const loopStatuses = { ...state.loopStatuses };
               loopStatuses[event.departmentId] = "paused";
