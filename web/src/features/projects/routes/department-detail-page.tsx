@@ -343,9 +343,18 @@ function TaskRow({ task, agents, outputLines, startedAt, lastActivityAt, lastAct
   const assignedAgent = agents.find((a) => a.id === task.assigned_agent_id);
   const canRetry = task.status === "failed" || task.status === "cancelled";
   const isRunning = task.status === "running";
+  const isCompleted = task.status === "completed";
   const now = useNowTick(isRunning);
   const elapsed = isRunning && startedAt && startedAt > 0 ? now - startedAt : 0;
   const isStale = isRunning && lastActivityAt && lastActivityAt > 0 ? now - lastActivityAt > STALE_THRESHOLD_MS : false;
+  const [logExpanded, setLogExpanded] = useState(false);
+  const [logFilter, setLogFilter] = useState("");
+  const [resultExpanded, setResultExpanded] = useState(false);
+
+  const hasOutput = outputLines && outputLines.length > 0;
+  const filteredLines = hasOutput && logFilter
+    ? outputLines.filter((line) => line.toLowerCase().includes(logFilter.toLowerCase()))
+    : outputLines;
 
   return (
     <div className="task-row">
@@ -363,6 +372,11 @@ function TaskRow({ task, agents, outputLines, startedAt, lastActivityAt, lastAct
               {formatElapsed(elapsed)}
             </span>
           ) : null}
+          {task.result?.duration_sec != null ? (
+            <span className="task-elapsed completed">
+              {formatElapsed(task.result.duration_sec * 1000)}
+            </span>
+          ) : null}
         </div>
         {task.description && task.description !== task.title ? (
           <p className="task-row-desc">{task.description}</p>
@@ -371,17 +385,76 @@ function TaskRow({ task, agents, outputLines, startedAt, lastActivityAt, lastAct
           <p className={`task-activity-msg${isStale ? " stale" : ""}`}>{lastActivityMessage}</p>
         ) : null}
         {isRunning && isStale && !lastActivityMessage ? (
-          <p className="task-activity-msg stale">응답을 기다리고 있어요…</p>
+          <p className="task-activity-msg stale">Waiting for response...</p>
         ) : null}
-        {task.result?.summary ? (
+
+        {/* Completed task result detail view */}
+        {isCompleted && task.result ? (
+          <div className="task-result-detail">
+            <p className="task-row-result">{task.result.summary}</p>
+            {task.result.files_changed.length > 0 ? (
+              <div className="task-result-files">
+                <button
+                  type="button"
+                  className="task-result-toggle"
+                  onClick={() => setResultExpanded((prev) => !prev)}
+                >
+                  {resultExpanded ? "Hide" : "Show"} {String(task.result.files_changed.length)} changed file(s)
+                </button>
+                {resultExpanded ? (
+                  <ul className="task-result-file-list">
+                    {task.result.files_changed.map((f) => (
+                      <li key={f}><code>{f}</code></li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {/* Failed task result */}
+        {!isCompleted && task.result?.summary ? (
           <p className="task-row-result">{task.result.summary}</p>
         ) : null}
-        {isRunning && outputLines && outputLines.length > 0 ? (
+
+        {/* Log viewer with search and collapse */}
+        {(isRunning || logExpanded) && hasOutput ? (
           <div className="task-output-viewer">
-            <pre>
-              {outputLines.join("\n")}
+            <div className="task-output-toolbar">
+              <input
+                type="text"
+                className="task-output-search"
+                placeholder="Filter logs..."
+                value={logFilter}
+                onChange={(e) => setLogFilter(e.target.value)}
+              />
+              <span className="task-output-count">
+                {String(filteredLines?.length ?? 0)} line(s)
+              </span>
+              <button
+                type="button"
+                className="task-output-toggle"
+                onClick={() => setLogExpanded((prev) => !prev)}
+              >
+                {logExpanded ? "Collapse" : "Expand"}
+              </button>
+            </div>
+            <pre className="task-output-pre">
+              {(filteredLines ?? []).join("\n")}
             </pre>
           </div>
+        ) : null}
+
+        {/* Toggle for completed task logs */}
+        {!isRunning && hasOutput && !logExpanded ? (
+          <button
+            type="button"
+            className="task-output-expand-btn"
+            onClick={() => setLogExpanded(true)}
+          >
+            Show execution logs ({String(outputLines.length)} lines)
+          </button>
         ) : null}
       </div>
       <div className="task-row-meta">

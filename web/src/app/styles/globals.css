@@ -5226,3 +5226,345 @@ body {
 @keyframes chat-spin {
   to { transform: rotate(360deg); }
 }
+
+/* ===================================================================
+   Phase A: Control Center — Summary, Approval, Learning, Autonomy
+   =================================================================== */
+
+/* --- Summary Cards (Step 5) --- */
+
+.summary-cards-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.summary-card {
+  background: var(--ac-component-card-container, rgba(30, 41, 59, 0.7));
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  text-align: center;
+}
+
+.summary-card-value {
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--ac-ref-color-slate50, #f8fafc);
+}
+
+.summary-card-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ac-ref-color-slate400, #94a3b8);
+}
+
+/* --- Autonomy Level Selector (Step 4) --- */
+
+.autonomy-selector {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.autonomy-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ac-ref-color-slate300, #cbd5e1);
+  white-space: nowrap;
+}
+
+.autonomy-select {
+  background: rgba(30, 41, 59, 0.8);
+  color: var(--ac-ref-color-slate100, #f1f5f9);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.autonomy-select:hover {
+  border-color: rgba(99, 102, 241, 0.5);
+}
+
+/* --- Approval Gate Section (Step 1) --- */
+
+.approval-gate-section {
+  margin-bottom: 20px;
+}
+
+.section-heading {
+  margin: 0 0 12px 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: #ff9800;
+}
+
+.approval-cards {
+  display: grid;
+  gap: 12px;
+}
+
+.approval-card {
+  padding: 14px;
+}
+
+.approval-card-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.impact-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: #fff;
+}
+
+.approval-card-title {
+  font-size: 14px;
+}
+
+.approval-card-desc {
+  margin: 0 0 8px 0;
+  font-size: 13px;
+  color: var(--ac-ref-color-slate300, #cbd5e1);
+}
+
+.approval-card-meta {
+  display: flex;
+  gap: 16px;
+  font-size: 12px;
+  color: var(--ac-ref-color-slate400, #94a3b8);
+  margin-bottom: 10px;
+}
+
+.approval-card-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.approval-comment-input {
+  flex: 1;
+  min-width: 0;
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 12px;
+  color: var(--ac-ref-color-slate100, #f1f5f9);
+}
+
+.approval-comment-input::placeholder {
+  color: var(--ac-ref-color-slate500, #64748b);
+}
+
+/* --- Learning Insights Section (Step 2) --- */
+
+.learning-section {
+  margin-top: 20px;
+}
+
+.learning-stats-row {
+  display: flex;
+  gap: 24px;
+  margin-bottom: 14px;
+}
+
+.learning-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.learning-stat-value {
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--ac-ref-color-slate50, #f8fafc);
+}
+
+.learning-stat-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ac-ref-color-slate400, #94a3b8);
+}
+
+.insights-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.insight-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.insight-item:last-child {
+  border-bottom: none;
+}
+
+.insight-type-badge {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #fff;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.insight-description {
+  flex: 1;
+  font-size: 13px;
+  color: var(--ac-ref-color-slate200, #e2e8f0);
+  min-width: 0;
+}
+
+.insight-evidence {
+  font-size: 11px;
+  color: var(--ac-ref-color-slate400, #94a3b8);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* --- Task Output Viewer Improvements (Step 3) --- */
+
+.task-output-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.task-output-search {
+  flex: 1;
+  min-width: 0;
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-size: 11px;
+  color: #c9d1d9;
+  font-family: inherit;
+}
+
+.task-output-search::placeholder {
+  color: #6e7681;
+}
+
+.task-output-count {
+  font-size: 10px;
+  color: #6e7681;
+  white-space: nowrap;
+}
+
+.task-output-toggle {
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 10px;
+  color: #8b949e;
+  cursor: pointer;
+}
+
+.task-output-toggle:hover {
+  color: #c9d1d9;
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+.task-output-pre {
+  margin: 0;
+  font-family: "JetBrains Mono", "Fira Code", "Cascadia Code", monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #c9d1d9;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.task-output-expand-btn {
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 11px;
+  color: #8b949e;
+  cursor: pointer;
+  margin-top: 6px;
+}
+
+.task-output-expand-btn:hover {
+  color: #c9d1d9;
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+/* Task result detail view */
+
+.task-result-detail {
+  margin-top: 6px;
+}
+
+.task-result-files {
+  margin-top: 4px;
+}
+
+.task-result-toggle {
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-size: 12px;
+  color: var(--ac-ref-color-indigo400, #818cf8);
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.task-result-toggle:hover {
+  color: var(--ac-ref-color-indigo300, #a5b4fc);
+}
+
+.task-result-file-list {
+  margin: 4px 0 0 0;
+  padding-left: 16px;
+  font-size: 12px;
+  color: var(--ac-ref-color-slate300, #cbd5e1);
+  list-style: none;
+}
+
+.task-result-file-list li {
+  padding: 1px 0;
+}
+
+.task-result-file-list code {
+  font-size: 11px;
+  background: rgba(255, 255, 255, 0.05);
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+
+.task-elapsed.completed {
+  color: var(--ac-ref-color-slate400, #94a3b8);
+}

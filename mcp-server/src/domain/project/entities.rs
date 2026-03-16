@@ -31,6 +31,8 @@ pub struct ProjectSettings {
     pub cross_department_sharing: bool,
     pub notification_level: NotificationLevel,
     pub orchestrator: OrchestratorConfig,
+    /// Autonomy level (0-4): 0=manual, 1=result-only approval, 2=threshold, 3=auto-with-review, 4=full-auto
+    pub autonomy_level: u8,
 }
 
 impl Default for ProjectSettings {
@@ -40,6 +42,7 @@ impl Default for ProjectSettings {
             cross_department_sharing: true,
             notification_level: NotificationLevel::Important,
             orchestrator: OrchestratorConfig::default(),
+            autonomy_level: 0,
         }
     }
 }
@@ -342,6 +345,7 @@ mod tests {
         assert!(settings.orchestrator.enabled);
         assert_eq!(settings.orchestrator.agent_type, AgentType::Claude);
         assert!(settings.orchestrator.model_override.is_none());
+        assert_eq!(settings.autonomy_level, 0);
     }
 
     #[test]
@@ -364,6 +368,7 @@ mod tests {
         let settings: ProjectSettings = serde_json::from_str(json).unwrap();
         assert!(settings.orchestrator.enabled);
         assert_eq!(settings.orchestrator.agent_type, AgentType::Claude);
+        assert_eq!(settings.autonomy_level, 0);
     }
 
     #[test]

@@ -14,7 +14,11 @@ export interface ProjectSettings {
   cross_department_sharing: boolean;
   notification_level: NotificationLevel;
   orchestrator: OrchestratorConfig;
+  autonomy_level: AutonomyLevel;
 }
+
+/** 0=Manual, 1=Result-only approval, 2=Threshold, 3=Auto-with-review, 4=Full-auto */
+export type AutonomyLevel = 0 | 1 | 2 | 3 | 4;
 
 export interface OrchestratorConfig {
   enabled: boolean;
@@ -233,11 +237,15 @@ export interface ApproveProposalRequest {
 }
 
 export interface DashboardSummary {
-  project: { id: string; name: string };
+  project: { id: string; name: string; settings?: ProjectSettings };
   departments: DepartmentOverview[];
   pending_proposals: number;
   active_tasks: number;
   completed_tasks_today: number;
+  total_tasks?: number;
+  failed_tasks?: number;
+  total_agents?: number;
+  working_agents?: number;
 }
 
 export interface DepartmentOverview {

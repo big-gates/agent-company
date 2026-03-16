@@ -5,19 +5,26 @@ import { useState, useCallback, useEffect } from "react";
 import {
   getDashboardSummary,
   listProposals,
+  approveProposal,
+  rejectProposal,
   createDepartment,
   deleteDepartment,
   updateAgent,
+  updateProject,
   startProjectExecution,
   getExecutionStatus,
+  getLearningInsights,
 } from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
 import type {
   AgentOverview,
   AgentType,
+  AutonomyLevel,
   CreateDepartmentRequest,
   DepartmentCategory,
   DepartmentOverview,
+  LearningInsight,
+  Proposal,
   WsEvent,
 } from "@/shared/types/project-types";
 import { PageShell } from "@/shared/ui/components/page-shell";
@@ -55,6 +62,29 @@ const AGENT_TYPE_OPTIONS: readonly AgentType[] = [
   "gemini",
 ] as const;
 
+const AUTONOMY_LABELS: Record<AutonomyLevel, { label: string; description: string }> = {
+  0: { label: "L0: Manual", description: "Every step requires human approval" },
+  1: { label: "L1: Result-only", description: "Agents execute autonomously, humans approve final results" },
+  2: { label: "L2: Threshold", description: "Auto-approve below cost/risk threshold, flag high-impact" },
+  3: { label: "L3: Auto + Review", description: "Full auto-execution with post-hoc human review" },
+  4: { label: "L4: Full Auto", description: "Fully autonomous — no human approval required" },
+};
+
+const INSIGHT_TYPE_LABELS: Record<LearningInsight["insight_type"], { label: string; color: string }> = {
+  failure_pattern: { label: "Failure Pattern", color: "#f44336" },
+  success_pattern: { label: "Success Pattern", color: "#4caf50" },
+  file_hotspot: { label: "File Hotspot", color: "#ff9800" },
+  duration_anomaly: { label: "Duration Anomaly", color: "#2196f3" },
+  cross_department_correlation: { label: "Cross-Dept", color: "#9c27b0" },
+};
+
+const IMPACT_COLORS: Record<string, string> = {
+  critical: "#f44336",
+  high: "#ff9800",
+  medium: "#2196f3",
+  low: "#9e9e9e",
+};
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -89,6 +119,285 @@ function useNowTick(enabled: boolean, intervalMs = 1000): number {
     return () => clearInterval(id);
   }, [enabled, intervalMs]);
   return now;
+}
+
+// ---------------------------------------------------------------------------
+// Summary Cards (Step 5)
+// ---------------------------------------------------------------------------
+
+function SummaryCards({
+  activeTasks,
+  completedToday,
+  totalTasks,
+  failedTasks,
+  totalAgents,
+  workingAgents,
+  pendingProposals,
+}: {
+  activeTasks: number;
+  completedToday: number;
+  totalTasks: number;
+  failedTasks: number;
+  totalAgents: number;
+  workingAgents: number;
+  pendingProposals: number;
+}) {
+  return (
+    <div className="summary-cards-row">
+      <div className="summary-card">
+        <span className="summary-card-value">{String(activeTasks)}</span>
+        <span className="summary-card-label">In Progress</span>
+      </div>
+      <div className="summary-card">
+        <span className="summary-card-value">{String(completedToday)}</span>
+        <span className="summary-card-label">Completed Today</span>
+      </div>
+      <div className="summary-card">
+        <span className="summary-card-value" style={{ color: failedTasks > 0 ? "#f44336" : undefined }}>
+          {String(failedTasks)}
+        </span>
+        <span className="summary-card-label">Failed</span>
+      </div>
+      <div className="summary-card">
+        <span className="summary-card-value">{String(totalTasks)}</span>
+        <span className="summary-card-label">Total Tasks</span>
+      </div>
+      <div className="summary-card">
+        <span className="summary-card-value">
+          {String(workingAgents)}/{String(totalAgents)}
+        </span>
+        <span className="summary-card-label">Agents Active</span>
+      </div>
+      <div className="summary-card" style={{ borderColor: pendingProposals > 0 ? "#ff9800" : undefined }}>
+        <span className="summary-card-value" style={{ color: pendingProposals > 0 ? "#ff9800" : undefined }}>
+          {String(pendingProposals)}
+        </span>
+        <span className="summary-card-label">Pending Approvals</span>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Autonomy Level Selector (Step 4)
+// ---------------------------------------------------------------------------
+
+function AutonomyLevelSelector({
+  projectId,
+  currentLevel,
+}: {
+  projectId: string;
+  currentLevel: AutonomyLevel;
+}) {
+  const queryClient = useQueryClient();
+  const mutation = useMutation({
+    mutationFn: (level: AutonomyLevel) =>
+      updateProject(projectId, {
+        settings: { autonomy_level: level } as never,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.dashboard.summary(projectId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.projects.detail(projectId),
+      });
+    },
+  });
+
+  return (
+    <div className="autonomy-selector">
+      <label htmlFor="autonomy-level" className="autonomy-label">
+        Autonomy
+      </label>
+      <select
+        id="autonomy-level"
+        className="autonomy-select"
+        value={currentLevel}
+        onChange={(e) => mutation.mutate(Number(e.target.value) as AutonomyLevel)}
+        disabled={mutation.isPending}
+        title={AUTONOMY_LABELS[currentLevel].description}
+      >
+        {([0, 1, 2, 3, 4] as const).map((level) => (
+          <option key={level} value={level}>
+            {AUTONOMY_LABELS[level].label}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Approval Gate Section (Step 1)
+// ---------------------------------------------------------------------------
+
+function ApprovalGateSection({
+  projectId,
+  proposals,
+}: {
+  projectId: string;
+  proposals: Proposal[];
+}) {
+  const queryClient = useQueryClient();
+  const [comments, setComments] = useState<Record<string, string>>({});
+
+  const approveMutation = useMutation({
+    mutationFn: ({ proposalId, comment }: { proposalId: string; comment?: string }) =>
+      approveProposal(projectId, proposalId, comment ? { comment } : undefined),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: projectQueryKeys.proposals.all(projectId) });
+      void queryClient.invalidateQueries({ queryKey: projectQueryKeys.dashboard.summary(projectId) });
+    },
+  });
+
+  const rejectMutation = useMutation({
+    mutationFn: (proposalId: string) => rejectProposal(projectId, proposalId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: projectQueryKeys.proposals.all(projectId) });
+      void queryClient.invalidateQueries({ queryKey: projectQueryKeys.dashboard.summary(projectId) });
+    },
+  });
+
+  if (proposals.length === 0) return null;
+
+  return (
+    <section className="approval-gate-section">
+      <h3 className="section-heading">
+        Pending Approvals ({String(proposals.length)})
+      </h3>
+      <div className="approval-cards">
+        {proposals.map((p) => (
+          <div key={p.id} className="approval-card section-card">
+            <div className="approval-card-header">
+              <span
+                className="impact-badge"
+                style={{ backgroundColor: IMPACT_COLORS[p.estimated_impact] ?? "#9e9e9e" }}
+              >
+                {p.estimated_impact}
+              </span>
+              <strong className="approval-card-title">{p.title}</strong>
+            </div>
+            {p.description ? (
+              <p className="approval-card-desc">{p.description}</p>
+            ) : null}
+            <div className="approval-card-meta">
+              <span>From: {p.source_department_id.slice(0, 8)}...</span>
+              <span>To: {p.target_department_ids.length} dept(s)</span>
+            </div>
+            <div className="approval-card-actions">
+              <input
+                type="text"
+                className="approval-comment-input"
+                placeholder="Comment (optional)"
+                value={comments[p.id] ?? ""}
+                onChange={(e) => setComments((prev) => ({ ...prev, [p.id]: e.target.value }))}
+              />
+              <button
+                type="button"
+                className="button small"
+                disabled={approveMutation.isPending || rejectMutation.isPending}
+                onClick={() => approveMutation.mutate({
+                  proposalId: p.id,
+                  comment: comments[p.id]?.trim() || undefined,
+                })}
+              >
+                Approve
+              </button>
+              <button
+                type="button"
+                className="button danger small"
+                disabled={approveMutation.isPending || rejectMutation.isPending}
+                onClick={() => rejectMutation.mutate(p.id)}
+              >
+                Reject
+              </button>
+            </div>
+            {(approveMutation.isError || rejectMutation.isError) ? (
+              <p style={{ color: "var(--md-sys-color-error, red)", margin: "4px 0 0", fontSize: "12px" }}>
+                Action failed. Please try again.
+              </p>
+            ) : null}
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Learning Insights Section (Step 2)
+// ---------------------------------------------------------------------------
+
+function LearningInsightsSection({
+  projectId,
+  departments,
+}: {
+  projectId: string;
+  departments: DepartmentOverview[];
+}) {
+  const insightsQuery = useQuery({
+    queryKey: projectQueryKeys.learning.insights(projectId),
+    queryFn: () => getLearningInsights(projectId),
+    enabled: projectId.length > 0,
+    refetchInterval: 30_000,
+  });
+
+  const insights = insightsQuery.data?.insights ?? [];
+  const totalAgents = departments.reduce((sum, d) => sum + d.agents.length, 0);
+  const totalCompletedToday = departments.reduce(
+    (sum, d) => sum + d.agents.reduce((s, a) => s + a.tasks_completed_today, 0),
+    0,
+  );
+
+  return (
+    <section className="section-card learning-section">
+      <h3 style={{ margin: "0 0 12px 0" }}>Learning Insights</h3>
+
+      <div className="learning-stats-row">
+        <div className="learning-stat">
+          <span className="learning-stat-value">{String(totalAgents)}</span>
+          <span className="learning-stat-label">Agents</span>
+        </div>
+        <div className="learning-stat">
+          <span className="learning-stat-value">{String(totalCompletedToday)}</span>
+          <span className="learning-stat-label">Tasks Today</span>
+        </div>
+        <div className="learning-stat">
+          <span className="learning-stat-value">{String(insights.length)}</span>
+          <span className="learning-stat-label">Insights</span>
+        </div>
+      </div>
+
+      {insightsQuery.isPending ? (
+        <p style={{ color: "#999", fontSize: "13px" }}>Loading insights...</p>
+      ) : insights.length === 0 ? (
+        <p style={{ color: "#999", fontSize: "13px" }}>
+          No insights yet. Complete more tasks to generate learning data.
+        </p>
+      ) : (
+        <div className="insights-list">
+          {insights.slice(0, 5).map((insight) => {
+            const meta = INSIGHT_TYPE_LABELS[insight.insight_type];
+            return (
+              <div key={insight.id} className="insight-item">
+                <span
+                  className="insight-type-badge"
+                  style={{ backgroundColor: meta.color }}
+                >
+                  {meta.label}
+                </span>
+                <span className="insight-description">{insight.description}</span>
+                <span className="insight-evidence">
+                  {String(insight.evidence_count)} evidence(s)
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -135,7 +444,7 @@ function DeptRunningInfo({
         {activityMsg ? (
           <span className="dept-card-activity-msg">{activityMsg}</span>
         ) : isStale ? (
-          <span className="dept-card-activity-msg stale">응답을 기다리고 있어요…</span>
+          <span className="dept-card-activity-msg stale">Waiting for response...</span>
         ) : null}
       </div>
     </div>
@@ -604,8 +913,18 @@ export function ProjectDashboardPage() {
   const summary = dashboardQuery.data;
   const pendingProposals = proposalsQuery.data?.filter(
     (p) => p.status === "pending",
+  ) ?? [];
+  const pendingCount = pendingProposals.length || summary.pending_proposals;
+
+  // Compute derived stats
+  const totalAgents = summary.departments.reduce((sum, d) => sum + d.agents.length, 0);
+  const workingAgents = summary.departments.reduce(
+    (sum, d) => sum + d.agents.filter((a) => a.status === "working").length,
+    0,
   );
-  const pendingCount = pendingProposals?.length ?? summary.pending_proposals;
+  const totalTasks = summary.total_tasks ?? summary.active_tasks + summary.completed_tasks_today;
+  const failedTasks = summary.failed_tasks ?? 0;
+  const autonomyLevel: AutonomyLevel = (summary.project.settings?.autonomy_level ?? 0) as AutonomyLevel;
 
   function toggleTargetDepartment(deptId: string) {
     setSelectedDeptIds((prev) => {
@@ -634,9 +953,13 @@ export function ProjectDashboardPage() {
     />
     <PageShell
       title={summary.project.name}
-      description={`Active tasks: ${String(summary.active_tasks)} | Completed today: ${String(summary.completed_tasks_today)}`}
+      description={AUTONOMY_LABELS[autonomyLevel].description}
       actions={
-        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+          <AutonomyLevelSelector
+            projectId={safeProjectId}
+            currentLevel={autonomyLevel}
+          />
           <button
             className={`button${executionStore.isRunning ? " secondary" : ""}`}
             onClick={() => startMutation.mutate()}
@@ -671,6 +994,23 @@ export function ProjectDashboardPage() {
         </div>
       }
     >
+      {/* Summary Cards (Step 5) */}
+      <SummaryCards
+        activeTasks={summary.active_tasks}
+        completedToday={summary.completed_tasks_today}
+        totalTasks={totalTasks}
+        failedTasks={failedTasks}
+        totalAgents={totalAgents}
+        workingAgents={workingAgents}
+        pendingProposals={pendingCount}
+      />
+
+      {/* Approval Gate (Step 1) */}
+      <ApprovalGateSection
+        projectId={safeProjectId}
+        proposals={pendingProposals}
+      />
+
       {/* Add Department Form */}
       {showAddDept && (
         <section style={{ marginBottom: "16px" }}>
@@ -733,6 +1073,12 @@ export function ProjectDashboardPage() {
           </div>
         )}
       </section>
+
+      {/* Learning Insights (Step 2) */}
+      <LearningInsightsSection
+        projectId={safeProjectId}
+        departments={summary.departments}
+      />
 
     </PageShell>
     </>
