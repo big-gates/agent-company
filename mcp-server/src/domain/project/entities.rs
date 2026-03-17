@@ -42,6 +42,9 @@ pub struct ProjectSettings {
     /// Auto-execution policy for Level 3+ autonomy
     #[serde(default)]
     pub auto_execution_policy: AutoExecutionPolicy,
+    /// GitHub integration config
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_config: Option<GitHubConfig>,
 }
 
 fn default_risk_threshold() -> f64 {
@@ -59,6 +62,7 @@ impl Default for ProjectSettings {
             risk_score_threshold: default_risk_threshold(),
             model_routing: std::collections::HashMap::new(),
             auto_execution_policy: AutoExecutionPolicy::default(),
+            github_config: None,
         }
     }
 }
@@ -72,6 +76,59 @@ pub struct ModelRoutingRule {
     pub preferred_model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_type: Option<ProviderType>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_config: Option<ProviderConfig>,
+}
+
+// ---------------------------------------------------------------------------
+// ProviderType
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderType {
+    Cli,
+    Http,
+}
+
+impl Default for ProviderType {
+    fn default() -> Self {
+        Self::Cli
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ProviderConfig
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProviderConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// GitHubConfig
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GitHubConfig {
+    /// Repository in "owner/repo" format
+    pub repo: String,
+    pub token: String,
+    #[serde(default = "default_poll_interval")]
+    pub poll_interval_sec: u64,
+    /// Maps issue label → department_id
+    #[serde(default)]
+    pub label_routing: std::collections::HashMap<String, String>,
+}
+
+fn default_poll_interval() -> u64 {
+    300
 }
 
 // ---------------------------------------------------------------------------

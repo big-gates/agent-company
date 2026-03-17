@@ -47,6 +47,9 @@ import { ChatOverlay } from "../ui/chat-overlay";
 import { CollaborationFlow } from "../ui/collaboration-flow";
 import { ExecutionTimeline } from "../ui/execution-timeline";
 import { NotificationCenter } from "../ui/notification-center";
+import { CostDashboard } from "../ui/cost-dashboard";
+import { PerformanceMetrics } from "../ui/performance-metrics";
+import { BenchmarkResults } from "../ui/benchmark-results";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -98,6 +101,42 @@ const IMPACT_COLORS: Record<string, string> = {
   medium: "#2196f3",
   low: "#9e9e9e",
 };
+
+// ---------------------------------------------------------------------------
+// CollapsibleSection
+// ---------------------------------------------------------------------------
+
+function CollapsibleSection({ title, children }: { title: string; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <section style={{ marginTop: "16px" }}>
+      <button
+        onClick={() => setOpen((prev) => !prev)}
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: "8px",
+          width: "100%",
+          padding: "10px 14px",
+          border: "none",
+          borderRadius: "8px",
+          background: "rgba(255,255,255,0.04)",
+          color: "var(--md-sys-color-on-surface, #e6e0e9)",
+          fontSize: "0.875rem",
+          fontWeight: 600,
+          cursor: "pointer",
+          textAlign: "left",
+        }}
+      >
+        <span style={{ transform: open ? "rotate(90deg)" : "rotate(0deg)", transition: "transform 0.2s", display: "inline-block" }}>
+          {"\u25B6"}
+        </span>
+        {title}
+      </button>
+      {open ? <div style={{ marginTop: "12px" }}>{children}</div> : null}
+    </section>
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -1718,6 +1757,19 @@ export function ProjectDashboardPage() {
         projectId={safeProjectId}
         departments={summary.departments}
       />
+
+      {/* Cost & Performance Analytics */}
+      <CollapsibleSection title="Cost Dashboard">
+        <CostDashboard projectId={safeProjectId} />
+      </CollapsibleSection>
+
+      <CollapsibleSection title="Performance Metrics">
+        <PerformanceMetrics projectId={safeProjectId} />
+      </CollapsibleSection>
+
+      <CollapsibleSection title="Benchmarks">
+        <BenchmarkResults projectId={safeProjectId} />
+      </CollapsibleSection>
 
       {/* Spacer so content isn't hidden behind the fixed ChatOverlay */}
       <div style={{ height: "140px" }} aria-hidden />

@@ -282,6 +282,85 @@ def ingest_code(
         console.print(f"[green]✓ 코드 파싱 완료 — {len(chunks)}개 청크 추출[/green]")
 
 
+@app.command(name="ingest-deps")
+def ingest_deps(
+    source_dir: str = typer.Option(..., "--source-dir", "-s", help="소스 코드 디렉토리 경로"),
+    output: str = typer.Option("data/dependency_graph.json", "--output", "-o", help="출력 JSON 경로"),
+) -> None:
+    """소스 코드에서 의존성 그래프(import/use, 함수 호출)를 추출합니다."""
+    from dependency_graph import extract_and_save
+
+    console.print(f"\n[bold]RAG Engine — 의존성 그래프 추출[/bold]")
+    console.print(f"  소스 디렉토리: [cyan]{source_dir}[/cyan]")
+    console.print(f"  출력 경로: [cyan]{output}[/cyan]\n")
+
+    try:
+        graph = extract_and_save(source_dir, output)
+    except Exception as e:
+        console.print(f"[red]오류: {e}[/red]")
+        raise typer.Exit(1)
+
+    import_count = sum(len(v) for v in graph.imports.values())
+    call_count = sum(len(v) for v in graph.calls.values())
+    file_count = len(graph.imports)
+
+    table = Table(title="의존성 그래프 결과", show_header=True)
+    table.add_column("항목", style="cyan")
+    table.add_column("수", justify="right")
+    table.add_row("분석 파일", str(file_count))
+    table.add_row("Import 관계", str(import_count))
+    table.add_row("함수 호출 관계", str(call_count))
+    console.print(table)
+
+    console.print(f"\n[green]✓ 의존성 그래프 저장 완료 — {output}[/green]")
+
+
+@app.command(name="map-tests")
+def map_tests(
+    source_dir: str = typer.Option(..., "--source-dir", "-s", help="소스 코드 디렉토리 경로"),
+    output: str = typer.Option("data/test_source_map.json", "--output", "-o", help="출력 JSON 경로"),
+) -> None:
+    """테스트 파일과 소스 파일 간의 매핑을 생성합니다."""
+    from test_source_mapper import extract_and_save
+
+    console.print(f"\n[bold]RAG Engine — 테스트-소스 매핑[/bold]")
+    console.print(f"  소스 디렉토리: [cyan]{source_dir}[/cyan]")
+    console.print(f"  출력 경로: [cyan]{output}[/cyan]\n")
+
+    try:
+        mapping = extract_and_save(source_dir, output)
+    except Exception as e:
+        console.print(f"[red]오류: {e}[/red]")
+        raise typer.Exit(1)
+
+    verified = sum(1 for v in mapping.values() if v.get("verified"))
+    unverified = len(mapping) - verified
+
+    table = Table(title="테스트-소스 매핑 결과", show_header=True)
+    table.add_column("항목", style="cyan")
+    table.add_column("수", justify="right")
+    table.add_row("테스트 파일", str(len(mapping)))
+    table.add_row("매핑 확인됨", str(verified))
+    table.add_row("후보만 있음", str(unverified))
+    console.print(table)
+
+    # Show per-language breakdown
+    lang_counts: dict[str, int] = {}
+    for v in mapping.values():
+        lang = v.get("language", "unknown")
+        lang_counts[lang] = lang_counts.get(lang, 0) + 1
+
+    if lang_counts:
+        lang_table = Table(title="언어별 테스트 파일", show_header=True)
+        lang_table.add_column("언어", style="cyan")
+        lang_table.add_column("수", justify="right")
+        for lang, count in sorted(lang_counts.items()):
+            lang_table.add_row(lang, str(count))
+        console.print(lang_table)
+
+    console.print(f"\n[green]✓ 테스트-소스 매핑 저장 완료 — {output}[/green]")
+
+
 @app.command()
 def status() -> None:
     """인덱스 상태 및 프로바이더 정보를 출력합니다."""

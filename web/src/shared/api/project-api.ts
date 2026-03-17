@@ -488,6 +488,70 @@ export async function getProjectGraph(projectId: string) {
   );
 }
 
+// --- Cost Types ---
+
+export interface CostSummary {
+  total_cost: number;
+  avg_cost_per_task: number;
+  total_tasks: number;
+  cost_by_provider: Record<string, number>;
+}
+
+export interface ModelCostEntry {
+  model_name: string;
+  total_cost: number;
+  task_count: number;
+  success_rate: number;
+  avg_latency_ms: number;
+}
+
+export interface ModelCostResponse {
+  models: ModelCostEntry[];
+}
+
+export interface DepartmentDailyCost {
+  date: string;
+  cost: number;
+}
+
+export interface DepartmentCostEntry {
+  department_name: string;
+  department_id: string;
+  total_cost: number;
+  daily_costs: DepartmentDailyCost[];
+}
+
+export interface DepartmentCostResponse {
+  departments: DepartmentCostEntry[];
+}
+
+// --- Costs ---
+
+export async function getCostSummary(projectId: string): Promise<CostSummary> {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<CostSummary>(
+    `/api/v1/projects/${encoded}/costs`,
+  );
+}
+
+export async function getCostsByDepartment(
+  projectId: string,
+): Promise<DepartmentCostResponse> {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<DepartmentCostResponse>(
+    `/api/v1/projects/${encoded}/costs/by-department`,
+  );
+}
+
+export async function getCostsByModel(
+  projectId: string,
+): Promise<ModelCostResponse> {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<ModelCostResponse>(
+    `/api/v1/projects/${encoded}/costs/by-model`,
+  );
+}
+
 // --- Migration ---
 
 export interface MigrationStatus {

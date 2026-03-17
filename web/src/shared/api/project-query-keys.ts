@@ -74,4 +74,16 @@ export const projectQueryKeys = {
     history: (projectId: string) =>
       ["projects", projectId, "execution", "history"] as const,
   },
+  costs: {
+    summary: (projectId: string) =>
+      ["projects", projectId, "costs", "summary"] as const,
+    byDepartment: (projectId: string) =>
+      ["projects", projectId, "costs", "by-department"] as const,
+    byModel: (projectId: string) =>
+      ["projects", projectId, "costs", "by-model"] as const,
+  },
+  benchmarks: {
+    results: (projectId: string) =>
+      ["projects", projectId, "benchmarks", "results"] as const,
+  },
 };

@@ -92,6 +92,11 @@ fn project_routes() -> Router<AppState> {
         .route("/{project_id}/execution/history", get(execution_history))
         .route("/{project_id}/webhooks/intake", post(webhook_intake))
         .route("/{project_id}/autonomy/metrics", get(get_autonomy_metrics))
+        .route("/{project_id}/costs", get(get_costs))
+        .route("/{project_id}/costs/by-department", get(get_costs_by_department))
+        .route("/{project_id}/costs/by-model", get(get_costs_by_model))
+        .route("/{project_id}/integrations/github", post(configure_github))
+        .route("/{project_id}/integrations/github/status", get(get_github_status))
 }
 
 fn learning_routes() -> Router<AppState> {
@@ -1808,4 +1813,154 @@ async fn webhook_intake(
         })),
     )
         .into_response()
+}
+
+// ---------------------------------------------------------------------------
+// Cost tracking handlers
+// ---------------------------------------------------------------------------
+
+async fn get_costs(
+    Path(project_id): Path<String>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+    let tracker = crate::infrastructure::cost_tracker::CostTracker::new(base);
+    match tracker.get_summary(&project_id).await {
+        Ok(summary) => (StatusCode::OK, Json(json!(summary))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("{e}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn get_costs_by_department(
+    Path(project_id): Path<String>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+    let tracker = crate::infrastructure::cost_tracker::CostTracker::new(base);
+    match tracker.get_by_department(&project_id).await {
+        Ok(costs) => (StatusCode::OK, Json(json!(costs))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("{e}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn get_costs_by_model(
+    Path(project_id): Path<String>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+    let tracker = crate::infrastructure::cost_tracker::CostTracker::new(base);
+    match tracker.get_by_model(&project_id).await {
+        Ok(costs) => (StatusCode::OK, Json(json!(costs))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("{e}") })),
+        )
+            .into_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// GitHub integration handlers
+// ---------------------------------------------------------------------------
+
+async fn configure_github(
+    Path(project_id): Path<String>,
+    Json(config): Json<crate::domain::project::entities::GitHubConfig>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+    let store = ProjectStore::new(base);
+    let project = match store.get_project(&project_id).await {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "Project not found" })),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            error!("Failed to get project: {e}");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("{e}") })),
+            )
+                .into_response();
+        }
+    };
+
+    let mut updated = project;
+    updated.settings.github_config = Some(config);
+    updated.updated_at = Utc::now();
+
+    if let Err(e) = store.save_project(&updated).await {
+        error!("Failed to save project with GitHub config: {e}");
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("{e}") })),
+        )
+            .into_response();
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "status": "configured",
+            "repo": updated.settings.github_config.as_ref().map(|c| &c.repo),
+        })),
+    )
+        .into_response()
+}
+
+async fn get_github_status(
+    Path(project_id): Path<String>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+    let store = ProjectStore::new(base);
+    match store.get_project(&project_id).await {
+        Ok(Some(project)) => {
+            let configured = project.settings.github_config.is_some();
+            let repo = project
+                .settings
+                .github_config
+                .as_ref()
+                .map(|c| c.repo.clone());
+            let poll_interval = project
+                .settings
+                .github_config
+                .as_ref()
+                .map(|c| c.poll_interval_sec);
+            let label_count = project
+                .settings
+                .github_config
+                .as_ref()
+                .map(|c| c.label_routing.len())
+                .unwrap_or(0);
+
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "configured": configured,
+                    "repo": repo,
+                    "poll_interval_sec": poll_interval,
+                    "label_routing_count": label_count,
+                })),
+            )
+                .into_response()
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Project not found" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("{e}") })),
+        )
+            .into_response(),
+    }
 }
