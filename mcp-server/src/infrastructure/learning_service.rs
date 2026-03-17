@@ -95,6 +95,32 @@ impl LearningService {
             }
         }
 
+        // Trigger incremental code indexing if files were changed
+        if !episode.files_changed.is_empty() {
+            tokio::spawn(async move {
+                let result = tokio::process::Command::new("uv")
+                    .args([
+                        "run", "--project", "rag-engine",
+                        "rag-engine/cli.py", "ingest",
+                        "--domain", "code",
+                    ])
+                    .output()
+                    .await;
+                match result {
+                    Ok(output) if output.status.success() => {
+                        tracing::debug!("incremental code indexing completed");
+                    }
+                    Ok(output) => {
+                        let stderr = String::from_utf8_lossy(&output.stderr);
+                        tracing::debug!(stderr = %stderr, "code indexing returned non-zero");
+                    }
+                    Err(e) => {
+                        tracing::debug!(error = %e, "failed to run code indexing");
+                    }
+                }
+            });
+        }
+
         Ok(episode)
     }
 

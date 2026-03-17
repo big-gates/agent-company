@@ -246,6 +246,193 @@ def export_dataset(
     console.print("[bold green]Dataset export complete.[/]")
 
 
+@app.command(name="export-sft")
+def export_sft(
+    workdir: str = typer.Option(..., help="프로젝트 워크디렉토리 경로"),
+    limit: int = typer.Option(500, help="최대 에피소드 수"),
+) -> None:
+    """성공 에피소드를 SFT(instruction/input/output) 형식으로 변환한다."""
+    import json as json_mod
+
+    console.print(f"[bold blue]Loading episodes from {workdir}...[/]")
+    episodes = data_loader.load_episodes(workdir, limit=limit)
+
+    if not episodes:
+        console.print("[yellow]No episodes found. Run some tasks first.[/]")
+        raise typer.Exit(0)
+
+    output_dir = _resolve_output_dir(workdir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / "dataset-sft.jsonl"
+
+    count = 0
+    with open(output_path, "w", encoding="utf-8") as f:
+        for ep in episodes:
+            outcome = ep.get("outcome", {})
+            # Only include successful episodes
+            if not isinstance(outcome, dict):
+                continue
+            if "Success" not in str(outcome.get("type", outcome.get("Success", ""))) and "success" not in str(outcome).lower():
+                # Try checking for Success key directly
+                if "Summary" not in str(outcome) and "summary" not in str(outcome):
+                    continue
+
+            task_title = ep.get("task_title", "")
+            task_id = ep.get("task_id", "")
+            files_changed = ep.get("files_changed", [])
+            trajectory = ep.get("trajectory", [])
+
+            # Build instruction from task
+            instruction = task_title if task_title else f"Complete task {task_id}"
+
+            # Build input from trajectory thinking events
+            input_context = ""
+            for event in trajectory:
+                if isinstance(event, dict) and event.get("event_type") == "Thinking":
+                    detail = event.get("detail", "")
+                    if detail:
+                        input_context += detail + "\n"
+
+            # Build output from summary and file changes
+            summary = ""
+            if isinstance(outcome, dict):
+                summary = outcome.get("summary", outcome.get("Success", {}).get("summary", ""))
+                if isinstance(summary, dict):
+                    summary = summary.get("summary", str(summary))
+
+            output_parts = []
+            if summary:
+                output_parts.append(summary)
+            if files_changed:
+                output_parts.append(f"Files changed: {', '.join(files_changed)}")
+
+            # Build tool-use data from trajectory
+            tool_uses = []
+            for event in trajectory:
+                if isinstance(event, dict):
+                    etype = event.get("event_type", "")
+                    if etype in ("FileWrite", "CommandExecute"):
+                        tool_uses.append({
+                            "type": etype,
+                            "detail": event.get("detail", ""),
+                        })
+
+            record = {
+                "instruction": instruction,
+                "input": input_context.strip() if input_context.strip() else "",
+                "output": "\n".join(output_parts) if output_parts else "Task completed successfully.",
+            }
+
+            if tool_uses:
+                record["tool_uses"] = tool_uses
+
+            f.write(json_mod.dumps(record, ensure_ascii=False) + "\n")
+            count += 1
+
+    console.print(f"[green]Exported {count} SFT records to {output_path}[/]")
+    total = len(episodes)
+    rate = f"{count/total*100:.0f}%" if total > 0 else "0%"
+    console.print(f"  [dim]Total episodes: {total}, successful: {count} ({rate})[/]")
+    console.print("[bold green]SFT dataset export complete.[/]")
+
+
+@app.command(name="export-dpo")
+def export_dpo(
+    workdir: str = typer.Option(..., help="프로젝트 워크디렉토리 경로"),
+    limit: int = typer.Option(500, help="최대 에피소드 수"),
+) -> None:
+    """같은 태스크의 성공/실패 에피소드를 DPO(chosen/rejected) 쌍으로 변환한다."""
+    import json as json_mod
+    from collections import defaultdict
+
+    console.print(f"[bold blue]Loading episodes from {workdir}...[/]")
+    episodes = data_loader.load_episodes(workdir, limit=limit)
+
+    if not episodes:
+        console.print("[yellow]No episodes found. Run some tasks first.[/]")
+        raise typer.Exit(0)
+
+    # Group episodes by task_title (as proxy for same task type)
+    by_title: dict[str, dict[str, list]] = defaultdict(lambda: {"success": [], "failed": []})
+
+    for ep in episodes:
+        title = ep.get("task_title", "")
+        if not title:
+            continue
+        outcome = ep.get("outcome", {})
+        outcome_str = str(outcome).lower()
+        if "success" in outcome_str or "summary" in outcome_str:
+            by_title[title]["success"].append(ep)
+        elif "fail" in outcome_str or "error" in outcome_str:
+            by_title[title]["failed"].append(ep)
+
+    output_dir = _resolve_output_dir(workdir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / "dataset-dpo.jsonl"
+
+    count = 0
+    with open(output_path, "w", encoding="utf-8") as f:
+        for title, groups in by_title.items():
+            successes = groups["success"]
+            failures = groups["failed"]
+
+            if not successes or not failures:
+                continue
+
+            # Create pairs: each success paired with each failure
+            for success_ep in successes:
+                for failed_ep in failures:
+                    # Extract summaries
+                    s_outcome = success_ep.get("outcome", {})
+                    f_outcome = failed_ep.get("outcome", {})
+
+                    chosen_summary = ""
+                    if isinstance(s_outcome, dict):
+                        chosen_summary = s_outcome.get("summary", s_outcome.get("Success", {}).get("summary", ""))
+                        if isinstance(chosen_summary, dict):
+                            chosen_summary = chosen_summary.get("summary", str(chosen_summary))
+
+                    rejected_summary = ""
+                    if isinstance(f_outcome, dict):
+                        rejected_summary = f_outcome.get("reason", f_outcome.get("Failed", {}).get("reason", ""))
+                        if isinstance(rejected_summary, dict):
+                            rejected_summary = rejected_summary.get("reason", str(rejected_summary))
+
+                    chosen_files = success_ep.get("files_changed", [])
+                    rejected_files = failed_ep.get("files_changed", [])
+
+                    chosen_text = chosen_summary or "Task completed successfully."
+                    if chosen_files:
+                        chosen_text += f"\nFiles: {', '.join(chosen_files)}"
+
+                    rejected_text = rejected_summary or "Task failed."
+                    if rejected_files:
+                        rejected_text += f"\nFiles: {', '.join(rejected_files)}"
+
+                    # Use patch_accepted as additional preference signal
+                    s_accepted = success_ep.get("patch_accepted")
+                    f_accepted = failed_ep.get("patch_accepted")
+
+                    record = {
+                        "prompt": title,
+                        "chosen": chosen_text,
+                        "rejected": rejected_text,
+                    }
+
+                    if s_accepted is not None:
+                        record["chosen_accepted"] = s_accepted
+                    if f_accepted is not None:
+                        record["rejected_accepted"] = f_accepted
+
+                    f.write(json_mod.dumps(record, ensure_ascii=False) + "\n")
+                    count += 1
+
+    console.print(f"[green]Exported {count} DPO pairs to {output_path}[/]")
+    titles_with_pairs = sum(1 for g in by_title.values() if g["success"] and g["failed"])
+    console.print(f"  [dim]Task types with pairs: {titles_with_pairs}[/]")
+    console.print("[bold green]DPO dataset export complete.[/]")
+
+
 @app.command()
 def train(
     workdir: str = typer.Option(..., help="프로젝트 워크디렉토리 경로"),

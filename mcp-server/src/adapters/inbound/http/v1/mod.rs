@@ -91,6 +91,7 @@ fn project_routes() -> Router<AppState> {
         )
         .route("/{project_id}/execution/history", get(execution_history))
         .route("/{project_id}/webhooks/intake", post(webhook_intake))
+        .route("/{project_id}/autonomy/metrics", get(get_autonomy_metrics))
 }
 
 fn learning_routes() -> Router<AppState> {
@@ -1650,10 +1651,29 @@ async fn browse_directories(Query(query): Query<BrowseQuery>) -> impl IntoRespon
 }
 
 // ---------------------------------------------------------------------------
+// Autonomy metrics handler
+// ---------------------------------------------------------------------------
+
+async fn get_autonomy_metrics(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> impl IntoResponse {
+    match state.project_service.get_autonomy_metrics(&project_id).await {
+        Ok(metrics) => (StatusCode::OK, Json(metrics)).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("{e}") })),
+        )
+            .into_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Webhook intake handler
 // ---------------------------------------------------------------------------
 
 async fn webhook_intake(
+    State(state): State<AppState>,
     Path(project_id): Path<String>,
     Json(body): Json<crate::application::usecases::external_intake::webhook_handler::WebhookPayload>,
 ) -> impl IntoResponse {
@@ -1751,14 +1771,40 @@ async fn webhook_intake(
             .into_response();
     }
 
+    // Auto-execute based on project policy
+    let should_auto_execute = {
+        let project_store = ProjectStore::new(default_base_dir());
+        if let Ok(Some(project)) = project_store.get_project(&project_id).await {
+            let policy = &project.settings.auto_execution_policy;
+            let task_cat = task.category.as_deref();
+            task_cat
+                .map(|c| policy.allowed_categories.iter().any(|ac| ac == c))
+                .unwrap_or(false)
+        } else {
+            false
+        }
+    };
+
+    if should_auto_execute {
+        let dept_id = dept.id.clone();
+        let pid = project_id.clone();
+        let svc = state.project_service.clone();
+        tokio::spawn(async move {
+            if let Err(e) = svc.execute_next_task(&pid, &dept_id).await {
+                tracing::warn!(error = %e, "webhook auto-execution failed");
+            }
+        });
+    }
+
     (
         StatusCode::CREATED,
         Json(json!({
-            "status": "task_created",
+            "status": if should_auto_execute { "task_created_auto_executing" } else { "task_created" },
             "task_id": task.id,
             "department_id": dept.id,
             "agent_id": agent.id,
             "event_type": event.event_type,
+            "auto_execute": should_auto_execute,
         })),
     )
         .into_response()

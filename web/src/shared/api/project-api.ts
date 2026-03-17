@@ -661,6 +661,27 @@ export async function updateOrchestratorConfig(
   );
 }
 
+// --- Autonomy Metrics ---
+
+export interface AutonomyMetrics {
+  total_episodes: number;
+  auto_approved: number;
+  success_rate: number;
+  risk_distribution: { low: number; medium: number; high: number };
+  total_tasks: number;
+  completed_tasks: number;
+  failed_tasks: number;
+}
+
+export async function getAutonomyMetrics(
+  projectId: string,
+): Promise<AutonomyMetrics> {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<AutonomyMetrics>(
+    `/api/v1/projects/${encoded}/autonomy/metrics`,
+  );
+}
+
 // --- Filesystem Browse ---
 
 export interface DirectoryEntry {

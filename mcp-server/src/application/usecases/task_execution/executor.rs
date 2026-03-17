@@ -75,6 +75,7 @@ impl TaskExecutor {
         insights: &[LearningInsight],
         cancel: Arc<Notify>,
         task_prompt_override: Option<&str>,
+        model_override: Option<String>,
     ) -> Result<ExecutionOutcome> {
         let start = Instant::now();
 
@@ -88,11 +89,21 @@ impl TaskExecutor {
             autonomy_level,
             insights,
         );
-        let task_prompt = match task_prompt_override {
+        let mut task_prompt = match task_prompt_override {
             Some(override_prompt) => override_prompt.to_string(),
             None => prompt_builder::build_task_prompt(task, pending_contexts, &[], None, insights),
         };
-        let cli_args = prompt_builder::build_cli_args(agent, &system_prompt, &task_prompt);
+
+        // Inject code context if department has code search enabled
+        let code_ctx = prompt_builder::build_code_context_section(
+            &task.description,
+            dept.settings.enable_code_search,
+        ).await;
+        if !code_ctx.is_empty() {
+            task_prompt.push_str(&code_ctx);
+        }
+
+        let cli_args = prompt_builder::build_cli_args(agent, &system_prompt, &task_prompt, model_override.as_deref());
         let binary = prompt_builder::agent_type_to_binary(&agent.agent_type);
 
         tracing::info!(

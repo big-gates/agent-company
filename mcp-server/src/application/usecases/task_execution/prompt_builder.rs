@@ -362,10 +362,10 @@ pub(crate) fn build_continuation_prompt(task: &Task, user_response: &str) -> Str
 /// Build CLI argument vector based on agent type.
 ///
 /// Returns the args vector (not including the binary name).
-pub(crate) fn build_cli_args(agent: &Agent, system_prompt: &str, task_prompt: &str) -> Vec<String> {
+pub(crate) fn build_cli_args(agent: &Agent, system_prompt: &str, task_prompt: &str, model_override: Option<&str>) -> Vec<String> {
     let extra_args = parse_extra_args(agent);
 
-    match agent.agent_type {
+    let mut args = match agent.agent_type {
         AgentType::Claude => {
             let mut args = extra_args;
             args.push("--system".to_string());
@@ -389,7 +389,36 @@ pub(crate) fn build_cli_args(agent: &Agent, system_prompt: &str, task_prompt: &s
             args.push(combined);
             args
         }
+    };
+
+    // Inject model override if provided
+    if let Some(model) = model_override {
+        match agent.agent_type {
+            AgentType::Claude => {
+                // Insert --model <model> before the task prompt (last element)
+                let task = args.pop().unwrap_or_default();
+                args.push("--model".to_string());
+                args.push(model.to_string());
+                args.push(task);
+            }
+            AgentType::Codex => {
+                // Insert --model <model> before the combined prompt (last element)
+                let combined = args.pop().unwrap_or_default();
+                args.push("--model".to_string());
+                args.push(model.to_string());
+                args.push(combined);
+            }
+            AgentType::Gemini => {
+                // Insert --model <model> before the combined prompt (last element)
+                let combined = args.pop().unwrap_or_default();
+                args.push("--model".to_string());
+                args.push(model.to_string());
+                args.push(combined);
+            }
+        }
     }
+
+    args
 }
 
 /// Parse extra CLI args from agent settings, falling back to sensible defaults.
@@ -674,7 +703,7 @@ mod tests {
     #[test]
     fn cli_args_claude_default() {
         let agent = make_agent(AgentType::Claude, None);
-        let args = build_cli_args(&agent, "sys", "task");
+        let args = build_cli_args(&agent, "sys", "task", None);
 
         // Default: -p --dangerously-skip-permissions --system sys task
         assert_eq!(args[0], "-p");
@@ -687,7 +716,7 @@ mod tests {
     #[test]
     fn cli_args_codex_default() {
         let agent = make_agent(AgentType::Codex, None);
-        let args = build_cli_args(&agent, "sys", "task");
+        let args = build_cli_args(&agent, "sys", "task", None);
 
         // exec -s danger-full-access <combined>
         assert_eq!(args[0], "exec");
@@ -701,7 +730,7 @@ mod tests {
     #[test]
     fn cli_args_gemini_default() {
         let agent = make_agent(AgentType::Gemini, None);
-        let args = build_cli_args(&agent, "sys", "task");
+        let args = build_cli_args(&agent, "sys", "task", None);
 
         // -y -p <combined>
         assert_eq!(args[0], "-y");
@@ -714,7 +743,7 @@ mod tests {
     #[test]
     fn cli_args_custom_extra_args() {
         let agent = make_agent(AgentType::Claude, Some("--verbose -p".into()));
-        let args = build_cli_args(&agent, "sys", "task");
+        let args = build_cli_args(&agent, "sys", "task", None);
 
         assert_eq!(args[0], "--verbose");
         assert_eq!(args[1], "-p");
@@ -782,10 +811,41 @@ mod tests {
 
 /// Build a code context section from RAG search results.
 /// Currently a placeholder — will be connected to rag-engine's code index.
-#[allow(dead_code)]
-pub fn build_code_context_section(_task_description: &str, _enable_code_search: bool) -> String {
-    // TODO: Connect to rag-engine code search
-    // When enable_code_search is true, search the code index for relevant chunks
-    // and format them as a context section
-    String::new()
+/// Build a code context section from RAG search results.
+/// Calls rag-engine CLI to search for relevant code chunks.
+pub async fn build_code_context_section(task_description: &str, enable_code_search: bool) -> String {
+    if !enable_code_search || task_description.trim().is_empty() {
+        return String::new();
+    }
+
+    // Try to call rag-engine CLI for code search
+    let result = tokio::process::Command::new("uv")
+        .args([
+            "run", "--project", "rag-engine",
+            "rag-engine/cli.py", "search",
+            task_description,
+            "--domain", "code",
+            "--top-k", "3",
+        ])
+        .output()
+        .await;
+
+    match result {
+        Ok(output) if output.status.success() => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            if stdout.trim().is_empty() {
+                return String::new();
+            }
+            format!("\n\n## Relevant Code Context\n{}", stdout.trim())
+        }
+        Ok(output) => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            tracing::debug!(stderr = %stderr, "rag-engine code search returned non-zero");
+            String::new()
+        }
+        Err(e) => {
+            tracing::debug!(error = %e, "failed to run rag-engine code search");
+            String::new()
+        }
+    }
 }

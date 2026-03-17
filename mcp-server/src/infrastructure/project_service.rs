@@ -1158,6 +1158,15 @@ impl ProjectService {
         let exec_start = std::time::Instant::now();
         let executor = TaskExecutor::new(project_name, self.base_dir.clone());
 
+        // Resolve model override from project routing rules
+        let model_override = project.as_ref().and_then(|p| {
+            prompt_builder::resolve_model_for_task(
+                agent,
+                task.category.as_deref(),
+                &p.settings.model_routing,
+            )
+        });
+
         // Create cancel signal for this task
         let cancel_signal = Arc::new(Notify::new());
         self.cancel_signals
@@ -1180,6 +1189,7 @@ impl ProjectService {
                 &dept_insights,
                 cancel_signal,
                 task_prompt_override.as_deref(),
+                model_override,
             )
             .await;
 
@@ -2626,6 +2636,76 @@ Rules:
                 "affectedFiles": &context.relevant_files,
             });
             let _ = self.ws_tx.send(ws_impact.to_string());
+        }
+    }
+
+    // -- Autonomy Metrics ---------------------------------------------------
+
+    /// Gather autonomy metrics for a project.
+    pub async fn get_autonomy_metrics(&self, project_id: &str) -> Result<serde_json::Value> {
+        let project = self
+            .project_store()
+            .get_project(project_id)
+            .await?
+            .context("project not found")?;
+
+        let departments = self.department_store().list_departments(project_id).await?;
+        let mut total_tasks: u64 = 0;
+        let mut completed_tasks: u64 = 0;
+        let mut failed_tasks: u64 = 0;
+        let mut auto_executed: u64 = 0;
+
+        for dept in &departments {
+            let tasks = self.task_store().list_tasks(project_id, &dept.id).await.unwrap_or_default();
+            for task in &tasks {
+                total_tasks += 1;
+                match task.status {
+                    TaskStatus::Completed => completed_tasks += 1,
+                    TaskStatus::Failed => failed_tasks += 1,
+                    _ => {}
+                }
+                if let Some(cat) = &task.category {
+                    if project.settings.auto_execution_policy.allowed_categories.contains(cat) {
+                        auto_executed += 1;
+                    }
+                }
+            }
+        }
+
+        let success_rate = if total_tasks > 0 {
+            completed_tasks as f64 / total_tasks as f64
+        } else {
+            0.0
+        };
+
+        Ok(serde_json::json!({
+            "project_id": project_id,
+            "autonomy_level": project.settings.autonomy_level,
+            "total_tasks": total_tasks,
+            "completed_tasks": completed_tasks,
+            "failed_tasks": failed_tasks,
+            "auto_executed_tasks": auto_executed,
+            "success_rate": success_rate,
+            "department_count": departments.len(),
+            "model_routing_rules": project.settings.model_routing.len(),
+            "auto_execution_categories": project.settings.auto_execution_policy.allowed_categories,
+        }))
+    }
+
+    // -- Enqueue and Execute ------------------------------------------------
+
+    /// Enqueue a task to the scheduler and execute it. Used by webhook auto-execution.
+    pub async fn enqueue_and_execute(
+        &self,
+        project_id: &str,
+        dept_id: &str,
+        task_id: &str,
+        priority: TaskPriority,
+        created_at: chrono::DateTime<Utc>,
+    ) {
+        self.scheduler.enqueue(dept_id, task_id, priority, created_at).await;
+        if let Err(e) = self.execute_next_task(project_id, dept_id).await {
+            tracing::warn!(error = %e, "enqueue_and_execute: execution failed");
         }
     }
 }

@@ -1704,6 +1704,7 @@ export function ProjectDashboardPage() {
 
       {/* Autonomy Dashboard */}
       <AutonomyDashboard
+        projectId={safeProjectId}
         currentLevel={autonomyLevel}
         summary={summary}
         pendingProposals={pendingCount}

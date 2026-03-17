@@ -1,3 +1,6 @@
+import { useQuery } from "@tanstack/react-query";
+import { getAutonomyMetrics } from "@/shared/api/project-api";
+import { projectQueryKeys } from "@/shared/api/project-query-keys";
 import type { AutonomyLevel, DashboardSummary } from "@/shared/types/project-types";
 
 const AUTONOMY_LEVELS: {
@@ -13,6 +16,7 @@ const AUTONOMY_LEVELS: {
 ];
 
 interface AutonomyDashboardProps {
+  projectId: string;
   currentLevel: AutonomyLevel;
   summary: DashboardSummary;
   pendingProposals: number;
@@ -57,20 +61,26 @@ function level1Checklist(
   ];
 }
 
-function Level3MetricsPanel({ summary }: { summary: DashboardSummary }) {
-  const totalTasks = summary.total_tasks ?? 0;
-  const completedToday = summary.completed_tasks_today;
-  const failedTasks = summary.failed_tasks ?? 0;
-  const successRate = summary.success_rate ?? 0;
-  const autoApprovedEstimate = totalTasks > 0 ? Math.round(completedToday * (successRate / 100)) : 0;
-  const autoRate = totalTasks > 0 ? ((autoApprovedEstimate / totalTasks) * 100) : 0;
+function Level3MetricsPanel({ projectId, summary }: { projectId: string; summary: DashboardSummary }) {
+  const { data: metrics } = useQuery({
+    queryKey: projectQueryKeys.autonomy.metrics(projectId),
+    queryFn: () => getAutonomyMetrics(projectId),
+    staleTime: 30_000,
+  });
 
-  // Risk distribution based on department analytics
+  const totalTasks = metrics?.total_tasks ?? summary.total_tasks ?? 0;
+  const failedTasks = metrics?.failed_tasks ?? summary.failed_tasks ?? 0;
+  const successRate = metrics?.success_rate ?? summary.success_rate ?? 0;
+  const autoApproved = metrics?.auto_approved ?? 0;
+  const autoRate = totalTasks > 0 ? ((autoApproved / totalTasks) * 100) : 0;
+
+  // Risk distribution from API metrics or fallback to department analytics
+  const riskDist = metrics?.risk_distribution;
   const analytics = summary.department_analytics ?? [];
-  const lowRisk = analytics.filter(d => d.avg_duration_sec <= 120).length;
-  const medRisk = analytics.filter(d => d.avg_duration_sec > 120 && d.avg_duration_sec <= 300).length;
-  const highRisk = analytics.filter(d => d.avg_duration_sec > 300).length;
-  const totalDepts = analytics.length || 1;
+  const lowRisk = riskDist?.low ?? analytics.filter(d => d.avg_duration_sec <= 120).length;
+  const medRisk = riskDist?.medium ?? analytics.filter(d => d.avg_duration_sec > 120 && d.avg_duration_sec <= 300).length;
+  const highRisk = riskDist?.high ?? analytics.filter(d => d.avg_duration_sec > 300).length;
+  const totalDepts = (lowRisk + medRisk + highRisk) || 1;
 
   return (
     <div style={{ marginTop: "16px" }}>
@@ -79,7 +89,7 @@ function Level3MetricsPanel({ summary }: { summary: DashboardSummary }) {
       </h4>
       <div style={{ display: "grid", gap: "12px", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))" }}>
         <div style={{ textAlign: "center", padding: "12px", background: "rgba(255,255,255,0.03)", borderRadius: "8px" }}>
-          <div style={{ fontSize: "20px", fontWeight: 700 }}>{String(autoApprovedEstimate)}</div>
+          <div style={{ fontSize: "20px", fontWeight: 700 }}>{String(autoApproved)}</div>
           <div style={{ fontSize: "12px", color: "#94a3b8" }}>Auto-Approved</div>
           <div style={{ fontSize: "11px", color: "#64748b" }}>{autoRate.toFixed(0)}%</div>
         </div>
@@ -197,6 +207,7 @@ function Level2ReadinessChecklist() {
 }
 
 export function AutonomyDashboard({
+  projectId,
   currentLevel,
   summary,
   pendingProposals,
@@ -272,7 +283,7 @@ export function AutonomyDashboard({
       ) : null}
 
       {currentLevel >= 3 ? (
-        <Level3MetricsPanel summary={summary} />
+        <Level3MetricsPanel projectId={projectId} summary={summary} />
       ) : null}
 
       {currentLevel < 1 ? (
