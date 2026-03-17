@@ -48,6 +48,10 @@ pub struct Task {
     /// Context from previous failure — injected into prompt on retry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_context: Option<RetryContext>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interactions: Vec<InteractionRecord>,
+    #[serde(default)]
+    pub continuation_count: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -59,6 +63,7 @@ pub struct Task {
 pub enum TaskStatus {
     Queued,
     Running,
+    WaitingForInput,
     Completed,
     Failed,
     Cancelled,
@@ -78,7 +83,26 @@ pub struct RetryContext {
     pub max_attempts: u32,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct InteractionRecord {
+    pub question: String,
+    pub response: Option<String>,
+    pub agent_output_before_question: String,
+    pub asked_at: DateTime<Utc>,
+    pub responded_at: Option<DateTime<Utc>>,
+}
+
 impl Task {
+    pub const MAX_INTERACTIONS: u32 = 5;
+
+    pub fn current_question(&self) -> Option<&InteractionRecord> {
+        self.interactions.last().filter(|i| i.response.is_none())
+    }
+
+    pub fn can_ask_question(&self) -> bool {
+        self.continuation_count < Self::MAX_INTERACTIONS
+    }
+
     /// Whether this task can be automatically retried.
     pub fn can_auto_retry(&self) -> bool {
         self.max_retries > 0 && self.retry_count < self.max_retries
@@ -175,6 +199,8 @@ mod tests {
             retry_count: 0,
             max_retries: 0,
             retry_context: None,
+            interactions: vec![],
+            continuation_count: 0,
         };
         let json = serde_json::to_string(&task).unwrap();
         let parsed: Task = serde_json::from_str(&json).unwrap();
@@ -220,6 +246,8 @@ mod tests {
             retry_count: 0,
             max_retries: 0,
             retry_context: None,
+            interactions: vec![],
+            continuation_count: 0,
         };
         let json = serde_json::to_string(&task).unwrap();
         let parsed: Task = serde_json::from_str(&json).unwrap();
@@ -249,6 +277,8 @@ mod tests {
             retry_count: 0,
             max_retries: 3,
             retry_context: None,
+            interactions: vec![],
+            continuation_count: 0,
         };
         assert!(task.can_auto_retry());
         assert_eq!(task.next_retry_delay().as_secs(), 10);
@@ -284,7 +314,55 @@ mod tests {
             retry_count: 10,
             max_retries: 20,
             retry_context: None,
+            interactions: vec![],
+            continuation_count: 0,
         };
         assert!(task.next_retry_delay().as_secs() <= 300);
+    }
+
+    #[test]
+    fn task_status_waiting_for_input_serde() {
+        let status = TaskStatus::WaitingForInput;
+        let json = serde_json::to_string(&status).unwrap();
+        assert_eq!(json, r#""waiting_for_input""#);
+        let parsed: TaskStatus = serde_json::from_str(r#""waiting_for_input""#).unwrap();
+        assert_eq!(parsed, TaskStatus::WaitingForInput);
+    }
+
+    #[test]
+    fn task_interaction_helpers() {
+        let mut task = Task {
+            id: "t".into(), project_id: "p".into(), department_id: "d".into(),
+            proposal_id: None, assigned_agent_id: "a".into(), title: "T".into(),
+            description: "D".into(), status: TaskStatus::WaitingForInput,
+            priority: TaskPriority::Normal, result: None,
+            created_at: Utc::now(), started_at: None, completed_at: None,
+            retry_count: 0, max_retries: 0, retry_context: None,
+            interactions: vec![InteractionRecord {
+                question: "Which DB?".into(),
+                response: None,
+                agent_output_before_question: "partial work".into(),
+                asked_at: Utc::now(),
+                responded_at: None,
+            }],
+            continuation_count: 0,
+        };
+        assert!(task.current_question().is_some());
+        assert_eq!(task.current_question().unwrap().question, "Which DB?");
+        assert!(task.can_ask_question());
+
+        task.continuation_count = Task::MAX_INTERACTIONS;
+        assert!(!task.can_ask_question());
+
+        task.interactions[0].response = Some("PostgreSQL".into());
+        assert!(task.current_question().is_none());
+    }
+
+    #[test]
+    fn task_backward_compat_no_interactions() {
+        let json = r#"{"id":"t","project_id":"p","department_id":"d","assigned_agent_id":"a","title":"T","description":"D","status":"queued","created_at":"2026-01-01T00:00:00Z"}"#;
+        let parsed: Task = serde_json::from_str(json).unwrap();
+        assert!(parsed.interactions.is_empty());
+        assert_eq!(parsed.continuation_count, 0);
     }
 }

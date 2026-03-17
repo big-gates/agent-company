@@ -21,7 +21,7 @@ use crate::application::usecases::cross_department::{
     proposal_generator,
 };
 use crate::application::usecases::task_execution::{
-    executor::TaskExecutor, scheduler::TaskScheduler,
+    executor::{TaskExecutor, ExecutionOutcome}, prompt_builder, scheduler::TaskScheduler,
 };
 use crate::domain::project::entities::*;
 use crate::domain::project::proposal::*;
@@ -287,8 +287,108 @@ impl ProjectService {
             );
             Ok(())
         } else {
-            bail!("task {} is not currently running", task_id)
+            // Task is not running — handle Queued and WaitingForInput cancellation
+            let task_store = self.task_store();
+            if let Some(mut task) = task_store.get_task(project_id, dept_id, task_id).await? {
+                if task.status == TaskStatus::WaitingForInput || task.status == TaskStatus::Queued {
+                    task.status = TaskStatus::Cancelled;
+                    task.completed_at = Some(chrono::Utc::now());
+                    task_store.save_task(&task).await?;
+
+                    let ws_msg = serde_json::json!({
+                        "type": "task:cancelled",
+                        "projectId": project_id,
+                        "departmentId": dept_id,
+                        "taskId": task_id,
+                    });
+                    let _ = self.ws_tx.send(ws_msg.to_string());
+
+                    tracing::info!(
+                        task_id = %task_id,
+                        status = ?task.status,
+                        "non-running task cancelled"
+                    );
+                    return Ok(());
+                }
+            }
+            bail!("task {} is not currently running or cancellable", task_id)
         }
+    }
+
+    /// Respond to a task that is waiting for user input.
+    pub async fn respond_to_task(
+        &self,
+        project_id: &str,
+        dept_id: &str,
+        task_id: &str,
+        response: &str,
+    ) -> Result<Task> {
+        let task_store = self.task_store();
+        let mut task = task_store
+            .get_task(project_id, dept_id, task_id)
+            .await?
+            .with_context(|| format!("task not found: {task_id}"))?;
+
+        if task.status != TaskStatus::WaitingForInput {
+            bail!(
+                "task {} is not waiting for input (current status: {:?})",
+                task_id,
+                task.status
+            );
+        }
+
+        // Record user response on the last interaction
+        if let Some(last) = task.interactions.last_mut() {
+            last.response = Some(response.to_string());
+            last.responded_at = Some(Utc::now());
+        }
+
+        task.continuation_count += 1;
+
+        // Check if we've exceeded max interactions
+        if !task.can_ask_question() {
+            task.status = TaskStatus::Failed;
+            task.completed_at = Some(Utc::now());
+            task_store.save_task(&task).await?;
+
+            let ws_failed = serde_json::json!({
+                "type": "task:failed",
+                "projectId": project_id,
+                "departmentId": dept_id,
+                "taskId": task_id,
+                "agentId": task.assigned_agent_id,
+                "error": "Maximum interaction count exceeded",
+            });
+            let _ = self.ws_tx.send(ws_failed.to_string());
+            bail!("task {} exceeded maximum interaction count", task_id);
+        }
+
+        // Re-queue the task
+        task.status = TaskStatus::Queued;
+        task.started_at = None;
+        task_store.save_task(&task).await?;
+
+        self.scheduler
+            .enqueue(dept_id, task_id, task.priority.clone(), task.created_at)
+            .await;
+
+        // Broadcast task:resumed
+        let ws_resumed = serde_json::json!({
+            "type": "task:resumed",
+            "projectId": project_id,
+            "departmentId": dept_id,
+            "taskId": task_id,
+            "continuationCount": task.continuation_count,
+        });
+        let _ = self.ws_tx.send(ws_resumed.to_string());
+
+        tracing::info!(
+            task_id = %task_id,
+            continuation_count = task.continuation_count,
+            "task resumed after user response"
+        );
+
+        Ok(task)
     }
 
     /// Get loop statuses for all departments in a project
@@ -830,6 +930,8 @@ impl ProjectService {
             retry_count: 0,
             max_retries,
             retry_context: None,
+            interactions: vec![],
+            continuation_count: 0,
         };
 
         self.task_store()
@@ -1010,6 +1112,19 @@ impl ProjectService {
         });
         let dept_insights: Vec<_> = scored.into_iter().take(5).map(|(i, _, _)| i).collect();
 
+        // 6d. Check if this is a continuation (has interactions with response)
+        let is_continuation = task.interactions.last()
+            .is_some_and(|i| i.response.is_some());
+
+        let task_prompt_override = if is_continuation {
+            let last_response = task.interactions.last()
+                .and_then(|i| i.response.as_deref())
+                .unwrap_or("");
+            Some(prompt_builder::build_continuation_prompt(&task, last_response))
+        } else {
+            None
+        };
+
         // 7. Execute
         let exec_start = std::time::Instant::now();
         let executor = TaskExecutor::new(project_name, self.base_dir.clone());
@@ -1035,6 +1150,7 @@ impl ProjectService {
                 autonomy_level,
                 &dept_insights,
                 cancel_signal,
+                task_prompt_override.as_deref(),
             )
             .await;
 
@@ -1045,7 +1161,39 @@ impl ProjectService {
 
         // 8. Update task based on result
         match exec_result {
-            Ok(result) => {
+            Ok(ExecutionOutcome::QuestionDetected { question, partial_output, files_changed: _, duration_sec: _ }) => {
+                self.scheduler.mark_completed(&agent_id).await;
+
+                // Record interaction
+                task.interactions.push(InteractionRecord {
+                    question: question.clone(),
+                    response: None,
+                    agent_output_before_question: partial_output,
+                    asked_at: Utc::now(),
+                    responded_at: None,
+                });
+                task.status = TaskStatus::WaitingForInput;
+                task_store.save_task(&task).await?;
+
+                // Broadcast task:waiting_for_input
+                let ws_waiting = serde_json::json!({
+                    "type": "task:waiting_for_input",
+                    "projectId": project_id,
+                    "departmentId": dept_id,
+                    "taskId": task.id,
+                    "agentId": agent_id,
+                    "question": question,
+                });
+                let _ = self.ws_tx.send(ws_waiting.to_string());
+
+                tracing::info!(
+                    task_id = %task.id,
+                    "task waiting for user input"
+                );
+
+                Ok(None)
+            }
+            Ok(ExecutionOutcome::Completed(result)) => {
                 task.status = TaskStatus::Completed;
                 task.completed_at = Some(Utc::now());
                 task.result = Some(result.clone());
@@ -1304,6 +1452,8 @@ impl ProjectService {
                 retry_count: 0,
                 max_retries: 0,
                 retry_context: None,
+                interactions: vec![],
+                continuation_count: 0,
             };
 
             self.task_store().save_task(&task).await?;

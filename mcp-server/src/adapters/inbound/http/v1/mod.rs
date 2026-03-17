@@ -24,8 +24,8 @@ use crate::{
         DashboardSummaryResponse, DepartmentListResponse, DepartmentOverviewDto,
         DepartmentResponse, EnrichedTaskDto, ProjectListResponse, ProjectResponse, ProjectStats,
         ProjectSummary, ProjectTaskListResponse, ProjectTasksQuery, ProposalListResponse,
-        TaskAssignment, TaskListResponse, UpdateAgentRequest, UpdateDepartmentRequest,
-        UpdateProjectRequest,
+        TaskAssignment, TaskListResponse, TaskRespondRequest, UpdateAgentRequest,
+        UpdateDepartmentRequest, UpdateProjectRequest,
     },
     domain::project::{
         entities::{AgentRole, AgentType, DepartmentCategory},
@@ -131,6 +131,7 @@ fn task_routes() -> Router<AppState> {
         .route("/{task_id}", get(get_task))
         .route("/{task_id}/retry", post(retry_task))
         .route("/{task_id}/cancel", post(cancel_task))
+        .route("/{task_id}/respond", post(respond_to_task))
 }
 
 fn proposal_routes() -> Router<AppState> {
@@ -810,6 +811,36 @@ async fn cancel_task(
     Ok(Json(json!({
         "status": "cancelled",
         "taskId": task_id,
+    })))
+}
+
+async fn respond_to_task(
+    State(state): State<AppState>,
+    Path((project_id, dept_id, task_id)): Path<(String, String, String)>,
+    Json(req): Json<TaskRespondRequest>,
+) -> Result<impl IntoResponse, AppError> {
+    let task = state
+        .project_service
+        .respond_to_task(&project_id, &dept_id, &task_id, &req.response)
+        .await?;
+
+    // If no execution loop is running, start one so the task gets picked up
+    if !state
+        .project_service
+        .is_project_running(&project_id)
+        .await
+    {
+        let svc = state.project_service.clone();
+        let pid = project_id.clone();
+        tokio::spawn(async move {
+            svc.start_all_department_loops(&pid, std::time::Duration::from_secs(5))
+                .await;
+        });
+    }
+
+    Ok(Json(json!({
+        "status": "resumed",
+        "task": task,
     })))
 }
 

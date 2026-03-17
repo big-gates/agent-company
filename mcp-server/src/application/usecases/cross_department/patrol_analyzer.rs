@@ -165,6 +165,8 @@ mod tests {
             retry_count: 0,
             max_retries: 0,
             retry_context: None,
+            interactions: vec![],
+            continuation_count: 0,
         }
     }
 

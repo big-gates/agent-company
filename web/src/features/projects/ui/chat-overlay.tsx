@@ -29,7 +29,7 @@ interface ChatMessage {
   tasks?: TaskAssignment[];
   reasoning?: string;
   timestamp: Date;
-  progressType?: "started" | "completed" | "failed" | "stdout";
+  progressType?: "started" | "completed" | "failed" | "stdout" | "waiting";
   /** Accumulated activity lines for progress messages */
   activityLog?: string[];
 }
@@ -55,7 +55,7 @@ interface StoredMessage {
   tasks?: TaskAssignment[];
   reasoning?: string;
   timestamp: string; // ISO string
-  progressType?: "started" | "completed" | "failed" | "stdout";
+  progressType?: "started" | "completed" | "failed" | "stdout" | "waiting";
   activityLog?: string[];
 }
 
@@ -105,7 +105,9 @@ function ProgressMessage({ msg }: { msg: ChatMessage }) {
       ? "\u2714"
       : msg.progressType === "failed"
         ? "\u26A0"
-        : "\u25B6";
+        : msg.progressType === "waiting"
+          ? "\u2753"
+          : "\u25B6";
 
   return (
     <div
@@ -311,6 +313,26 @@ export function ChatOverlay({
             content: header,
             timestamp: new Date(),
             progressType: "completed",
+            activityLog: prevLog,
+          };
+          const exists = prev.some((m) => m.id === id);
+          return exists
+            ? prev.map((m) => (m.id === id ? msg : m))
+            : [...prev, msg];
+        });
+      } else if (event.type === "task:waiting_for_input") {
+        const agentName = nameMap.agents.get(event.agentId) ?? "에이전트";
+        const id = taskMsgId(event.taskId);
+        setMessages((prev) => {
+          const existing = prev.find((m) => m.id === id);
+          const prevLog = [...(existing?.activityLog ?? [])];
+          prevLog.push(`질문: ${event.question}`);
+          const msg: ChatMessage = {
+            id,
+            role: "progress",
+            content: `${agentName}이(가) 질문이 있어요: ${event.question}`,
+            timestamp: new Date(),
+            progressType: "waiting",
             activityLog: prevLog,
           };
           const exists = prev.some((m) => m.id === id);

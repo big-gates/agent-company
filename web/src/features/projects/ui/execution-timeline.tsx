@@ -11,6 +11,7 @@ const STATUS_ICONS: Record<TaskStatus, { icon: string; color: string }> = {
   cancelled: { icon: "\u2014", color: "#ff9800" },
   queued: { icon: "\u25CB", color: "#9e9e9e" },
   running: { icon: "\u25CF", color: "#2196f3" },
+  waiting_for_input: { icon: "\u2753", color: "#e040fb" },
 };
 
 function formatRelativeTime(iso: string): string {

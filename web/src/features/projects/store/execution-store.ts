@@ -27,6 +27,8 @@ interface ExecutionState {
   taskOutputs: Map<string, string[]>;
   /** taskId → stderr lines (transient, not persisted) */
   stderrOutputs: Map<string, string[]>;
+  /** taskId → waiting task info */
+  waitingTasks: Record<string, { question: string; agentId: string; deptId: string }>;
   recentEvents: WsEvent[];
   /** deptId → "running" | "paused" */
   loopStatuses: Record<string, string>;
@@ -51,6 +53,7 @@ export const useExecutionStore = create<ExecutionState>()(
       runningTasks: {},
       taskOutputs: new Map(),
       stderrOutputs: new Map(),
+      waitingTasks: {},
       recentEvents: [],
       loopStatuses: {},
       impactAlerts: [],
@@ -221,6 +224,30 @@ export const useExecutionStore = create<ExecutionState>()(
               loopStatuses[event.departmentId] = "running";
               return { loopStatuses, recentEvents };
             }
+            case "task:waiting_for_input": {
+              const runningTasks = { ...state.runningTasks };
+              delete runningTasks[event.taskId];
+              const waitingTasks = { ...state.waitingTasks };
+              waitingTasks[event.taskId] = {
+                question: event.question,
+                agentId: event.agentId,
+                deptId: event.departmentId,
+              };
+              const waitNotif: Notification = {
+                id: `waiting-${event.taskId}`,
+                type: "waiting",
+                title: "Agent Question",
+                detail: event.question,
+                timestamp: Date.now(),
+              };
+              const notifications = [waitNotif, ...state.notifications].slice(0, 30);
+              return { runningTasks, waitingTasks, recentEvents, notifications };
+            }
+            case "task:resumed": {
+              const waitingTasks = { ...state.waitingTasks };
+              delete waitingTasks[event.taskId];
+              return { waitingTasks, recentEvents };
+            }
             default:
               return { recentEvents };
           }
@@ -235,6 +262,7 @@ export const useExecutionStore = create<ExecutionState>()(
           stderrOutputs: new Map(),
           recentEvents: [],
           runningTasks: {},
+          waitingTasks: {},
           isRunning: false,
           loopStatuses: {},
           impactAlerts: [],
@@ -264,6 +292,7 @@ export const useExecutionStore = create<ExecutionState>()(
         ({
           isRunning: state.isRunning,
           runningTasks: state.runningTasks,
+          waitingTasks: state.waitingTasks,
           loopStatuses: state.loopStatuses,
         }) as unknown as ExecutionState,
     },

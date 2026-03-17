@@ -337,6 +337,24 @@ export async function cancelTask(
   );
 }
 
+export async function respondToTask(
+  projectId: string,
+  deptId: string,
+  taskId: string,
+  response: string,
+): Promise<{ status: string; task: Task }> {
+  const encodedProject = encodeURIComponent(projectId);
+  const encodedDept = encodeURIComponent(deptId);
+  const encodedTask = encodeURIComponent(taskId);
+  return await requestRuntimeJson<{ status: string; task: Task }>(
+    `/api/v1/projects/${encodedProject}/departments/${encodedDept}/tasks/${encodedTask}/respond`,
+    {
+      method: "POST",
+      body: JSON.stringify({ response }),
+    },
+  );
+}
+
 export async function listProjectTasks(
   projectId: string,
   query?: { status?: string; department_id?: string; priority?: string },

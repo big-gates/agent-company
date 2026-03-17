@@ -126,6 +126,15 @@ pub(crate) fn build_system_prompt(
         autonomy_level, autonomy_guidance,
     ));
 
+    // Question protocol
+    prompt.push_str(
+        "\n\n## Asking clarification questions\n\
+         If you need clarification from the user before proceeding, output a single line:\n\
+         [QUESTION]: <your question here>\n\
+         Then stop working and wait. Do NOT continue working after asking a question.\n\
+         Only ask a question when you truly cannot proceed without user input.\n"
+    );
+
     // Learning insights (deduplicated against conventions)
     if !insights.is_empty() {
         let filtered = deduplicate_insights(insights, memory);
@@ -298,6 +307,47 @@ pub(crate) fn build_task_prompt(
             }
         }
     }
+
+    prompt
+}
+
+/// Build a continuation prompt that resumes a task after the user responds
+/// to an agent's question. Includes the full interaction history.
+pub(crate) fn build_continuation_prompt(task: &Task, user_response: &str) -> String {
+    let mut prompt = format!(
+        "## Continuing task: {}\n\n{}\n",
+        task.title, task.description
+    );
+
+    prompt.push_str("\n## Previous interaction history\n");
+    for (i, interaction) in task.interactions.iter().enumerate() {
+        prompt.push_str(&format!("\n### Interaction {}\n", i + 1));
+
+        // Summarize previous work (truncate if very long)
+        let work_summary = if interaction.agent_output_before_question.len() > 2000 {
+            let s = &interaction.agent_output_before_question;
+            format!("{}...(truncated)", &s[s.len() - 2000..])
+        } else {
+            interaction.agent_output_before_question.clone()
+        };
+        if !work_summary.is_empty() {
+            prompt.push_str(&format!("Your previous work:\n{}\n\n", work_summary));
+        }
+
+        prompt.push_str(&format!("Your question: {}\n", interaction.question));
+        if let Some(ref resp) = interaction.response {
+            prompt.push_str(&format!("User response: {}\n", resp));
+        }
+    }
+
+    prompt.push_str(&format!(
+        "\n## Latest user response\n{}\n\n\
+         ## Instructions\n\
+         Continue working on the task from where you left off.\n\
+         The user has answered your question above. Use their response to proceed.\n\
+         Do NOT re-ask the same question.\n",
+        user_response
+    ));
 
     prompt
 }
@@ -502,6 +552,8 @@ mod tests {
             retry_count: 0,
             max_retries: 0,
             retry_context: None,
+            interactions: vec![],
+            continuation_count: 0,
         }
     }
 

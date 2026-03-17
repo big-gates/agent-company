@@ -182,6 +182,11 @@ pub struct CreateTaskRequest {
     pub max_retries: Option<u32>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct TaskRespondRequest {
+    pub response: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskListResponse {
     pub tasks: Vec<Task>,

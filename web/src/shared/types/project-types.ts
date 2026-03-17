@@ -143,6 +143,8 @@ export interface Task {
   retry_count: number;
   max_retries: number;
   retry_context: RetryContext | null;
+  interactions?: InteractionRecord[];
+  continuation_count?: number;
 }
 
 export interface RetryContext {
@@ -152,9 +154,18 @@ export interface RetryContext {
   max_attempts: number;
 }
 
+export interface InteractionRecord {
+  question: string;
+  response: string | null;
+  agent_output_before_question: string;
+  asked_at: string;
+  responded_at: string | null;
+}
+
 export type TaskStatus =
   | "queued"
   | "running"
+  | "waiting_for_input"
   | "completed"
   | "failed"
   | "cancelled";
@@ -543,4 +554,19 @@ export type WsEvent =
       sourceDepartmentId: string;
       description: string;
       affectedFiles: string[];
+    }
+  | {
+      type: "task:waiting_for_input";
+      projectId: string;
+      departmentId: string;
+      taskId: string;
+      agentId: string;
+      question: string;
+    }
+  | {
+      type: "task:resumed";
+      projectId: string;
+      departmentId: string;
+      taskId: string;
+      continuationCount: number;
     };

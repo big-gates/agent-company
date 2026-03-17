@@ -10,6 +10,7 @@ import {
   createTask,
   retryTask,
   cancelTask,
+  respondToTask,
   updateAgent,
   deleteAgent,
   getAgentMemory,
@@ -64,6 +65,7 @@ function formatCategory(category: DepartmentCategory): string {
 const TASK_STATUS_COLORS: Record<TaskStatus, string> = {
   queued: "#9e9e9e",
   running: "#2196f3",
+  waiting_for_input: "#e040fb",
   completed: "#4caf50",
   failed: "#f44336",
   cancelled: "#ff9800",
@@ -363,12 +365,16 @@ interface TaskRowProps {
   isRetrying?: boolean;
   onCancel?: (taskId: string) => void;
   isCancelling?: boolean;
+  onRespond?: (taskId: string, response: string) => void;
+  isResponding?: boolean;
 }
 
-function TaskRow({ task, agents, outputLines, startedAt, lastActivityAt, lastActivityMessage, onRetry, isRetrying, onCancel, isCancelling }: TaskRowProps) {
+function TaskRow({ task, agents, outputLines, startedAt, lastActivityAt, lastActivityMessage, onRetry, isRetrying, onCancel, isCancelling, onRespond, isResponding }: TaskRowProps) {
   const assignedAgent = agents.find((a) => a.id === task.assigned_agent_id);
   const canRetry = task.status === "failed" || task.status === "cancelled";
   const isRunning = task.status === "running";
+  const isWaiting = task.status === "waiting_for_input";
+  const [responseText, setResponseText] = useState("");
   const isCompleted = task.status === "completed";
   const now = useNowTick(isRunning);
   const elapsed = isRunning && startedAt && startedAt > 0 ? now - startedAt : 0;
@@ -513,7 +519,7 @@ function TaskRow({ task, agents, outputLines, startedAt, lastActivityAt, lastAct
             {isRetrying ? "Retrying..." : "Retry"}
           </button>
         ) : null}
-        {isRunning && onCancel ? (
+        {(isRunning || isWaiting) && onCancel ? (
           <button
             type="button"
             className="button small"
@@ -523,6 +529,45 @@ function TaskRow({ task, agents, outputLines, startedAt, lastActivityAt, lastAct
           >
             {isCancelling ? "Cancelling..." : "Cancel"}
           </button>
+        ) : null}
+        {isWaiting && onRespond ? (
+          <div className="task-response-section" style={{ gridColumn: "1 / -1", marginTop: "8px" }}>
+            <div className="task-question-banner" style={{
+              background: "#f3e5f5", borderRadius: "6px", padding: "8px 12px",
+              fontSize: "13px", color: "#7b1fa2", marginBottom: "6px",
+              borderLeft: "3px solid #e040fb",
+            }}>
+              <strong>Agent asks:</strong> {task.interactions?.[task.interactions.length - 1]?.question ?? ""}
+            </div>
+            <div style={{ display: "flex", gap: "6px" }}>
+              <textarea
+                className="task-response-input"
+                placeholder="Type your response..."
+                value={responseText}
+                onChange={(e) => setResponseText(e.target.value)}
+                rows={2}
+                style={{
+                  flex: 1, resize: "vertical", padding: "6px 8px",
+                  borderRadius: "4px", border: "1px solid #ccc",
+                  fontSize: "13px", fontFamily: "inherit",
+                }}
+              />
+              <button
+                type="button"
+                className="button small"
+                style={{ backgroundColor: "#7b1fa2", color: "#fff", alignSelf: "flex-end" }}
+                onClick={() => { onRespond(task.id, responseText); setResponseText(""); }}
+                disabled={isResponding || !responseText.trim()}
+              >
+                {isResponding ? "Sending..." : "Respond"}
+              </button>
+            </div>
+            {(task.continuation_count ?? 0) > 0 ? (
+              <span style={{ fontSize: "11px", color: "#9e9e9e", marginTop: "4px" }}>
+                Interaction {String(task.continuation_count ?? 0)}/{String(5)}
+              </span>
+            ) : null}
+          </div>
         ) : null}
       </div>
     </div>
@@ -1073,6 +1118,16 @@ export function DepartmentDetailPage() {
     },
   });
 
+  const respondMutation = useMutation({
+    mutationFn: ({ taskId, response }: { taskId: string; response: string }) =>
+      respondToTask(safeProjectId, safeDeptId, taskId, response),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.tasks.all(safeProjectId, safeDeptId),
+      });
+    },
+  });
+
   const [patrolResult, setPatrolResult] = useState<PatrolResult | null>(null);
 
   const patrolMutation = useMutation({
@@ -1341,6 +1396,8 @@ export function DepartmentDetailPage() {
                 cancelMutation.isPending &&
                 cancelMutation.variables === task.id
               }
+              onRespond={(taskId, response) => respondMutation.mutate({ taskId, response })}
+              isResponding={respondMutation.isPending}
             />
           );
         })}

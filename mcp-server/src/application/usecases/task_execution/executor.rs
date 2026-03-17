@@ -26,6 +26,18 @@ const DEFAULT_TIMEOUT_SEC: u64 = 600;
 /// Minimum interval between `task:activity` WS events (seconds).
 const ACTIVITY_INTERVAL_SECS: u64 = 3;
 
+/// The outcome of a task execution — either completed or paused because
+/// the agent asked a clarification question.
+pub(crate) enum ExecutionOutcome {
+    Completed(TaskResult),
+    QuestionDetected {
+        question: String,
+        partial_output: String,
+        files_changed: Vec<String>,
+        duration_sec: u64,
+    },
+}
+
 // ---------------------------------------------------------------------------
 // TaskExecutor
 // ---------------------------------------------------------------------------
@@ -60,7 +72,8 @@ impl TaskExecutor {
         autonomy_level: u8,
         insights: &[LearningInsight],
         cancel: Arc<Notify>,
-    ) -> Result<TaskResult> {
+        task_prompt_override: Option<&str>,
+    ) -> Result<ExecutionOutcome> {
         let start = Instant::now();
 
         // 1. Build prompts
@@ -73,8 +86,10 @@ impl TaskExecutor {
             autonomy_level,
             insights,
         );
-        let task_prompt =
-            prompt_builder::build_task_prompt(task, pending_contexts, &[], None, insights);
+        let task_prompt = match task_prompt_override {
+            Some(override_prompt) => override_prompt.to_string(),
+            None => prompt_builder::build_task_prompt(task, pending_contexts, &[], None, insights),
+        };
         let cli_args = prompt_builder::build_cli_args(agent, &system_prompt, &task_prompt);
         let binary = prompt_builder::agent_type_to_binary(&agent.agent_type);
 
@@ -286,6 +301,16 @@ impl TaskExecutor {
             );
         }
 
+        // 6b. Detect agent question before building final result
+        if let Some(question) = detect_question(&stdout_lines) {
+            return Ok(ExecutionOutcome::QuestionDetected {
+                question,
+                partial_output: stdout_lines.join("\n"),
+                files_changed: extract_changed_files(&stdout_lines),
+                duration_sec,
+            });
+        }
+
         // 7. Build TaskResult
         let summary = summarize_output(&stdout_lines, 5);
         let files_changed = extract_changed_files(&stdout_lines);
@@ -308,18 +333,59 @@ impl TaskExecutor {
             "Task execution completed successfully"
         );
 
-        Ok(TaskResult {
+        Ok(ExecutionOutcome::Completed(TaskResult {
             summary,
             files_changed,
             stdout_excerpt,
             duration_sec,
-        })
+        }))
     }
 }
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/// Detect whether the agent output contains a question for the user.
+///
+/// Strategy 1 (explicit marker): `[QUESTION]:` prefix on a line.
+/// Strategy 2 (heuristic): last meaningful line ends with `?` and looks like natural language.
+fn detect_question(stdout_lines: &[String]) -> Option<String> {
+    // Strategy 1: explicit marker
+    for line in stdout_lines.iter().rev() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("[QUESTION]:") {
+            let q = rest.trim();
+            if !q.is_empty() {
+                return Some(q.to_string());
+            }
+        }
+    }
+
+    // Strategy 2: heuristic — last meaningful line is a question
+    let last_meaningful = stdout_lines
+        .iter()
+        .rev()
+        .map(|l| l.trim())
+        .find(|l| !l.is_empty() && !l.starts_with("```") && !l.starts_with("---"));
+
+    if let Some(line) = last_meaningful {
+        if line.ends_with('?') {
+            let word_count = line.split_whitespace().count();
+            // Natural language question: 4-60 words, no heavy code markers
+            if (4..=60).contains(&word_count)
+                && !line.starts_with('{')
+                && !line.starts_with('[')
+                && !line.starts_with("//")
+                && !line.contains("=>")
+            {
+                return Some(line.to_string());
+            }
+        }
+    }
+
+    None
+}
 
 // ---------------------------------------------------------------------------
 // Activity detection — parses agent stdout to emit structured progress events
@@ -673,5 +739,43 @@ mod tests {
         let t = truncate_str(s, 5);
         assert!(t.len() <= 8); // 5 + "..."
         assert!(t.ends_with("..."));
+    }
+
+    #[test]
+    fn detect_question_explicit_marker() {
+        let lines = vec![
+            "I'm working on the task...".to_string(),
+            "[QUESTION]: Which database should I use, PostgreSQL or MySQL?".to_string(),
+        ];
+        let q = detect_question(&lines);
+        assert_eq!(q, Some("Which database should I use, PostgreSQL or MySQL?".to_string()));
+    }
+
+    #[test]
+    fn detect_question_heuristic() {
+        let lines = vec![
+            "I've analyzed the code.".to_string(),
+            "Should I use the existing auth module or create a new one?".to_string(),
+        ];
+        let q = detect_question(&lines);
+        assert!(q.is_some());
+        assert!(q.unwrap().contains("auth module"));
+    }
+
+    #[test]
+    fn detect_question_no_false_positive() {
+        let lines = vec![
+            "Fixed the bug.".to_string(),
+            "All tests pass.".to_string(),
+        ];
+        assert!(detect_question(&lines).is_none());
+    }
+
+    #[test]
+    fn detect_question_ignores_code_questions() {
+        let lines = vec![
+            "// TODO: should we refactor this?".to_string(),
+        ];
+        assert!(detect_question(&lines).is_none());
     }
 }
