@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use crate::application::ports::model_provider::ModelProvider;
+use crate::application::usecases::task_execution::difficulty_scorer::{DifficultyLevel, DifficultyScore};
 use crate::application::usecases::task_execution::prompt_builder;
 use crate::domain::project::entities::{Agent, ModelRoutingRule, ProviderType};
 use crate::infrastructure::cli_provider::CliProvider;
@@ -11,16 +12,66 @@ use crate::infrastructure::http_provider::HttpProvider;
 /// that specifies the provider type and config. When a `HealthChecker` is
 /// provided, unhealthy HTTP endpoints will trigger fallback to CLI (or the
 /// configured fallback_model).
+///
+/// When `difficulty` is provided, it influences provider selection:
+/// - `Low` difficulty + healthy HTTP → prefer HTTP (self-hosted)
+/// - `High`/`Critical` difficulty → prefer CLI (external model)
 pub fn create_provider(
     agent: &Agent,
     workdir: &str,
     routing_rule: Option<&ModelRoutingRule>,
     health_checker: Option<&Arc<HealthChecker>>,
+    difficulty: Option<&DifficultyScore>,
 ) -> Arc<dyn ModelProvider> {
-    let provider_type = routing_rule
+    let base_provider_type = routing_rule
         .and_then(|r| r.provider_type.as_ref())
         .cloned()
         .unwrap_or(ProviderType::Cli);
+
+    // Difficulty-based override: high/critical tasks prefer CLI (external),
+    // low tasks prefer HTTP (self-hosted) if configured and healthy.
+    let provider_type = match difficulty.map(|d| &d.level) {
+        Some(DifficultyLevel::High | DifficultyLevel::Critical) => {
+            if base_provider_type == ProviderType::Http {
+                tracing::info!(
+                    agent_id = %agent.id,
+                    difficulty = ?difficulty.map(|d| &d.level),
+                    "high-difficulty task: preferring CLI over HTTP"
+                );
+                ProviderType::Cli
+            } else {
+                base_provider_type
+            }
+        }
+        Some(DifficultyLevel::Low) => {
+            // For low difficulty, if we have HTTP config and it's healthy, prefer HTTP
+            if base_provider_type == ProviderType::Cli && routing_rule.is_some() {
+                let has_http_config = routing_rule
+                    .and_then(|r| r.provider_config.as_ref())
+                    .and_then(|c| c.endpoint.as_deref())
+                    .is_some();
+                let endpoint = routing_rule
+                    .and_then(|r| r.provider_config.as_ref())
+                    .and_then(|c| c.endpoint.as_deref());
+                let is_healthy = match (health_checker, endpoint) {
+                    (Some(hc), Some(ep)) => hc.is_healthy_sync(ep),
+                    _ => false,
+                };
+                if has_http_config && is_healthy {
+                    tracing::info!(
+                        agent_id = %agent.id,
+                        "low-difficulty task: preferring HTTP (self-hosted) over CLI"
+                    );
+                    ProviderType::Http
+                } else {
+                    base_provider_type
+                }
+            } else {
+                base_provider_type
+            }
+        }
+        _ => base_provider_type,
+    };
 
     match provider_type {
         ProviderType::Cli => {
@@ -103,7 +154,7 @@ mod tests {
     #[test]
     fn default_creates_cli_provider() {
         let agent = test_agent();
-        let provider = create_provider(&agent, "/tmp", None, None);
+        let provider = create_provider(&agent, "/tmp", None, None, None);
         assert_eq!(provider.provider_name(), "claude-cli");
     }
 
@@ -116,7 +167,7 @@ mod tests {
             provider_type: Some(ProviderType::Http),
             provider_config: None,
         };
-        let provider = create_provider(&agent, "/tmp", Some(&rule), None);
+        let provider = create_provider(&agent, "/tmp", Some(&rule), None, None);
         assert_eq!(provider.provider_name(), "claude-cli");
     }
 
@@ -132,7 +183,7 @@ mod tests {
                 api_key: None,
             }),
         };
-        let provider = create_provider(&agent, "/tmp", Some(&rule), None);
+        let provider = create_provider(&agent, "/tmp", Some(&rule), None, None);
         assert_eq!(provider.provider_name(), "http-openai-compatible");
     }
 
@@ -154,7 +205,29 @@ mod tests {
                 api_key: None,
             }),
         };
-        let provider = create_provider(&agent, "/tmp", Some(&rule), Some(&checker));
+        let provider = create_provider(&agent, "/tmp", Some(&rule), Some(&checker), None);
+        assert_eq!(provider.provider_name(), "claude-cli");
+    }
+
+    #[test]
+    fn high_difficulty_prefers_cli_over_http() {
+        let agent = test_agent();
+        let rule = ModelRoutingRule {
+            preferred_model: "llama".to_string(),
+            fallback_model: None,
+            provider_type: Some(ProviderType::Http),
+            provider_config: Some(ProviderConfig {
+                endpoint: Some("http://localhost:8080".to_string()),
+                api_key: None,
+            }),
+        };
+        let difficulty = DifficultyScore {
+            score: 0.8,
+            level: DifficultyLevel::Critical,
+            factors: vec!["test".into()],
+        };
+        let provider = create_provider(&agent, "/tmp", Some(&rule), None, Some(&difficulty));
+        // High difficulty should override HTTP to CLI
         assert_eq!(provider.provider_name(), "claude-cli");
     }
 }

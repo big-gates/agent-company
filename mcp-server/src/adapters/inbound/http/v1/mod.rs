@@ -135,6 +135,7 @@ fn project_routes() -> Router<AppState> {
             get(get_benchmark_result),
         )
         .route("/{project_id}/shadow/results", get(list_shadow_results))
+        .route("/{project_id}/shadow/stats", get(get_shadow_stats))
         .route(
             "/{project_id}/providers/health",
             get(get_provider_health),
@@ -2073,6 +2074,67 @@ async fn list_shadow_results(Path(project_id): Path<String>) -> impl IntoRespons
     .await
     {
         Ok(results) => (StatusCode::OK, Json(json!({ "results": results }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("{e}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn get_shadow_stats(Path(project_id): Path<String>) -> impl IntoResponse {
+    let base = default_base_dir();
+    match crate::application::usecases::task_execution::shadow_executor::read_shadow_results(
+        &base,
+        &project_id,
+    )
+    .await
+    {
+        Ok(results) => {
+            let total = results.len() as u64;
+            let avg_quality = if total > 0 {
+                results.iter().map(|r| r.quality_score).sum::<f64>() / total as f64
+            } else {
+                0.0
+            };
+            let avg_latency = if total > 0 {
+                results.iter().map(|r| r.shadow_duration_ms).sum::<u64>() as f64 / total as f64
+            } else {
+                0.0
+            };
+
+            // Per-model breakdown
+            let mut by_model: std::collections::HashMap<String, (f64, u64, u64)> =
+                std::collections::HashMap::new();
+            for r in &results {
+                let entry = by_model.entry(r.shadow_model.clone()).or_default();
+                entry.0 += r.quality_score;
+                entry.1 += r.shadow_duration_ms;
+                entry.2 += 1;
+            }
+            let models: Vec<_> = by_model
+                .into_iter()
+                .map(|(model, (quality_sum, latency_sum, count))| {
+                    json!({
+                        "model": model,
+                        "avg_quality": quality_sum / count as f64,
+                        "avg_latency_ms": latency_sum as f64 / count as f64,
+                        "count": count,
+                    })
+                })
+                .collect();
+
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "total_runs": total,
+                    "avg_quality": avg_quality,
+                    "avg_latency_ms": avg_latency,
+                    "by_model": models,
+                })),
+            )
+                .into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": format!("{e}") })),

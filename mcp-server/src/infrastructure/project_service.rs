@@ -21,6 +21,7 @@ use crate::application::usecases::cross_department::{
     proposal_generator,
 };
 use crate::application::usecases::task_execution::{
+    difficulty_scorer,
     executor::{ExecutionOutcome, TaskExecutor},
     prompt_builder,
     scheduler::TaskScheduler,
@@ -1227,13 +1228,43 @@ impl ProjectService {
             )
         });
 
-        // Create provider via factory (respects provider_type from routing rule, with health-based failover)
+        // Score task difficulty for smart routing
+        let has_cross_dept = !task.interactions.is_empty(); // rough proxy
+        let difficulty = difficulty_scorer::score(&task, has_cross_dept);
+        tracing::info!(
+            task_id = %task.id,
+            difficulty_score = difficulty.score,
+            difficulty_level = %difficulty.level,
+            factors = ?difficulty.factors,
+            "task difficulty scored"
+        );
+
+        // Auto-register HTTP endpoints from project settings into health checker
+        if let Some(ref proj) = project {
+            for (cat, rule) in &proj.settings.model_routing {
+                if let Some(ref cfg) = rule.provider_config {
+                    if let Some(ref ep) = cfg.endpoint {
+                        self.health_checker.register_endpoint(cat, ep).await;
+                    }
+                }
+            }
+            if let Some(ref shadow_cfg) = proj.settings.shadow_mode {
+                if let Some(ref pcfg) = shadow_cfg.shadow_provider_config {
+                    if let Some(ref ep) = pcfg.endpoint {
+                        self.health_checker.register_endpoint("shadow", ep).await;
+                    }
+                }
+            }
+        }
+
+        // Create provider via factory (respects provider_type, health, and difficulty-based routing)
         let workdir_str = dept.workdir.to_string_lossy().to_string();
         let task_provider = provider_factory::create_provider(
             agent,
             &workdir_str,
             routing_rule.as_ref(),
             Some(&self.health_checker),
+            Some(&difficulty),
         );
 
         // Create cancel signal for this task
@@ -1333,6 +1364,7 @@ impl ProjectService {
                     cost_usd,
                     latency_ms: duration_sec * 1000,
                     timestamp: Utc::now(),
+                    difficulty_level: Some(difficulty.level.to_string()),
                 };
                 if let Err(e) = self.cost_tracker.record(project_id, &cost_record).await {
                     tracing::warn!(error = %e, "Failed to record cost");

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { getShadowResults } from "@/shared/api/project-api";
-import type { ShadowResult } from "@/shared/api/project-api";
+import { getShadowResults, getShadowStats } from "@/shared/api/project-api";
+import type { ShadowResult, ShadowModelStat } from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
 
 interface ShadowDashboardProps {
@@ -135,10 +135,56 @@ function LatencyComparisonChart({ results }: { results: ShadowResult[] }) {
   );
 }
 
+function ModelStatsCards({ stats }: { stats: ShadowModelStat[] }) {
+  if (stats.length === 0) return null;
+  return (
+    <div style={{ display: "flex", gap: "12px", flexWrap: "wrap" }}>
+      {stats.map((s) => (
+        <div
+          key={s.model}
+          style={{
+            background: "#1a1a2e",
+            border: "1px solid #333",
+            borderRadius: "8px",
+            padding: "12px 16px",
+            minWidth: "160px",
+          }}
+        >
+          <div style={{ color: "#aaa", fontSize: "11px", marginBottom: "4px" }}>
+            {s.model}
+          </div>
+          <div style={{ display: "flex", gap: "16px", fontSize: "13px" }}>
+            <div>
+              <span style={{ color: "#888" }}>Quality: </span>
+              <span style={{ color: s.avg_quality >= 0.7 ? "#7effab" : "#ff6b6b" }}>
+                {s.avg_quality.toFixed(2)}
+              </span>
+            </div>
+            <div>
+              <span style={{ color: "#888" }}>Latency: </span>
+              <span style={{ color: "#d0d0d0" }}>{Math.round(s.avg_latency_ms)}ms</span>
+            </div>
+            <div>
+              <span style={{ color: "#888" }}>Runs: </span>
+              <span style={{ color: "#d0d0d0" }}>{s.count}</span>
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function ShadowDashboard({ projectId }: ShadowDashboardProps) {
   const { data, isLoading } = useQuery({
     queryKey: projectQueryKeys.shadow.results(projectId),
     queryFn: () => getShadowResults(projectId),
+    refetchInterval: 30000,
+  });
+
+  const { data: statsData } = useQuery({
+    queryKey: projectQueryKeys.shadow.stats(projectId),
+    queryFn: () => getShadowStats(projectId),
     refetchInterval: 30000,
   });
 
@@ -204,6 +250,16 @@ export function ShadowDashboard({ projectId }: ShadowDashboardProps) {
               <LatencyComparisonChart results={results} />
             </div>
           </div>
+
+          {/* Model stats */}
+          {statsData && statsData.by_model.length > 0 && (
+            <div>
+              <h5 style={{ margin: "0 0 8px", color: "#aaa", fontSize: "12px" }}>
+                Model Performance Stats
+              </h5>
+              <ModelStatsCards stats={statsData.by_model} />
+            </div>
+          )}
 
           {/* Recent results table */}
           <div>

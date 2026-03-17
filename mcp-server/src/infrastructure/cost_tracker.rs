@@ -20,6 +20,8 @@ pub struct CostRecord {
     pub cost_usd: f64,
     pub latency_ms: u64,
     pub timestamp: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub difficulty_level: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -195,6 +197,7 @@ mod tests {
             cost_usd: 0.01,
             latency_ms: 200,
             timestamp: Utc::now(),
+            difficulty_level: None,
         };
 
         tracker.record("proj-1", &record).await.ok();
@@ -220,6 +223,7 @@ mod tests {
                 cost_usd: 0.01,
                 latency_ms: 200,
                 timestamp: Utc::now(),
+                difficulty_level: None,
             };
             tracker.record("proj-1", &record).await.ok();
         }

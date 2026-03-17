@@ -1015,6 +1015,31 @@ export async function getShadowResults(
   );
 }
 
+// --- Shadow Stats ---
+
+export interface ShadowModelStat {
+  model: string;
+  avg_quality: number;
+  avg_latency_ms: number;
+  count: number;
+}
+
+export interface ShadowStatsResponse {
+  total_runs: number;
+  avg_quality: number;
+  avg_latency_ms: number;
+  by_model: ShadowModelStat[];
+}
+
+export async function getShadowStats(
+  projectId: string,
+): Promise<ShadowStatsResponse> {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<ShadowStatsResponse>(
+    `/api/v1/projects/${encoded}/shadow/stats`,
+  );
+}
+
 // --- Filesystem Browse ---
 
 export interface DirectoryEntry {

@@ -99,6 +99,8 @@ export const projectQueryKeys = {
   shadow: {
     results: (projectId: string) =>
       ["projects", projectId, "shadow", "results"] as const,
+    stats: (projectId: string) =>
+      ["projects", projectId, "shadow", "stats"] as const,
   },
   modelRouting: {
     all: (projectId: string) =>
