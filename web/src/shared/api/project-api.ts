@@ -1040,6 +1040,86 @@ export async function getShadowStats(
   );
 }
 
+// --- Shadow Recommendations ---
+
+export interface RecommendationEvidence {
+  sample_count: number;
+  primary_avg_quality: number;
+  shadow_avg_quality: number;
+  quality_delta: number;
+  win_rate: number;
+  primary_avg_latency_ms: number;
+  shadow_avg_latency_ms: number;
+}
+
+export type RecommendationStatus = "Pending" | "Applied" | "Dismissed";
+
+export interface RoutingRecommendation {
+  id: string;
+  category: string;
+  current_primary: string;
+  recommended_model: string;
+  confidence: number;
+  evidence: RecommendationEvidence;
+  status: RecommendationStatus;
+  created_at: string;
+}
+
+export interface ShadowRecommendationsResponse {
+  recommendations: RoutingRecommendation[];
+}
+
+export async function getShadowRecommendations(
+  projectId: string,
+): Promise<ShadowRecommendationsResponse> {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<ShadowRecommendationsResponse>(
+    `/api/v1/projects/${encoded}/shadow/recommendations`,
+  );
+}
+
+export async function applyShadowRecommendation(
+  projectId: string,
+  recId: string,
+): Promise<{ status: string; recommendation: RoutingRecommendation }> {
+  const encoded = encodeURIComponent(projectId);
+  const recEncoded = encodeURIComponent(recId);
+  return await requestRuntimeJson<{
+    status: string;
+    recommendation: RoutingRecommendation;
+  }>(
+    `/api/v1/projects/${encoded}/shadow/recommendations/${recEncoded}/apply`,
+    { method: "POST" },
+  );
+}
+
+export async function dismissShadowRecommendation(
+  projectId: string,
+  recId: string,
+): Promise<{ status: string; recommendation: RoutingRecommendation }> {
+  const encoded = encodeURIComponent(projectId);
+  const recEncoded = encodeURIComponent(recId);
+  return await requestRuntimeJson<{
+    status: string;
+    recommendation: RoutingRecommendation;
+  }>(
+    `/api/v1/projects/${encoded}/shadow/recommendations/${recEncoded}/dismiss`,
+    { method: "POST" },
+  );
+}
+
+export async function promoteShadow(
+  projectId: string,
+  category: string,
+): Promise<ModelRoutingResponse> {
+  const encoded = encodeURIComponent(projectId);
+  const catEncoded = encodeURIComponent(category);
+  return await requestRuntimeJson<ModelRoutingResponse>(
+    `/api/v1/projects/${encoded}/model-routing/${catEncoded}/promote-shadow`,
+    { method: "POST" },
+  );
+}
+
 // --- Filesystem Browse ---
 
 export interface DirectoryEntry {

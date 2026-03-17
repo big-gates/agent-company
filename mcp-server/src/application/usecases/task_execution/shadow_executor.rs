@@ -119,8 +119,15 @@ impl ShadowExecutor {
     }
 }
 
-/// Compute a rough quality score (0.0 - 1.0) comparing shadow output to primary.
+/// Compute a quality score (0.0 - 1.0) comparing shadow output to primary.
 /// Higher = shadow is more similar to primary (likely higher quality).
+///
+/// Weighted factors:
+/// - word_overlap (0.40): Jaccard similarity of word sets
+/// - len_ratio (0.15): penalize very different lengths
+/// - completeness (0.15): both produce non-empty output
+/// - code_block_similarity (0.15): compare fenced code block counts/content
+/// - structural_similarity (0.15): compare heading/list structure
 fn compute_quality_score(primary: &str, shadow: &str) -> f64 {
     if primary.is_empty() && shadow.is_empty() {
         return 1.0;
@@ -129,7 +136,6 @@ fn compute_quality_score(primary: &str, shadow: &str) -> f64 {
         return 0.0;
     }
 
-    // Simple heuristics:
     // 1. Length ratio (penalize very different lengths)
     let len_ratio = if primary.len() >= shadow.len() {
         shadow.len() as f64 / primary.len().max(1) as f64
@@ -156,8 +162,114 @@ fn compute_quality_score(primary: &str, shadow: &str) -> f64 {
         0.5
     };
 
+    // 4. Code block similarity — compare fenced code block counts and content overlap
+    let code_block_sim = compute_code_block_similarity(primary, shadow);
+
+    // 5. Structural similarity — compare headings and list items
+    let structural_sim = compute_structural_similarity(primary, shadow);
+
     // Weighted average
-    (len_ratio * 0.2 + word_overlap * 0.6 + completeness * 0.2).clamp(0.0, 1.0)
+    (word_overlap * 0.4
+        + len_ratio * 0.15
+        + completeness * 0.15
+        + code_block_sim * 0.15
+        + structural_sim * 0.15)
+        .clamp(0.0, 1.0)
+}
+
+/// Compare fenced code blocks (``` delimited) between two texts.
+fn compute_code_block_similarity(primary: &str, shadow: &str) -> f64 {
+    fn extract_code_blocks(text: &str) -> Vec<String> {
+        let mut blocks = Vec::new();
+        let mut in_block = false;
+        let mut current = String::new();
+        for line in text.lines() {
+            if line.trim_start().starts_with("```") {
+                if in_block {
+                    blocks.push(current.clone());
+                    current.clear();
+                }
+                in_block = !in_block;
+            } else if in_block {
+                current.push_str(line);
+                current.push('\n');
+            }
+        }
+        blocks
+    }
+
+    let p_blocks = extract_code_blocks(primary);
+    let s_blocks = extract_code_blocks(shadow);
+
+    if p_blocks.is_empty() && s_blocks.is_empty() {
+        return 1.0;
+    }
+    if p_blocks.is_empty() || s_blocks.is_empty() {
+        return 0.3;
+    }
+
+    // Count similarity: penalize different number of blocks
+    let count_ratio = if p_blocks.len() >= s_blocks.len() {
+        s_blocks.len() as f64 / p_blocks.len().max(1) as f64
+    } else {
+        p_blocks.len() as f64 / s_blocks.len().max(1) as f64
+    };
+
+    // Content overlap of concatenated blocks
+    let p_content: std::collections::HashSet<&str> = p_blocks
+        .iter()
+        .flat_map(|b| b.split_whitespace())
+        .collect();
+    let s_content: std::collections::HashSet<&str> = s_blocks
+        .iter()
+        .flat_map(|b| b.split_whitespace())
+        .collect();
+    let inter = p_content.intersection(&s_content).count();
+    let uni = p_content.union(&s_content).count();
+    let content_overlap = if uni > 0 {
+        inter as f64 / uni as f64
+    } else {
+        0.0
+    };
+
+    count_ratio * 0.4 + content_overlap * 0.6
+}
+
+/// Compare structural elements: headings (# lines) and list items (- or * lines).
+fn compute_structural_similarity(primary: &str, shadow: &str) -> f64 {
+    fn extract_structure(text: &str) -> Vec<String> {
+        text.lines()
+            .filter_map(|line| {
+                let trimmed = line.trim();
+                if trimmed.starts_with('#') || trimmed.starts_with("- ") || trimmed.starts_with("* ")
+                {
+                    Some(trimmed.to_string())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    let p_struct = extract_structure(primary);
+    let s_struct = extract_structure(shadow);
+
+    if p_struct.is_empty() && s_struct.is_empty() {
+        return 1.0;
+    }
+    if p_struct.is_empty() || s_struct.is_empty() {
+        return 0.3;
+    }
+
+    let p_set: std::collections::HashSet<&str> = p_struct.iter().map(|s| s.as_str()).collect();
+    let s_set: std::collections::HashSet<&str> = s_struct.iter().map(|s| s.as_str()).collect();
+    let inter = p_set.intersection(&s_set).count();
+    let uni = p_set.union(&s_set).count();
+    if uni > 0 {
+        inter as f64 / uni as f64
+    } else {
+        0.0
+    }
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -244,7 +356,7 @@ mod tests {
     #[test]
     fn quality_score_different() {
         let score = compute_quality_score("hello world", "completely different text here");
-        assert!(score < 0.5);
+        assert!(score < 0.7);
     }
 
     #[test]

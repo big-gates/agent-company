@@ -1,6 +1,16 @@
-import { useQuery } from "@tanstack/react-query";
-import { getShadowResults, getShadowStats } from "@/shared/api/project-api";
-import type { ShadowResult, ShadowModelStat } from "@/shared/api/project-api";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  getShadowResults,
+  getShadowStats,
+  getShadowRecommendations,
+  applyShadowRecommendation,
+  dismissShadowRecommendation,
+} from "@/shared/api/project-api";
+import type {
+  ShadowResult,
+  ShadowModelStat,
+  RoutingRecommendation,
+} from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
 
 interface ShadowDashboardProps {
@@ -175,6 +185,137 @@ function ModelStatsCards({ stats }: { stats: ShadowModelStat[] }) {
   );
 }
 
+function RecommendationsPanel({ projectId }: { projectId: string }) {
+  const queryClient = useQueryClient();
+  const { data } = useQuery({
+    queryKey: projectQueryKeys.shadow.recommendations(projectId),
+    queryFn: () => getShadowRecommendations(projectId),
+    refetchInterval: 60000,
+  });
+
+  const applyMutation = useMutation({
+    mutationFn: (recId: string) => applyShadowRecommendation(projectId, recId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: projectQueryKeys.shadow.recommendations(projectId) });
+      queryClient.invalidateQueries({ queryKey: projectQueryKeys.modelRouting.all(projectId) });
+    },
+  });
+
+  const dismissMutation = useMutation({
+    mutationFn: (recId: string) => dismissShadowRecommendation(projectId, recId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: projectQueryKeys.shadow.recommendations(projectId) });
+    },
+  });
+
+  const recs = data?.recommendations ?? [];
+  const pendingRecs = recs.filter((r: RoutingRecommendation) => r.status === "Pending");
+
+  if (recs.length === 0) return null;
+
+  return (
+    <div>
+      <h5 style={{ margin: "0 0 8px", color: "#aaa", fontSize: "12px", display: "flex", alignItems: "center", gap: "8px" }}>
+        Routing Recommendations
+        {pendingRecs.length > 0 && (
+          <span
+            style={{
+              background: "#7eb8ff",
+              color: "#000",
+              borderRadius: "10px",
+              padding: "1px 8px",
+              fontSize: "11px",
+              fontWeight: 700,
+            }}
+          >
+            {pendingRecs.length}
+          </span>
+        )}
+      </h5>
+      <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+        {recs.map((rec: RoutingRecommendation) => (
+          <div
+            key={rec.id}
+            style={{
+              background: "#1a1a2e",
+              border: `1px solid ${rec.status === "Pending" ? "#444" : "#333"}`,
+              borderRadius: "8px",
+              padding: "12px 16px",
+              opacity: rec.status === "Pending" ? 1 : 0.6,
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
+              <div style={{ fontSize: "13px", color: "#d0d0d0" }}>
+                <span style={{ color: "#888" }}>{rec.category}:</span>{" "}
+                <span style={{ color: "#ff7eb8" }}>{rec.current_primary}</span>
+                {" → "}
+                <span style={{ color: "#7effab" }}>{rec.recommended_model}</span>
+              </div>
+              <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                {rec.status === "Pending" ? (
+                  <>
+                    <button
+                      onClick={() => applyMutation.mutate(rec.id)}
+                      disabled={applyMutation.isPending}
+                      style={{
+                        background: "#1b4332",
+                        color: "#7effab",
+                        border: "1px solid #2d6a4f",
+                        borderRadius: "4px",
+                        padding: "3px 10px",
+                        fontSize: "11px",
+                        cursor: "pointer",
+                      }}
+                    >
+                      Apply
+                    </button>
+                    <button
+                      onClick={() => dismissMutation.mutate(rec.id)}
+                      disabled={dismissMutation.isPending}
+                      style={{
+                        background: "#2a2a2a",
+                        color: "#888",
+                        border: "1px solid #444",
+                        borderRadius: "4px",
+                        padding: "3px 10px",
+                        fontSize: "11px",
+                        cursor: "pointer",
+                      }}
+                    >
+                      Dismiss
+                    </button>
+                  </>
+                ) : (
+                  <span style={{ fontSize: "11px", color: rec.status === "Applied" ? "#7effab" : "#666" }}>
+                    {rec.status}
+                  </span>
+                )}
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: "16px", fontSize: "11px", color: "#888" }}>
+              <span>Confidence: <span style={{ color: "#d0d0d0" }}>{(rec.confidence * 100).toFixed(0)}%</span></span>
+              <span>Win rate: <span style={{ color: "#d0d0d0" }}>{(rec.evidence.win_rate * 100).toFixed(0)}%</span></span>
+              <span>Samples: <span style={{ color: "#d0d0d0" }}>{rec.evidence.sample_count}</span></span>
+              <span>Quality delta: <span style={{ color: rec.evidence.quality_delta > 0 ? "#7effab" : "#ff6b6b" }}>{rec.evidence.quality_delta > 0 ? "+" : ""}{rec.evidence.quality_delta.toFixed(3)}</span></span>
+            </div>
+            {/* Confidence bar */}
+            <div style={{ marginTop: "6px", height: "3px", background: "#333", borderRadius: "2px" }}>
+              <div
+                style={{
+                  height: "100%",
+                  width: `${rec.confidence * 100}%`,
+                  background: rec.confidence >= 0.7 ? "#7effab" : "#ffeb7e",
+                  borderRadius: "2px",
+                }}
+              />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function ShadowDashboard({ projectId }: ShadowDashboardProps) {
   const { data, isLoading } = useQuery({
     queryKey: projectQueryKeys.shadow.results(projectId),
@@ -250,6 +391,9 @@ export function ShadowDashboard({ projectId }: ShadowDashboardProps) {
               <LatencyComparisonChart results={results} />
             </div>
           </div>
+
+          {/* Recommendations */}
+          <RecommendationsPanel projectId={projectId} />
 
           {/* Model stats */}
           {statsData && statsData.by_model.length > 0 && (

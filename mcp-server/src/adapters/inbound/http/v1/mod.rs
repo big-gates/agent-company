@@ -137,6 +137,18 @@ fn project_routes() -> Router<AppState> {
         .route("/{project_id}/shadow/results", get(list_shadow_results))
         .route("/{project_id}/shadow/stats", get(get_shadow_stats))
         .route(
+            "/{project_id}/shadow/recommendations",
+            get(get_shadow_recommendations),
+        )
+        .route(
+            "/{project_id}/shadow/recommendations/{rec_id}/apply",
+            post(apply_shadow_recommendation),
+        )
+        .route(
+            "/{project_id}/shadow/recommendations/{rec_id}/dismiss",
+            post(dismiss_shadow_recommendation),
+        )
+        .route(
             "/{project_id}/providers/health",
             get(get_provider_health),
         )
@@ -151,6 +163,10 @@ fn project_routes() -> Router<AppState> {
         .route(
             "/{project_id}/model-routing/{category}",
             axum::routing::put(upsert_model_routing).delete(delete_model_routing),
+        )
+        .route(
+            "/{project_id}/model-routing/{category}/promote-shadow",
+            post(promote_shadow),
         )
 }
 
@@ -2135,6 +2151,242 @@ async fn get_shadow_stats(Path(project_id): Path<String>) -> impl IntoResponse {
             )
                 .into_response()
         }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("{e}") })),
+        )
+            .into_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shadow Recommendations API
+// ---------------------------------------------------------------------------
+
+async fn get_shadow_recommendations(Path(project_id): Path<String>) -> impl IntoResponse {
+    let base = default_base_dir();
+
+    // Read shadow results and current routing
+    let results = match crate::application::usecases::task_execution::shadow_executor::read_shadow_results(
+        &base,
+        &project_id,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("{e}") })),
+            )
+                .into_response();
+        }
+    };
+
+    let store = ProjectStore::new(base.clone());
+    let routing = match store.get_project(&project_id).await {
+        Ok(Some(p)) => p.settings.model_routing,
+        _ => std::collections::HashMap::new(),
+    };
+
+    // Generate fresh recommendations
+    let new_recs = crate::application::usecases::task_execution::routing_recommendation::generate_recommendations(
+        &results, &routing,
+    );
+
+    // Merge with existing (preserve Applied/Dismissed statuses)
+    let existing = crate::application::usecases::task_execution::routing_recommendation::read_recommendations(
+        &base, &project_id,
+    )
+    .await
+    .unwrap_or_default();
+
+    let mut merged = Vec::new();
+    for rec in &new_recs {
+        // Check if we already have a recommendation for this category+model pair
+        if let Some(existing_rec) = existing.iter().find(|e| {
+            e.category == rec.category
+                && e.recommended_model == rec.recommended_model
+                && e.status != crate::application::usecases::task_execution::routing_recommendation::RecommendationStatus::Pending
+        }) {
+            merged.push(existing_rec.clone());
+        } else {
+            merged.push(rec.clone());
+        }
+    }
+    // Also keep non-pending existing recs
+    for e in &existing {
+        if e.status != crate::application::usecases::task_execution::routing_recommendation::RecommendationStatus::Pending
+            && !merged.iter().any(|m| m.id == e.id)
+        {
+            merged.push(e.clone());
+        }
+    }
+
+    let _ = crate::application::usecases::task_execution::routing_recommendation::save_recommendations(
+        &base, &project_id, &merged,
+    )
+    .await;
+
+    (StatusCode::OK, Json(json!({ "recommendations": merged }))).into_response()
+}
+
+async fn apply_shadow_recommendation(
+    Path((project_id, rec_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+
+    // Find the recommendation
+    let recs = match crate::application::usecases::task_execution::routing_recommendation::read_recommendations(
+        &base, &project_id,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("{e}") })),
+            )
+                .into_response();
+        }
+    };
+
+    let rec = match recs.iter().find(|r| r.id == rec_id) {
+        Some(r) => r.clone(),
+        None => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "Recommendation not found" })),
+            )
+                .into_response();
+        }
+    };
+
+    // Update routing: set recommended_model as preferred_model
+    let store = ProjectStore::new(base.clone());
+    match store.get_project(&project_id).await {
+        Ok(Some(mut p)) => {
+            if let Some(rule) = p.settings.model_routing.get_mut(&rec.category) {
+                rule.preferred_model = rec.recommended_model.clone();
+            } else {
+                p.settings.model_routing.insert(
+                    rec.category.clone(),
+                    crate::domain::project::entities::ModelRoutingRule {
+                        preferred_model: rec.recommended_model.clone(),
+                        fallback_model: Some(rec.current_primary.clone()),
+                        provider_type: None,
+                        provider_config: None,
+                    },
+                );
+            }
+            if let Err(e) = store.save_project(&p).await {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("{e}") })),
+                )
+                    .into_response();
+            }
+        }
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "Project not found" })),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("{e}") })),
+            )
+                .into_response();
+        }
+    }
+
+    // Update recommendation status
+    let _ = crate::application::usecases::task_execution::routing_recommendation::update_recommendation_status(
+        &base,
+        &project_id,
+        &rec_id,
+        crate::application::usecases::task_execution::routing_recommendation::RecommendationStatus::Applied,
+    )
+    .await;
+
+    (StatusCode::OK, Json(json!({ "status": "applied", "recommendation": rec }))).into_response()
+}
+
+async fn dismiss_shadow_recommendation(
+    Path((project_id, rec_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+
+    match crate::application::usecases::task_execution::routing_recommendation::update_recommendation_status(
+        &base,
+        &project_id,
+        &rec_id,
+        crate::application::usecases::task_execution::routing_recommendation::RecommendationStatus::Dismissed,
+    )
+    .await
+    {
+        Ok(Some(rec)) => (StatusCode::OK, Json(json!({ "status": "dismissed", "recommendation": rec }))).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Recommendation not found" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("{e}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn promote_shadow(
+    Path((project_id, category)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+    let store = ProjectStore::new(base);
+    match store.get_project(&project_id).await {
+        Ok(Some(mut p)) => {
+            if let Some(rule) = p.settings.model_routing.get_mut(&category) {
+                if let Some(ref shadow_model) = rule.fallback_model {
+                    let old_primary = rule.preferred_model.clone();
+                    rule.preferred_model = shadow_model.clone();
+                    rule.fallback_model = Some(old_primary);
+                } else {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({ "error": "No fallback/shadow model to promote" })),
+                    )
+                        .into_response();
+                }
+            } else {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "error": "Routing category not found" })),
+                )
+                    .into_response();
+            }
+            if let Err(e) = store.save_project(&p).await {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("{e}") })),
+                )
+                    .into_response();
+            }
+            (
+                StatusCode::OK,
+                Json(json!({ "routing": p.settings.model_routing })),
+            )
+                .into_response()
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Project not found" })),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": format!("{e}") })),
