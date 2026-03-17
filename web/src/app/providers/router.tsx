@@ -99,6 +99,15 @@ const router = createBrowserRouter([
               return { Component: m.ProjectSettingsPage };
             },
           },
+          {
+            path: ":projectId/integrations",
+            lazy: async () => {
+              const m = await import(
+                "@/features/projects/routes/project-integrations-page"
+              );
+              return { Component: m.ProjectIntegrationsPage };
+            },
+          },
         ],
       },
     ],

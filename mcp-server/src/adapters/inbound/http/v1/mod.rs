@@ -103,6 +103,29 @@ fn project_routes() -> Router<AppState> {
             "/{project_id}/integrations/github/status",
             get(get_github_status),
         )
+        // Plugin-style integrations
+        .route(
+            "/{project_id}/integrations/catalog",
+            get(list_integration_catalog),
+        )
+        .route(
+            "/{project_id}/integrations",
+            get(list_integrations).post(install_integration),
+        )
+        .route(
+            "/{project_id}/integrations/{integration_id}",
+            get(get_integration)
+                .patch(update_integration)
+                .delete(uninstall_integration),
+        )
+        .route(
+            "/{project_id}/integrations/{integration_id}/activate",
+            post(activate_integration),
+        )
+        .route(
+            "/{project_id}/integrations/{integration_id}/pause",
+            post(pause_integration),
+        )
         .route(
             "/{project_id}/benchmarks/results",
             get(list_benchmark_results),
@@ -2039,6 +2062,227 @@ async fn list_shadow_results(Path(project_id): Path<String>) -> impl IntoRespons
             Json(json!({ "error": format!("{e}") })),
         )
             .into_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Integration Plugin API
+// ---------------------------------------------------------------------------
+
+async fn list_integration_catalog(
+    Path(_project_id): Path<String>,
+) -> impl IntoResponse {
+    let catalog = crate::domain::project::integration::integration_catalog();
+    (StatusCode::OK, Json(json!({ "catalog": catalog }))).into_response()
+}
+
+async fn list_integrations(
+    Path(project_id): Path<String>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+    let store = crate::adapters::outbound::persistence::integration_store::IntegrationStore::new(base);
+    match store.list_integrations(&project_id).await {
+        Ok(integrations) => (StatusCode::OK, Json(json!({ "integrations": integrations }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("{e}") }))).into_response(),
+    }
+}
+
+async fn get_integration(
+    Path((project_id, integration_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+    let store = crate::adapters::outbound::persistence::integration_store::IntegrationStore::new(base);
+    match store.get_integration(&project_id, &integration_id).await {
+        Ok(Some(integration)) => (StatusCode::OK, Json(json!(integration))).into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, Json(json!({ "error": "Integration not found" }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("{e}") }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct InstallIntegrationRequest {
+    kind: String,
+    display_name: Option<String>,
+    #[serde(default)]
+    config: serde_json::Value,
+}
+
+async fn install_integration(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Json(req): Json<InstallIntegrationRequest>,
+) -> impl IntoResponse {
+    use crate::domain::project::integration::*;
+
+    let kind = match req.kind.as_str() {
+        "github" => IntegrationKind::Github,
+        "gitlab" => IntegrationKind::Gitlab,
+        "slack" => IntegrationKind::Slack,
+        "jira" => IntegrationKind::Jira,
+        "linear" => IntegrationKind::Linear,
+        "discord" => IntegrationKind::Discord,
+        other => IntegrationKind::Custom(other.to_string()),
+    };
+
+    let display_name = req.display_name.unwrap_or_else(|| {
+        integration_catalog()
+            .iter()
+            .find(|e| e.kind == kind)
+            .map(|e| e.display_name.clone())
+            .unwrap_or_else(|| req.kind.clone())
+    });
+
+    let now = chrono::Utc::now();
+    let integration = Integration {
+        id: format!("int-{}-{}", kind.as_str(), uuid::Uuid::new_v4().to_string().split('-').next().unwrap_or("x")),
+        project_id: project_id.clone(),
+        kind: kind.clone(),
+        display_name,
+        status: if req.config.is_null() || req.config == serde_json::json!({}) {
+            IntegrationStatus::Installed
+        } else {
+            IntegrationStatus::Active
+        },
+        config: req.config.clone(),
+        error_message: None,
+        installed_at: now,
+        updated_at: now,
+    };
+
+    let base = default_base_dir();
+    let store = crate::adapters::outbound::persistence::integration_store::IntegrationStore::new(base);
+    if let Err(e) = store.save_integration(&integration).await {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("{e}") }))).into_response();
+    }
+
+    // Auto-start GitHub polling if GitHub integration with config
+    if kind == IntegrationKind::Github && integration.status == IntegrationStatus::Active {
+        start_github_from_integration(&state, &project_id, &req.config).await;
+    }
+
+    (StatusCode::CREATED, Json(json!(integration))).into_response()
+}
+
+#[derive(Deserialize)]
+struct UpdateIntegrationRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    config: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    display_name: Option<String>,
+}
+
+async fn update_integration(
+    State(state): State<AppState>,
+    Path((project_id, integration_id)): Path<(String, String)>,
+    Json(req): Json<UpdateIntegrationRequest>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+    let store = crate::adapters::outbound::persistence::integration_store::IntegrationStore::new(base);
+
+    let mut integration = match store.get_integration(&project_id, &integration_id).await {
+        Ok(Some(i)) => i,
+        Ok(None) => return (StatusCode::NOT_FOUND, Json(json!({ "error": "Integration not found" }))).into_response(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("{e}") }))).into_response(),
+    };
+
+    if let Some(config) = req.config {
+        integration.config = config;
+    }
+    if let Some(name) = req.display_name {
+        integration.display_name = name;
+    }
+    integration.updated_at = chrono::Utc::now();
+
+    if let Err(e) = store.save_integration(&integration).await {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("{e}") }))).into_response();
+    }
+
+    // Re-start GitHub polling if config updated
+    if integration.kind == crate::domain::project::integration::IntegrationKind::Github
+        && integration.status == crate::domain::project::integration::IntegrationStatus::Active
+    {
+        start_github_from_integration(&state, &project_id, &integration.config).await;
+    }
+
+    (StatusCode::OK, Json(json!(integration))).into_response()
+}
+
+async fn uninstall_integration(
+    Path((project_id, integration_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+    let store = crate::adapters::outbound::persistence::integration_store::IntegrationStore::new(base);
+
+    match store.delete_integration(&project_id, &integration_id).await {
+        Ok(true) => (StatusCode::OK, Json(json!({ "status": "uninstalled", "integration_id": integration_id }))).into_response(),
+        Ok(false) => (StatusCode::NOT_FOUND, Json(json!({ "error": "Integration not found" }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("{e}") }))).into_response(),
+    }
+}
+
+async fn activate_integration(
+    State(state): State<AppState>,
+    Path((project_id, integration_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+    let store = crate::adapters::outbound::persistence::integration_store::IntegrationStore::new(base);
+
+    let mut integration = match store.get_integration(&project_id, &integration_id).await {
+        Ok(Some(i)) => i,
+        Ok(None) => return (StatusCode::NOT_FOUND, Json(json!({ "error": "Integration not found" }))).into_response(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("{e}") }))).into_response(),
+    };
+
+    integration.status = crate::domain::project::integration::IntegrationStatus::Active;
+    integration.error_message = None;
+    integration.updated_at = chrono::Utc::now();
+
+    if let Err(e) = store.save_integration(&integration).await {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("{e}") }))).into_response();
+    }
+
+    // Start side effects
+    if integration.kind == crate::domain::project::integration::IntegrationKind::Github {
+        start_github_from_integration(&state, &project_id, &integration.config).await;
+    }
+
+    (StatusCode::OK, Json(json!(integration))).into_response()
+}
+
+async fn pause_integration(
+    Path((project_id, integration_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+    let store = crate::adapters::outbound::persistence::integration_store::IntegrationStore::new(base);
+
+    let mut integration = match store.get_integration(&project_id, &integration_id).await {
+        Ok(Some(i)) => i,
+        Ok(None) => return (StatusCode::NOT_FOUND, Json(json!({ "error": "Integration not found" }))).into_response(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("{e}") }))).into_response(),
+    };
+
+    integration.status = crate::domain::project::integration::IntegrationStatus::Paused;
+    integration.updated_at = chrono::Utc::now();
+
+    if let Err(e) = store.save_integration(&integration).await {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("{e}") }))).into_response();
+    }
+
+    (StatusCode::OK, Json(json!(integration))).into_response()
+}
+
+/// Helper: convert integration config JSON into GitHubConfig and start polling.
+async fn start_github_from_integration(state: &AppState, project_id: &str, config: &serde_json::Value) {
+    if let Ok(gh_config) = serde_json::from_value::<crate::domain::project::entities::GitHubConfig>(config.clone()) {
+        // Also save into project settings for backward compatibility
+        let base = default_base_dir();
+        let pstore = ProjectStore::new(base);
+        if let Ok(Some(mut project)) = pstore.get_project(project_id).await {
+            project.settings.github_config = Some(gh_config);
+            project.updated_at = chrono::Utc::now();
+            let _ = pstore.save_project(&project).await;
+        }
+        state.project_service.start_github_polling(project_id);
     }
 }
 

@@ -1592,6 +1592,13 @@ export function ProjectDashboardPage() {
             ) : null}
           </Link>
           <Link
+            to={`/projects/${encodeURIComponent(safeProjectId)}/integrations`}
+            className="icon-action-btn"
+            data-tooltip="Integrations"
+          >
+            {"\uD83D\uDD0C"}
+          </Link>
+          <Link
             to={`/projects/${encodeURIComponent(safeProjectId)}/settings`}
             className="icon-action-btn"
             data-tooltip="Settings"

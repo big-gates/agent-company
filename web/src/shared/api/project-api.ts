@@ -746,6 +746,116 @@ export async function getAutonomyMetrics(
   );
 }
 
+// --- Integrations (Plugin System) ---
+
+import type {
+  Integration,
+  IntegrationCatalogEntry,
+} from "@/shared/types/project-types";
+
+export interface IntegrationCatalogResponse {
+  catalog: IntegrationCatalogEntry[];
+}
+
+export interface IntegrationListResponse {
+  integrations: Integration[];
+}
+
+export async function getIntegrationCatalog(
+  projectId: string,
+): Promise<IntegrationCatalogResponse> {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<IntegrationCatalogResponse>(
+    `/api/v1/projects/${encoded}/integrations/catalog`,
+  );
+}
+
+export async function listIntegrations(
+  projectId: string,
+): Promise<IntegrationListResponse> {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<IntegrationListResponse>(
+    `/api/v1/projects/${encoded}/integrations`,
+  );
+}
+
+export async function getIntegration(
+  projectId: string,
+  integrationId: string,
+): Promise<Integration> {
+  const encoded = encodeURIComponent(projectId);
+  const intEncoded = encodeURIComponent(integrationId);
+  return await requestRuntimeJson<Integration>(
+    `/api/v1/projects/${encoded}/integrations/${intEncoded}`,
+  );
+}
+
+export async function installIntegration(
+  projectId: string,
+  data: { kind: string; display_name?: string; config?: Record<string, unknown> },
+): Promise<Integration> {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<Integration>(
+    `/api/v1/projects/${encoded}/integrations`,
+    {
+      method: "POST",
+      body: JSON.stringify(data),
+    },
+  );
+}
+
+export async function updateIntegration(
+  projectId: string,
+  integrationId: string,
+  data: { config?: Record<string, unknown>; display_name?: string },
+): Promise<Integration> {
+  const encoded = encodeURIComponent(projectId);
+  const intEncoded = encodeURIComponent(integrationId);
+  return await requestRuntimeJson<Integration>(
+    `/api/v1/projects/${encoded}/integrations/${intEncoded}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(data),
+    },
+  );
+}
+
+export async function uninstallIntegration(
+  projectId: string,
+  integrationId: string,
+): Promise<{ status: string }> {
+  const encoded = encodeURIComponent(projectId);
+  const intEncoded = encodeURIComponent(integrationId);
+  return await requestRuntimeJson<{ status: string }>(
+    `/api/v1/projects/${encoded}/integrations/${intEncoded}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function activateIntegration(
+  projectId: string,
+  integrationId: string,
+): Promise<Integration> {
+  const encoded = encodeURIComponent(projectId);
+  const intEncoded = encodeURIComponent(integrationId);
+  return await requestRuntimeJson<Integration>(
+    `/api/v1/projects/${encoded}/integrations/${intEncoded}/activate`,
+    { method: "POST" },
+  );
+}
+
+export async function pauseIntegration(
+  projectId: string,
+  integrationId: string,
+): Promise<Integration> {
+  const encoded = encodeURIComponent(projectId);
+  const intEncoded = encodeURIComponent(integrationId);
+  return await requestRuntimeJson<Integration>(
+    `/api/v1/projects/${encoded}/integrations/${intEncoded}/pause`,
+    { method: "POST" },
+  );
+}
+
 // --- Benchmark Results ---
 
 export interface BenchmarkRunSummary {

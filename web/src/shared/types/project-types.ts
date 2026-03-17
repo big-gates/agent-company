@@ -502,6 +502,39 @@ export interface PatrolResult {
   proposals_created: number;
 }
 
+// === Integration (Plugin System) ===
+
+export type IntegrationKind =
+  | "github"
+  | "gitlab"
+  | "slack"
+  | "jira"
+  | "linear"
+  | "discord"
+  | string;
+
+export type IntegrationStatus = "installed" | "active" | "paused" | "error";
+
+export interface Integration {
+  id: string;
+  project_id: string;
+  kind: IntegrationKind;
+  display_name: string;
+  status: IntegrationStatus;
+  config: Record<string, unknown>;
+  error_message: string | null;
+  installed_at: string;
+  updated_at: string;
+}
+
+export interface IntegrationCatalogEntry {
+  kind: IntegrationKind;
+  display_name: string;
+  description: string;
+  icon: string;
+  config_schema: Record<string, unknown>;
+}
+
 // === Webhook ===
 
 export interface WebhookPayload {
