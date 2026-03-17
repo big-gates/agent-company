@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use tokio::io::AsyncBufReadExt;
 use tokio::process::Command;
 
-use crate::application::ports::model_provider::ModelProvider;
+use crate::application::ports::model_provider::{ModelProvider, OnStreamLine};
 
 /// ModelProvider implementation that wraps CLI-based agents (claude, codex, gemini).
 pub struct CliProvider {
@@ -86,6 +86,18 @@ impl ModelProvider for CliProvider {
 
         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
         Ok(stdout)
+    }
+
+    async fn execute_streaming(
+        &self,
+        _prompt: &str,
+        _system_prompt: &str,
+        _model_id: Option<&str>,
+        cli_args: &[String],
+        workdir: &str,
+        on_stdout: OnStreamLine,
+    ) -> Result<(Vec<String>, Vec<String>, bool)> {
+        spawn_cli_streaming(&self.binary, cli_args, workdir, on_stdout).await
     }
 
     fn provider_name(&self) -> &str {

@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
-use crate::application::ports::model_provider::ModelProvider;
+use crate::application::ports::model_provider::{ModelProvider, OnStreamLine};
 use crate::domain::project::entities::ProviderConfig;
 
 /// ModelProvider implementation for HTTP-based model APIs (vLLM, Ollama, OpenAI-compatible).
@@ -228,6 +228,24 @@ impl ModelProvider for HttpProvider {
             .first()
             .map(|c| c.message.content.clone())
             .context("No choices in HTTP provider response")
+    }
+
+    async fn execute_streaming(
+        &self,
+        prompt: &str,
+        system_prompt: &str,
+        model_id: Option<&str>,
+        _cli_args: &[String],
+        _workdir: &str,
+        on_stdout: OnStreamLine,
+    ) -> Result<(Vec<String>, Vec<String>, bool)> {
+        let result = self
+            .execute_streaming(prompt, system_prompt, model_id, |chunk| {
+                on_stdout(chunk);
+            })
+            .await?;
+        let lines: Vec<String> = result.lines().map(|l| l.to_string()).collect();
+        Ok((lines, Vec::new(), true))
     }
 
     fn provider_name(&self) -> &str {

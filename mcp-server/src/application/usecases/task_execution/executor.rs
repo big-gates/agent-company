@@ -7,6 +7,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{Notify, broadcast};
 
+use crate::application::ports::model_provider::ModelProvider;
 use crate::domain::project::entities::{Agent, Department};
 use crate::domain::project::episode::{
     AgentMemory, LearningInsight, TrajectoryEvent, TrajectoryEventType,
@@ -62,6 +63,10 @@ impl TaskExecutor {
 
     /// Execute a task by spawning the appropriate agent CLI and streaming
     /// output lines through `push_tx`.
+    ///
+    /// If `provider` is supplied, it is used for execution via the
+    /// `ModelProvider::execute_streaming` abstraction. Otherwise, falls back
+    /// to direct CLI spawn (legacy path, kept for backward compatibility).
     pub(crate) async fn execute_task(
         &self,
         task: &Task,
@@ -78,6 +83,7 @@ impl TaskExecutor {
         cancel: Arc<Notify>,
         task_prompt_override: Option<&str>,
         model_override: Option<String>,
+        provider: Option<Arc<dyn ModelProvider>>,
     ) -> Result<ExecutionOutcome> {
         let start = Instant::now();
 
@@ -114,224 +120,347 @@ impl TaskExecutor {
         );
         let binary = prompt_builder::agent_type_to_binary(&agent.agent_type);
 
+        let provider_name = provider
+            .as_ref()
+            .map(|p| p.provider_name().to_string())
+            .unwrap_or_else(|| format!("{}-direct", binary));
+
         tracing::info!(
             task_id = %task.id,
             agent_id = %agent.id,
-            binary = binary,
+            provider = %provider_name,
             dept = %dept.name,
-            "Spawning agent CLI for task"
+            "Executing task via provider"
         );
 
-        // 2. Spawn subprocess
-        let mut child = Command::new(binary)
-            .args(&cli_args)
-            .current_dir(&dept.workdir)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .with_context(|| format!("Failed to spawn {} for task {}", binary, task.id))?;
+        // 2–5. Execute via provider or direct spawn
+        let (stdout_lines, stderr_lines, trajectory, exit_success) = if let Some(prov) = provider {
+            // --- Provider-based execution path ---
+            let tx_out = push_tx.clone();
+            let task_id_out = task.id.clone();
+            let project_id_out = project_id.to_string();
+            let dept_id_out = dept_id.to_string();
+            let agent_id_out = agent_id.to_string();
+            let agent_name_out = agent.name.clone();
 
-        let stdout = child
-            .stdout
-            .take()
-            .with_context(|| "Failed to capture stdout")?;
-        let stderr = child
-            .stderr
-            .take()
-            .with_context(|| "Failed to capture stderr")?;
+            // Shared state for the streaming callback
+            let collected_lines = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+            let collected_trajectory = Arc::new(tokio::sync::Mutex::new(Vec::<TrajectoryEvent>::new()));
+            let total_bytes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let last_activity = Arc::new(tokio::sync::Mutex::new(Instant::now() - Duration::from_secs(ACTIVITY_INTERVAL_SECS)));
 
-        // 3. Spawn stdout reader (broadcasts raw lines + parsed activity events)
-        let tx_out = push_tx.clone();
-        let task_id_out = task.id.clone();
-        let project_id_out = project_id.to_string();
-        let dept_id_out = dept_id.to_string();
-        let agent_id_out = agent_id.to_string();
-        let agent_name_out = agent.name.clone();
-        let stdout_handle = tokio::spawn(async move {
-            let mut reader = BufReader::new(stdout).lines();
-            let mut lines: Vec<String> = Vec::new();
-            let mut trajectory: Vec<TrajectoryEvent> = Vec::new();
-            let mut total_bytes: usize = 0;
-            let mut last_activity = Instant::now() - Duration::from_secs(ACTIVITY_INTERVAL_SECS);
-            loop {
-                match reader.next_line().await {
-                    Ok(Some(line)) => {
-                        if total_bytes < MAX_OUTPUT_BYTES {
-                            total_bytes += line.len();
-                            // Broadcast raw line
-                            let msg = serde_json::json!({
-                                "type": "agent:stdout",
-                                "projectId": project_id_out,
-                                "departmentId": dept_id_out,
-                                "taskId": task_id_out,
-                                "agentId": agent_id_out,
-                                "line": line,
-                            });
-                            let _ = tx_out.send(msg.to_string());
+            let cl = collected_lines.clone();
+            let ct = collected_trajectory.clone();
+            let tb = total_bytes.clone();
+            let la = last_activity.clone();
 
-                            // Collect trajectory event from classified activity
-                            if let Some(activity) = classify_activity_line(&line) {
-                                // Emit activity event if rate-limit allows
-                                if last_activity.elapsed()
-                                    >= Duration::from_secs(ACTIVITY_INTERVAL_SECS)
-                                {
-                                    let activity_msg = serde_json::json!({
-                                        "type": "task:activity",
-                                        "projectId": project_id_out,
-                                        "departmentId": dept_id_out,
-                                        "taskId": task_id_out,
-                                        "agentId": agent_id_out,
-                                        "agentName": agent_name_out,
-                                        "activity": activity.kind,
-                                        "message": activity.message,
+            let on_stdout = Box::new(move |line: &str| {
+                let bytes = tb.fetch_add(line.len(), std::sync::atomic::Ordering::Relaxed);
+                if bytes >= MAX_OUTPUT_BYTES {
+                    return;
+                }
+                // Broadcast raw line
+                let msg = serde_json::json!({
+                    "type": "agent:stdout",
+                    "projectId": project_id_out,
+                    "departmentId": dept_id_out,
+                    "taskId": task_id_out,
+                    "agentId": agent_id_out,
+                    "line": line,
+                });
+                let _ = tx_out.send(msg.to_string());
+
+                // Classify activity
+                if let Some(activity) = classify_activity_line(line) {
+                    // We can't await in a sync closure, so we use try_lock for rate limiting
+                    let should_emit = la.try_lock().map_or(false, |mut guard| {
+                        if guard.elapsed() >= Duration::from_secs(ACTIVITY_INTERVAL_SECS) {
+                            *guard = Instant::now();
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    if should_emit {
+                        let activity_msg = serde_json::json!({
+                            "type": "task:activity",
+                            "projectId": &project_id_out,
+                            "departmentId": &dept_id_out,
+                            "taskId": &task_id_out,
+                            "agentId": &agent_id_out,
+                            "agentName": &agent_name_out,
+                            "activity": activity.kind,
+                            "message": &activity.message,
+                        });
+                        let _ = tx_out.send(activity_msg.to_string());
+                    }
+
+                    let event_type = match activity.kind {
+                        "file" => TrajectoryEventType::FileWrite,
+                        "action" => TrajectoryEventType::CommandExecute,
+                        _ => TrajectoryEventType::Thinking,
+                    };
+                    if let Ok(mut traj) = ct.try_lock() {
+                        traj.push(TrajectoryEvent {
+                            event_type,
+                            detail: activity.message,
+                            timestamp: Utc::now(),
+                        });
+                    }
+                }
+
+                if let Ok(mut lines) = cl.try_lock() {
+                    lines.push(line.to_string());
+                }
+            });
+
+            let workdir_str = dept.workdir.to_string_lossy().to_string();
+            let timeout_sec = dept.settings.execution_timeout_sec;
+            let timeout_secs = if timeout_sec > 0 { timeout_sec } else { DEFAULT_TIMEOUT_SEC };
+
+            let exec_future = prov.execute_streaming(
+                &task_prompt,
+                &system_prompt,
+                model_override.as_deref(),
+                &cli_args,
+                &workdir_str,
+                on_stdout,
+            );
+
+            let result = if timeout_sec == 0 {
+                tokio::select! {
+                    r = exec_future => r,
+                    _ = cancel.notified() => {
+                        anyhow::bail!("Task {} cancelled by user", task.id);
+                    }
+                }
+            } else {
+                tokio::select! {
+                    r = exec_future => r,
+                    _ = tokio::time::sleep(Duration::from_secs(timeout_secs)) => {
+                        anyhow::bail!("Task {} timed out after {}s", task.id, timeout_secs);
+                    }
+                    _ = cancel.notified() => {
+                        anyhow::bail!("Task {} cancelled by user", task.id);
+                    }
+                }
+            };
+
+            let (prov_stdout, prov_stderr, success) = result?;
+
+            // Merge provider-returned lines with callback-collected lines
+            let mut final_lines = collected_lines.lock().await.clone();
+            if final_lines.is_empty() {
+                final_lines = prov_stdout;
+            }
+            let traj = collected_trajectory.lock().await.clone();
+
+            (final_lines, prov_stderr, traj, success)
+        } else {
+            // --- Legacy direct CLI spawn path ---
+            let mut child = Command::new(binary)
+                .args(&cli_args)
+                .current_dir(&dept.workdir)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .with_context(|| format!("Failed to spawn {} for task {}", binary, task.id))?;
+
+            let stdout = child
+                .stdout
+                .take()
+                .with_context(|| "Failed to capture stdout")?;
+            let stderr = child
+                .stderr
+                .take()
+                .with_context(|| "Failed to capture stderr")?;
+
+            // Spawn stdout reader
+            let tx_out = push_tx.clone();
+            let task_id_out = task.id.clone();
+            let project_id_out = project_id.to_string();
+            let dept_id_out = dept_id.to_string();
+            let agent_id_out = agent_id.to_string();
+            let agent_name_out = agent.name.clone();
+            let stdout_handle = tokio::spawn(async move {
+                let mut reader = BufReader::new(stdout).lines();
+                let mut lines: Vec<String> = Vec::new();
+                let mut trajectory: Vec<TrajectoryEvent> = Vec::new();
+                let mut total_bytes: usize = 0;
+                let mut last_activity = Instant::now() - Duration::from_secs(ACTIVITY_INTERVAL_SECS);
+                loop {
+                    match reader.next_line().await {
+                        Ok(Some(line)) => {
+                            if total_bytes < MAX_OUTPUT_BYTES {
+                                total_bytes += line.len();
+                                let msg = serde_json::json!({
+                                    "type": "agent:stdout",
+                                    "projectId": project_id_out,
+                                    "departmentId": dept_id_out,
+                                    "taskId": task_id_out,
+                                    "agentId": agent_id_out,
+                                    "line": line,
+                                });
+                                let _ = tx_out.send(msg.to_string());
+
+                                if let Some(activity) = classify_activity_line(&line) {
+                                    if last_activity.elapsed()
+                                        >= Duration::from_secs(ACTIVITY_INTERVAL_SECS)
+                                    {
+                                        let activity_msg = serde_json::json!({
+                                            "type": "task:activity",
+                                            "projectId": project_id_out,
+                                            "departmentId": dept_id_out,
+                                            "taskId": task_id_out,
+                                            "agentId": agent_id_out,
+                                            "agentName": agent_name_out,
+                                            "activity": activity.kind,
+                                            "message": activity.message,
+                                        });
+                                        let _ = tx_out.send(activity_msg.to_string());
+                                        last_activity = Instant::now();
+                                    }
+
+                                    let event_type = match activity.kind {
+                                        "file" => TrajectoryEventType::FileWrite,
+                                        "action" => TrajectoryEventType::CommandExecute,
+                                        "thinking" => TrajectoryEventType::Thinking,
+                                        _ => TrajectoryEventType::Thinking,
+                                    };
+                                    trajectory.push(TrajectoryEvent {
+                                        event_type,
+                                        detail: activity.message,
+                                        timestamp: Utc::now(),
                                     });
-                                    let _ = tx_out.send(activity_msg.to_string());
-                                    last_activity = Instant::now();
                                 }
 
-                                // Always record trajectory (no rate-limiting)
-                                let event_type = match activity.kind {
-                                    "file" => TrajectoryEventType::FileWrite,
-                                    "action" => TrajectoryEventType::CommandExecute,
-                                    "thinking" => TrajectoryEventType::Thinking,
-                                    _ => TrajectoryEventType::Thinking,
-                                };
-                                trajectory.push(TrajectoryEvent {
-                                    event_type,
-                                    detail: activity.message,
-                                    timestamp: Utc::now(),
-                                });
+                                lines.push(line);
                             }
-
-                            lines.push(line);
+                        }
+                        Ok(None) => break,
+                        Err(e) => {
+                            tracing::warn!(
+                                task_id = %task_id_out,
+                                error = %e,
+                                "Error reading stdout"
+                            );
+                            break;
                         }
                     }
-                    Ok(None) => break,
-                    Err(e) => {
-                        tracing::warn!(
-                            task_id = %task_id_out,
-                            error = %e,
-                            "Error reading stdout"
-                        );
-                        break;
-                    }
                 }
-            }
-            (lines, trajectory)
-        });
+                (lines, trajectory)
+            });
 
-        // 4. Spawn stderr reader
-        let tx_err = push_tx.clone();
-        let task_id_err = task.id.clone();
-        let project_id_err = project_id.to_string();
-        let dept_id_err = dept_id.to_string();
-        let agent_id_err = agent_id.to_string();
-        let stderr_handle = tokio::spawn(async move {
-            let mut reader = BufReader::new(stderr).lines();
-            let mut lines: Vec<String> = Vec::new();
-            let mut total_bytes: usize = 0;
-            loop {
-                match reader.next_line().await {
-                    Ok(Some(line)) => {
-                        if total_bytes < MAX_OUTPUT_BYTES {
-                            total_bytes += line.len();
-                            let msg = serde_json::json!({
-                                "type": "agent:stderr",
-                                "projectId": project_id_err,
-                                "departmentId": dept_id_err,
-                                "taskId": task_id_err,
-                                "agentId": agent_id_err,
-                                "line": line,
-                            });
-                            let _ = tx_err.send(msg.to_string());
-                            lines.push(line);
+            // Spawn stderr reader
+            let tx_err = push_tx.clone();
+            let task_id_err = task.id.clone();
+            let project_id_err = project_id.to_string();
+            let dept_id_err = dept_id.to_string();
+            let agent_id_err = agent_id.to_string();
+            let stderr_handle = tokio::spawn(async move {
+                let mut reader = BufReader::new(stderr).lines();
+                let mut lines: Vec<String> = Vec::new();
+                let mut total_bytes: usize = 0;
+                loop {
+                    match reader.next_line().await {
+                        Ok(Some(line)) => {
+                            if total_bytes < MAX_OUTPUT_BYTES {
+                                total_bytes += line.len();
+                                let msg = serde_json::json!({
+                                    "type": "agent:stderr",
+                                    "projectId": project_id_err,
+                                    "departmentId": dept_id_err,
+                                    "taskId": task_id_err,
+                                    "agentId": agent_id_err,
+                                    "line": line,
+                                });
+                                let _ = tx_err.send(msg.to_string());
+                                lines.push(line);
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(e) => {
+                            tracing::warn!(
+                                task_id = %task_id_err,
+                                error = %e,
+                                "Error reading stderr"
+                            );
+                            break;
                         }
                     }
-                    Ok(None) => break,
-                    Err(e) => {
-                        tracing::warn!(
-                            task_id = %task_id_err,
-                            error = %e,
-                            "Error reading stderr"
-                        );
-                        break;
+                }
+                lines
+            });
+
+            // Wait with timeout + cancel
+            let timeout_sec = dept.settings.execution_timeout_sec;
+
+            let exit_status = if timeout_sec == 0 {
+                tokio::select! {
+                    result = child.wait() => {
+                        result.with_context(|| format!(
+                            "Failed to wait for {} process (task {})", binary, task.id
+                        ))?
+                    }
+                    _ = cancel.notified() => {
+                        tracing::info!(task_id = %task.id, "Task cancelled by user, killing process");
+                        let _ = child.kill().await;
+                        anyhow::bail!("Task {} cancelled by user", task.id);
                     }
                 }
-            }
-            lines
-        });
-
-        // 5. Wait (with optional timeout + cancel support)
-        let timeout_sec = dept.settings.execution_timeout_sec;
-
-        let exit_status = if timeout_sec == 0 {
-            // No timeout — wait with cancel only
-            tokio::select! {
-                result = child.wait() => {
-                    result.with_context(|| format!(
-                        "Failed to wait for {} process (task {})", binary, task.id
-                    ))?
-                }
-                _ = cancel.notified() => {
-                    tracing::info!(task_id = %task.id, "Task cancelled by user, killing process");
-                    let _ = child.kill().await;
-                    anyhow::bail!("Task {} cancelled by user", task.id);
-                }
-            }
-        } else {
-            let secs = if timeout_sec > 0 {
-                timeout_sec
             } else {
-                DEFAULT_TIMEOUT_SEC
+                let secs = if timeout_sec > 0 {
+                    timeout_sec
+                } else {
+                    DEFAULT_TIMEOUT_SEC
+                };
+                let timeout = Duration::from_secs(secs);
+                tokio::select! {
+                    result = child.wait() => {
+                        result.with_context(|| format!(
+                            "Failed to wait for {} process (task {})", binary, task.id
+                        ))?
+                    }
+                    _ = tokio::time::sleep(timeout) => {
+                        tracing::warn!(
+                            task_id = %task.id,
+                            timeout_sec = secs,
+                            "Task execution timed out, killing process"
+                        );
+                        let _ = child.kill().await;
+                        anyhow::bail!(
+                            "Task {} timed out after {}s",
+                            task.id,
+                            secs
+                        );
+                    }
+                    _ = cancel.notified() => {
+                        tracing::info!(task_id = %task.id, "Task cancelled by user, killing process");
+                        let _ = child.kill().await;
+                        anyhow::bail!("Task {} cancelled by user", task.id);
+                    }
+                }
             };
-            let timeout = Duration::from_secs(secs);
-            tokio::select! {
-                result = child.wait() => {
-                    result.with_context(|| format!(
-                        "Failed to wait for {} process (task {})", binary, task.id
-                    ))?
-                }
-                _ = tokio::time::sleep(timeout) => {
-                    tracing::warn!(
-                        task_id = %task.id,
-                        timeout_sec = secs,
-                        "Task execution timed out, killing process"
-                    );
-                    let _ = child.kill().await;
-                    anyhow::bail!(
-                        "Task {} timed out after {}s",
-                        task.id,
-                        secs
-                    );
-                }
-                _ = cancel.notified() => {
-                    tracing::info!(task_id = %task.id, "Task cancelled by user, killing process");
-                    let _ = child.kill().await;
-                    anyhow::bail!("Task {} cancelled by user", task.id);
-                }
-            }
-        };
 
-        // 6. Collect reader results
-        let (stdout_lines, trajectory) = stdout_handle.await.unwrap_or_default();
-        let stderr_lines = stderr_handle.await.unwrap_or_default();
+            let (so, traj) = stdout_handle.await.unwrap_or_default();
+            let se = stderr_handle.await.unwrap_or_default();
+
+            (so, se, traj, exit_status.success())
+        };
 
         let duration_sec = start.elapsed().as_secs();
 
-        if !exit_status.success() {
-            let code = exit_status.code().unwrap_or(-1);
+        if !exit_success {
             let stderr_tail = summarize_output(&stderr_lines, 10);
             tracing::error!(
                 task_id = %task.id,
-                exit_code = code,
                 stderr_tail = %stderr_tail,
-                "Agent CLI exited with non-zero status"
+                "Agent exited with non-zero status"
             );
             anyhow::bail!(
-                "Agent CLI ({}) exited with code {} for task {}. stderr: {}",
-                binary,
-                code,
+                "Agent ({}) failed for task {}. stderr: {}",
+                provider_name,
                 task.id,
                 stderr_tail
             );

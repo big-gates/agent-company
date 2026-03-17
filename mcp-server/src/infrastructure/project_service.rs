@@ -29,10 +29,14 @@ use crate::domain::project::entities::*;
 use crate::domain::project::proposal::*;
 use crate::domain::project::shared_context::*;
 use crate::domain::project::task::*;
+use crate::application::usecases::external_intake::discord_connector::DiscordConnector;
+use crate::application::usecases::external_intake::slack_connector::SlackConnector;
+use crate::application::usecases::task_execution::shadow_executor::{self, ShadowExecutor};
 use crate::infrastructure::cost_tracker::{CostRecord, CostTracker};
-use crate::infrastructure::http_provider;
+use crate::infrastructure::http_provider::{self, HttpProvider};
 use crate::infrastructure::learning_service::LearningService;
 use crate::infrastructure::migration;
+use crate::infrastructure::provider_factory;
 
 // ---------------------------------------------------------------------------
 // Orchestrator types
@@ -1198,9 +1202,13 @@ impl ProjectService {
 
         // 7. Execute
         let exec_start = std::time::Instant::now();
-        let executor = TaskExecutor::new(project_name, self.base_dir.clone());
+        let executor = TaskExecutor::new(project_name.clone(), self.base_dir.clone());
 
-        // Resolve model override from project routing rules
+        // Resolve model override and routing rule from project settings
+        let routing_rule = project.as_ref().and_then(|p| {
+            let cat = task.category.as_deref().unwrap_or("default");
+            p.settings.model_routing.get(cat).cloned()
+        });
         let model_override = project.as_ref().and_then(|p| {
             prompt_builder::resolve_model_for_task(
                 agent,
@@ -1208,6 +1216,14 @@ impl ProjectService {
                 &p.settings.model_routing,
             )
         });
+
+        // Create provider via factory (respects provider_type from routing rule)
+        let workdir_str = dept.workdir.to_string_lossy().to_string();
+        let task_provider = provider_factory::create_provider(
+            agent,
+            &workdir_str,
+            routing_rule.as_ref(),
+        );
 
         // Create cancel signal for this task
         let cancel_signal = Arc::new(Notify::new());
@@ -1232,6 +1248,7 @@ impl ProjectService {
                 cancel_signal,
                 task_prompt_override.as_deref(),
                 model_override.clone(),
+                Some(task_provider),
             )
             .await;
 
@@ -1308,6 +1325,121 @@ impl ProjectService {
                 };
                 if let Err(e) = self.cost_tracker.record(project_id, &cost_record).await {
                     tracing::warn!(error = %e, "Failed to record cost");
+                }
+
+                // 8c. Shadow mode — run same prompt against shadow model if configured
+                if let Some(ref proj) = project {
+                    if let Some(ref shadow_cfg) = proj.settings.shadow_mode {
+                        if shadow_cfg.enabled {
+                            let shadow_provider: Arc<dyn crate::application::ports::model_provider::ModelProvider> =
+                                if let Some(ref pcfg) = shadow_cfg.shadow_provider_config {
+                                    match HttpProvider::from_provider_config(pcfg) {
+                                        Some(hp) => Arc::new(hp),
+                                        None => {
+                                            tracing::warn!("Shadow provider config invalid, skipping shadow execution");
+                                            Arc::new(crate::infrastructure::cli_provider::CliProvider::new("claude", &workdir_str))
+                                        }
+                                    }
+                                } else {
+                                    Arc::new(crate::infrastructure::cli_provider::CliProvider::new("claude", &workdir_str))
+                                };
+
+                            let primary_provider: Arc<dyn crate::application::ports::model_provider::ModelProvider> =
+                                Arc::new(crate::infrastructure::cli_provider::CliProvider::new(
+                                    prompt_builder::agent_type_to_binary(&agent.agent_type),
+                                    &workdir_str,
+                                ));
+
+                            let shadow_exec = ShadowExecutor::new(
+                                primary_provider,
+                                shadow_provider,
+                                shadow_cfg.shadow_model_id.clone(),
+                            );
+
+                            let system_prompt = prompt_builder::build_system_prompt(
+                                agent, &dept, &project_name, None,
+                                agent_memory.as_ref(), autonomy_level, &dept_insights,
+                            );
+                            let shadow_prompt = format!("{}", task.description);
+
+                            tokio::spawn({
+                                let base_dir = self.base_dir.clone();
+                                let project_id = project_id.to_string();
+                                let task_id = task_id.clone();
+                                let model_override = model_override.clone();
+                                async move {
+                                    match shadow_exec.execute_with_shadow(
+                                        &shadow_prompt,
+                                        &system_prompt,
+                                        model_override.as_deref(),
+                                        &task_id,
+                                    ).await {
+                                        Ok((_primary, shadow_result)) => {
+                                            if let Err(e) = shadow_executor::save_shadow_result(
+                                                &base_dir, &project_id, &shadow_result,
+                                            ).await {
+                                                tracing::warn!(error = %e, "Failed to save shadow result");
+                                            }
+                                            tracing::info!(
+                                                task_id = %task_id,
+                                                quality = shadow_result.quality_score,
+                                                "Shadow execution completed"
+                                            );
+                                        }
+                                        Err(e) => {
+                                            tracing::warn!(error = %e, "Shadow execution failed");
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+
+                // 8d. Notify Slack/Discord if integrations are configured
+                {
+                    use crate::adapters::outbound::persistence::integration_store::IntegrationStore;
+                    use crate::domain::project::integration::IntegrationStatus;
+                    let int_store = IntegrationStore::new(self.base_dir.clone());
+                    let integrations = int_store.list_integrations(project_id).await.unwrap_or_default();
+                    for integ in &integrations {
+                        if integ.status != IntegrationStatus::Active {
+                            continue;
+                        }
+                        match integ.kind.as_str() {
+                            "slack" => {
+                                if let Some(url) = integ.config.get("webhook_url").and_then(|v| v.as_str()) {
+                                    let connector = SlackConnector::new(url);
+                                    let pn = project_name.clone();
+                                    let dn = dept.name.clone();
+                                    let tt = task.title.clone();
+                                    let tid = task_id.clone();
+                                    let summary = result.summary.clone();
+                                    tokio::spawn(async move {
+                                        if let Err(e) = connector.notify_task_completed(&pn, &dn, &tt, &tid, &summary).await {
+                                            tracing::warn!(error = %e, "Slack notification failed");
+                                        }
+                                    });
+                                }
+                            }
+                            "discord" => {
+                                if let Some(url) = integ.config.get("webhook_url").and_then(|v| v.as_str()) {
+                                    let connector = DiscordConnector::new(url);
+                                    let pn = project_name.clone();
+                                    let dn = dept.name.clone();
+                                    let tt = task.title.clone();
+                                    let tid = task_id.clone();
+                                    let summary = result.summary.clone();
+                                    tokio::spawn(async move {
+                                        if let Err(e) = connector.notify_task_completed(&pn, &dn, &tt, &tid, &summary).await {
+                                            tracing::warn!(error = %e, "Discord notification failed");
+                                        }
+                                    });
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                 }
 
                 // 9. Record episode for learning
@@ -1406,6 +1538,53 @@ impl ProjectService {
                         false,
                     )
                     .await;
+
+                // Notify Slack/Discord on failure
+                {
+                    use crate::adapters::outbound::persistence::integration_store::IntegrationStore;
+                    use crate::domain::project::integration::IntegrationStatus;
+                    let int_store = IntegrationStore::new(self.base_dir.clone());
+                    let integrations = int_store.list_integrations(project_id).await.unwrap_or_default();
+                    let error_msg = e.to_string();
+                    for integ in &integrations {
+                        if integ.status != IntegrationStatus::Active {
+                            continue;
+                        }
+                        match integ.kind.as_str() {
+                            "slack" => {
+                                if let Some(url) = integ.config.get("webhook_url").and_then(|v| v.as_str()) {
+                                    let connector = SlackConnector::new(url);
+                                    let pn = project_name.clone();
+                                    let dn = dept.name.clone();
+                                    let tt = task.title.clone();
+                                    let tid = task_id.clone();
+                                    let em = error_msg.clone();
+                                    tokio::spawn(async move {
+                                        if let Err(e) = connector.notify_task_failed(&pn, &dn, &tt, &tid, &em).await {
+                                            tracing::warn!(error = %e, "Slack failure notification failed");
+                                        }
+                                    });
+                                }
+                            }
+                            "discord" => {
+                                if let Some(url) = integ.config.get("webhook_url").and_then(|v| v.as_str()) {
+                                    let connector = DiscordConnector::new(url);
+                                    let pn = project_name.clone();
+                                    let dn = dept.name.clone();
+                                    let tt = task.title.clone();
+                                    let tid = task_id.clone();
+                                    let em = error_msg.clone();
+                                    tokio::spawn(async move {
+                                        if let Err(e) = connector.notify_task_failed(&pn, &dn, &tt, &tid, &em).await {
+                                            tracing::warn!(error = %e, "Discord failure notification failed");
+                                        }
+                                    });
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
 
                 // Smart auto-retry if configured
                 if task.can_auto_retry() {
