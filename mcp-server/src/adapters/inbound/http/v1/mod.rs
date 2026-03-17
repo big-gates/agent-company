@@ -135,6 +135,22 @@ fn project_routes() -> Router<AppState> {
             get(get_benchmark_result),
         )
         .route("/{project_id}/shadow/results", get(list_shadow_results))
+        .route(
+            "/{project_id}/providers/health",
+            get(get_provider_health),
+        )
+        .route(
+            "/{project_id}/providers/health/check",
+            post(trigger_health_check),
+        )
+        .route(
+            "/{project_id}/model-routing",
+            get(get_model_routing),
+        )
+        .route(
+            "/{project_id}/model-routing/{category}",
+            axum::routing::put(upsert_model_routing).delete(delete_model_routing),
+        )
 }
 
 fn learning_routes() -> Router<AppState> {
@@ -2057,6 +2073,122 @@ async fn list_shadow_results(Path(project_id): Path<String>) -> impl IntoRespons
     .await
     {
         Ok(results) => (StatusCode::OK, Json(json!({ "results": results }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("{e}") })),
+        )
+            .into_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Provider Health + Model Routing API
+// ---------------------------------------------------------------------------
+
+async fn get_provider_health(
+    Path(project_id): Path<String>,
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    let _ = project_id;
+    let statuses = state.project_service.health_checker().get_all_statuses().await;
+    (StatusCode::OK, Json(json!({ "statuses": statuses }))).into_response()
+}
+
+async fn trigger_health_check(
+    Path(project_id): Path<String>,
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    let _ = project_id;
+    state.project_service.health_checker().check_all().await;
+    let statuses = state.project_service.health_checker().get_all_statuses().await;
+    (StatusCode::OK, Json(json!({ "statuses": statuses }))).into_response()
+}
+
+async fn get_model_routing(
+    Path(project_id): Path<String>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+    let store = ProjectStore::new(base);
+    match store.get_project(&project_id).await {
+        Ok(Some(p)) => (
+            StatusCode::OK,
+            Json(json!({ "routing": p.settings.model_routing })),
+        )
+            .into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Project not found" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("{e}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn upsert_model_routing(
+    Path((project_id, category)): Path<(String, String)>,
+    Json(rule): Json<crate::domain::project::entities::ModelRoutingRule>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+    let store = ProjectStore::new(base);
+    match store.get_project(&project_id).await {
+        Ok(Some(mut p)) => {
+            p.settings.model_routing.insert(category.clone(), rule);
+            if let Err(e) = store.save_project(&p).await {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("{e}") })),
+                )
+                    .into_response();
+            }
+            (
+                StatusCode::OK,
+                Json(json!({ "routing": p.settings.model_routing })),
+            )
+                .into_response()
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Project not found" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("{e}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn delete_model_routing(
+    Path((project_id, category)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+    let store = ProjectStore::new(base);
+    match store.get_project(&project_id).await {
+        Ok(Some(mut p)) => {
+            p.settings.model_routing.remove(&category);
+            if let Err(e) = store.save_project(&p).await {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("{e}") })),
+                )
+                    .into_response();
+            }
+            (
+                StatusCode::OK,
+                Json(json!({ "routing": p.settings.model_routing })),
+            )
+                .into_response()
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Project not found" })),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": format!("{e}") })),

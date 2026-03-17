@@ -1,0 +1,277 @@
+import { useQuery } from "@tanstack/react-query";
+import { getShadowResults } from "@/shared/api/project-api";
+import type { ShadowResult } from "@/shared/api/project-api";
+import { projectQueryKeys } from "@/shared/api/project-query-keys";
+
+interface ShadowDashboardProps {
+  projectId: string;
+}
+
+function QualityTrendChart({ results }: { results: ShadowResult[] }) {
+  if (results.length === 0) return null;
+
+  const sorted = [...results].sort(
+    (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime(),
+  );
+
+  const width = 600;
+  const height = 200;
+  const padding = { top: 20, right: 20, bottom: 30, left: 40 };
+  const chartW = width - padding.left - padding.right;
+  const chartH = height - padding.top - padding.bottom;
+
+  const models = [...new Set(sorted.map((r) => r.shadow_model))];
+  const colors = ["#7eb8ff", "#ff7eb8", "#7effab", "#ffeb7e", "#b87eff"];
+
+  const points = (model: string) =>
+    sorted
+      .filter((r) => r.shadow_model === model)
+      .map((r, i, arr) => {
+        const x = padding.left + (i / Math.max(arr.length - 1, 1)) * chartW;
+        const y = padding.top + (1 - r.quality_score) * chartH;
+        return `${x},${y}`;
+      })
+      .join(" ");
+
+  return (
+    <svg width={width} height={height} style={{ display: "block" }}>
+      {/* Grid lines */}
+      {[0, 0.25, 0.5, 0.75, 1].map((v) => {
+        const y = padding.top + (1 - v) * chartH;
+        return (
+          <g key={v}>
+            <line
+              x1={padding.left}
+              y1={y}
+              x2={width - padding.right}
+              y2={y}
+              stroke="#333"
+              strokeDasharray="3,3"
+            />
+            <text x={padding.left - 5} y={y + 4} textAnchor="end" fill="#888" fontSize={10}>
+              {v.toFixed(2)}
+            </text>
+          </g>
+        );
+      })}
+      {/* Lines */}
+      {models.map((model, idx) => (
+        <polyline
+          key={model}
+          points={points(model)}
+          fill="none"
+          stroke={colors[idx % colors.length]}
+          strokeWidth={2}
+        />
+      ))}
+      {/* Legend */}
+      {models.map((model, idx) => (
+        <g key={`legend-${model}`} transform={`translate(${padding.left + idx * 120}, ${height - 8})`}>
+          <rect width={10} height={10} fill={colors[idx % colors.length]} rx={2} />
+          <text x={14} y={9} fill="#aaa" fontSize={10}>
+            {model}
+          </text>
+        </g>
+      ))}
+    </svg>
+  );
+}
+
+function LatencyComparisonChart({ results }: { results: ShadowResult[] }) {
+  if (results.length === 0) return null;
+
+  const avgPrimary =
+    results.reduce((s, r) => s + r.primary_duration_ms, 0) / results.length;
+  const avgShadow =
+    results.reduce((s, r) => s + r.shadow_duration_ms, 0) / results.length;
+  const maxVal = Math.max(avgPrimary, avgShadow, 1);
+
+  const barW = 80;
+  const width = 300;
+  const height = 120;
+
+  return (
+    <svg width={width} height={height} style={{ display: "block" }}>
+      <rect
+        x={50}
+        y={20}
+        width={(avgPrimary / maxVal) * (width - 100)}
+        height={barW / 3}
+        fill="#7eb8ff"
+        rx={4}
+      />
+      <text x={45} y={35} textAnchor="end" fill="#aaa" fontSize={11}>
+        Primary
+      </text>
+      <text
+        x={55 + (avgPrimary / maxVal) * (width - 100)}
+        y={35}
+        fill="#ccc"
+        fontSize={11}
+      >
+        {Math.round(avgPrimary)}ms
+      </text>
+
+      <rect
+        x={50}
+        y={60}
+        width={(avgShadow / maxVal) * (width - 100)}
+        height={barW / 3}
+        fill="#ff7eb8"
+        rx={4}
+      />
+      <text x={45} y={75} textAnchor="end" fill="#aaa" fontSize={11}>
+        Shadow
+      </text>
+      <text
+        x={55 + (avgShadow / maxVal) * (width - 100)}
+        y={75}
+        fill="#ccc"
+        fontSize={11}
+      >
+        {Math.round(avgShadow)}ms
+      </text>
+    </svg>
+  );
+}
+
+export function ShadowDashboard({ projectId }: ShadowDashboardProps) {
+  const { data, isLoading } = useQuery({
+    queryKey: projectQueryKeys.shadow.results(projectId),
+    queryFn: () => getShadowResults(projectId),
+    refetchInterval: 30000,
+  });
+
+  const results = data?.results ?? [];
+  const avgQuality =
+    results.length > 0
+      ? results.reduce((s, r) => s + r.quality_score, 0) / results.length
+      : 0;
+  const avgPrimaryLatency =
+    results.length > 0
+      ? results.reduce((s, r) => s + r.primary_duration_ms, 0) / results.length
+      : 0;
+  const avgShadowLatency =
+    results.length > 0
+      ? results.reduce((s, r) => s + r.shadow_duration_ms, 0) / results.length
+      : 0;
+  const isReady = avgQuality >= 0.7 && avgShadowLatency < 2 * avgPrimaryLatency && results.length > 0;
+
+  if (isLoading) {
+    return <div style={{ color: "#888", padding: "12px" }}>Loading shadow results...</div>;
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+      {/* Readiness badge */}
+      <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+        <span
+          style={{
+            padding: "4px 12px",
+            borderRadius: "12px",
+            fontSize: "12px",
+            fontWeight: 600,
+            background: isReady ? "#1b4332" : "#4a1c1c",
+            color: isReady ? "#7effab" : "#ff6b6b",
+            border: `1px solid ${isReady ? "#2d6a4f" : "#6b2c2c"}`,
+          }}
+        >
+          {isReady ? "Production Ready" : "Not Ready"}
+        </span>
+        <span style={{ color: "#888", fontSize: "12px" }}>
+          {results.length} shadow runs | Avg quality: {avgQuality.toFixed(2)}
+        </span>
+      </div>
+
+      {results.length === 0 ? (
+        <div style={{ color: "#666", padding: "16px", textAlign: "center" }}>
+          No shadow results yet. Enable shadow mode in model routing to start comparing models.
+        </div>
+      ) : (
+        <>
+          {/* Charts */}
+          <div style={{ display: "flex", gap: "24px", flexWrap: "wrap" }}>
+            <div>
+              <h5 style={{ margin: "0 0 8px", color: "#aaa", fontSize: "12px" }}>
+                Quality Score Trend
+              </h5>
+              <QualityTrendChart results={results} />
+            </div>
+            <div>
+              <h5 style={{ margin: "0 0 8px", color: "#aaa", fontSize: "12px" }}>
+                Avg Latency Comparison
+              </h5>
+              <LatencyComparisonChart results={results} />
+            </div>
+          </div>
+
+          {/* Recent results table */}
+          <div>
+            <h5 style={{ margin: "0 0 8px", color: "#aaa", fontSize: "12px" }}>
+              Recent Shadow Results
+            </h5>
+            <div style={{ overflowX: "auto" }}>
+              <table
+                style={{
+                  width: "100%",
+                  borderCollapse: "collapse",
+                  fontSize: "12px",
+                  color: "#d0d0d0",
+                }}
+              >
+                <thead>
+                  <tr style={{ borderBottom: "1px solid #444" }}>
+                    <th style={{ textAlign: "left", padding: "6px" }}>Task</th>
+                    <th style={{ textAlign: "left", padding: "6px" }}>Primary</th>
+                    <th style={{ textAlign: "left", padding: "6px" }}>Shadow</th>
+                    <th style={{ textAlign: "right", padding: "6px" }}>Quality</th>
+                    <th style={{ textAlign: "right", padding: "6px" }}>Primary ms</th>
+                    <th style={{ textAlign: "right", padding: "6px" }}>Shadow ms</th>
+                    <th style={{ textAlign: "right", padding: "6px" }}>Time</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {results.slice(0, 20).map((r) => (
+                    <tr key={r.task_id + r.timestamp} style={{ borderBottom: "1px solid #333" }}>
+                      <td
+                        style={{
+                          padding: "6px",
+                          maxWidth: "120px",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {r.task_id}
+                      </td>
+                      <td style={{ padding: "6px" }}>{r.primary_model}</td>
+                      <td style={{ padding: "6px" }}>{r.shadow_model}</td>
+                      <td
+                        style={{
+                          padding: "6px",
+                          textAlign: "right",
+                          color: r.quality_score >= 0.7 ? "#7effab" : "#ff6b6b",
+                        }}
+                      >
+                        {r.quality_score.toFixed(2)}
+                      </td>
+                      <td style={{ padding: "6px", textAlign: "right" }}>
+                        {r.primary_duration_ms}
+                      </td>
+                      <td style={{ padding: "6px", textAlign: "right" }}>
+                        {r.shadow_duration_ms}
+                      </td>
+                      <td style={{ padding: "6px", textAlign: "right", color: "#888" }}>
+                        {new Date(r.timestamp).toLocaleTimeString()}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

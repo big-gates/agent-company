@@ -1,0 +1,387 @@
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import {
+  getModelRouting,
+  upsertModelRouting,
+  deleteModelRouting,
+  getProviderHealth,
+  triggerHealthCheck,
+} from "@/shared/api/project-api";
+import type { ModelRoutingRule, ProviderHealthStatus } from "@/shared/api/project-api";
+import { projectQueryKeys } from "@/shared/api/project-query-keys";
+
+interface ModelRoutingDashboardProps {
+  projectId: string;
+}
+
+export function ModelRoutingDashboard({ projectId }: ModelRoutingDashboardProps) {
+  const queryClient = useQueryClient();
+  const [showForm, setShowForm] = useState(false);
+  const [editCategory, setEditCategory] = useState("");
+  const [formData, setFormData] = useState<{
+    category: string;
+    preferred_model: string;
+    fallback_model: string;
+    provider_type: string;
+    endpoint: string;
+    api_key: string;
+  }>({
+    category: "",
+    preferred_model: "",
+    fallback_model: "",
+    provider_type: "Http",
+    endpoint: "",
+    api_key: "",
+  });
+
+  const routingQuery = useQuery({
+    queryKey: projectQueryKeys.modelRouting.all(projectId),
+    queryFn: () => getModelRouting(projectId),
+  });
+
+  const healthQuery = useQuery({
+    queryKey: projectQueryKeys.providerHealth.all(projectId),
+    queryFn: () => getProviderHealth(projectId),
+    refetchInterval: 30000,
+  });
+
+  const upsertMutation = useMutation({
+    mutationFn: (params: { category: string; rule: ModelRoutingRule }) =>
+      upsertModelRouting(projectId, params.category, params.rule),
+    onSuccess: () => {
+      queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.modelRouting.all(projectId),
+      });
+      setShowForm(false);
+      resetForm();
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (category: string) => deleteModelRouting(projectId, category),
+    onSuccess: () => {
+      queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.modelRouting.all(projectId),
+      });
+    },
+  });
+
+  const healthCheckMutation = useMutation({
+    mutationFn: () => triggerHealthCheck(projectId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.providerHealth.all(projectId),
+      });
+    },
+  });
+
+  const routing = routingQuery.data?.routing ?? {};
+  const healthStatuses = healthQuery.data?.statuses ?? [];
+
+  function resetForm() {
+    setEditCategory("");
+    setFormData({
+      category: "",
+      preferred_model: "",
+      fallback_model: "",
+      provider_type: "Http",
+      endpoint: "",
+      api_key: "",
+    });
+  }
+
+  function handleEdit(category: string, rule: ModelRoutingRule) {
+    setEditCategory(category);
+    setFormData({
+      category,
+      preferred_model: rule.preferred_model,
+      fallback_model: rule.fallback_model ?? "",
+      provider_type: rule.provider_type ?? "Cli",
+      endpoint: rule.provider_config?.endpoint ?? "",
+      api_key: rule.provider_config?.api_key ?? "",
+    });
+    setShowForm(true);
+  }
+
+  function handleSubmit() {
+    const cat = editCategory || formData.category;
+    if (!cat || !formData.preferred_model) return;
+
+    const rule: ModelRoutingRule = {
+      preferred_model: formData.preferred_model,
+      fallback_model: formData.fallback_model || undefined,
+      provider_type: formData.provider_type || undefined,
+      provider_config:
+        formData.endpoint
+          ? {
+              endpoint: formData.endpoint,
+              api_key: formData.api_key || undefined,
+            }
+          : undefined,
+    };
+    upsertMutation.mutate({ category: cat, rule });
+  }
+
+  function getHealthForEndpoint(endpoint: string | undefined): ProviderHealthStatus | undefined {
+    if (!endpoint) return undefined;
+    return healthStatuses.find((s) => s.endpoint === endpoint);
+  }
+
+  const inputStyle: React.CSSProperties = {
+    padding: "6px 10px",
+    border: "1px solid #555",
+    borderRadius: "6px",
+    background: "#1a1a2e",
+    color: "#e0e0e0",
+    fontSize: "13px",
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <h4 style={{ margin: 0, color: "#e0e0e0" }}>Model Routing Rules</h4>
+        <div style={{ display: "flex", gap: "8px" }}>
+          <button
+            onClick={() => healthCheckMutation.mutate()}
+            disabled={healthCheckMutation.isPending}
+            style={{
+              padding: "6px 12px",
+              background: "#2a4a6b",
+              color: "#7eb8ff",
+              border: "none",
+              borderRadius: "6px",
+              cursor: "pointer",
+              fontSize: "12px",
+            }}
+          >
+            {healthCheckMutation.isPending ? "Checking..." : "Check Health"}
+          </button>
+          <button
+            onClick={() => {
+              resetForm();
+              setShowForm(true);
+            }}
+            style={{
+              padding: "6px 12px",
+              background: "#2a6b3a",
+              color: "#7effab",
+              border: "none",
+              borderRadius: "6px",
+              cursor: "pointer",
+              fontSize: "12px",
+            }}
+          >
+            + Add Rule
+          </button>
+        </div>
+      </div>
+
+      {/* Routing table */}
+      <div style={{ overflowX: "auto" }}>
+        <table
+          style={{
+            width: "100%",
+            borderCollapse: "collapse",
+            fontSize: "13px",
+            color: "#d0d0d0",
+          }}
+        >
+          <thead>
+            <tr style={{ borderBottom: "1px solid #444" }}>
+              <th style={{ textAlign: "left", padding: "8px" }}>Category</th>
+              <th style={{ textAlign: "left", padding: "8px" }}>Preferred Model</th>
+              <th style={{ textAlign: "left", padding: "8px" }}>Fallback</th>
+              <th style={{ textAlign: "left", padding: "8px" }}>Provider</th>
+              <th style={{ textAlign: "left", padding: "8px" }}>Endpoint</th>
+              <th style={{ textAlign: "center", padding: "8px" }}>Health</th>
+              <th style={{ textAlign: "right", padding: "8px" }}>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {Object.entries(routing).map(([cat, rule]) => {
+              const health = getHealthForEndpoint(rule.provider_config?.endpoint);
+              return (
+                <tr key={cat} style={{ borderBottom: "1px solid #333" }}>
+                  <td style={{ padding: "8px", fontWeight: 600 }}>{cat}</td>
+                  <td style={{ padding: "8px" }}>{rule.preferred_model}</td>
+                  <td style={{ padding: "8px", color: "#999" }}>
+                    {rule.fallback_model ?? "-"}
+                  </td>
+                  <td style={{ padding: "8px" }}>{rule.provider_type ?? "Cli"}</td>
+                  <td
+                    style={{
+                      padding: "8px",
+                      maxWidth: "200px",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {rule.provider_config?.endpoint ?? "-"}
+                  </td>
+                  <td style={{ padding: "8px", textAlign: "center" }}>
+                    {health ? (
+                      <span title={health.error ?? `${health.latency_ms ?? 0}ms`}>
+                        <span
+                          style={{
+                            display: "inline-block",
+                            width: "10px",
+                            height: "10px",
+                            borderRadius: "50%",
+                            background: health.is_healthy ? "#4caf50" : "#f44336",
+                          }}
+                        />
+                        {health.latency_ms != null && (
+                          <span style={{ marginLeft: "4px", fontSize: "11px", color: "#999" }}>
+                            {health.latency_ms}ms
+                          </span>
+                        )}
+                      </span>
+                    ) : (
+                      <span style={{ color: "#666" }}>-</span>
+                    )}
+                  </td>
+                  <td style={{ padding: "8px", textAlign: "right" }}>
+                    <button
+                      onClick={() => handleEdit(cat, rule)}
+                      style={{
+                        padding: "3px 8px",
+                        background: "transparent",
+                        color: "#7eb8ff",
+                        border: "1px solid #555",
+                        borderRadius: "4px",
+                        cursor: "pointer",
+                        fontSize: "12px",
+                        marginRight: "4px",
+                      }}
+                    >
+                      Edit
+                    </button>
+                    <button
+                      onClick={() => deleteMutation.mutate(cat)}
+                      style={{
+                        padding: "3px 8px",
+                        background: "transparent",
+                        color: "#ff6b6b",
+                        border: "1px solid #555",
+                        borderRadius: "4px",
+                        cursor: "pointer",
+                        fontSize: "12px",
+                      }}
+                    >
+                      Delete
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
+            {Object.keys(routing).length === 0 && (
+              <tr>
+                <td colSpan={7} style={{ padding: "16px", textAlign: "center", color: "#666" }}>
+                  No routing rules configured. Click "Add Rule" to create one.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Add / Edit form */}
+      {showForm && (
+        <div
+          style={{
+            background: "#1a1a2e",
+            borderRadius: "8px",
+            padding: "16px",
+            border: "1px solid #444",
+          }}
+        >
+          <h5 style={{ margin: "0 0 12px", color: "#e0e0e0" }}>
+            {editCategory ? `Edit: ${editCategory}` : "Add Routing Rule"}
+          </h5>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "1fr 1fr",
+              gap: "10px",
+            }}
+          >
+            {!editCategory && (
+              <input
+                placeholder="Category (e.g. bug, feature)"
+                value={formData.category}
+                onChange={(e) => setFormData((d) => ({ ...d, category: e.target.value }))}
+                style={inputStyle}
+              />
+            )}
+            <input
+              placeholder="Preferred model"
+              value={formData.preferred_model}
+              onChange={(e) => setFormData((d) => ({ ...d, preferred_model: e.target.value }))}
+              style={inputStyle}
+            />
+            <input
+              placeholder="Fallback model (optional)"
+              value={formData.fallback_model}
+              onChange={(e) => setFormData((d) => ({ ...d, fallback_model: e.target.value }))}
+              style={inputStyle}
+            />
+            <select
+              value={formData.provider_type}
+              onChange={(e) => setFormData((d) => ({ ...d, provider_type: e.target.value }))}
+              style={inputStyle}
+            >
+              <option value="Cli">CLI</option>
+              <option value="Http">HTTP (vLLM / Ollama)</option>
+            </select>
+            <input
+              placeholder="Endpoint URL"
+              value={formData.endpoint}
+              onChange={(e) => setFormData((d) => ({ ...d, endpoint: e.target.value }))}
+              style={inputStyle}
+            />
+            <input
+              placeholder="API Key (optional)"
+              type="password"
+              value={formData.api_key}
+              onChange={(e) => setFormData((d) => ({ ...d, api_key: e.target.value }))}
+              style={inputStyle}
+            />
+          </div>
+          <div style={{ marginTop: "12px", display: "flex", gap: "8px" }}>
+            <button
+              onClick={handleSubmit}
+              disabled={upsertMutation.isPending}
+              style={{
+                padding: "6px 16px",
+                background: "#2a6b3a",
+                color: "#fff",
+                border: "none",
+                borderRadius: "6px",
+                cursor: "pointer",
+              }}
+            >
+              {upsertMutation.isPending ? "Saving..." : "Save"}
+            </button>
+            <button
+              onClick={() => {
+                setShowForm(false);
+                resetForm();
+              }}
+              style={{
+                padding: "6px 16px",
+                background: "transparent",
+                color: "#999",
+                border: "1px solid #555",
+                borderRadius: "6px",
+                cursor: "pointer",
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

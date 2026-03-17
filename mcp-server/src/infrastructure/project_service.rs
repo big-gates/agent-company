@@ -33,6 +33,7 @@ use crate::application::usecases::external_intake::discord_connector::DiscordCon
 use crate::application::usecases::external_intake::slack_connector::SlackConnector;
 use crate::application::usecases::task_execution::shadow_executor::{self, ShadowExecutor};
 use crate::infrastructure::cost_tracker::{CostRecord, CostTracker};
+use crate::infrastructure::health_checker::HealthChecker;
 use crate::infrastructure::http_provider::{self, HttpProvider};
 use crate::infrastructure::learning_service::LearningService;
 use crate::infrastructure::migration;
@@ -189,6 +190,8 @@ pub struct ProjectService {
     cancel_signals: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
     /// Tracks processed GitHub issue numbers per project (to avoid duplicates).
     github_processed: Arc<Mutex<HashMap<String, HashSet<u64>>>>,
+    /// Provider health checker for endpoint monitoring and failover.
+    health_checker: Arc<HealthChecker>,
 }
 
 fn infer_task_category(title: &str, description: &str) -> Option<String> {
@@ -243,6 +246,8 @@ impl ProjectService {
         let (ws_tx, _) = broadcast::channel(512);
         let learning = LearningService::new(base_dir.clone());
         let cost_tracker = CostTracker::new(base_dir.clone());
+        let health_checker = Arc::new(HealthChecker::new());
+        health_checker.start_background_loop();
         Self {
             base_dir,
             event_bus: ProjectEventBus::new(),
@@ -254,6 +259,7 @@ impl ProjectService {
             paused_loops: Arc::new(Mutex::new(HashSet::new())),
             cancel_signals: Arc::new(Mutex::new(HashMap::new())),
             github_processed: Arc::new(Mutex::new(HashMap::new())),
+            health_checker,
         }
     }
 
@@ -267,6 +273,10 @@ impl ProjectService {
 
     pub fn learning(&self) -> &LearningService {
         &self.learning
+    }
+
+    pub fn health_checker(&self) -> &Arc<HealthChecker> {
+        &self.health_checker
     }
 
     /// Check whether any department execution loop is running for a project.
@@ -1217,12 +1227,13 @@ impl ProjectService {
             )
         });
 
-        // Create provider via factory (respects provider_type from routing rule)
+        // Create provider via factory (respects provider_type from routing rule, with health-based failover)
         let workdir_str = dept.workdir.to_string_lossy().to_string();
         let task_provider = provider_factory::create_provider(
             agent,
             &workdir_str,
             routing_rule.as_ref(),
+            Some(&self.health_checker),
         );
 
         // Create cancel signal for this task

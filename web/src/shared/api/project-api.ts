@@ -900,6 +900,94 @@ export async function getBenchmarkResultDetail(
   );
 }
 
+// --- Provider Health ---
+
+export interface ProviderHealthStatus {
+  name: string;
+  endpoint: string;
+  is_healthy: boolean;
+  latency_ms: number | null;
+  available_models: string[];
+  last_checked: string;
+  error: string | null;
+}
+
+export interface ProviderHealthResponse {
+  statuses: ProviderHealthStatus[];
+}
+
+export async function getProviderHealth(
+  projectId: string,
+): Promise<ProviderHealthResponse> {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<ProviderHealthResponse>(
+    `/api/v1/projects/${encoded}/providers/health`,
+  );
+}
+
+export async function triggerHealthCheck(
+  projectId: string,
+): Promise<ProviderHealthResponse> {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<ProviderHealthResponse>(
+    `/api/v1/projects/${encoded}/providers/health/check`,
+    { method: "POST" },
+  );
+}
+
+// --- Model Routing ---
+
+export interface ModelRoutingRule {
+  preferred_model: string;
+  fallback_model?: string;
+  provider_type?: string;
+  provider_config?: {
+    endpoint?: string;
+    api_key?: string;
+  };
+}
+
+export interface ModelRoutingResponse {
+  routing: Record<string, ModelRoutingRule>;
+}
+
+export async function getModelRouting(
+  projectId: string,
+): Promise<ModelRoutingResponse> {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<ModelRoutingResponse>(
+    `/api/v1/projects/${encoded}/model-routing`,
+  );
+}
+
+export async function upsertModelRouting(
+  projectId: string,
+  category: string,
+  rule: ModelRoutingRule,
+): Promise<ModelRoutingResponse> {
+  const encoded = encodeURIComponent(projectId);
+  const catEncoded = encodeURIComponent(category);
+  return await requestRuntimeJson<ModelRoutingResponse>(
+    `/api/v1/projects/${encoded}/model-routing/${catEncoded}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(rule),
+    },
+  );
+}
+
+export async function deleteModelRouting(
+  projectId: string,
+  category: string,
+): Promise<ModelRoutingResponse> {
+  const encoded = encodeURIComponent(projectId);
+  const catEncoded = encodeURIComponent(category);
+  return await requestRuntimeJson<ModelRoutingResponse>(
+    `/api/v1/projects/${encoded}/model-routing/${catEncoded}`,
+    { method: "DELETE" },
+  );
+}
+
 // --- Shadow Mode Results ---
 
 export interface ShadowResult {

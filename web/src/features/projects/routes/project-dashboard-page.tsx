@@ -50,6 +50,8 @@ import { NotificationCenter } from "../ui/notification-center";
 import { CostDashboard } from "../ui/cost-dashboard";
 import { PerformanceMetrics } from "../ui/performance-metrics";
 import { BenchmarkResults } from "../ui/benchmark-results";
+import { ModelRoutingDashboard } from "../ui/model-routing-dashboard";
+import { ShadowDashboard } from "../ui/shadow-dashboard";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -1772,6 +1774,14 @@ export function ProjectDashboardPage() {
 
       <CollapsibleSection title="Performance Metrics">
         <PerformanceMetrics projectId={safeProjectId} />
+      </CollapsibleSection>
+
+      <CollapsibleSection title="Model Routing">
+        <ModelRoutingDashboard projectId={safeProjectId} />
+      </CollapsibleSection>
+
+      <CollapsibleSection title="Shadow Mode">
+        <ShadowDashboard projectId={safeProjectId} />
       </CollapsibleSection>
 
       <CollapsibleSection title="Benchmarks">
