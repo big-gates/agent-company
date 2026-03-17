@@ -13,6 +13,7 @@ interface EventDisplay {
   color: string;
   icon: string;
   label: string;
+  subText?: string;
 }
 
 function getEventDisplay(event: WsEvent): EventDisplay | null {
@@ -27,8 +28,18 @@ function getEventDisplay(event: WsEvent): EventDisplay | null {
       return { color: "#f44336", icon: "\u2717", label: `Failed: ${event.error}` };
     case "task:cancelled":
       return { color: "#9e9e9e", icon: "\u2014", label: "Cancelled" };
-    case "impact:detected":
-      return { color: "#ff9800", icon: "\u26A0", label: event.description };
+    case "task:retrying":
+      return { color: "#ff9800", icon: "\u21BB", label: `Retrying (${String(event.retryCount)}/${String(event.maxRetries)})` };
+    case "agent:stderr":
+      return { color: "#f44336", icon: "!", label: event.line.slice(0, 100) };
+    case "impact:detected": {
+      const fileCount = event.affectedFiles?.length ?? 0;
+      const fileSuffix = fileCount > 0 ? ` (${String(fileCount)} file${fileCount > 1 ? "s" : ""})` : "";
+      const subText = fileCount > 0
+        ? event.affectedFiles.slice(0, 3).map((f: string) => f.split("/").pop() ?? f).join(", ") + (fileCount > 3 ? ` +${String(fileCount - 3)} more` : "")
+        : undefined;
+      return { color: "#ff9800", icon: "\u26A0", label: `${event.description}${fileSuffix}`, subText };
+    }
     case "proposal:created":
       return { color: "#9c27b0", icon: "\u25CF", label: `Proposal: ${event.proposal.title}` };
     default:
@@ -93,8 +104,14 @@ export function ActivityFeed({ maxItems = 20 }: { maxItems?: number }) {
                 textOverflow: "ellipsis",
                 whiteSpace: "nowrap",
               }}
+              title={item.display.subText ?? undefined}
             >
               {item.display.label}
+              {item.display.subText ? (
+                <span style={{ display: "block", fontSize: "11px", color: "var(--ac-ref-color-slate400, #94a3b8)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {item.display.subText}
+                </span>
+              ) : null}
             </span>
             <span
               style={{

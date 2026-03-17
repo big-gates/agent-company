@@ -5985,3 +5985,15 @@ body {
   font-weight: 700;
   line-height: 1;
 }
+/* S1: Department health badges */
+.dept-card-health-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.dept-health-badge { font-size: 10px; font-weight: 600; padding: 2px 8px; border-radius: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 160px; }
+.dept-health-badge.risk { background-color: rgba(244, 67, 54, 0.15); color: #f44336; border: 1px solid rgba(244, 67, 54, 0.3); }
+.dept-health-badge.strength { background-color: rgba(76, 175, 80, 0.15); color: #4caf50; border: 1px solid rgba(76, 175, 80, 0.3); }
+/* S2: Health stat mini */
+.health-stat-mini { font-size: 10px; font-weight: 600; color: var(--ac-ref-color-slate300, #cbd5e1); margin-left: 2px; }
+/* S3: Insight filter bar */
+.insight-filter-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.insight-filter-btn { font-size: 11px; padding: 3px 10px; border-radius: 12px; border: 1px solid var(--ac-ref-color-slate600, #475569); background: transparent; color: var(--ac-ref-color-slate300, #cbd5e1); cursor: pointer; transition: background-color 0.15s; }
+.insight-filter-btn:hover { background: rgba(255, 255, 255, 0.08); }
+.insight-filter-btn.active { background: var(--ac-ref-color-slate700, #334155); color: var(--ac-ref-color-slate50, #f8fafc); font-weight: 600; }

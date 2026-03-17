@@ -263,15 +263,76 @@ function AutonomyLevelSelector({
 }
 
 // ---------------------------------------------------------------------------
+// Impact Alerts Banner
+// ---------------------------------------------------------------------------
+
+function ImpactAlerts() {
+  const impactAlerts = useExecutionStore((s) => s.impactAlerts);
+  const dismissImpact = useExecutionStore((s) => s.dismissImpact);
+
+  if (impactAlerts.length === 0) return null;
+
+  return (
+    <section style={{ display: "flex", flexDirection: "column", gap: "8px", marginBottom: "16px" }}>
+      {impactAlerts.map((alert, index) => {
+        if (alert.type !== "impact:detected") return null;
+        return (
+          <div
+            key={index}
+            className="section-card"
+            style={{ borderLeft: "4px solid #ff9800", padding: "12px 16px" }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+              <div style={{ flex: 1 }}>
+                <strong style={{ color: "#ff9800" }}>{"\u26A0"} Impact Detected</strong>
+                <p style={{ margin: "4px 0 0 0", fontSize: "0.875rem" }}>{alert.description}</p>
+                {alert.sourceDepartmentId ? (
+                  <p style={{ margin: "4px 0 0 0", fontSize: "0.75rem", color: "var(--md-sys-color-on-surface-variant, #666)" }}>
+                    Source: {alert.sourceDepartmentId.slice(0, 8)}...
+                  </p>
+                ) : null}
+                {alert.affectedFiles.length > 0 ? (
+                  <div style={{ margin: "6px 0 0 0", fontSize: "0.75rem", color: "var(--md-sys-color-on-surface-variant, #666)" }}>
+                    Files: {alert.affectedFiles.slice(0, 5).join(", ")}
+                    {alert.affectedFiles.length > 5 ? ` +${String(alert.affectedFiles.length - 5)} more` : ""}
+                  </div>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                onClick={() => dismissImpact(index)}
+                style={{ background: "none", border: "none", cursor: "pointer", fontSize: "16px", color: "#999", padding: "0 0 0 8px" }}
+              >
+                {"\u2715"}
+              </button>
+            </div>
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Approval Gate Section (Step 1)
 // ---------------------------------------------------------------------------
+
+const AUTONOMY_POLICY_LABELS: Record<AutonomyLevel, string> = {
+  0: "Manual \u2014 \uBAA8\uB4E0 \uC81C\uC548 \uC218\uB3D9 \uC2B9\uC778 \uD544\uC694",
+  1: "Low-impact \uC81C\uC548 \uC790\uB3D9 \uC2B9\uC778",
+  2: "Low+Medium-impact \uC81C\uC548 \uC790\uB3D9 \uC2B9\uC778",
+  3: "Low+Medium+High-impact \uC81C\uC548 \uC790\uB3D9 \uC2B9\uC778",
+  4: "Full Auto \u2014 \uBAA8\uB4E0 \uC81C\uC548 \uC790\uB3D9 \uC2B9\uC778",
+};
 
 function ApprovalGateSection({
   projectId,
   proposals,
+  autonomyLevel,
 }: {
   projectId: string;
   proposals: Proposal[];
+  autonomyLevel: AutonomyLevel;
 }) {
   const queryClient = useQueryClient();
   const [comments, setComments] = useState<Record<string, string>>({});
@@ -297,6 +358,18 @@ function ApprovalGateSection({
 
   return (
     <section className="approval-gate-section">
+      <div
+        style={{
+          padding: "8px 12px",
+          marginBottom: "12px",
+          borderRadius: "8px",
+          backgroundColor: "var(--md-sys-color-surface-variant, #f0f0f0)",
+          fontSize: "0.8125rem",
+          color: "var(--md-sys-color-on-surface-variant, #666)",
+        }}
+      >
+        Approval Policy: {AUTONOMY_POLICY_LABELS[autonomyLevel]}
+      </div>
       <h3 className="section-heading">
         Pending Approvals ({String(proposals.length)})
       </h3>
@@ -377,7 +450,11 @@ function LearningInsightsSection({
     refetchInterval: 30_000,
   });
 
+  const [insightFilter, setInsightFilter] = useState<LearningInsight["insight_type"] | "all">("all");
+
   const insights = insightsQuery.data?.insights ?? [];
+  const filtered = insightFilter === "all" ? insights : insights.filter((i) => i.insight_type === insightFilter);
+  const displayed = filtered.slice(0, 10);
   const totalAgents = departments.reduce((sum, d) => sum + d.agents.length, 0);
   const totalCompletedToday = departments.reduce(
     (sum, d) => sum + d.agents.reduce((s, a) => s + a.tasks_completed_today, 0),
@@ -403,6 +480,24 @@ function LearningInsightsSection({
         </div>
       </div>
 
+      {insights.length > 0 ? (
+        <div className="insight-filter-bar">
+          <button type="button" className={`insight-filter-btn${insightFilter === "all" ? " active" : ""}`} onClick={() => setInsightFilter("all")}>
+            All ({String(insights.length)})
+          </button>
+          {(Object.keys(INSIGHT_TYPE_LABELS) as Array<LearningInsight["insight_type"]>).map((key) => {
+            const count = insights.filter((i) => i.insight_type === key).length;
+            if (count === 0) return null;
+            return (
+              <button key={key} type="button" className={`insight-filter-btn${insightFilter === key ? " active" : ""}`}
+                style={{ borderColor: INSIGHT_TYPE_LABELS[key].color }} onClick={() => setInsightFilter(key)}>
+                {INSIGHT_TYPE_LABELS[key].label} ({String(count)})
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
       {insightsQuery.isPending ? (
         <p style={{ color: "#999", fontSize: "13px" }}>Loading insights...</p>
       ) : insights.length === 0 ? (
@@ -411,7 +506,7 @@ function LearningInsightsSection({
         </p>
       ) : (
         <div className="insights-list">
-          {insights.slice(0, 5).map((insight) => {
+          {displayed.map((insight) => {
             const meta = INSIGHT_TYPE_LABELS[insight.insight_type];
             return (
               <div key={insight.id} className="insight-item">
@@ -428,6 +523,11 @@ function LearningInsightsSection({
               </div>
             );
           })}
+          {filtered.length > 10 ? (
+            <p style={{ fontSize: "12px", color: "var(--ac-ref-color-slate400, #94a3b8)", marginTop: "8px", textAlign: "center" }}>
+              Showing 10 of {String(filtered.length)} insights
+            </p>
+          ) : null}
         </div>
       )}
     </section>
@@ -579,13 +679,16 @@ function DepartmentCard({
             {healthAssessment ? (
               <span
                 className="health-indicator"
-                data-tooltip={`Health: ${String(healthAssessment.health_score)}% | Velocity: ${healthAssessment.velocity.toFixed(1)} tasks/day`}
+                data-tooltip={`Health: ${String(healthAssessment.health_score)}% | Velocity: ${healthAssessment.velocity.toFixed(1)}/day | Success: ${healthAssessment.success_rate.toFixed(0)}% (${String(healthAssessment.total_completed)}/${String(healthAssessment.total_completed + healthAssessment.total_failed)})`}
               >
                 <span
                   className="health-dot"
                   style={{ backgroundColor: healthColor(healthAssessment.health_score) }}
                 />
                 <span className="trend-arrow">{trendArrow(healthAssessment.trend)}</span>
+                <span className="health-stat-mini">
+                  {healthAssessment.success_rate.toFixed(0)}%
+                </span>
               </span>
             ) : null}
           </div>
@@ -675,6 +778,17 @@ function DepartmentCard({
             runningTaskCount={runningTaskCount}
             runningTaskInfos={runningTaskInfos}
           />
+        ) : null}
+
+        {healthAssessment && (healthAssessment.risks.length > 0 || healthAssessment.strengths.length > 0) ? (
+          <div className="dept-card-health-badges">
+            {healthAssessment.risks.slice(0, 2).map((risk) => (
+              <span key={risk} className="dept-health-badge risk">{risk}</span>
+            ))}
+            {healthAssessment.strengths.slice(0, 2).map((str) => (
+              <span key={str} className="dept-health-badge strength">{str}</span>
+            ))}
+          </div>
         ) : null}
       </div>
       <div className="dept-card-footer">
@@ -1064,7 +1178,8 @@ export function ProjectDashboardPage() {
       executionStore.handleWsEvent(event);
       if (
         event.type === "task:completed" ||
-        event.type === "task:failed"
+        event.type === "task:failed" ||
+        event.type === "task:retrying"
       ) {
         void queryClient.invalidateQueries({
           queryKey: projectQueryKeys.dashboard.summary(safeProjectId),
@@ -1279,6 +1394,9 @@ export function ProjectDashboardPage() {
         successRate={successRate}
       />
 
+      {/* Impact Alerts */}
+      <ImpactAlerts />
+
       {/* Activity Feed */}
       <ActivityFeed />
 
@@ -1286,6 +1404,7 @@ export function ProjectDashboardPage() {
       <ApprovalGateSection
         projectId={safeProjectId}
         proposals={pendingProposals}
+        autonomyLevel={autonomyLevel}
       />
 
       {/* Shared Contexts (Step 5) */}

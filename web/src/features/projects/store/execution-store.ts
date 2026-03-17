@@ -17,13 +17,18 @@ interface ExecutionState {
   runningTasks: Record<string, RunningTask>;
   /** taskId → output lines (transient, not persisted) */
   taskOutputs: Map<string, string[]>;
+  /** taskId → stderr lines (transient, not persisted) */
+  stderrOutputs: Map<string, string[]>;
   recentEvents: WsEvent[];
   /** deptId → "running" | "paused" */
   loopStatuses: Record<string, string>;
+  /** Recent impact:detected events (max 10) */
+  impactAlerts: WsEvent[];
 
   handleWsEvent: (event: WsEvent) => void;
   setRunning: (running: boolean) => void;
   clearOutputs: () => void;
+  dismissImpact: (index: number) => void;
 }
 
 const MAX_OUTPUT_LINES = 200;
@@ -35,8 +40,10 @@ export const useExecutionStore = create<ExecutionState>()(
       isRunning: false,
       runningTasks: {},
       taskOutputs: new Map(),
+      stderrOutputs: new Map(),
       recentEvents: [],
       loopStatuses: {},
+      impactAlerts: [],
 
       handleWsEvent: (event: WsEvent) => {
         set((state) => {
@@ -114,6 +121,40 @@ export const useExecutionStore = create<ExecutionState>()(
               }
               return { taskOutputs, recentEvents };
             }
+            case "agent:stderr": {
+              const stderrOutputs = new Map(state.stderrOutputs);
+              const stderrLines = [
+                ...(stderrOutputs.get(event.taskId) ?? []),
+                event.line,
+              ];
+              if (stderrLines.length > MAX_OUTPUT_LINES) {
+                stderrLines.splice(0, stderrLines.length - MAX_OUTPUT_LINES);
+              }
+              stderrOutputs.set(event.taskId, stderrLines);
+              const stderrExisting = state.runningTasks[event.taskId];
+              if (stderrExisting) {
+                const runningTasks = { ...state.runningTasks };
+                runningTasks[event.taskId] = {
+                  ...stderrExisting,
+                  lastActivityAt: Date.now(),
+                };
+                return { stderrOutputs, recentEvents, runningTasks };
+              }
+              return { stderrOutputs, recentEvents };
+            }
+            case "task:retrying": {
+              const retryExisting = state.runningTasks[event.taskId];
+              if (retryExisting) {
+                const runningTasks = { ...state.runningTasks };
+                runningTasks[event.taskId] = {
+                  ...retryExisting,
+                  lastActivityAt: Date.now(),
+                  lastActivityMessage: `Retrying (${String(event.retryCount)}/${String(event.maxRetries)})...`,
+                };
+                return { runningTasks, recentEvents };
+              }
+              return { recentEvents };
+            }
             case "task:activity": {
               const existing2 = state.runningTasks[event.taskId];
               if (existing2) {
@@ -128,7 +169,8 @@ export const useExecutionStore = create<ExecutionState>()(
               return { recentEvents };
             }
             case "impact:detected": {
-              return { recentEvents };
+              const impactAlerts = [...state.impactAlerts, event].slice(-10);
+              return { recentEvents, impactAlerts };
             }
             case "department:paused": {
               const loopStatuses = { ...state.loopStatuses };
@@ -151,11 +193,18 @@ export const useExecutionStore = create<ExecutionState>()(
       clearOutputs: () =>
         set({
           taskOutputs: new Map(),
+          stderrOutputs: new Map(),
           recentEvents: [],
           runningTasks: {},
           isRunning: false,
           loopStatuses: {},
+          impactAlerts: [],
         }),
+
+      dismissImpact: (index: number) =>
+        set((state) => ({
+          impactAlerts: state.impactAlerts.filter((_, i) => i !== index),
+        })),
     }),
     {
       name: "execution-store",

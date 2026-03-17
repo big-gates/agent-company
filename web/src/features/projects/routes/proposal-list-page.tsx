@@ -6,9 +6,10 @@ import {
   listProposals,
   approveProposal,
   rejectProposal,
+  getProject,
 } from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
-import type { Impact, Proposal, ProposalStatus } from "@/shared/types/project-types";
+import type { AutonomyLevel, Impact, Proposal, ProposalStatus } from "@/shared/types/project-types";
 import { PageShell } from "@/shared/ui/components/page-shell";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
 
@@ -24,6 +25,14 @@ const IMPACT_BG_COLORS: Record<Impact, string> = {
   high: "#fff3e0",
   medium: "#fffde7",
   low: "#e8f5e9",
+};
+
+const AUTONOMY_POLICY_LABELS: Record<AutonomyLevel, string> = {
+  0: "Manual \u2014 \uBAA8\uB4E0 \uC81C\uC548 \uC218\uB3D9 \uC2B9\uC778 \uD544\uC694",
+  1: "Low-impact \uC81C\uC548 \uC790\uB3D9 \uC2B9\uC778",
+  2: "Low+Medium-impact \uC81C\uC548 \uC790\uB3D9 \uC2B9\uC778",
+  3: "Low+Medium+High-impact \uC81C\uC548 \uC790\uB3D9 \uC2B9\uC778",
+  4: "Full Auto \u2014 \uBAA8\uB4E0 \uC81C\uC548 \uC790\uB3D9 \uC2B9\uC778",
 };
 
 const STATUS_LABELS: Record<ProposalStatus, string> = {
@@ -252,7 +261,24 @@ function ResolvedProposalRow({ proposal }: ResolvedProposalRowProps) {
         {proposal.estimated_impact}
       </span>
       <div style={{ flex: 1, minWidth: 0 }}>
-        <strong>{proposal.title}</strong>
+        <strong>
+          {proposal.title}
+          {proposal.user_comment?.startsWith("Auto-approved") ? (
+            <span
+              style={{
+                marginLeft: "8px",
+                fontSize: "0.6875rem",
+                fontWeight: 600,
+                padding: "1px 6px",
+                borderRadius: "4px",
+                backgroundColor: "#e3f2fd",
+                color: "#1565c0",
+              }}
+            >
+              Auto
+            </span>
+          ) : null}
+        </strong>
         {proposal.user_comment ? (
           <p
             style={{
@@ -285,6 +311,12 @@ export function ProposalListPage() {
   const safeProjectId = projectId ?? "";
 
   usePageTitle("Proposals");
+
+  const projectQuery = useQuery({
+    queryKey: projectQueryKeys.projects.detail(safeProjectId),
+    queryFn: () => getProject(safeProjectId),
+    enabled: safeProjectId.length > 0,
+  });
 
   const proposalsQuery = useQuery({
     queryKey: projectQueryKeys.proposals.all(safeProjectId),
@@ -336,6 +368,22 @@ export function ProposalListPage() {
         </Link>
       }
     >
+      {/* Autonomy Policy */}
+      {projectQuery.data?.settings ? (
+        <div
+          style={{
+            padding: "8px 12px",
+            marginBottom: "12px",
+            borderRadius: "8px",
+            backgroundColor: "var(--md-sys-color-surface-variant, #f0f0f0)",
+            fontSize: "0.8125rem",
+            color: "var(--md-sys-color-on-surface-variant, #666)",
+          }}
+        >
+          Approval Policy: {AUTONOMY_POLICY_LABELS[(projectQuery.data.settings.autonomy_level ?? 0) as AutonomyLevel]}
+        </div>
+      ) : null}
+
       {/* Pending Proposals */}
       <section>
         <h3>Pending ({String(pending.length)})</h3>
