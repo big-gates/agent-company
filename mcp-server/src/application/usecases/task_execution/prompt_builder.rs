@@ -129,8 +129,11 @@ pub(crate) fn build_system_prompt(
     // Question protocol
     prompt.push_str(
         "\n\n## Asking clarification questions\n\
-         If you need clarification from the user before proceeding, output a single line:\n\
+         If you need clarification from the user before proceeding, output:\n\
          [QUESTION]: <your question here>\n\
+         Then list each option on its own line:\n\
+         [OPTION]: <option description>\n\
+         [OPTION]: <option description>\n\
          Then stop working and wait. Do NOT continue working after asking a question.\n\
          Only ask a question when you truly cannot proceed without user input.\n"
     );

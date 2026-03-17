@@ -86,6 +86,8 @@ pub struct RetryContext {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct InteractionRecord {
     pub question: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
     pub response: Option<String>,
     pub agent_output_before_question: String,
     pub asked_at: DateTime<Utc>,
@@ -340,6 +342,7 @@ mod tests {
             retry_count: 0, max_retries: 0, retry_context: None,
             interactions: vec![InteractionRecord {
                 question: "Which DB?".into(),
+                options: vec!["PostgreSQL".into(), "MySQL".into()],
                 response: None,
                 agent_output_before_question: "partial work".into(),
                 asked_at: Utc::now(),

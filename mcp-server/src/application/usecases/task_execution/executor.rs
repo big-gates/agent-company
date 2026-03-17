@@ -32,6 +32,7 @@ pub(crate) enum ExecutionOutcome {
     Completed(TaskResult),
     QuestionDetected {
         question: String,
+        options: Vec<String>,
         partial_output: String,
         files_changed: Vec<String>,
         duration_sec: u64,
@@ -303,8 +304,10 @@ impl TaskExecutor {
 
         // 6b. Detect agent question before building final result
         if let Some(question) = detect_question(&stdout_lines) {
+            let options = extract_options(&stdout_lines);
             return Ok(ExecutionOutcome::QuestionDetected {
                 question,
+                options,
                 partial_output: stdout_lines.join("\n"),
                 files_changed: extract_changed_files(&stdout_lines),
                 duration_sec,
@@ -385,6 +388,73 @@ fn detect_question(stdout_lines: &[String]) -> Option<String> {
     }
 
     None
+}
+
+/// Extract `[OPTION]:` lines from agent output.
+/// Also detects numbered/lettered list items (e.g. `1)`, `A.`, `- `) that
+/// appear after the last `[QUESTION]:` line.
+fn extract_options(stdout_lines: &[String]) -> Vec<String> {
+    let mut options = Vec::new();
+
+    // Find the last [QUESTION]: line index
+    let question_idx = stdout_lines
+        .iter()
+        .rposition(|l| l.trim().starts_with("[QUESTION]:"));
+
+    let start = question_idx.map(|i| i + 1).unwrap_or(0);
+
+    for line in &stdout_lines[start..] {
+        let trimmed = line.trim();
+
+        // Explicit [OPTION]: marker
+        if let Some(rest) = trimmed.strip_prefix("[OPTION]:") {
+            let opt = rest.trim();
+            if !opt.is_empty() {
+                options.push(opt.to_string());
+            }
+            continue;
+        }
+
+        // Numbered list: "1)", "1.", "2)", etc.
+        if let Some(after) = trimmed
+            .strip_prefix(|c: char| c.is_ascii_digit())
+            .and_then(|s| s.strip_prefix(')').or_else(|| s.strip_prefix('.')))
+        {
+            let opt = after.trim();
+            if !opt.is_empty() && opt.split_whitespace().count() >= 2 {
+                options.push(opt.to_string());
+            }
+            continue;
+        }
+
+        // Lettered list: "A)", "B.", "a)", etc.
+        if trimmed.len() >= 3 {
+            let first = trimmed.as_bytes()[0];
+            let second = trimmed.as_bytes()[1];
+            if first.is_ascii_alphabetic()
+                && (second == b')' || second == b'.')
+                && trimmed.as_bytes()[2] == b' '
+            {
+                let opt = trimmed[2..].trim();
+                if !opt.is_empty() && opt.split_whitespace().count() >= 2 {
+                    options.push(opt.to_string());
+                }
+                continue;
+            }
+        }
+
+        // Dash/bullet list items (only after a question)
+        if question_idx.is_some() {
+            if let Some(rest) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+                let opt = rest.trim();
+                if !opt.is_empty() && opt.split_whitespace().count() >= 2 {
+                    options.push(opt.to_string());
+                }
+            }
+        }
+    }
+
+    options
 }
 
 // ---------------------------------------------------------------------------
@@ -777,5 +847,64 @@ mod tests {
             "// TODO: should we refactor this?".to_string(),
         ];
         assert!(detect_question(&lines).is_none());
+    }
+
+    #[test]
+    fn extract_options_explicit_marker() {
+        let lines = vec![
+            "[QUESTION]: Which database should I use?".to_string(),
+            "[OPTION]: PostgreSQL - battle tested, great for complex queries".to_string(),
+            "[OPTION]: MySQL - simpler setup, good for read-heavy workloads".to_string(),
+            "[OPTION]: SQLite - embedded, no server needed".to_string(),
+        ];
+        let opts = extract_options(&lines);
+        assert_eq!(opts.len(), 3);
+        assert!(opts[0].contains("PostgreSQL"));
+        assert!(opts[1].contains("MySQL"));
+        assert!(opts[2].contains("SQLite"));
+    }
+
+    #[test]
+    fn extract_options_numbered_list() {
+        let lines = vec![
+            "[QUESTION]: How should we structure this?".to_string(),
+            "1) Use a monorepo with shared packages".to_string(),
+            "2) Split into separate repositories".to_string(),
+        ];
+        let opts = extract_options(&lines);
+        assert_eq!(opts.len(), 2);
+        assert!(opts[0].contains("monorepo"));
+    }
+
+    #[test]
+    fn extract_options_lettered_list() {
+        let lines = vec![
+            "[QUESTION]: Pick a framework".to_string(),
+            "A) React with TypeScript".to_string(),
+            "B) Vue with TypeScript".to_string(),
+        ];
+        let opts = extract_options(&lines);
+        assert_eq!(opts.len(), 2);
+    }
+
+    #[test]
+    fn extract_options_dash_list() {
+        let lines = vec![
+            "[QUESTION]: Which approach?".to_string(),
+            "- Refactor the existing module entirely".to_string(),
+            "- Add a wrapper around the legacy code".to_string(),
+        ];
+        let opts = extract_options(&lines);
+        assert_eq!(opts.len(), 2);
+    }
+
+    #[test]
+    fn extract_options_none_when_no_question() {
+        let lines = vec![
+            "Just some output".to_string(),
+            "All done.".to_string(),
+        ];
+        let opts = extract_options(&lines);
+        assert!(opts.is_empty());
     }
 }

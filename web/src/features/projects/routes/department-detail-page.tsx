@@ -530,19 +530,43 @@ function TaskRow({ task, agents, outputLines, startedAt, lastActivityAt, lastAct
             {isCancelling ? "Cancelling..." : "Cancel"}
           </button>
         ) : null}
-        {isWaiting && onRespond ? (
+        {isWaiting && onRespond ? (() => {
+          const lastInteraction = task.interactions?.[task.interactions.length - 1];
+          const questionOptions = lastInteraction?.options ?? [];
+          return (
           <div className="task-response-section" style={{ gridColumn: "1 / -1", marginTop: "8px" }}>
             <div className="task-question-banner" style={{
               background: "#f3e5f5", borderRadius: "6px", padding: "8px 12px",
               fontSize: "13px", color: "#7b1fa2", marginBottom: "6px",
               borderLeft: "3px solid #e040fb",
             }}>
-              <strong>Agent asks:</strong> {task.interactions?.[task.interactions.length - 1]?.question ?? ""}
+              <strong>Agent asks:</strong> {lastInteraction?.question ?? ""}
             </div>
+            {questionOptions.length > 0 ? (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginBottom: "6px" }}>
+                {questionOptions.map((opt, i) => (
+                  <button
+                    key={i}
+                    type="button"
+                    style={{
+                      padding: "5px 12px", borderRadius: "16px",
+                      border: responseText === opt ? "2px solid #7b1fa2" : "1px solid #ce93d8",
+                      background: responseText === opt ? "#e1bee7" : "#fce4ec00",
+                      color: "#7b1fa2", fontSize: "12px", cursor: "pointer",
+                      fontWeight: responseText === opt ? 600 : 400,
+                      transition: "all 0.15s",
+                    }}
+                    onClick={() => setResponseText(opt)}
+                  >
+                    {opt}
+                  </button>
+                ))}
+              </div>
+            ) : null}
             <div style={{ display: "flex", gap: "6px" }}>
               <textarea
                 className="task-response-input"
-                placeholder="Type your response..."
+                placeholder={questionOptions.length > 0 ? "Pick an option above or type your own..." : "Type your response..."}
                 value={responseText}
                 onChange={(e) => setResponseText(e.target.value)}
                 rows={2}
@@ -568,7 +592,8 @@ function TaskRow({ task, agents, outputLines, startedAt, lastActivityAt, lastAct
               </span>
             ) : null}
           </div>
-        ) : null}
+          );
+        })() : null}
       </div>
     </div>
   );

@@ -1161,12 +1161,13 @@ impl ProjectService {
 
         // 8. Update task based on result
         match exec_result {
-            Ok(ExecutionOutcome::QuestionDetected { question, partial_output, files_changed: _, duration_sec: _ }) => {
+            Ok(ExecutionOutcome::QuestionDetected { question, options, partial_output, files_changed: _, duration_sec: _ }) => {
                 self.scheduler.mark_completed(&agent_id).await;
 
                 // Record interaction
                 task.interactions.push(InteractionRecord {
                     question: question.clone(),
+                    options: options.clone(),
                     response: None,
                     agent_output_before_question: partial_output,
                     asked_at: Utc::now(),
@@ -1183,6 +1184,7 @@ impl ProjectService {
                     "taskId": task.id,
                     "agentId": agent_id,
                     "question": question,
+                    "options": options,
                 });
                 let _ = self.ws_tx.send(ws_waiting.to_string());
 

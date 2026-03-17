@@ -327,10 +327,16 @@ export function ChatOverlay({
           const existing = prev.find((m) => m.id === id);
           const prevLog = [...(existing?.activityLog ?? [])];
           prevLog.push(`질문: ${event.question}`);
+          const opts = event.options ?? [];
+          if (opts.length > 0) {
+            prevLog.push(`선택지: ${opts.join(" / ")}`);
+          }
           const msg: ChatMessage = {
             id,
             role: "progress",
-            content: `${agentName}이(가) 질문이 있어요: ${event.question}`,
+            content: opts.length > 0
+              ? `${agentName}이(가) 질문이 있어요: ${event.question}\n선택지: ${opts.join(" | ")}`
+              : `${agentName}이(가) 질문이 있어요: ${event.question}`,
             timestamp: new Date(),
             progressType: "waiting",
             activityLog: prevLog,

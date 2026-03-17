@@ -156,6 +156,7 @@ export interface RetryContext {
 
 export interface InteractionRecord {
   question: string;
+  options?: string[];
   response: string | null;
   agent_output_before_question: string;
   asked_at: string;
@@ -571,6 +572,7 @@ export type WsEvent =
       taskId: string;
       agentId: string;
       question: string;
+      options?: string[];
     }
   | {
       type: "task:resumed";

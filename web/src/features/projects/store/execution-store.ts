@@ -28,7 +28,7 @@ interface ExecutionState {
   /** taskId → stderr lines (transient, not persisted) */
   stderrOutputs: Map<string, string[]>;
   /** taskId → waiting task info */
-  waitingTasks: Record<string, { question: string; agentId: string; deptId: string }>;
+  waitingTasks: Record<string, { question: string; options: string[]; agentId: string; deptId: string }>;
   recentEvents: WsEvent[];
   /** deptId → "running" | "paused" */
   loopStatuses: Record<string, string>;
@@ -230,6 +230,7 @@ export const useExecutionStore = create<ExecutionState>()(
               const waitingTasks = { ...state.waitingTasks };
               waitingTasks[event.taskId] = {
                 question: event.question,
+                options: event.options ?? [],
                 agentId: event.agentId,
                 deptId: event.departmentId,
               };
