@@ -1,0 +1,14 @@
+id: "018-bugfix-route-not-found"
+title: "Fix 404 on page refresh for nested frontend routes"
+difficulty: easy
+category: bugfix
+problem_statement: |
+  Refreshing the browser on /projects/:id/departments/:deptId returns a 404 from
+  the dev server because the SPA fallback is not configured for nested routes.
+  Only the root /projects path works on refresh.
+acceptance_criteria:
+  - "All frontend routes return index.html on refresh"
+  - "Vite dev server historyApiFallback is configured"
+  - "Production build serves correctly with fallback"
+expected_department: frontend
+tags: ["routing", "spa", "vite", "react-router"]

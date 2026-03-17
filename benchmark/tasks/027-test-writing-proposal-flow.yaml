@@ -1,0 +1,15 @@
+id: "027-test-writing-proposal-flow"
+title: "Write end-to-end tests for proposal approval workflow"
+difficulty: hard
+category: test-writing
+problem_statement: |
+  The proposal system (create → approve → auto-task-generation) has no automated
+  tests. Write E2E tests that verify the full flow from proposal creation through
+  approval to task creation in the target department.
+acceptance_criteria:
+  - "Test covers create proposal → approve → verify task exists"
+  - "Test covers rejection flow"
+  - "Test verifies proposal status transitions"
+  - "Tests run against a real server instance with test data"
+expected_department: backend
+tags: ["testing", "e2e", "proposal", "rust"]

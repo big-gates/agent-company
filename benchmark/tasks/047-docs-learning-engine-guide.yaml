@@ -1,0 +1,15 @@
+id: "047-docs-learning-engine-guide"
+title: "Document learning engine training pipeline and data formats"
+difficulty: medium
+category: docs
+problem_statement: |
+  The learning engine has 13 CLI subcommands but no guide explaining the overall
+  training pipeline, data flow between stages, expected input/output formats,
+  or how to interpret training metrics.
+acceptance_criteria:
+  - "Pipeline overview diagram (text-based) showing data flow"
+  - "Each CLI subcommand documented with input/output formats"
+  - "Episode data schema documented with examples"
+  - "Metrics interpretation guide for RL and evolution stages"
+expected_department: backend
+tags: ["documentation", "learning-engine", "python", "ml"]

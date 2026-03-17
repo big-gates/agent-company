@@ -1,0 +1,15 @@
+id: "030-test-writing-zustand-store"
+title: "Write unit tests for Zustand project store"
+difficulty: easy
+category: test-writing
+problem_statement: |
+  The Zustand store managing local UI state for projects (selected project,
+  sidebar visibility, filter settings) has no tests. Write tests verifying
+  state transitions and selector behavior.
+acceptance_criteria:
+  - "Tests cover initial state, setters, and reset"
+  - "Tests verify selectors return correct derived state"
+  - "Tests verify state isolation between test cases"
+  - "All tests pass with npm test"
+expected_department: frontend
+tags: ["testing", "zustand", "state-management", "typescript"]

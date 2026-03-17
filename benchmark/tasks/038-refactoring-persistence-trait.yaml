@@ -1,0 +1,15 @@
+id: "038-refactoring-persistence-trait"
+title: "Extract common persistence trait from store implementations"
+difficulty: hard
+category: refactoring
+problem_statement: |
+  The seven file-based persistence stores (project, department, agent, task, proposal,
+  episode, shared-context) each implement near-identical CRUD logic. Extract a generic
+  trait and blanket implementation to eliminate the duplication.
+acceptance_criteria:
+  - "Generic FileStore<T> trait with create, read, update, delete, list methods"
+  - "Each store implements the trait with minimal type-specific logic"
+  - "At least 60% reduction in duplicated code lines"
+  - "All existing functionality preserved"
+expected_department: backend
+tags: ["refactoring", "generics", "dry", "rust", "traits"]

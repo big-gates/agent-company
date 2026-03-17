@@ -1,0 +1,15 @@
+id: "028-test-writing-react-components"
+title: "Write unit tests for ProjectList component"
+difficulty: easy
+category: test-writing
+problem_statement: |
+  The ProjectList component has no tests. It fetches projects via TanStack Query
+  and renders a list with create/delete actions. Write tests using Vitest and
+  React Testing Library.
+acceptance_criteria:
+  - "Tests cover loading state, empty state, and populated list"
+  - "Tests verify create button triggers mutation"
+  - "Tests mock API calls, not implementation details"
+  - "All tests pass with npm test"
+expected_department: frontend
+tags: ["testing", "react", "vitest", "typescript"]

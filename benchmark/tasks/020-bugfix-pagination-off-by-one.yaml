@@ -1,0 +1,14 @@
+id: "020-bugfix-pagination-off-by-one"
+title: "Fix off-by-one error in task list pagination"
+difficulty: easy
+category: bugfix
+problem_statement: |
+  The task list API returns 11 items when limit=10 is specified. The pagination
+  logic uses an inclusive range (..) instead of exclusive range (..) when slicing
+  the results vector, including one extra item.
+acceptance_criteria:
+  - "limit=10 returns exactly 10 items (or fewer if at end)"
+  - "offset and limit parameters work correctly together"
+  - "Total count header is accurate"
+expected_department: backend
+tags: ["pagination", "api", "rust", "off-by-one"]

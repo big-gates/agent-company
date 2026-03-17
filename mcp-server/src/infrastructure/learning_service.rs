@@ -100,9 +100,13 @@ impl LearningService {
             tokio::spawn(async move {
                 let result = tokio::process::Command::new("uv")
                     .args([
-                        "run", "--project", "rag-engine",
-                        "rag-engine/cli.py", "ingest",
-                        "--domain", "code",
+                        "run",
+                        "--project",
+                        "rag-engine",
+                        "rag-engine/cli.py",
+                        "ingest",
+                        "--domain",
+                        "code",
                     ])
                     .output()
                     .await;

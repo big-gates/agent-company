@@ -1,0 +1,14 @@
+id: "019-bugfix-timezone-display"
+title: "Fix task timestamps displaying in UTC instead of local time"
+difficulty: easy
+category: bugfix
+problem_statement: |
+  Task created_at and updated_at timestamps are displayed as raw UTC strings in the
+  dashboard. Users in non-UTC timezones see confusing times. The frontend does not
+  convert to the browser's local timezone.
+acceptance_criteria:
+  - "Timestamps display in the user's local timezone"
+  - "Relative time labels (e.g., '5 minutes ago') are used for recent events"
+  - "Hover tooltip shows the full absolute timestamp"
+expected_department: frontend
+tags: ["datetime", "ux", "react", "i18n"]

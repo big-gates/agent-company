@@ -1,0 +1,15 @@
+id: "036-refactoring-component-split"
+title: "Split monolithic DepartmentDetail into smaller components"
+difficulty: easy
+category: refactoring
+problem_statement: |
+  The DepartmentDetail component is over 400 lines and handles agent list, task list,
+  task creation form, and agent creation form all in one file. It is difficult to
+  test and maintain.
+acceptance_criteria:
+  - "DepartmentDetail split into AgentList, TaskList, TaskForm, AgentForm components"
+  - "Each sub-component is independently testable"
+  - "Props and state are cleanly passed or shared via context"
+  - "Visual behavior is identical to the original"
+expected_department: frontend
+tags: ["refactoring", "react", "component-design", "typescript"]

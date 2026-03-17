@@ -1,0 +1,15 @@
+id: "025-bugfix-xss-task-title"
+title: "Fix stored XSS vulnerability in task title rendering"
+difficulty: hard
+category: bugfix
+problem_statement: |
+  Task titles are rendered using dangerouslySetInnerHTML to support markdown-style
+  formatting. An attacker can inject <script> tags via the task creation API, which
+  execute when any user views the task list.
+acceptance_criteria:
+  - "Task titles are sanitized before storage or rendering"
+  - "HTML tags in titles are escaped or stripped"
+  - "Markdown-style bold/italic still works via safe renderer"
+  - "Existing tasks with HTML are displayed safely"
+expected_department: frontend
+tags: ["security", "xss", "sanitization", "react"]

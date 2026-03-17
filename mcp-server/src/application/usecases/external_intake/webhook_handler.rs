@@ -59,12 +59,14 @@ fn normalize_github(webhook: &WebhookPayload) -> NormalizedEvent {
                         .collect()
                 })
                 .unwrap_or_default();
-            let priority =
-                if labels.iter().any(|l| l.contains("critical") || l.contains("urgent")) {
-                    "high"
-                } else {
-                    "normal"
-                };
+            let priority = if labels
+                .iter()
+                .any(|l| l.contains("critical") || l.contains("urgent"))
+            {
+                "high"
+            } else {
+                "normal"
+            };
             NormalizedEvent {
                 source: "github".into(),
                 event_type: "issue_opened".into(),

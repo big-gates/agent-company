@@ -1,0 +1,15 @@
+id: "041-refactoring-dto-validation"
+title: "Add validation constraints to DTO structs using validator crate"
+difficulty: medium
+category: refactoring
+problem_statement: |
+  DTO structs in application/dto/project.rs accept any input without validation.
+  Name fields can be empty, descriptions can exceed 10KB, and enum fields accept
+  invalid strings. Add declarative validation using the validator crate.
+acceptance_criteria:
+  - "All DTO structs derive Validate with field-level constraints"
+  - "Handlers call .validate() before processing"
+  - "Validation errors return 422 with field-specific error messages"
+  - "Existing valid requests continue to work"
+expected_department: backend
+tags: ["refactoring", "validation", "dto", "rust"]

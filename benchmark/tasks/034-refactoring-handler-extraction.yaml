@@ -1,0 +1,15 @@
+id: "034-refactoring-handler-extraction"
+title: "Extract large handler functions into use case layer"
+difficulty: medium
+category: refactoring
+problem_statement: |
+  Several HTTP handler functions in adapters/inbound/http/v1/ contain 100+ lines of
+  business logic that should live in the application/usecases layer. The handlers
+  directly access persistence stores, bypassing the service layer.
+acceptance_criteria:
+  - "Business logic moved to dedicated use case structs"
+  - "Handlers only do request parsing, use case invocation, and response mapping"
+  - "No direct persistence access from handler layer"
+  - "All existing API behavior is preserved"
+expected_department: backend
+tags: ["refactoring", "clean-architecture", "hexagonal", "rust"]

@@ -1,0 +1,15 @@
+id: "032-test-writing-rag-search"
+title: "Write tests for RAG hybrid search ranking accuracy"
+difficulty: medium
+category: test-writing
+problem_statement: |
+  The RAG engine's hybrid search (Dense + BM25 with RRF) returns results but has
+  no tests verifying ranking quality. Write tests using known document sets to
+  verify that relevant documents appear in the top-k results.
+acceptance_criteria:
+  - "Test corpus of at least 20 documents with known relevant matches"
+  - "Tests verify top-3 results contain expected documents for 5 queries"
+  - "Tests verify RRF fusion improves over either method alone"
+  - "All tests pass with pytest"
+expected_department: backend
+tags: ["testing", "rag", "search", "python"]

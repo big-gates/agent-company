@@ -1,0 +1,15 @@
+id: "040-refactoring-config-management"
+title: "Refactor hardcoded config values into centralized config module"
+difficulty: hard
+category: refactoring
+problem_statement: |
+  Port numbers, file paths, timeout durations, and API base URLs are hardcoded as
+  string literals throughout both the Rust backend and React frontend. Changing any
+  value requires finding and updating multiple files.
+acceptance_criteria:
+  - "Backend: config module reads from environment variables with defaults"
+  - "Frontend: config reads from import.meta.env with fallbacks"
+  - "All magic numbers and hardcoded strings replaced with config references"
+  - "Configuration is documented with example .env file"
+expected_department: backend
+tags: ["refactoring", "configuration", "env-vars", "rust", "typescript"]

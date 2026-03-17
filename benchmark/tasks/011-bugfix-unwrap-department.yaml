@@ -1,0 +1,14 @@
+id: "011-bugfix-unwrap-department"
+title: "Fix unwrap panic when deleting department with active tasks"
+difficulty: easy
+category: bugfix
+problem_statement: |
+  Deleting a department via DELETE /api/v1/projects/{id}/departments/{dept_id} panics
+  when the department still has active (in-progress) tasks. The code calls .unwrap()
+  on the task cancellation result without checking if tasks exist.
+acceptance_criteria:
+  - "Department deletion gracefully handles active tasks"
+  - "Returns 409 Conflict if tasks are still running"
+  - "Completed/cancelled tasks do not block deletion"
+expected_department: backend
+tags: ["error-handling", "api", "rust"]

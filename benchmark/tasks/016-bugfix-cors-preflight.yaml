@@ -1,0 +1,14 @@
+id: "016-bugfix-cors-preflight"
+title: "Fix CORS preflight failure for custom headers"
+difficulty: easy
+category: bugfix
+problem_statement: |
+  The frontend sends an X-Project-Context header with API requests, but the server
+  CORS configuration does not include it in Access-Control-Allow-Headers. This causes
+  preflight OPTIONS requests to fail in browsers, blocking all API calls.
+acceptance_criteria:
+  - "OPTIONS preflight returns 204 with correct Allow-Headers"
+  - "X-Project-Context header is allowed in CORS config"
+  - "Existing allowed headers are not removed"
+expected_department: backend
+tags: ["cors", "security", "api", "rust"]

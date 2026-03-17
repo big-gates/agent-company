@@ -1,0 +1,15 @@
+id: "026-test-writing-task-store"
+title: "Write integration tests for task persistence store"
+difficulty: medium
+category: test-writing
+problem_statement: |
+  The TaskStore in adapters/outbound/persistence/task_store.rs has no tests.
+  It handles CRUD operations on task JSON files. Write integration tests that
+  verify create, read, update, delete, and list operations against a temp directory.
+acceptance_criteria:
+  - "Tests cover create, read, update, delete, and list"
+  - "Tests use a temporary directory, not production data"
+  - "Edge cases tested: non-existent task, duplicate ID, corrupt JSON"
+  - "All tests pass with cargo test"
+expected_department: backend
+tags: ["testing", "persistence", "integration-test", "rust"]

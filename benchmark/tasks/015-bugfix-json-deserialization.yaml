@@ -1,0 +1,14 @@
+id: "015-bugfix-json-deserialization"
+title: "Fix JSON deserialization error for optional agent fields"
+difficulty: easy
+category: bugfix
+problem_statement: |
+  Creating an agent without the optional model_id field returns a 400 error because
+  serde expects the field to be present. The Agent struct uses Option<String> for
+  model_id but is missing the serde(default) attribute.
+acceptance_criteria:
+  - "Agent creation succeeds when model_id is omitted"
+  - "Agent creation succeeds when model_id is null"
+  - "Agent creation succeeds when model_id is provided"
+expected_department: backend
+tags: ["serde", "api", "rust", "deserialization"]

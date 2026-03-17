@@ -1,0 +1,15 @@
+id: "029-test-writing-api-validation"
+title: "Write tests for API request validation edge cases"
+difficulty: medium
+category: test-writing
+problem_statement: |
+  The API handlers for project and department creation lack tests for validation
+  edge cases: empty names, excessively long strings, special characters, missing
+  required fields, and malformed JSON bodies.
+acceptance_criteria:
+  - "Tests cover empty string, max-length, unicode, and special character inputs"
+  - "Tests verify correct HTTP status codes (400, 422) for invalid input"
+  - "Tests confirm valid input still works after validation is added"
+  - "At least 10 test cases"
+expected_department: backend
+tags: ["testing", "validation", "api", "rust"]

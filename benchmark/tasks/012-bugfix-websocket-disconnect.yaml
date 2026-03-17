@@ -1,0 +1,14 @@
+id: "012-bugfix-websocket-disconnect"
+title: "Fix WebSocket connection leak on client disconnect"
+difficulty: medium
+category: bugfix
+problem_statement: |
+  When a client disconnects from the /ws/projects/{project_id} WebSocket endpoint
+  without sending a close frame, the server keeps the connection object alive
+  indefinitely. Over time this causes memory growth and file descriptor exhaustion.
+acceptance_criteria:
+  - "Dead connections are detected via heartbeat/ping-pong within 30 seconds"
+  - "Disconnected sessions are removed from the subscriber map"
+  - "Memory usage stays stable under repeated connect/disconnect cycles"
+expected_department: backend
+tags: ["websocket", "memory-leak", "rust", "tokio"]

@@ -1,0 +1,15 @@
+id: "017-bugfix-task-status-race"
+title: "Fix race condition in concurrent task status updates"
+difficulty: hard
+category: bugfix
+problem_statement: |
+  When two agents simultaneously complete sub-tasks that both trigger a parent task
+  status update, the file-based persistence can lose one write. Both reads see
+  status=in_progress, both write status=completed, but only the last write persists,
+  losing the first agent's result data.
+acceptance_criteria:
+  - "Task status updates use file locking or compare-and-swap"
+  - "Concurrent updates do not lose data"
+  - "Parent task aggregates results from all sub-tasks correctly"
+expected_department: backend
+tags: ["concurrency", "file-io", "race-condition", "rust"]

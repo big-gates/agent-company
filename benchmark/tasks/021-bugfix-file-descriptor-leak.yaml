@@ -1,0 +1,14 @@
+id: "021-bugfix-file-descriptor-leak"
+title: "Fix file descriptor leak in persistence store read operations"
+difficulty: medium
+category: bugfix
+problem_statement: |
+  The file-based persistence stores open files for reading but do not always close
+  them when an early return or error occurs. Under heavy load, the process hits the
+  OS file descriptor limit and starts returning "Too many open files" errors.
+acceptance_criteria:
+  - "All file operations use RAII-style scoping or explicit drop"
+  - "Error paths properly close file handles"
+  - "Stress test with 1000 rapid reads does not leak descriptors"
+expected_department: backend
+tags: ["file-io", "resource-leak", "rust"]

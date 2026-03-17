@@ -1,0 +1,15 @@
+id: "035-refactoring-error-types"
+title: "Replace string errors with typed error enum"
+difficulty: medium
+category: refactoring
+problem_statement: |
+  Error handling across the backend uses String or anyhow::Error inconsistently.
+  API handlers return generic 500 errors because there is no typed error enum to
+  map domain errors to appropriate HTTP status codes.
+acceptance_criteria:
+  - "Domain error enum created with variants for NotFound, Conflict, Validation, Internal"
+  - "Error enum implements IntoResponse for automatic HTTP status mapping"
+  - "All use cases return the typed error instead of String"
+  - "API responses include structured error JSON with code and message"
+expected_department: backend
+tags: ["refactoring", "error-handling", "rust", "api"]

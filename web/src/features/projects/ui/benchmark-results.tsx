@@ -1,4 +1,7 @@
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { projectQueryKeys } from "@/shared/api/project-query-keys";
+import { getBenchmarkResults } from "@/shared/api/project-api";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -29,10 +32,8 @@ interface BenchmarkResultsProps {
 }
 
 // ---------------------------------------------------------------------------
-// Mock data (benchmark API not connected yet)
+// Helpers
 // ---------------------------------------------------------------------------
-
-const EMPTY_RESULTS: BenchmarkResult[] = [];
 
 function buildCategoryBreakdown(results: BenchmarkResult[]): CategoryBreakdown[] {
   const map = new Map<string, CategoryBreakdown>();
@@ -228,49 +229,73 @@ function ABComparison({ results }: { results: BenchmarkResult[] }) {
 
 type TabId = "results" | "categories" | "ab";
 
-export function BenchmarkResults({ projectId: _projectId }: BenchmarkResultsProps) {
+export function BenchmarkResults({ projectId }: BenchmarkResultsProps) {
   const [activeTab, setActiveTab] = useState<TabId>("results");
 
-  // Static data — benchmark API not connected yet
-  const results: BenchmarkResult[] = EMPTY_RESULTS;
+  const benchmarkQuery = useQuery({
+    queryKey: projectQueryKeys.benchmarks.results(projectId),
+    queryFn: () => getBenchmarkResults(projectId),
+    refetchInterval: 60_000,
+  });
+
+  const runs = benchmarkQuery.data?.runs ?? [];
+  // Flatten results from the latest run
+  const latestRun = runs[0];
+  const rawResults = (latestRun?.summary?.results ?? latestRun?.results ?? []) as unknown;
+  const results: BenchmarkResult[] = Array.isArray(rawResults) ? rawResults as BenchmarkResult[] : [];
   const categories = buildCategoryBreakdown(results);
 
   const tabs: { id: TabId; label: string }[] = [
-    { id: "results", label: "Results" },
+    { id: "results", label: `Results${results.length > 0 ? ` (${results.length})` : ""}` },
     { id: "categories", label: "Categories" },
     { id: "ab", label: "A/B Comparison" },
   ];
 
   return (
     <section className="section-card" style={{ padding: "16px" }}>
-      <h4 style={{ margin: "0 0 12px 0", fontSize: "0.875rem" }}>Benchmark Results</h4>
-
-      {/* Tabs */}
-      <div style={{ display: "flex", gap: "4px", marginBottom: "12px", borderBottom: "1px solid rgba(255,255,255,0.08)", paddingBottom: "8px" }}>
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            onClick={() => setActiveTab(t.id)}
-            style={{
-              padding: "6px 14px",
-              fontSize: "0.8125rem",
-              border: "none",
-              borderRadius: "6px",
-              cursor: "pointer",
-              background: activeTab === t.id ? "var(--md-sys-color-primary, #6750a4)" : "transparent",
-              color: activeTab === t.id ? "var(--md-sys-color-on-primary, #fff)" : "var(--md-sys-color-on-surface-variant, #cac4d0)",
-              transition: "background 0.2s",
-            }}
-          >
-            {t.label}
-          </button>
-        ))}
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
+        <h4 style={{ margin: 0, fontSize: "0.875rem" }}>Benchmark Results</h4>
+        {latestRun ? (
+          <span style={{ fontSize: "0.75rem", color: "var(--md-sys-color-on-surface-variant, #cac4d0)" }}>
+            Run: {latestRun.run_id}
+          </span>
+        ) : null}
       </div>
 
-      {/* Tab content */}
-      {activeTab === "results" ? <ResultsTable results={results} /> : null}
-      {activeTab === "categories" ? <CategoryBreakdownSection categories={categories} /> : null}
-      {activeTab === "ab" ? <ABComparison results={results} /> : null}
+      {benchmarkQuery.isLoading ? (
+        <div style={{ padding: "24px", textAlign: "center", color: "#94a3b8", fontSize: "0.8125rem" }}>
+          Loading benchmark data...
+        </div>
+      ) : (
+        <>
+          {/* Tabs */}
+          <div style={{ display: "flex", gap: "4px", marginBottom: "12px", borderBottom: "1px solid rgba(255,255,255,0.08)", paddingBottom: "8px" }}>
+            {tabs.map((t) => (
+              <button
+                key={t.id}
+                onClick={() => setActiveTab(t.id)}
+                style={{
+                  padding: "6px 14px",
+                  fontSize: "0.8125rem",
+                  border: "none",
+                  borderRadius: "6px",
+                  cursor: "pointer",
+                  background: activeTab === t.id ? "var(--md-sys-color-primary, #6750a4)" : "transparent",
+                  color: activeTab === t.id ? "var(--md-sys-color-on-primary, #fff)" : "var(--md-sys-color-on-surface-variant, #cac4d0)",
+                  transition: "background 0.2s",
+                }}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Tab content */}
+          {activeTab === "results" ? <ResultsTable results={results} /> : null}
+          {activeTab === "categories" ? <CategoryBreakdownSection categories={categories} /> : null}
+          {activeTab === "ab" ? <ABComparison results={results} /> : null}
+        </>
+      )}
     </section>
   );
 }

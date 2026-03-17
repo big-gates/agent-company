@@ -93,10 +93,25 @@ fn project_routes() -> Router<AppState> {
         .route("/{project_id}/webhooks/intake", post(webhook_intake))
         .route("/{project_id}/autonomy/metrics", get(get_autonomy_metrics))
         .route("/{project_id}/costs", get(get_costs))
-        .route("/{project_id}/costs/by-department", get(get_costs_by_department))
+        .route(
+            "/{project_id}/costs/by-department",
+            get(get_costs_by_department),
+        )
         .route("/{project_id}/costs/by-model", get(get_costs_by_model))
         .route("/{project_id}/integrations/github", post(configure_github))
-        .route("/{project_id}/integrations/github/status", get(get_github_status))
+        .route(
+            "/{project_id}/integrations/github/status",
+            get(get_github_status),
+        )
+        .route(
+            "/{project_id}/benchmarks/results",
+            get(list_benchmark_results),
+        )
+        .route(
+            "/{project_id}/benchmarks/results/{run_id}",
+            get(get_benchmark_result),
+        )
+        .route("/{project_id}/shadow/results", get(list_shadow_results))
 }
 
 fn learning_routes() -> Router<AppState> {
@@ -840,11 +855,7 @@ async fn respond_to_task(
         .await?;
 
     // If no execution loop is running, start one so the task gets picked up
-    if !state
-        .project_service
-        .is_project_running(&project_id)
-        .await
-    {
+    if !state.project_service.is_project_running(&project_id).await {
         let svc = state.project_service.clone();
         let pid = project_id.clone();
         tokio::spawn(async move {
@@ -1663,7 +1674,11 @@ async fn get_autonomy_metrics(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
 ) -> impl IntoResponse {
-    match state.project_service.get_autonomy_metrics(&project_id).await {
+    match state
+        .project_service
+        .get_autonomy_metrics(&project_id)
+        .await
+    {
         Ok(metrics) => (StatusCode::OK, Json(metrics)).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1680,7 +1695,9 @@ async fn get_autonomy_metrics(
 async fn webhook_intake(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
-    Json(body): Json<crate::application::usecases::external_intake::webhook_handler::WebhookPayload>,
+    Json(body): Json<
+        crate::application::usecases::external_intake::webhook_handler::WebhookPayload,
+    >,
 ) -> impl IntoResponse {
     use crate::application::usecases::external_intake::{task_mapper, webhook_handler};
 
@@ -1819,9 +1836,7 @@ async fn webhook_intake(
 // Cost tracking handlers
 // ---------------------------------------------------------------------------
 
-async fn get_costs(
-    Path(project_id): Path<String>,
-) -> impl IntoResponse {
+async fn get_costs(Path(project_id): Path<String>) -> impl IntoResponse {
     let base = default_base_dir();
     let tracker = crate::infrastructure::cost_tracker::CostTracker::new(base);
     match tracker.get_summary(&project_id).await {
@@ -1834,9 +1849,7 @@ async fn get_costs(
     }
 }
 
-async fn get_costs_by_department(
-    Path(project_id): Path<String>,
-) -> impl IntoResponse {
+async fn get_costs_by_department(Path(project_id): Path<String>) -> impl IntoResponse {
     let base = default_base_dir();
     let tracker = crate::infrastructure::cost_tracker::CostTracker::new(base);
     match tracker.get_by_department(&project_id).await {
@@ -1849,9 +1862,7 @@ async fn get_costs_by_department(
     }
 }
 
-async fn get_costs_by_model(
-    Path(project_id): Path<String>,
-) -> impl IntoResponse {
+async fn get_costs_by_model(Path(project_id): Path<String>) -> impl IntoResponse {
     let base = default_base_dir();
     let tracker = crate::infrastructure::cost_tracker::CostTracker::new(base);
     match tracker.get_by_model(&project_id).await {
@@ -1869,6 +1880,7 @@ async fn get_costs_by_model(
 // ---------------------------------------------------------------------------
 
 async fn configure_github(
+    State(state): State<AppState>,
     Path(project_id): Path<String>,
     Json(config): Json<crate::domain::project::entities::GitHubConfig>,
 ) -> impl IntoResponse {
@@ -1906,19 +1918,131 @@ async fn configure_github(
             .into_response();
     }
 
+    // Start GitHub polling loop
+    state.project_service.start_github_polling(&project_id);
+
     (
         StatusCode::OK,
         Json(json!({
             "status": "configured",
             "repo": updated.settings.github_config.as_ref().map(|c| &c.repo),
+            "polling": "started",
         })),
     )
         .into_response()
 }
 
-async fn get_github_status(
-    Path(project_id): Path<String>,
+// ---------------------------------------------------------------------------
+// Benchmark API
+// ---------------------------------------------------------------------------
+
+async fn list_benchmark_results(Path(project_id): Path<String>) -> impl IntoResponse {
+    let base = default_base_dir();
+    let results_dir = base
+        .join("projects")
+        .join(&project_id)
+        .join("benchmark-results");
+
+    if !results_dir.exists() {
+        return (StatusCode::OK, Json(json!({ "runs": [] }))).into_response();
+    }
+
+    let mut runs = Vec::new();
+    if let Ok(mut entries) = tokio::fs::read_dir(&results_dir).await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            if entry.path().is_dir() {
+                let run_id = entry.file_name().to_string_lossy().to_string();
+                let summary_path = entry.path().join("summary.json");
+                let summary = if summary_path.exists() {
+                    tokio::fs::read_to_string(&summary_path)
+                        .await
+                        .ok()
+                        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                } else {
+                    None
+                };
+                runs.push(json!({
+                    "run_id": run_id,
+                    "summary": summary,
+                }));
+            }
+        }
+    }
+
+    runs.sort_by(|a, b| {
+        let a_id = a["run_id"].as_str().unwrap_or("");
+        let b_id = b["run_id"].as_str().unwrap_or("");
+        b_id.cmp(a_id) // newest first
+    });
+
+    (StatusCode::OK, Json(json!({ "runs": runs }))).into_response()
+}
+
+async fn get_benchmark_result(
+    Path((project_id, run_id)): Path<(String, String)>,
 ) -> impl IntoResponse {
+    let base = default_base_dir();
+    let run_dir = base
+        .join("projects")
+        .join(&project_id)
+        .join("benchmark-results")
+        .join(&run_id);
+
+    if !run_dir.exists() {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Benchmark run not found" })),
+        )
+            .into_response();
+    }
+
+    let mut result = json!({ "run_id": run_id });
+
+    // Read summary
+    let summary_path = run_dir.join("summary.json");
+    if summary_path.exists() {
+        if let Ok(content) = tokio::fs::read_to_string(&summary_path).await {
+            if let Ok(summary) = serde_json::from_str::<serde_json::Value>(&content) {
+                result["summary"] = summary;
+            }
+        }
+    }
+
+    // Read individual results
+    let results_path = run_dir.join("results.json");
+    if results_path.exists() {
+        if let Ok(content) = tokio::fs::read_to_string(&results_path).await {
+            if let Ok(results) = serde_json::from_str::<serde_json::Value>(&content) {
+                result["results"] = results;
+            }
+        }
+    }
+
+    (StatusCode::OK, Json(result)).into_response()
+}
+
+// ---------------------------------------------------------------------------
+// Shadow Mode API
+// ---------------------------------------------------------------------------
+
+async fn list_shadow_results(Path(project_id): Path<String>) -> impl IntoResponse {
+    let base = default_base_dir();
+    match crate::application::usecases::task_execution::shadow_executor::read_shadow_results(
+        &base,
+        &project_id,
+    )
+    .await
+    {
+        Ok(results) => (StatusCode::OK, Json(json!({ "results": results }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("{e}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn get_github_status(Path(project_id): Path<String>) -> impl IntoResponse {
     let base = default_base_dir();
     let store = ProjectStore::new(base);
     match store.get_project(&project_id).await {

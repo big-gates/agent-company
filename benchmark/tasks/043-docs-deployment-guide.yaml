@@ -1,0 +1,15 @@
+id: "043-docs-deployment-guide"
+title: "Write deployment guide for local and Docker environments"
+difficulty: easy
+category: docs
+problem_statement: |
+  There is no guide explaining how to build and run the system. New developers
+  waste hours figuring out prerequisites, build order, environment variables,
+  and port configuration for both local development and Docker deployment.
+acceptance_criteria:
+  - "Prerequisites section lists Rust, Node.js, Python, uv versions"
+  - "Step-by-step local development setup instructions"
+  - "Docker Compose configuration documented"
+  - "Environment variable reference table included"
+expected_department: backend
+tags: ["documentation", "deployment", "docker", "devops"]

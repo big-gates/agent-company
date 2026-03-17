@@ -1,0 +1,15 @@
+id: "046-docs-architecture-decision"
+title: "Write ADR for file-based persistence vs database migration"
+difficulty: medium
+category: docs
+problem_statement: |
+  The project uses file-based JSON persistence but discussions about migrating to
+  SQLite or PostgreSQL recur without resolution. Write an Architecture Decision
+  Record evaluating the tradeoffs and documenting the current choice.
+acceptance_criteria:
+  - "ADR follows standard format: context, decision, consequences"
+  - "Compares file-based, SQLite, and PostgreSQL options"
+  - "Documents performance, concurrency, and backup tradeoffs"
+  - "Includes migration path if the decision changes later"
+expected_department: backend
+tags: ["documentation", "adr", "architecture", "persistence"]

@@ -1,0 +1,15 @@
+id: "049-docs-design-token-usage"
+title: "Document design token integration guide for web developers"
+difficulty: easy
+category: docs
+problem_statement: |
+  The design system generates CSS/Android/iOS tokens, but web developers do not
+  know how to import and use the generated CSS custom properties in the React app.
+  The sync command exists but is undocumented.
+acceptance_criteria:
+  - "Step-by-step guide for importing design tokens into the web app"
+  - "Examples of using CSS custom properties in components"
+  - "Sync command usage and when to re-run documented"
+  - "Token naming convention explained with lookup examples"
+expected_department: frontend
+tags: ["documentation", "design-system", "css", "tokens"]

@@ -1,0 +1,14 @@
+id: "013-bugfix-proposal-double-approve"
+title: "Prevent double approval of proposals creating duplicate tasks"
+difficulty: medium
+category: bugfix
+problem_statement: |
+  Rapidly clicking the Approve button on a proposal sends two POST requests to
+  /api/v1/projects/{id}/proposals/{pid}/approve. Both succeed, creating duplicate
+  tasks in the target department. There is no idempotency check on approval.
+acceptance_criteria:
+  - "Second approval attempt returns 409 Conflict"
+  - "Proposal status is checked atomically before state transition"
+  - "No duplicate tasks are created under concurrent requests"
+expected_department: backend
+tags: ["concurrency", "api", "idempotency", "rust"]

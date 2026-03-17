@@ -1,0 +1,15 @@
+id: "037-refactoring-api-client"
+title: "Refactor API client to use typed request/response interfaces"
+difficulty: easy
+category: refactoring
+problem_statement: |
+  The frontend API client in shared/api/project-api.ts uses `any` types for request
+  bodies and response data. This defeats TypeScript's type safety and has caused
+  runtime errors from misspelled field names.
+acceptance_criteria:
+  - "All API functions have typed request and response generics"
+  - "No use of `any` type in the API client module"
+  - "Types match the backend DTO definitions"
+  - "TypeScript compiler catches field name typos at build time"
+expected_department: frontend
+tags: ["refactoring", "typescript", "api-client", "type-safety"]

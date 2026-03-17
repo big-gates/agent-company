@@ -1,0 +1,15 @@
+id: "039-refactoring-query-hooks"
+title: "Consolidate TanStack Query hooks into custom hook module"
+difficulty: easy
+category: refactoring
+problem_statement: |
+  TanStack Query useQuery and useMutation calls are scattered inline across 8
+  components with duplicated query key construction and stale time configuration.
+  Consolidate into a dedicated hooks module.
+acceptance_criteria:
+  - "Custom hooks created: useProjects, useDepartments, useTasks, useProposals"
+  - "Query keys centralized using project-query-keys.ts"
+  - "Stale time and retry config defined once per entity type"
+  - "Components use custom hooks instead of inline useQuery"
+expected_department: frontend
+tags: ["refactoring", "tanstack-query", "hooks", "react", "typescript"]

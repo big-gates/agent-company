@@ -1,0 +1,14 @@
+id: "024-bugfix-shared-context-orphan"
+title: "Clean up orphaned shared contexts when department is deleted"
+difficulty: hard
+category: bugfix
+problem_statement: |
+  When a department is deleted, its shared context files under
+  shared-contexts/ remain on disk. These orphaned files accumulate and cause
+  confusion when listing contexts for a project.
+acceptance_criteria:
+  - "Department deletion removes associated shared context files"
+  - "Shared contexts referenced by other departments are preserved"
+  - "Deletion is transactional: partial cleanup does not leave inconsistent state"
+expected_department: backend
+tags: ["cleanup", "persistence", "rust", "data-integrity"]

@@ -1,0 +1,14 @@
+id: "022-bugfix-infinite-rerender"
+title: "Fix infinite re-render loop in project dashboard"
+difficulty: medium
+category: bugfix
+problem_statement: |
+  The ProjectDashboard component triggers an infinite re-render loop when a project
+  has zero departments. The useEffect dependency array includes a derived object
+  that is recreated every render, causing the effect to fire repeatedly.
+acceptance_criteria:
+  - "Dashboard renders correctly for projects with zero departments"
+  - "No infinite re-render detected in React DevTools profiler"
+  - "useEffect dependencies are stable (useMemo or primitive values)"
+expected_department: frontend
+tags: ["react", "performance", "hooks", "typescript"]

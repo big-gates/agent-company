@@ -45,6 +45,9 @@ pub struct ProjectSettings {
     /// GitHub integration config
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_config: Option<GitHubConfig>,
+    /// Shadow mode config for Phase D model comparison
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow_mode: Option<ShadowModeConfig>,
 }
 
 fn default_risk_threshold() -> f64 {
@@ -63,6 +66,7 @@ impl Default for ProjectSettings {
             model_routing: std::collections::HashMap::new(),
             auto_execution_policy: AutoExecutionPolicy::default(),
             github_config: None,
+            shadow_mode: None,
         }
     }
 }
@@ -129,6 +133,22 @@ pub struct GitHubConfig {
 
 fn default_poll_interval() -> u64 {
     300
+}
+
+// ---------------------------------------------------------------------------
+// ShadowModeConfig
+// ---------------------------------------------------------------------------
+
+/// Configuration for shadow mode: run tasks against both the primary model
+/// and a shadow (candidate) model in parallel, recording quality comparison.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ShadowModeConfig {
+    pub enabled: bool,
+    /// Model ID for the shadow model (e.g., "llama-3-70b")
+    pub shadow_model_id: String,
+    /// Provider config for the shadow model
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow_provider_config: Option<ProviderConfig>,
 }
 
 // ---------------------------------------------------------------------------

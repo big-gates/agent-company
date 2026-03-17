@@ -1,0 +1,14 @@
+id: "014-bugfix-react-stale-closure"
+title: "Fix stale closure in task polling callback"
+difficulty: medium
+category: bugfix
+problem_statement: |
+  The DepartmentDetail component uses setInterval to poll task status, but the
+  callback captures a stale copy of the task list from the initial render.
+  New tasks added after mount never appear until the user navigates away and back.
+acceptance_criteria:
+  - "Polling callback always references the latest task list"
+  - "Newly created tasks appear within one poll interval"
+  - "Interval is properly cleaned up on unmount"
+expected_department: frontend
+tags: ["react", "hooks", "stale-closure", "typescript"]

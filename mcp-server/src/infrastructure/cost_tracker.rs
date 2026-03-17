@@ -157,8 +157,7 @@ impl CostTracker {
             model.request_count += 1;
             // Running average: avg = ((avg * (n-1)) + new) / n
             let n = model.request_count as f64;
-            model.avg_latency_ms =
-                model.avg_latency_ms * (n - 1.0) / n + r.latency_ms as f64 / n;
+            model.avg_latency_ms = model.avg_latency_ms * (n - 1.0) / n + r.latency_ms as f64 / n;
         }
 
         Ok(summary)

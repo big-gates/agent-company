@@ -1,0 +1,15 @@
+id: "050-docs-cross-dept-workflow"
+title: "Document cross-department collaboration workflow with examples"
+difficulty: hard
+category: docs
+problem_statement: |
+  The proposal-based cross-department collaboration system is hard to understand
+  from code alone. There is no guide showing the end-to-end workflow with concrete
+  examples of when and how to use proposals for inter-team coordination.
+acceptance_criteria:
+  - "Workflow diagram showing proposal lifecycle"
+  - "Three concrete examples: API-frontend sync, schema migration, shared context"
+  - "API usage examples with curl commands for each step"
+  - "Troubleshooting section for common proposal failures"
+expected_department: backend
+tags: ["documentation", "cross-department", "proposal", "workflow"]

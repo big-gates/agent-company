@@ -1,0 +1,15 @@
+id: "033-test-writing-accessibility"
+title: "Write accessibility tests for dashboard components"
+difficulty: easy
+category: test-writing
+problem_statement: |
+  The web dashboard has no accessibility tests. Key interactive components (buttons,
+  forms, modals, navigation) may not meet WCAG 2.1 AA standards. Write axe-based
+  automated accessibility tests for the main dashboard views.
+acceptance_criteria:
+  - "Tests use vitest-axe or similar axe-core integration"
+  - "Tests cover ProjectList, DepartmentDetail, and ProposalForm"
+  - "No critical or serious axe violations in tested components"
+  - "All tests pass with npm test"
+expected_department: frontend
+tags: ["testing", "accessibility", "wcag", "react", "axe"]

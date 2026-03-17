@@ -353,12 +353,22 @@ mod tests {
     #[test]
     fn task_interaction_helpers() {
         let mut task = Task {
-            id: "t".into(), project_id: "p".into(), department_id: "d".into(),
-            proposal_id: None, assigned_agent_id: "a".into(), title: "T".into(),
-            description: "D".into(), status: TaskStatus::WaitingForInput,
-            priority: TaskPriority::Normal, result: None,
-            created_at: Utc::now(), started_at: None, completed_at: None,
-            retry_count: 0, max_retries: 0, retry_context: None,
+            id: "t".into(),
+            project_id: "p".into(),
+            department_id: "d".into(),
+            proposal_id: None,
+            assigned_agent_id: "a".into(),
+            title: "T".into(),
+            description: "D".into(),
+            status: TaskStatus::WaitingForInput,
+            priority: TaskPriority::Normal,
+            result: None,
+            created_at: Utc::now(),
+            started_at: None,
+            completed_at: None,
+            retry_count: 0,
+            max_retries: 0,
+            retry_context: None,
             interactions: vec![InteractionRecord {
                 question: "Which DB?".into(),
                 options: vec!["PostgreSQL".into(), "MySQL".into()],

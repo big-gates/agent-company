@@ -85,5 +85,11 @@ export const projectQueryKeys = {
   benchmarks: {
     results: (projectId: string) =>
       ["projects", projectId, "benchmarks", "results"] as const,
+    detail: (projectId: string, runId: string) =>
+      ["projects", projectId, "benchmarks", "results", runId] as const,
+  },
+  shadow: {
+    results: (projectId: string) =>
+      ["projects", projectId, "shadow", "results"] as const,
   },
 };

@@ -1,0 +1,15 @@
+id: "042-docs-websocket-protocol"
+title: "Document WebSocket event protocol and message formats"
+difficulty: easy
+category: docs
+problem_statement: |
+  The WebSocket endpoint /ws/projects/{project_id} has no documentation describing
+  the event types, message JSON schema, authentication requirements, or reconnection
+  strategy. Frontend developers rely on reading Rust source code.
+acceptance_criteria:
+  - "All event types documented with JSON schema examples"
+  - "Connection lifecycle documented (connect, auth, subscribe, close)"
+  - "Reconnection and error handling strategy described"
+  - "Doc comments added to WebSocket handler code"
+expected_department: backend
+tags: ["documentation", "websocket", "api", "protocol"]

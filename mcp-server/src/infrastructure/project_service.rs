@@ -21,12 +21,16 @@ use crate::application::usecases::cross_department::{
     proposal_generator,
 };
 use crate::application::usecases::task_execution::{
-    executor::{TaskExecutor, ExecutionOutcome}, prompt_builder, scheduler::TaskScheduler,
+    executor::{ExecutionOutcome, TaskExecutor},
+    prompt_builder,
+    scheduler::TaskScheduler,
 };
 use crate::domain::project::entities::*;
 use crate::domain::project::proposal::*;
 use crate::domain::project::shared_context::*;
 use crate::domain::project::task::*;
+use crate::infrastructure::cost_tracker::{CostRecord, CostTracker};
+use crate::infrastructure::http_provider;
 use crate::infrastructure::learning_service::LearningService;
 use crate::infrastructure::migration;
 
@@ -170,6 +174,7 @@ pub struct ProjectService {
     event_bus: ProjectEventBus,
     scheduler: TaskScheduler,
     learning: LearningService,
+    cost_tracker: CostTracker,
     /// Channel for broadcasting events to WebSocket clients.
     ws_tx: broadcast::Sender<String>,
     /// Tracks which departments have active execution loops.
@@ -178,20 +183,47 @@ pub struct ProjectService {
     paused_loops: Arc<Mutex<HashSet<String>>>,
     /// Tracks cancel signals for running tasks.
     cancel_signals: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
+    /// Tracks processed GitHub issue numbers per project (to avoid duplicates).
+    github_processed: Arc<Mutex<HashMap<String, HashSet<u64>>>>,
 }
 
 fn infer_task_category(title: &str, description: &str) -> Option<String> {
     let text = format!("{} {}", title, description).to_ascii_lowercase();
     let categories = [
-        ("bug", &["bug", "fix", "error", "crash", "broken", "issue"][..]),
+        (
+            "bug",
+            &["bug", "fix", "error", "crash", "broken", "issue"][..],
+        ),
         ("feature", &["feature", "add", "implement", "create", "new"]),
-        ("refactor", &["refactor", "cleanup", "reorganize", "restructure"]),
+        (
+            "refactor",
+            &["refactor", "cleanup", "reorganize", "restructure"],
+        ),
         ("test", &["test", "spec", "coverage", "assert"]),
         ("docs", &["document", "readme", "doc", "guide", "comment"]),
-        ("devops", &["deploy", "ci", "cd", "pipeline", "docker", "kubernetes"]),
-        ("security", &["security", "auth", "permission", "vulnerability", "xss", "sql injection"]),
-        ("performance", &["performance", "optimize", "speed", "cache", "slow"]),
-        ("ui", &["ui", "ux", "design", "layout", "style", "css", "component"]),
+        (
+            "devops",
+            &["deploy", "ci", "cd", "pipeline", "docker", "kubernetes"],
+        ),
+        (
+            "security",
+            &[
+                "security",
+                "auth",
+                "permission",
+                "vulnerability",
+                "xss",
+                "sql injection",
+            ],
+        ),
+        (
+            "performance",
+            &["performance", "optimize", "speed", "cache", "slow"],
+        ),
+        (
+            "ui",
+            &["ui", "ux", "design", "layout", "style", "css", "component"],
+        ),
         ("api", &["api", "endpoint", "rest", "graphql", "webhook"]),
     ];
     for (cat, keywords) in &categories {
@@ -206,15 +238,18 @@ impl ProjectService {
     pub fn new(base_dir: PathBuf) -> Self {
         let (ws_tx, _) = broadcast::channel(512);
         let learning = LearningService::new(base_dir.clone());
+        let cost_tracker = CostTracker::new(base_dir.clone());
         Self {
             base_dir,
             event_bus: ProjectEventBus::new(),
             scheduler: TaskScheduler::new(),
             learning,
+            cost_tracker,
             ws_tx,
             active_loops: Arc::new(Mutex::new(HashSet::new())),
             paused_loops: Arc::new(Mutex::new(HashSet::new())),
             cancel_signals: Arc::new(Mutex::new(HashMap::new())),
+            github_processed: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -1142,14 +1177,21 @@ impl ProjectService {
         let dept_insights: Vec<_> = scored.into_iter().take(5).map(|(i, _, _)| i).collect();
 
         // 6d. Check if this is a continuation (has interactions with response)
-        let is_continuation = task.interactions.last()
+        let is_continuation = task
+            .interactions
+            .last()
             .is_some_and(|i| i.response.is_some());
 
         let task_prompt_override = if is_continuation {
-            let last_response = task.interactions.last()
+            let last_response = task
+                .interactions
+                .last()
                 .and_then(|i| i.response.as_deref())
                 .unwrap_or("");
-            Some(prompt_builder::build_continuation_prompt(&task, last_response))
+            Some(prompt_builder::build_continuation_prompt(
+                &task,
+                last_response,
+            ))
         } else {
             None
         };
@@ -1189,7 +1231,7 @@ impl ProjectService {
                 &dept_insights,
                 cancel_signal,
                 task_prompt_override.as_deref(),
-                model_override,
+                model_override.clone(),
             )
             .await;
 
@@ -1200,7 +1242,13 @@ impl ProjectService {
 
         // 8. Update task based on result
         match exec_result {
-            Ok(ExecutionOutcome::QuestionDetected { question, options, partial_output, files_changed: _, duration_sec: _ }) => {
+            Ok(ExecutionOutcome::QuestionDetected {
+                question,
+                options,
+                partial_output,
+                files_changed: _,
+                duration_sec: _,
+            }) => {
                 self.scheduler.mark_completed(&agent_id).await;
 
                 // Record interaction
@@ -1241,6 +1289,27 @@ impl ProjectService {
                 task_store.save_task(&task).await?;
                 self.scheduler.mark_completed(&agent_id).await;
 
+                // 8b. Record cost
+                let model_used = model_override.as_deref().unwrap_or("default");
+                let tokens_in = http_provider::estimate_tokens(&task.description);
+                let tokens_out =
+                    http_provider::estimate_tokens(result.stdout_excerpt.as_deref().unwrap_or(""));
+                let cost_usd = http_provider::estimate_cost(model_used, tokens_in, tokens_out);
+                let cost_record = CostRecord {
+                    task_id: task_id.clone(),
+                    department_id: dept_id.to_string(),
+                    agent_id: agent_id.clone(),
+                    model_id: model_used.to_string(),
+                    tokens_in,
+                    tokens_out,
+                    cost_usd,
+                    latency_ms: duration_sec * 1000,
+                    timestamp: Utc::now(),
+                };
+                if let Err(e) = self.cost_tracker.record(project_id, &cost_record).await {
+                    tracing::warn!(error = %e, "Failed to record cost");
+                }
+
                 // 9. Record episode for learning
                 let episode_result = self
                     .learning
@@ -1266,9 +1335,10 @@ impl ProjectService {
                                 .map(|c| policy.allowed_categories.iter().any(|ac| ac == c))
                                 .unwrap_or(false);
                             if is_allowed || result.files_changed.len() <= 3 {
-                                let _ = self.learning.update_episode_feedback(
-                                    project_id, dept_id, &episode.id, true
-                                ).await;
+                                let _ = self
+                                    .learning
+                                    .update_episode_feedback(project_id, dept_id, &episode.id, true)
+                                    .await;
                                 tracing::info!(
                                     task_id = %task_id,
                                     episode_id = %episode.id,
@@ -2431,7 +2501,8 @@ Rules:
                         if let Some(project) = project {
                             let autonomy = project.settings.autonomy_level;
                             let auto_flag = project.settings.auto_approve_proposals;
-                            let risk = crate::domain::project::proposal::calculate_risk_score(&proposal);
+                            let risk =
+                                crate::domain::project::proposal::calculate_risk_score(&proposal);
                             let threshold = project.settings.risk_score_threshold;
                             if risk > threshold {
                                 tracing::info!(
@@ -2656,7 +2727,11 @@ Rules:
         let mut auto_executed: u64 = 0;
 
         for dept in &departments {
-            let tasks = self.task_store().list_tasks(project_id, &dept.id).await.unwrap_or_default();
+            let tasks = self
+                .task_store()
+                .list_tasks(project_id, &dept.id)
+                .await
+                .unwrap_or_default();
             for task in &tasks {
                 total_tasks += 1;
                 match task.status {
@@ -2665,7 +2740,12 @@ Rules:
                     _ => {}
                 }
                 if let Some(cat) = &task.category {
-                    if project.settings.auto_execution_policy.allowed_categories.contains(cat) {
+                    if project
+                        .settings
+                        .auto_execution_policy
+                        .allowed_categories
+                        .contains(cat)
+                    {
                         auto_executed += 1;
                     }
                 }
@@ -2703,10 +2783,150 @@ Rules:
         priority: TaskPriority,
         created_at: chrono::DateTime<Utc>,
     ) {
-        self.scheduler.enqueue(dept_id, task_id, priority, created_at).await;
+        self.scheduler
+            .enqueue(dept_id, task_id, priority, created_at)
+            .await;
         if let Err(e) = self.execute_next_task(project_id, dept_id).await {
             tracing::warn!(error = %e, "enqueue_and_execute: execution failed");
         }
+    }
+
+    // -- GitHub Polling -------------------------------------------------------
+
+    /// Start a background polling loop that fetches GitHub issues and creates tasks.
+    pub fn start_github_polling(self: &Arc<Self>, project_id: &str) {
+        let project_id = project_id.to_string();
+        let svc = Arc::clone(self);
+
+        tokio::spawn(async move {
+            // Load project to get config
+            let project = match svc.project_store().get_project(&project_id).await {
+                Ok(Some(p)) => p,
+                _ => {
+                    tracing::warn!(project_id = %project_id, "GitHub polling: project not found");
+                    return;
+                }
+            };
+
+            let config = match project.settings.github_config {
+                Some(c) => c,
+                None => {
+                    tracing::info!(project_id = %project_id, "GitHub polling: no config, skipping");
+                    return;
+                }
+            };
+
+            let connector = crate::application::usecases::external_intake::github_connector::GitHubConnector::new(config.clone());
+            let poll_interval = Duration::from_secs(config.poll_interval_sec.max(60));
+
+            tracing::info!(
+                project_id = %project_id,
+                repo = %config.repo,
+                interval_sec = poll_interval.as_secs(),
+                "Starting GitHub polling loop"
+            );
+
+            loop {
+                match connector.fetch_open_issues().await {
+                    Ok(issues) => {
+                        let mut processed = svc.github_processed.lock().await;
+                        let seen = processed.entry(project_id.clone()).or_default();
+
+                        for issue in &issues {
+                            if seen.contains(&issue.number) {
+                                continue;
+                            }
+
+                            let dept_id = match connector.route_issue_to_department(issue) {
+                                Some(d) => d,
+                                None => {
+                                    tracing::debug!(
+                                        issue = issue.number,
+                                        "GitHub issue has no matching department label"
+                                    );
+                                    continue;
+                                }
+                            };
+
+                            let (title, description, tags) = connector.issue_to_task_fields(issue);
+
+                            // Find an agent in the target department
+                            let agents = svc
+                                .agent_store()
+                                .list_agents(&project_id, &dept_id)
+                                .await
+                                .unwrap_or_default();
+                            let agent_id = agents.first().map(|a| a.id.clone()).unwrap_or_default();
+
+                            let category =
+                                crate::infrastructure::project_service::infer_task_category(
+                                    &title,
+                                    &description,
+                                );
+
+                            match svc
+                                .submit_task_with_priority(
+                                    &project_id,
+                                    &dept_id,
+                                    title.clone(),
+                                    description,
+                                    &agent_id,
+                                    None,
+                                    TaskPriority::Normal,
+                                    1,
+                                    tags,
+                                    category,
+                                )
+                                .await
+                            {
+                                Ok(task) => {
+                                    seen.insert(issue.number);
+                                    tracing::info!(
+                                        issue = issue.number,
+                                        task_id = %task.id,
+                                        dept_id = %dept_id,
+                                        "Created task from GitHub issue"
+                                    );
+
+                                    // Comment on the issue
+                                    let comment = format!(
+                                        "🤖 Task created: `{}` in department `{}`\nTask ID: `{}`",
+                                        title, dept_id, task.id
+                                    );
+                                    if let Err(e) =
+                                        connector.add_comment(issue.number, &comment).await
+                                    {
+                                        tracing::warn!(error = %e, "Failed to comment on GitHub issue");
+                                    }
+
+                                    // Add processing label
+                                    let mut labels: Vec<String> =
+                                        issue.labels.iter().map(|l| l.name.clone()).collect();
+                                    labels.push("agent-processing".to_string());
+                                    if let Err(e) =
+                                        connector.update_labels(issue.number, &labels).await
+                                    {
+                                        tracing::warn!(error = %e, "Failed to update GitHub labels");
+                                    }
+                                }
+                                Err(e) => {
+                                    tracing::warn!(
+                                        error = %e,
+                                        issue = issue.number,
+                                        "Failed to create task from GitHub issue"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "GitHub polling fetch failed");
+                    }
+                }
+
+                tokio::time::sleep(poll_interval).await;
+            }
+        });
     }
 }
 

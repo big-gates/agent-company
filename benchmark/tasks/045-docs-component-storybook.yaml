@@ -1,0 +1,15 @@
+id: "045-docs-component-storybook"
+title: "Add inline JSDoc documentation to shared UI components"
+difficulty: medium
+category: docs
+problem_statement: |
+  Shared UI components in web/src/shared/components/ have no JSDoc comments
+  describing their props, usage patterns, or accessibility requirements.
+  Developers copy-paste incorrectly because there are no usage examples.
+acceptance_criteria:
+  - "All exported components have JSDoc with @param descriptions"
+  - "At least one usage example per component in JSDoc"
+  - "Accessibility notes (ARIA roles, keyboard nav) documented"
+  - "TypeScript IntelliSense shows documentation on hover"
+expected_department: frontend
+tags: ["documentation", "jsdoc", "react", "typescript", "accessibility"]

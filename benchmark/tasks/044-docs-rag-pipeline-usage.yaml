@@ -1,0 +1,15 @@
+id: "044-docs-rag-pipeline-usage"
+title: "Document RAG pipeline usage and troubleshooting"
+difficulty: easy
+category: docs
+problem_statement: |
+  The RAG engine CLI (ingest/search/status) lacks a user-facing guide with practical
+  examples. Common issues like missing API keys, ChromaDB corruption, and embedding
+  model fallback are not documented.
+acceptance_criteria:
+  - "Usage examples for ingest, search, and status commands"
+  - "Troubleshooting section for common errors"
+  - "Embedding provider priority and fallback behavior documented"
+  - "Performance tuning tips for large knowledge bases"
+expected_department: backend
+tags: ["documentation", "rag", "python", "cli"]

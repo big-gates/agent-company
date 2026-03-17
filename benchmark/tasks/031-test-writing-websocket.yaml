@@ -1,0 +1,15 @@
+id: "031-test-writing-websocket"
+title: "Write integration tests for WebSocket event streaming"
+difficulty: hard
+category: test-writing
+problem_statement: |
+  The WebSocket endpoint /ws/projects/{project_id} streams real-time events but has
+  no automated tests. Write integration tests that connect a WS client, trigger
+  task events, and verify the correct messages are received.
+acceptance_criteria:
+  - "Tests verify connection establishment and authentication"
+  - "Tests verify task-created and task-completed events are streamed"
+  - "Tests verify multiple subscribers receive the same event"
+  - "Tests handle connection timeout and reconnection"
+expected_department: backend
+tags: ["testing", "websocket", "integration-test", "rust", "tokio"]

@@ -1,0 +1,14 @@
+id: "023-bugfix-missing-error-boundary"
+title: "Add error boundary to prevent full-page crash on component error"
+difficulty: easy
+category: bugfix
+problem_statement: |
+  When any child component in the project detail view throws a runtime error, the
+  entire application crashes to a white screen. There is no React error boundary
+  to catch and display a fallback UI.
+acceptance_criteria:
+  - "Error boundary wraps the project detail route"
+  - "Fallback UI shows error message with retry button"
+  - "Other routes remain functional when one route crashes"
+expected_department: frontend
+tags: ["react", "error-boundary", "ux", "typescript"]

@@ -135,7 +135,7 @@ pub(crate) fn build_system_prompt(
          [OPTION]: <option description>\n\
          [OPTION]: <option description>\n\
          Then stop working and wait. Do NOT continue working after asking a question.\n\
-         Only ask a question when you truly cannot proceed without user input.\n"
+         Only ask a question when you truly cannot proceed without user input.\n",
     );
 
     // Learning insights (deduplicated against conventions)
@@ -362,7 +362,12 @@ pub(crate) fn build_continuation_prompt(task: &Task, user_response: &str) -> Str
 /// Build CLI argument vector based on agent type.
 ///
 /// Returns the args vector (not including the binary name).
-pub(crate) fn build_cli_args(agent: &Agent, system_prompt: &str, task_prompt: &str, model_override: Option<&str>) -> Vec<String> {
+pub(crate) fn build_cli_args(
+    agent: &Agent,
+    system_prompt: &str,
+    task_prompt: &str,
+    model_override: Option<&str>,
+) -> Vec<String> {
     let extra_args = parse_extra_args(agent);
 
     let mut args = match agent.agent_type {
@@ -454,7 +459,10 @@ fn default_extra_args(agent_type: &AgentType) -> &'static str {
 pub(crate) fn resolve_model_for_task(
     agent: &Agent,
     task_category: Option<&str>,
-    model_routing: &std::collections::HashMap<String, crate::domain::project::entities::ModelRoutingRule>,
+    model_routing: &std::collections::HashMap<
+        String,
+        crate::domain::project::entities::ModelRoutingRule,
+    >,
 ) -> Option<String> {
     // If there's an agent-level override, it takes priority
     if agent.model_override.is_some() {
@@ -813,19 +821,29 @@ mod tests {
 /// Currently a placeholder — will be connected to rag-engine's code index.
 /// Build a code context section from RAG search results.
 /// Calls rag-engine CLI to search for relevant code chunks.
-pub async fn build_code_context_section(task_description: &str, enable_code_search: bool) -> String {
+pub async fn build_code_context_section(
+    task_description: &str,
+    enable_code_search: bool,
+) -> String {
     if !enable_code_search || task_description.trim().is_empty() {
         return String::new();
     }
 
+    let mut sections = String::new();
+
     // Try to call rag-engine CLI for code search
     let result = tokio::process::Command::new("uv")
         .args([
-            "run", "--project", "rag-engine",
-            "rag-engine/cli.py", "search",
+            "run",
+            "--project",
+            "rag-engine",
+            "rag-engine/cli.py",
+            "search",
             task_description,
-            "--domain", "code",
-            "--top-k", "3",
+            "--domain",
+            "code",
+            "--top-k",
+            "3",
         ])
         .output()
         .await;
@@ -833,19 +851,93 @@ pub async fn build_code_context_section(task_description: &str, enable_code_sear
     match result {
         Ok(output) if output.status.success() => {
             let stdout = String::from_utf8_lossy(&output.stdout);
-            if stdout.trim().is_empty() {
-                return String::new();
+            if !stdout.trim().is_empty() {
+                sections.push_str(&format!("\n\n## Relevant Code Context\n{}", stdout.trim()));
             }
-            format!("\n\n## Relevant Code Context\n{}", stdout.trim())
         }
         Ok(output) => {
             let stderr = String::from_utf8_lossy(&output.stderr);
             tracing::debug!(stderr = %stderr, "rag-engine code search returned non-zero");
-            String::new()
         }
         Err(e) => {
             tracing::debug!(error = %e, "failed to run rag-engine code search");
-            String::new()
         }
     }
+
+    // Load test-source mapping if available
+    let test_map_section = load_test_mapping_section(task_description).await;
+    if !test_map_section.is_empty() {
+        sections.push_str(&test_map_section);
+    }
+
+    sections
+}
+
+/// Load test_source_map.json and find related test files for source files
+/// mentioned in the task description.
+async fn load_test_mapping_section(task_description: &str) -> String {
+    // Look for test_source_map.json in common locations
+    let map_paths = [
+        "rag-engine/test_source_map.json",
+        ".agentCompany/test_source_map.json",
+    ];
+
+    let mut map_content = None;
+    for path in &map_paths {
+        if let Ok(content) = tokio::fs::read_to_string(path).await {
+            map_content = Some(content);
+            break;
+        }
+    }
+
+    let content = match map_content {
+        Some(c) => c,
+        None => return String::new(),
+    };
+
+    // Parse as { "source_file": ["test_file1", "test_file2"], ... }
+    let map: std::collections::HashMap<String, Vec<String>> = match serde_json::from_str(&content) {
+        Ok(m) => m,
+        Err(_) => return String::new(),
+    };
+
+    // Find source files mentioned in the task description
+    let desc_lower = task_description.to_lowercase();
+    let mut related_tests: Vec<String> = Vec::new();
+
+    for (source, tests) in &map {
+        // Check if the source file is mentioned in the task description
+        let source_lower = source.to_lowercase();
+        let source_filename = source.rsplit('/').next().unwrap_or(source);
+        let source_stem = source_filename
+            .rsplit_once('.')
+            .map(|(s, _)| s)
+            .unwrap_or(source_filename);
+
+        if desc_lower.contains(&source_lower)
+            || desc_lower.contains(&source_filename.to_lowercase())
+            || (source_stem.len() >= 4 && desc_lower.contains(&source_stem.to_lowercase()))
+        {
+            for test in tests {
+                if !related_tests.contains(test) {
+                    related_tests.push(test.clone());
+                }
+            }
+        }
+    }
+
+    if related_tests.is_empty() {
+        return String::new();
+    }
+
+    // Limit to 10 test files
+    related_tests.truncate(10);
+    format!(
+        "\n\n## Related Test Files\nThe following test files are associated with source files mentioned in this task:\n{}",
+        related_tests
+            .iter()
+            .map(|t| format!("- {t}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    )
 }

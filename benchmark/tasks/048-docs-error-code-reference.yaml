@@ -1,0 +1,15 @@
+id: "048-docs-error-code-reference"
+title: "Create API error code reference with resolution steps"
+difficulty: medium
+category: docs
+problem_statement: |
+  API errors return numeric codes but there is no reference mapping codes to
+  human-readable descriptions and resolution steps. Support requests repeatedly
+  ask what error code 4003 or 5001 means.
+acceptance_criteria:
+  - "Complete error code table with code, description, HTTP status, and resolution"
+  - "Grouped by category: auth, validation, resource, internal"
+  - "Inline code comments reference the error code document"
+  - "At least 20 error codes documented"
+expected_department: backend
+tags: ["documentation", "api", "error-handling", "reference"]

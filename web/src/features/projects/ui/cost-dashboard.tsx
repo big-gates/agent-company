@@ -3,12 +3,14 @@ import {
   getCostSummary,
   getCostsByDepartment,
   getCostsByModel,
+  getShadowResults,
 } from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
 import type {
   CostSummary,
   DepartmentCostEntry,
   ModelCostEntry,
+  ShadowResult,
 } from "@/shared/api/project-api";
 
 // ---------------------------------------------------------------------------
@@ -43,6 +45,10 @@ function deptColor(index: number): string {
 // ---------------------------------------------------------------------------
 
 function CostSummaryCards({ data }: { data: CostSummary }) {
+  // Estimate monthly projection from daily average
+  const dailyAvg = data.total_tasks > 0 ? data.total_cost / Math.max(data.total_tasks / 3, 1) : 0;
+  const monthlyProjection = dailyAvg * 30;
+
   const cards: { label: string; value: string; sub?: string }[] = [
     {
       label: "Total Cost",
@@ -57,10 +63,9 @@ function CostSummaryCards({ data }: { data: CostSummary }) {
       value: String(data.total_tasks),
     },
     {
-      label: "Cost by Provider",
-      value: Object.entries(data.cost_by_provider)
-        .map(([k, v]) => `${k}: $${(v as number).toFixed(2)}`)
-        .join(", ") || "-",
+      label: "Est. Monthly",
+      value: `$${monthlyProjection.toFixed(2)}`,
+      sub: "based on current rate",
     },
   ];
 
@@ -267,6 +272,67 @@ function CostVsSuccessRate({ models }: { models: ModelCostEntry[] }) {
 }
 
 // ---------------------------------------------------------------------------
+// External vs Self Model Comparison (Phase D prep)
+// ---------------------------------------------------------------------------
+
+function ExternalVsSelfComparison({ shadowResults }: { shadowResults: ShadowResult[] }) {
+  if (shadowResults.length === 0) {
+    return (
+      <div style={{ padding: "16px", textAlign: "center", color: "#94a3b8", fontSize: "0.8125rem" }}>
+        No shadow mode data yet. Enable shadow mode to compare external vs self-hosted model performance.
+      </div>
+    );
+  }
+
+  // Group by shadow model
+  const byModel = new Map<string, { total: number; totalQuality: number; totalPrimaryMs: number; totalShadowMs: number }>();
+  for (const r of shadowResults) {
+    const entry = byModel.get(r.shadow_model) ?? { total: 0, totalQuality: 0, totalPrimaryMs: 0, totalShadowMs: 0 };
+    entry.total += 1;
+    entry.totalQuality += r.quality_score;
+    entry.totalPrimaryMs += r.primary_duration_ms;
+    entry.totalShadowMs += r.shadow_duration_ms;
+    byModel.set(r.shadow_model, entry);
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 100px 100px 80px", gap: "8px", fontSize: "0.75rem", color: "var(--md-sys-color-on-surface-variant, #cac4d0)", padding: "0 4px" }}>
+        <span>Shadow Model</span>
+        <span style={{ textAlign: "right" }}>Avg Quality</span>
+        <span style={{ textAlign: "right" }}>Avg Latency</span>
+        <span style={{ textAlign: "right" }}>Runs</span>
+      </div>
+      {Array.from(byModel.entries()).map(([model, stats]) => {
+        const avgQuality = stats.totalQuality / stats.total;
+        const avgShadowMs = stats.totalShadowMs / stats.total;
+        return (
+          <div
+            key={model}
+            style={{
+              display: "grid",
+              gridTemplateColumns: "1fr 100px 100px 80px",
+              gap: "8px",
+              padding: "8px 4px",
+              borderRadius: "6px",
+              background: "rgba(255,255,255,0.03)",
+              fontSize: "0.8125rem",
+            }}
+          >
+            <span>{model}</span>
+            <span style={{ textAlign: "right", color: avgQuality >= 0.7 ? "#4caf50" : avgQuality >= 0.4 ? "#ff9800" : "#f44336" }}>
+              {(avgQuality * 100).toFixed(1)}%
+            </span>
+            <span style={{ textAlign: "right" }}>{(avgShadowMs / 1000).toFixed(1)}s</span>
+            <span style={{ textAlign: "right" }}>{stats.total}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Main Component
 // ---------------------------------------------------------------------------
 
@@ -287,6 +353,12 @@ export function CostDashboard({ projectId }: CostDashboardProps) {
     queryKey: projectQueryKeys.costs.byModel(projectId),
     queryFn: () => getCostsByModel(projectId),
     refetchInterval: 30_000,
+  });
+
+  const shadowQuery = useQuery({
+    queryKey: projectQueryKeys.shadow.results(projectId),
+    queryFn: () => getShadowResults(projectId),
+    refetchInterval: 60_000,
   });
 
   const isLoading = summaryQuery.isLoading || deptQuery.isLoading || modelQuery.isLoading;
@@ -329,6 +401,12 @@ export function CostDashboard({ projectId }: CostDashboardProps) {
       <div className="section-card" style={{ padding: "16px" }}>
         <h4 style={{ margin: "0 0 12px 0", fontSize: "0.875rem" }}>Cost vs Success Rate</h4>
         <CostVsSuccessRate models={modelQuery.data?.models ?? []} />
+      </div>
+
+      {/* External vs Self Model Comparison (Phase D) */}
+      <div className="section-card" style={{ padding: "16px" }}>
+        <h4 style={{ margin: "0 0 12px 0", fontSize: "0.875rem" }}>External vs Self-Hosted Model</h4>
+        <ExternalVsSelfComparison shadowResults={shadowQuery.data?.results ?? []} />
       </div>
     </section>
   );

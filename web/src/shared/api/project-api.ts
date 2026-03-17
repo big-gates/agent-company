@@ -746,6 +746,77 @@ export async function getAutonomyMetrics(
   );
 }
 
+// --- Benchmark Results ---
+
+export interface BenchmarkRunSummary {
+  run_id: string;
+  summary: Record<string, unknown> | null;
+  results?: BenchmarkResultEntry[];
+}
+
+export interface BenchmarkResultEntry {
+  task_name: string;
+  category: string;
+  difficulty: "easy" | "medium" | "hard";
+  status: "pass" | "fail" | "skipped";
+  duration_ms: number;
+  model_a?: string;
+  model_b?: string;
+  score_a?: number;
+  score_b?: number;
+}
+
+export interface BenchmarkResultsResponse {
+  runs: BenchmarkRunSummary[];
+}
+
+export async function getBenchmarkResults(
+  projectId: string,
+): Promise<BenchmarkResultsResponse> {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<BenchmarkResultsResponse>(
+    `/api/v1/projects/${encoded}/benchmarks/results`,
+  );
+}
+
+export async function getBenchmarkResultDetail(
+  projectId: string,
+  runId: string,
+) {
+  const encoded = encodeURIComponent(projectId);
+  const runEncoded = encodeURIComponent(runId);
+  return await requestRuntimeJson<Record<string, unknown>>(
+    `/api/v1/projects/${encoded}/benchmarks/results/${runEncoded}`,
+  );
+}
+
+// --- Shadow Mode Results ---
+
+export interface ShadowResult {
+  task_id: string;
+  primary_output: string;
+  shadow_output: string;
+  primary_model: string;
+  shadow_model: string;
+  primary_duration_ms: number;
+  shadow_duration_ms: number;
+  quality_score: number;
+  timestamp: string;
+}
+
+export interface ShadowResultsResponse {
+  results: ShadowResult[];
+}
+
+export async function getShadowResults(
+  projectId: string,
+): Promise<ShadowResultsResponse> {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<ShadowResultsResponse>(
+    `/api/v1/projects/${encoded}/shadow/results`,
+  );
+}
+
 // --- Filesystem Browse ---
 
 export interface DirectoryEntry {

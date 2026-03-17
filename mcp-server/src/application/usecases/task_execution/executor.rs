@@ -8,10 +8,12 @@ use tokio::process::Command;
 use tokio::sync::{Notify, broadcast};
 
 use crate::domain::project::entities::{Agent, Department};
-use chrono::Utc;
-use crate::domain::project::episode::{AgentMemory, LearningInsight, TrajectoryEvent, TrajectoryEventType};
+use crate::domain::project::episode::{
+    AgentMemory, LearningInsight, TrajectoryEvent, TrajectoryEventType,
+};
 use crate::domain::project::shared_context::SharedContext;
 use crate::domain::project::task::{Task, TaskResult};
+use chrono::Utc;
 
 use super::prompt_builder;
 
@@ -98,12 +100,18 @@ impl TaskExecutor {
         let code_ctx = prompt_builder::build_code_context_section(
             &task.description,
             dept.settings.enable_code_search,
-        ).await;
+        )
+        .await;
         if !code_ctx.is_empty() {
             task_prompt.push_str(&code_ctx);
         }
 
-        let cli_args = prompt_builder::build_cli_args(agent, &system_prompt, &task_prompt, model_override.as_deref());
+        let cli_args = prompt_builder::build_cli_args(
+            agent,
+            &system_prompt,
+            &task_prompt,
+            model_override.as_deref(),
+        );
         let binary = prompt_builder::agent_type_to_binary(&agent.agent_type);
 
         tracing::info!(
@@ -473,7 +481,10 @@ fn extract_options(stdout_lines: &[String]) -> Vec<String> {
 
         // Dash/bullet list items (only after a question)
         if question_idx.is_some() {
-            if let Some(rest) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+            if let Some(rest) = trimmed
+                .strip_prefix("- ")
+                .or_else(|| trimmed.strip_prefix("* "))
+            {
                 let opt = rest.trim();
                 if !opt.is_empty() && opt.split_whitespace().count() >= 2 {
                     options.push(opt.to_string());
@@ -846,7 +857,10 @@ mod tests {
             "[QUESTION]: Which database should I use, PostgreSQL or MySQL?".to_string(),
         ];
         let q = detect_question(&lines);
-        assert_eq!(q, Some("Which database should I use, PostgreSQL or MySQL?".to_string()));
+        assert_eq!(
+            q,
+            Some("Which database should I use, PostgreSQL or MySQL?".to_string())
+        );
     }
 
     #[test]
@@ -862,18 +876,13 @@ mod tests {
 
     #[test]
     fn detect_question_no_false_positive() {
-        let lines = vec![
-            "Fixed the bug.".to_string(),
-            "All tests pass.".to_string(),
-        ];
+        let lines = vec!["Fixed the bug.".to_string(), "All tests pass.".to_string()];
         assert!(detect_question(&lines).is_none());
     }
 
     #[test]
     fn detect_question_ignores_code_questions() {
-        let lines = vec![
-            "// TODO: should we refactor this?".to_string(),
-        ];
+        let lines = vec!["// TODO: should we refactor this?".to_string()];
         assert!(detect_question(&lines).is_none());
     }
 
@@ -928,10 +937,7 @@ mod tests {
 
     #[test]
     fn extract_options_none_when_no_question() {
-        let lines = vec![
-            "Just some output".to_string(),
-            "All done.".to_string(),
-        ];
+        let lines = vec!["Just some output".to_string(), "All done.".to_string()];
         let opts = extract_options(&lines);
         assert!(opts.is_empty());
     }
