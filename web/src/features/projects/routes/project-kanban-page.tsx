@@ -1,8 +1,8 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link } from "react-router-dom";
 import { useState, useCallback, useEffect, useRef } from "react";
 
-import { listProjectTasks, listDepartments } from "@/shared/api/project-api";
+import { listProjectTasks, listDepartments, cancelTask, retryTask } from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
 import type {
   EnrichedTask,
@@ -137,26 +137,58 @@ function KanbanColumn({
   color,
   tasks,
   projectId,
+  selectedIds,
+  onToggleSelect,
+  onSelectAll,
 }: {
   status: TaskStatus;
   label: string;
   color: string;
   tasks: EnrichedTask[];
   projectId: string;
+  selectedIds: Set<string>;
+  onToggleSelect: (id: string) => void;
+  onSelectAll: (ids: string[]) => void;
 }) {
   const sorted = [...tasks].sort(
     (a, b) => PRIORITY_ORDER[a.priority] - PRIORITY_ORDER[b.priority],
   );
+
+  const allSelected = tasks.length > 0 && tasks.every((t) => selectedIds.has(t.id));
 
   return (
     <div className="kanban-column">
       <div className="kanban-column-header" style={{ borderColor: color }}>
         <span className="kanban-column-title" style={{ color }}>{label}</span>
         <span className="kanban-column-count">{tasks.length}</span>
+        {tasks.length > 0 ? (
+          <button
+            type="button"
+            className="kanban-select-all"
+            onClick={() =>
+              allSelected
+                ? onSelectAll([])
+                : onSelectAll(tasks.map((t) => t.id))
+            }
+            title={allSelected ? "Deselect All" : "Select All"}
+          >
+            {allSelected ? "\u2611" : "\u2610"}
+          </button>
+        ) : null}
       </div>
       <div className="kanban-column-body">
         {sorted.map((task) => (
-          <KanbanCard key={task.id} task={task} projectId={projectId} />
+          <div key={task.id} style={{ display: "flex", alignItems: "flex-start", gap: "4px" }}>
+            <input
+              type="checkbox"
+              checked={selectedIds.has(task.id)}
+              onChange={() => onToggleSelect(task.id)}
+              style={{ marginTop: "10px", flexShrink: 0 }}
+            />
+            <div style={{ flex: 1 }}>
+              <KanbanCard task={task} projectId={projectId} />
+            </div>
+          </div>
         ))}
         {tasks.length === 0 && (
           <div className="kanban-empty">No tasks</div>
@@ -175,6 +207,9 @@ export function ProjectKanbanPage() {
   const safeProjectId = projectId ?? "";
   const queryClient = useQueryClient();
   const [deptFilter, setDeptFilter] = useState<string>("");
+  const [priorityFilter, setPriorityFilter] = useState<string>("");
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [batchLoading, setBatchLoading] = useState(false);
 
   usePageTitle("Kanban Board");
 
@@ -215,6 +250,65 @@ export function ProjectKanbanPage() {
   const hasRunning = tasksQuery.data?.some((t) => t.status === "running") ?? false;
   useNowTick(hasRunning);
 
+  function toggleSelect(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function selectColumnAll(ids: string[]) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (ids.length === 0) {
+        // deselect: remove ids from the column that are selected
+        return next;
+      }
+      for (const id of ids) next.add(id);
+      return next;
+    });
+  }
+
+  async function batchCancel() {
+    setBatchLoading(true);
+    try {
+      const tasks = tasksQuery.data ?? [];
+      const cancellable = tasks.filter(
+        (t) => selectedIds.has(t.id) && (t.status === "queued" || t.status === "running"),
+      );
+      await Promise.all(
+        cancellable.map((t) => cancelTask(safeProjectId, t.department_id, t.id)),
+      );
+      setSelectedIds(new Set());
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.kanban.tasks(safeProjectId),
+      });
+    } finally {
+      setBatchLoading(false);
+    }
+  }
+
+  async function batchRetry() {
+    setBatchLoading(true);
+    try {
+      const tasks = tasksQuery.data ?? [];
+      const retryable = tasks.filter(
+        (t) => selectedIds.has(t.id) && t.status === "failed",
+      );
+      await Promise.all(
+        retryable.map((t) => retryTask(safeProjectId, t.department_id, t.id)),
+      );
+      setSelectedIds(new Set());
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.kanban.tasks(safeProjectId),
+      });
+    } finally {
+      setBatchLoading(false);
+    }
+  }
+
   if (!safeProjectId) {
     return (
       <PageShell title="Kanban Board">
@@ -242,17 +336,23 @@ export function ProjectKanbanPage() {
   }
 
   const allTasks = tasksQuery.data ?? [];
-  const filteredTasks = deptFilter
-    ? allTasks.filter((t) => t.department_id === deptFilter)
-    : allTasks;
+  const filteredTasks = allTasks
+    .filter((t) => !deptFilter || t.department_id === deptFilter)
+    .filter((t) => !priorityFilter || t.priority === priorityFilter);
 
   const departments = deptsQuery.data ?? [];
+
+  // Status counts for filter display
+  const statusCounts: Record<string, number> = {};
+  for (const t of filteredTasks) {
+    statusCounts[t.status] = (statusCounts[t.status] ?? 0) + 1;
+  }
 
   return (
     <PageShell
       title="Kanban Board"
       actions={
-        <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+        <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
           <Link
             to={`/projects/${encodeURIComponent(safeProjectId)}`}
             className="button secondary"
@@ -272,6 +372,40 @@ export function ProjectKanbanPage() {
               </option>
             ))}
           </select>
+          <select
+            className="kanban-dept-filter"
+            value={priorityFilter}
+            onChange={(e) => setPriorityFilter(e.target.value)}
+          >
+            <option value="">All Priorities</option>
+            <option value="critical">Critical</option>
+            <option value="high">High</option>
+            <option value="normal">Normal</option>
+            <option value="low">Low</option>
+          </select>
+          {selectedIds.size > 0 ? (
+            <>
+              <span style={{ fontSize: "0.8125rem", color: "var(--ac-ref-color-slate400, #94a3b8)" }}>
+                {String(selectedIds.size)} selected
+              </span>
+              <button
+                type="button"
+                className="button danger small"
+                disabled={batchLoading}
+                onClick={() => void batchCancel()}
+              >
+                Cancel Selected
+              </button>
+              <button
+                type="button"
+                className="button small"
+                disabled={batchLoading}
+                onClick={() => void batchRetry()}
+              >
+                Retry Failed
+              </button>
+            </>
+          ) : null}
         </div>
       }
     >
@@ -280,10 +414,13 @@ export function ProjectKanbanPage() {
           <KanbanColumn
             key={status}
             status={status}
-            label={label}
+            label={`${label} (${String(statusCounts[status] ?? 0)})`}
             color={color}
             tasks={filteredTasks.filter((t) => t.status === status)}
             projectId={safeProjectId}
+            selectedIds={selectedIds}
+            onToggleSelect={toggleSelect}
+            onSelectAll={selectColumnAll}
           />
         ))}
       </div>

@@ -20,6 +20,7 @@ import type {
 } from "@/shared/types/project-types";
 import { PageShell } from "@/shared/ui/components/page-shell";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
+import { LearningTrendChart } from "../ui/learning-trend-chart";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -147,6 +148,8 @@ function AgentMemoryViewer({
   stats: LearningStats | null;
   isLoading: boolean;
 }) {
+  const [showAllFiles, setShowAllFiles] = useState(false);
+
   if (isLoading) {
     return <p style={{ color: "#999", fontSize: "13px" }}>Loading memory...</p>;
   }
@@ -159,8 +162,24 @@ function AgentMemoryViewer({
     );
   }
 
+  const maxFrequency = Math.max(...memory.conventions.map((c) => c.frequency), 1);
+  const successRate = memory.total_completed + memory.total_failed > 0
+    ? (memory.total_completed / (memory.total_completed + memory.total_failed)) * 100
+    : 0;
+
+  // Group files by directory for tree view
+  const fileTree = new Map<string, string[]>();
+  for (const f of memory.familiar_files) {
+    const parts = f.split("/");
+    const dir = parts.length > 1 ? parts.slice(0, -1).join("/") : ".";
+    const existing = fileTree.get(dir);
+    if (existing) existing.push(parts[parts.length - 1]);
+    else fileTree.set(dir, [parts[parts.length - 1]]);
+  }
+
   return (
     <div className="memory-card">
+      {/* Stats row */}
       <div className="memory-stats-row">
         <div>
           <strong style={{ color: "#4caf50" }}>{String(memory.total_completed)}</strong>
@@ -170,65 +189,160 @@ function AgentMemoryViewer({
           <strong style={{ color: "#f44336" }}>{String(memory.total_failed)}</strong>
           <span style={{ color: "#999", marginLeft: "4px", fontSize: "12px" }}>failed</span>
         </div>
+        <div>
+          <strong style={{ color: successRate >= 70 ? "#4caf50" : successRate >= 50 ? "#ff9800" : "#f44336" }}>
+            {successRate.toFixed(0)}%
+          </strong>
+          <span style={{ color: "#999", marginLeft: "4px", fontSize: "12px" }}>success rate</span>
+        </div>
         {stats ? (
-          <>
-            <div>
-              <strong>{stats.success_rate.toFixed(0)}%</strong>
-              <span style={{ color: "#999", marginLeft: "4px", fontSize: "12px" }}>success rate</span>
-            </div>
-            <div>
-              <strong>{formatDuration(stats.avg_duration_sec)}</strong>
-              <span style={{ color: "#999", marginLeft: "4px", fontSize: "12px" }}>avg duration</span>
-            </div>
-          </>
+          <div>
+            <strong>{formatDuration(stats.avg_duration_sec)}</strong>
+            <span style={{ color: "#999", marginLeft: "4px", fontSize: "12px" }}>avg duration</span>
+          </div>
         ) : null}
       </div>
 
-      {memory.familiar_files.length > 0 ? (
-        <div style={{ marginTop: "12px" }}>
-          <h4 style={{ margin: "0 0 6px 0", fontSize: "13px", color: "#94a3b8" }}>
-            Familiar Files
+      {/* Task Summaries Timeline */}
+      {memory.task_summaries.length > 0 ? (
+        <div style={{ marginTop: "16px" }}>
+          <h4 style={{ margin: "0 0 8px 0", fontSize: "13px", color: "#94a3b8" }}>
+            Recent Tasks ({String(memory.task_summaries.length)})
           </h4>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "4px" }}>
-            {memory.familiar_files.slice(0, 10).map((f) => (
-              <span key={f} className="memory-file-chip">{f}</span>
-            ))}
-            {memory.familiar_files.length > 10 ? (
-              <span style={{ color: "#999", fontSize: "12px" }}>
-                +{String(memory.familiar_files.length - 10)} more
-              </span>
-            ) : null}
+          <div style={{ display: "flex", flexDirection: "column", gap: "6px", maxHeight: "180px", overflow: "auto" }}>
+            {memory.task_summaries.slice(0, 10).map((ts, i) => {
+              const isSuccess = ts.outcome === "success" || ts.outcome === "completed";
+              return (
+                <div
+                  key={`${ts.task_title}-${i}`}
+                  style={{
+                    display: "flex",
+                    gap: "8px",
+                    alignItems: "flex-start",
+                    padding: "6px 8px",
+                    borderRadius: "6px",
+                    background: "rgba(255,255,255,0.02)",
+                    borderLeft: `3px solid ${isSuccess ? "#4caf50" : "#f44336"}`,
+                  }}
+                >
+                  <span style={{ color: isSuccess ? "#4caf50" : "#f44336", flexShrink: 0 }}>
+                    {isSuccess ? "\u2713" : "\u2717"}
+                  </span>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: "12px", fontWeight: 500, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {ts.task_title}
+                    </div>
+                    {ts.files_changed.length > 0 ? (
+                      <div style={{ fontSize: "10px", color: "#64748b", marginTop: "2px" }}>
+                        {String(ts.files_changed.length)} file(s)
+                      </div>
+                    ) : null}
+                  </div>
+                  <span style={{ fontSize: "10px", color: "#64748b", flexShrink: 0 }}>
+                    {ts.completed_at ? new Date(ts.completed_at).toLocaleDateString() : ""}
+                  </span>
+                </div>
+              );
+            })}
           </div>
         </div>
       ) : null}
 
+      {/* Familiar Files Tree */}
+      {memory.familiar_files.length > 0 ? (
+        <div style={{ marginTop: "16px" }}>
+          <h4 style={{ margin: "0 0 8px 0", fontSize: "13px", color: "#94a3b8" }}>
+            Familiar Files ({String(memory.familiar_files.length)})
+          </h4>
+          <div style={{ maxHeight: showAllFiles ? "none" : "150px", overflow: "auto" }}>
+            {Array.from(fileTree.entries()).map(([dir, files]) => (
+              <div key={dir} style={{ marginBottom: "6px" }}>
+                <div style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, marginBottom: "2px" }}>
+                  {dir}/
+                </div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "3px", paddingLeft: "12px" }}>
+                  {files.map((f) => (
+                    <span key={f} className="memory-file-chip">{f}</span>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+          {memory.familiar_files.length > 15 ? (
+            <button
+              type="button"
+              onClick={() => setShowAllFiles((p) => !p)}
+              style={{
+                background: "none",
+                border: "none",
+                color: "#818cf8",
+                cursor: "pointer",
+                fontSize: "11px",
+                marginTop: "4px",
+                padding: 0,
+              }}
+            >
+              {showAllFiles ? "Show less" : `Show all ${String(memory.familiar_files.length)} files`}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Conventions with frequency bars */}
       {memory.conventions.length > 0 ? (
-        <div style={{ marginTop: "12px" }}>
-          <h4 style={{ margin: "0 0 6px 0", fontSize: "13px", color: "#94a3b8" }}>
+        <div style={{ marginTop: "16px" }}>
+          <h4 style={{ margin: "0 0 8px 0", fontSize: "13px", color: "#94a3b8" }}>
             Conventions
           </h4>
-          <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-            {memory.conventions.slice(0, 5).map((c) => (
-              <div key={c.pattern} style={{ fontSize: "13px" }}>
-                <code style={{ color: "#818cf8" }}>{c.pattern}</code>
-                <span style={{ color: "#999", marginLeft: "8px" }}>{c.description}</span>
-                <span style={{ color: "#666", marginLeft: "8px" }}>({String(c.frequency)}x)</span>
+          <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+            {memory.conventions.slice(0, 8).map((c) => (
+              <div key={c.pattern}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", marginBottom: "2px" }}>
+                  <span>
+                    <code style={{ color: "#818cf8" }}>{c.pattern}</code>
+                    <span style={{ color: "#666", marginLeft: "6px" }}>{c.description}</span>
+                  </span>
+                  <span style={{ color: "#64748b" }}>{String(c.frequency)}x</span>
+                </div>
+                <div style={{ height: "4px", borderRadius: "2px", background: "rgba(255,255,255,0.06)", overflow: "hidden" }}>
+                  <div
+                    style={{
+                      height: "100%",
+                      width: `${(c.frequency / maxFrequency) * 100}%`,
+                      borderRadius: "2px",
+                      background: "#818cf8",
+                    }}
+                  />
+                </div>
               </div>
             ))}
           </div>
         </div>
       ) : null}
 
+      {/* Preferred Approaches as cards */}
       {memory.preferred_approaches.length > 0 ? (
-        <div style={{ marginTop: "12px" }}>
-          <h4 style={{ margin: "0 0 6px 0", fontSize: "13px", color: "#94a3b8" }}>
+        <div style={{ marginTop: "16px" }}>
+          <h4 style={{ margin: "0 0 8px 0", fontSize: "13px", color: "#94a3b8" }}>
             Preferred Approaches
           </h4>
-          <ul style={{ margin: 0, paddingLeft: "20px" }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
             {memory.preferred_approaches.map((a) => (
-              <li key={a} style={{ fontSize: "13px", color: "#cbd5e1" }}>{a}</li>
+              <span
+                key={a}
+                style={{
+                  fontSize: "12px",
+                  padding: "4px 10px",
+                  borderRadius: "6px",
+                  background: "rgba(129,140,248,0.1)",
+                  border: "1px solid rgba(129,140,248,0.2)",
+                  color: "#cbd5e1",
+                }}
+              >
+                {a}
+              </span>
             ))}
-          </ul>
+          </div>
         </div>
       ) : null}
     </div>
@@ -391,6 +505,12 @@ export function AgentLearningPage() {
       }
     >
       <div className="learning-page-layout">
+        {/* Learning Trend Chart */}
+        <LearningTrendChart
+          episodes={episodesQuery.data ?? []}
+          insights={insights}
+        />
+
         {/* Filters */}
         <div className="learning-page-filters">
           <div className="form-field" style={{ margin: 0 }}>

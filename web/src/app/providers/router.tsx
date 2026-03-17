@@ -81,6 +81,24 @@ const router = createBrowserRouter([
               return { Component: m.ProposalListPage };
             },
           },
+          {
+            path: ":projectId/proposals/:proposalId",
+            lazy: async () => {
+              const m = await import(
+                "@/features/projects/routes/proposal-detail-page"
+              );
+              return { Component: m.ProposalDetailPage };
+            },
+          },
+          {
+            path: ":projectId/settings",
+            lazy: async () => {
+              const m = await import(
+                "@/features/projects/routes/project-settings-page"
+              );
+              return { Component: m.ProjectSettingsPage };
+            },
+          },
         ],
       },
     ],

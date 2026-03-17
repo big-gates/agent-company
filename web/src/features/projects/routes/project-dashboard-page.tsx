@@ -41,8 +41,11 @@ import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
 import { useProjectWebSocket } from "@/shared/ui/hooks/use-project-websocket";
 import { useExecutionStore } from "../store/execution-store";
 import { ActivityFeed } from "../ui/activity-feed";
+import { AutonomyDashboard } from "../ui/autonomy-dashboard";
 import { ChatOverlay } from "../ui/chat-overlay";
+import { CollaborationFlow } from "../ui/collaboration-flow";
 import { ExecutionTimeline } from "../ui/execution-timeline";
+import { NotificationCenter } from "../ui/notification-center";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -149,6 +152,7 @@ function formatDuration(sec: number): string {
 }
 
 function SummaryCards({
+  projectId,
   activeTasks,
   completedToday,
   totalTasks,
@@ -157,7 +161,10 @@ function SummaryCards({
   workingAgents,
   pendingProposals,
   successRate,
+  contextCount,
+  proposalCount,
 }: {
+  projectId: string;
   activeTasks: number;
   completedToday: number;
   totalTasks: number;
@@ -166,28 +173,31 @@ function SummaryCards({
   workingAgents: number;
   pendingProposals: number;
   successRate: number;
+  contextCount: number;
+  proposalCount: number;
 }) {
+  const encodedId = encodeURIComponent(projectId);
   return (
     <div className="summary-cards-row">
-      <div className="summary-card">
+      <Link to={`/projects/${encodedId}/kanban`} className="summary-card clickable" style={{ textDecoration: "none", color: "inherit" }}>
         <span className="summary-card-value">{String(activeTasks)}</span>
         <span className="summary-card-label">In Progress</span>
-      </div>
+      </Link>
       <div className="summary-card">
         <span className="summary-card-value">{String(completedToday)}</span>
         <span className="summary-card-label">Completed Today</span>
       </div>
-      <div className="summary-card">
+      <Link to={`/projects/${encodedId}/kanban`} className="summary-card clickable" style={{ textDecoration: "none", color: "inherit", borderColor: failedTasks > 0 ? "#f44336" : undefined }}>
         <span className="summary-card-value" style={{ color: failedTasks > 0 ? "#f44336" : undefined }}>
           {String(failedTasks)}
         </span>
         <span className="summary-card-label">Failed</span>
-      </div>
+      </Link>
       <div className="summary-card">
         <span className="summary-card-value">{String(totalTasks)}</span>
         <span className="summary-card-label">Total Tasks</span>
       </div>
-      <div className="summary-card">
+      <Link to={`/projects/${encodedId}/learning`} className="summary-card clickable" style={{ textDecoration: "none", color: "inherit" }}>
         <span
           className="summary-card-value"
           style={{ color: totalTasks > 0 ? successRateColor(successRate) : undefined }}
@@ -195,18 +205,24 @@ function SummaryCards({
           {totalTasks > 0 ? `${successRate.toFixed(0)}%` : "-"}
         </span>
         <span className="summary-card-label">Success Rate</span>
-      </div>
+      </Link>
       <div className="summary-card">
         <span className="summary-card-value">
           {String(workingAgents)}/{String(totalAgents)}
         </span>
         <span className="summary-card-label">Agents Active</span>
       </div>
-      <div className="summary-card" style={{ borderColor: pendingProposals > 0 ? "#ff9800" : undefined }}>
+      <Link to={`/projects/${encodedId}/proposals`} className="summary-card clickable" style={{ textDecoration: "none", color: "inherit", borderColor: pendingProposals > 0 ? "#ff9800" : undefined }}>
         <span className="summary-card-value" style={{ color: pendingProposals > 0 ? "#ff9800" : undefined }}>
           {String(pendingProposals)}
         </span>
         <span className="summary-card-label">Pending Approvals</span>
+      </Link>
+      <div className="summary-card" style={{ borderColor: contextCount > 0 ? "#06b6d4" : undefined }}>
+        <span className="summary-card-value" style={{ color: "#06b6d4" }}>
+          {String(contextCount)}/{String(proposalCount)}
+        </span>
+        <span className="summary-card-label">Cross-Dept Activity</span>
       </div>
     </div>
   );
@@ -1053,8 +1069,18 @@ function contextTypeLabel(ct: SharedContext["context_type"]): string {
   return ct.custom;
 }
 
-function SharedContextSection({ projectId }: { projectId: string }) {
+function SharedContextSection({
+  projectId,
+  departments,
+}: {
+  projectId: string;
+  departments: DepartmentOverview[];
+}) {
   const [expanded, setExpanded] = useState(false);
+  const [typeFilter, setTypeFilter] = useState<string>("all");
+  const [expandedCards, setExpandedCards] = useState<Set<string>>(new Set());
+
+  const deptMap = new Map(departments.map((d) => [d.id, d.name]));
 
   const contextsQuery = useQuery({
     queryKey: projectQueryKeys.contexts.all(projectId),
@@ -1065,6 +1091,31 @@ function SharedContextSection({ projectId }: { projectId: string }) {
 
   const contexts = contextsQuery.data ?? [];
   if (contexts.length === 0 && !contextsQuery.isPending) return null;
+
+  const contextTypes = Array.from(
+    new Set(
+      contexts.map((c) =>
+        typeof c.context_type === "string" ? c.context_type : "custom",
+      ),
+    ),
+  );
+
+  const filtered =
+    typeFilter === "all"
+      ? contexts
+      : contexts.filter((c) => {
+          const key = typeof c.context_type === "string" ? c.context_type : "custom";
+          return key === typeFilter;
+        });
+
+  function toggleCard(id: string) {
+    setExpandedCards((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
 
   return (
     <section className="section-card context-section" style={{ marginBottom: "16px" }}>
@@ -1080,40 +1131,81 @@ function SharedContextSection({ projectId }: { projectId: string }) {
         <span>{expanded ? "\u25B2" : "\u25BC"}</span>
       </button>
       {expanded ? (
-        <div className="context-list">
-          {contextsQuery.isPending ? <p>Loading...</p> : null}
-          {contexts.map((ctx) => {
-            const typeKey = typeof ctx.context_type === "string" ? ctx.context_type : "custom";
-            return (
-              <div key={ctx.id} className="context-card">
-                <div className="context-card-header">
-                  <span
-                    className="context-type-badge"
-                    style={{ backgroundColor: CONTEXT_TYPE_COLORS[typeKey] ?? "#64748b" }}
-                  >
-                    {contextTypeLabel(ctx.context_type)}
-                  </span>
-                  <span className="context-card-time">
-                    {new Date(ctx.created_at).toLocaleString()}
-                  </span>
-                </div>
-                <p className="context-card-title">{ctx.title}</p>
-                {ctx.relevant_files.length > 0 ? (
-                  <p className="context-card-files">
-                    {String(ctx.relevant_files.length)} file(s)
-                  </p>
-                ) : null}
-                {ctx.consumed_by.length > 0 ? (
-                  <div className="context-card-consumers">
-                    {ctx.consumed_by.map((id) => (
-                      <span key={id} className="context-consumer-chip">{id}</span>
-                    ))}
+        <>
+          {contextTypes.length > 1 ? (
+            <div style={{ display: "flex", gap: "6px", marginBottom: "12px", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className={`insight-filter-btn${typeFilter === "all" ? " active" : ""}`}
+                onClick={() => setTypeFilter("all")}
+              >
+                All
+              </button>
+              {contextTypes.map((ct) => (
+                <button
+                  key={ct}
+                  type="button"
+                  className={`insight-filter-btn${typeFilter === ct ? " active" : ""}`}
+                  style={{ borderColor: CONTEXT_TYPE_COLORS[ct] ?? "#64748b" }}
+                  onClick={() => setTypeFilter(ct)}
+                >
+                  {ct.replace(/_/g, " ")}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          <div className="context-list">
+            {contextsQuery.isPending ? <p>Loading...</p> : null}
+            {filtered.map((ctx) => {
+              const typeKey = typeof ctx.context_type === "string" ? ctx.context_type : "custom";
+              const isExpanded = expandedCards.has(ctx.id);
+              return (
+                <div key={ctx.id} className="context-card" onClick={() => toggleCard(ctx.id)} style={{ cursor: "pointer" }}>
+                  <div className="context-card-header">
+                    <span
+                      className="context-type-badge"
+                      style={{ backgroundColor: CONTEXT_TYPE_COLORS[typeKey] ?? "#64748b" }}
+                    >
+                      {contextTypeLabel(ctx.context_type)}
+                    </span>
+                    <span className="context-card-time">
+                      {new Date(ctx.created_at).toLocaleString()}
+                    </span>
                   </div>
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
+                  <p className="context-card-title">{ctx.title}</p>
+                  {isExpanded && ctx.content ? (
+                    <p style={{ fontSize: "0.8125rem", margin: "6px 0", color: "var(--ac-ref-color-slate300, #cbd5e1)", whiteSpace: "pre-wrap" }}>
+                      {ctx.content}
+                    </p>
+                  ) : null}
+                  {ctx.relevant_files.length > 0 ? (
+                    isExpanded ? (
+                      <div style={{ fontSize: "0.75rem", color: "var(--ac-ref-color-slate400, #94a3b8)", marginTop: "4px" }}>
+                        <strong>Files:</strong>
+                        {ctx.relevant_files.map((f) => (
+                          <div key={f} style={{ fontFamily: "monospace", marginLeft: "8px" }}>{f}</div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="context-card-files">
+                        {String(ctx.relevant_files.length)} file(s)
+                      </p>
+                    )
+                  ) : null}
+                  {ctx.consumed_by.length > 0 ? (
+                    <div className="context-card-consumers">
+                      {ctx.consumed_by.map((id) => (
+                        <span key={id} className="context-consumer-chip">
+                          {deptMap.get(id) ?? id.slice(0, 8)}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        </>
       ) : null}
     </section>
   );
@@ -1238,6 +1330,13 @@ export function ProjectDashboardPage() {
     queryFn: () => listProposals(safeProjectId),
     enabled: safeProjectId.length > 0,
     refetchInterval: 10_000,
+  });
+
+  const contextsQuery = useQuery({
+    queryKey: projectQueryKeys.contexts.all(safeProjectId),
+    queryFn: () => listSharedContexts(safeProjectId),
+    enabled: safeProjectId.length > 0,
+    staleTime: 30_000,
   });
 
   const graphQuery = useQuery({
@@ -1379,11 +1478,20 @@ export function ProjectDashboardPage() {
               <span className="icon-action-badge">{String(pendingCount)}</span>
             ) : null}
           </Link>
+          <Link
+            to={`/projects/${encodeURIComponent(safeProjectId)}/settings`}
+            className="icon-action-btn"
+            data-tooltip="Settings"
+          >
+            {"\u2699"}
+          </Link>
+          <NotificationCenter projectId={safeProjectId} />
         </div>
       }
     >
-      {/* Summary Cards (Step 5) */}
+      {/* Summary Cards */}
       <SummaryCards
+        projectId={safeProjectId}
         activeTasks={summary.active_tasks}
         completedToday={summary.completed_tasks_today}
         totalTasks={totalTasks}
@@ -1392,6 +1500,8 @@ export function ProjectDashboardPage() {
         workingAgents={workingAgents}
         pendingProposals={pendingCount}
         successRate={successRate}
+        contextCount={contextsQuery.data?.length ?? 0}
+        proposalCount={proposalsQuery.data?.length ?? 0}
       />
 
       {/* Impact Alerts */}
@@ -1400,15 +1510,18 @@ export function ProjectDashboardPage() {
       {/* Activity Feed */}
       <ActivityFeed />
 
-      {/* Approval Gate (Step 1) */}
+      {/* Approval Gate */}
       <ApprovalGateSection
         projectId={safeProjectId}
         proposals={pendingProposals}
         autonomyLevel={autonomyLevel}
       />
 
-      {/* Shared Contexts (Step 5) */}
-      <SharedContextSection projectId={safeProjectId} />
+      {/* Shared Contexts */}
+      <SharedContextSection projectId={safeProjectId} departments={summary.departments} />
+
+      {/* Collaboration Flow Timeline */}
+      <CollaborationFlow projectId={safeProjectId} />
 
       {/* Add Department Form */}
       {showAddDept && (
@@ -1478,13 +1591,51 @@ export function ProjectDashboardPage() {
         )}
       </section>
 
-      {/* Department Analytics (Step 4) */}
+      {/* Department Analytics with Chart */}
       <DepartmentAnalyticsTable analytics={departmentAnalytics} />
+
+      {/* Department Success Rate Chart (CSS-based) */}
+      {departmentAnalytics.length > 0 ? (
+        <section className="section-card" style={{ marginTop: "16px" }}>
+          <h3 style={{ margin: "0 0 12px 0" }}>Department Performance</h3>
+          <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+            {departmentAnalytics.map((dept) => (
+              <div key={dept.department_id}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.8125rem", marginBottom: "4px" }}>
+                  <span>{dept.department_name}</span>
+                  <span style={{ color: dept.total_tasks > 0 ? successRateColor(dept.success_rate) : undefined }}>
+                    {dept.total_tasks > 0 ? `${dept.success_rate.toFixed(0)}%` : "-"}
+                    {dept.avg_duration_sec > 0 ? ` (avg ${formatDuration(dept.avg_duration_sec)})` : ""}
+                  </span>
+                </div>
+                <div style={{ height: "8px", borderRadius: "4px", background: "rgba(255,255,255,0.06)", overflow: "hidden" }}>
+                  <div
+                    style={{
+                      height: "100%",
+                      width: `${dept.total_tasks > 0 ? dept.success_rate : 0}%`,
+                      borderRadius: "4px",
+                      background: dept.total_tasks > 0 ? successRateColor(dept.success_rate) : "#475569",
+                      transition: "width 0.3s ease",
+                    }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      {/* Autonomy Dashboard */}
+      <AutonomyDashboard
+        currentLevel={autonomyLevel}
+        summary={summary}
+        pendingProposals={pendingCount}
+      />
 
       {/* Execution History */}
       <ExecutionTimeline projectId={safeProjectId} />
 
-      {/* Learning Insights (Step 2) */}
+      {/* Learning Insights */}
       <LearningInsightsSection
         projectId={safeProjectId}
         departments={summary.departments}

@@ -884,9 +884,21 @@ function CommsBrowser({ projectId, deptId }: { projectId: string; deptId: string
     return null;
   }
 
-  const directionColors: Record<string, string> = { outgoing: "#2196f3", incoming: "#4caf50" };
+  const typeIcons: Record<string, string> = { share: "\ud83d\udce4", propose: "\ud83d\udce8", suggest: "\ud83d\udca1" };
   const typeColors: Record<string, string> = { share: "#9c27b0", propose: "#ff9800", suggest: "#00bcd4" };
   const impactColors: Record<string, string> = { low: "#9e9e9e", medium: "#ff9800", high: "#f44336" };
+
+  // Group by message_type (thread grouping)
+  const threads = new Map<string, CommsMessage[]>();
+  for (const msg of messages) {
+    const key = msg.message_type;
+    const existing = threads.get(key);
+    if (existing) {
+      existing.push(msg);
+    } else {
+      threads.set(key, [msg]);
+    }
+  }
 
   return (
     <section className="section-card" style={{ marginTop: "16px" }}>
@@ -909,66 +921,79 @@ function CommsBrowser({ projectId, deptId }: { projectId: string; deptId: string
       </div>
 
       {expanded ? (
-        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-          {messages.map((msg) => (
-            <div
-              key={msg.id}
-              style={{
-                padding: "8px 12px",
-                borderRadius: "6px",
-                background: "var(--ac-ref-color-slate900, #0f172a)",
-                display: "flex",
-                flexDirection: "column",
-                gap: "4px",
-              }}
-            >
-              <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
-                <span
-                  style={{
-                    fontSize: "10px",
-                    fontWeight: 600,
-                    padding: "2px 6px",
-                    borderRadius: "4px",
-                    color: "#fff",
-                    backgroundColor: directionColors[msg.direction] ?? "#666",
-                    textTransform: "uppercase",
-                  }}
-                >
-                  {msg.direction}
-                </span>
-                <span
-                  style={{
-                    fontSize: "10px",
-                    fontWeight: 600,
-                    padding: "2px 6px",
-                    borderRadius: "4px",
-                    color: "#fff",
-                    backgroundColor: typeColors[msg.message_type] ?? "#666",
-                    textTransform: "uppercase",
-                  }}
-                >
-                  {msg.message_type}
-                </span>
-                <span
-                  style={{
-                    fontSize: "10px",
-                    fontWeight: 600,
-                    padding: "2px 6px",
-                    borderRadius: "4px",
-                    color: "#fff",
-                    backgroundColor: impactColors[msg.impact] ?? "#666",
-                    textTransform: "uppercase",
-                  }}
-                >
-                  {msg.impact}
-                </span>
-                <strong style={{ fontSize: "13px", flex: 1 }}>{msg.title}</strong>
+        <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+          {Array.from(threads.entries()).map(([threadType, threadMsgs]) => (
+            <div key={threadType}>
+              <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "8px" }}>
+                <span style={{ fontSize: "16px" }}>{typeIcons[threadType] ?? "\ud83d\udce9"}</span>
+                <strong style={{ fontSize: "0.8125rem", textTransform: "capitalize" }}>
+                  {threadType} ({String(threadMsgs.length)})
+                </strong>
               </div>
-              {msg.targets.length > 0 ? (
-                <div style={{ fontSize: "11px", color: "var(--ac-ref-color-slate400, #94a3b8)" }}>
-                  Targets: {msg.targets.join(", ")}
-                </div>
-              ) : null}
+              <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                {threadMsgs.map((msg) => {
+                  const isOutgoing = msg.direction === "outgoing";
+                  return (
+                    <div
+                      key={msg.id}
+                      style={{
+                        padding: "10px 14px",
+                        borderRadius: "10px",
+                        background: isOutgoing
+                          ? "rgba(33, 150, 243, 0.08)"
+                          : "rgba(76, 175, 80, 0.08)",
+                        borderLeft: isOutgoing ? "3px solid #2196f3" : "none",
+                        borderRight: !isOutgoing ? "3px solid #4caf50" : "none",
+                        marginLeft: isOutgoing ? "0" : "24px",
+                        marginRight: isOutgoing ? "24px" : "0",
+                      }}
+                    >
+                      <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap", marginBottom: "4px" }}>
+                        <span
+                          style={{
+                            fontSize: "10px",
+                            fontWeight: 600,
+                            padding: "2px 6px",
+                            borderRadius: "4px",
+                            color: "#fff",
+                            backgroundColor: impactColors[msg.impact] ?? "#666",
+                            textTransform: "uppercase",
+                          }}
+                        >
+                          {msg.impact}
+                        </span>
+                        <strong style={{ fontSize: "0.8125rem", flex: 1 }}>{msg.title}</strong>
+                        <span style={{ fontSize: "10px", color: isOutgoing ? "#2196f3" : "#4caf50", fontWeight: 600, textTransform: "uppercase" }}>
+                          {msg.direction}
+                        </span>
+                      </div>
+                      {msg.content ? (
+                        <p style={{ margin: "4px 0 0 0", fontSize: "0.8125rem", color: "var(--ac-ref-color-slate300, #cbd5e1)", whiteSpace: "pre-wrap" }}>
+                          {msg.content}
+                        </p>
+                      ) : null}
+                      {msg.targets.length > 0 ? (
+                        <div style={{ marginTop: "6px", display: "flex", gap: "4px", flexWrap: "wrap" }}>
+                          {msg.targets.map((t) => (
+                            <span
+                              key={t}
+                              style={{
+                                fontSize: "10px",
+                                padding: "2px 6px",
+                                borderRadius: "4px",
+                                background: "rgba(255,255,255,0.06)",
+                                color: "var(--ac-ref-color-slate400, #94a3b8)",
+                              }}
+                            >
+                              {t}
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           ))}
         </div>

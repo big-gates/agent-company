@@ -11,6 +11,14 @@ interface RunningTask {
   lastActivityMessage: string;
 }
 
+interface Notification {
+  id: string;
+  type: string;
+  title: string;
+  detail: string;
+  timestamp: number;
+}
+
 interface ExecutionState {
   isRunning: boolean;
   /** taskId → RunningTask */
@@ -24,6 +32,8 @@ interface ExecutionState {
   loopStatuses: Record<string, string>;
   /** Recent impact:detected events (max 10) */
   impactAlerts: WsEvent[];
+  /** Notification queue for notification center (max 30) */
+  notifications: Notification[];
 
   handleWsEvent: (event: WsEvent) => void;
   setRunning: (running: boolean) => void;
@@ -44,6 +54,7 @@ export const useExecutionStore = create<ExecutionState>()(
       recentEvents: [],
       loopStatuses: {},
       impactAlerts: [],
+      notifications: [],
 
       handleWsEvent: (event: WsEvent) => {
         set((state) => {
@@ -83,10 +94,19 @@ export const useExecutionStore = create<ExecutionState>()(
               const runningTasks = { ...state.runningTasks };
               delete runningTasks[event.taskId];
               const stillRunning = Object.keys(runningTasks).length > 0;
+              const failNotif: Notification = {
+                id: `fail-${event.taskId}`,
+                type: "failure",
+                title: "Task Failed",
+                detail: event.error,
+                timestamp: Date.now(),
+              };
+              const notifications = [failNotif, ...state.notifications].slice(0, 30);
               return {
                 runningTasks,
                 recentEvents,
                 isRunning: stillRunning,
+                notifications,
               };
             }
             case "task:cancelled": {
@@ -170,7 +190,26 @@ export const useExecutionStore = create<ExecutionState>()(
             }
             case "impact:detected": {
               const impactAlerts = [...state.impactAlerts, event].slice(-10);
-              return { recentEvents, impactAlerts };
+              const impactNotif: Notification = {
+                id: `impact-${Date.now()}`,
+                type: "impact",
+                title: "Impact Detected",
+                detail: event.description,
+                timestamp: Date.now(),
+              };
+              const notifications = [impactNotif, ...state.notifications].slice(0, 30);
+              return { recentEvents, impactAlerts, notifications };
+            }
+            case "proposal:created": {
+              const propNotif: Notification = {
+                id: `proposal-${event.proposal.id}`,
+                type: "proposal",
+                title: "New Proposal",
+                detail: event.proposal.title,
+                timestamp: Date.now(),
+              };
+              const notifications = [propNotif, ...state.notifications].slice(0, 30);
+              return { recentEvents, notifications };
             }
             case "department:paused": {
               const loopStatuses = { ...state.loopStatuses };

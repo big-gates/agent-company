@@ -13,6 +13,13 @@ import type { AutonomyLevel, Impact, Proposal, ProposalStatus } from "@/shared/t
 import { PageShell } from "@/shared/ui/components/page-shell";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
 
+const IMPACT_ORDER: Record<Impact, number> = {
+  critical: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+};
+
 const IMPACT_COLORS: Record<Impact, string> = {
   critical: "#d32f2f",
   high: "#f57c00",
@@ -309,8 +316,13 @@ function ResolvedProposalRow({ proposal }: ResolvedProposalRowProps) {
 export function ProposalListPage() {
   const { projectId } = useParams<{ projectId: string }>();
   const safeProjectId = projectId ?? "";
+  const queryClient = useQueryClient();
 
   usePageTitle("Proposals");
+
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [impactFilter, setImpactFilter] = useState<Impact | "all">("all");
+  const [batchLoading, setBatchLoading] = useState(false);
 
   const projectQuery = useQuery({
     queryKey: projectQueryKeys.projects.detail(safeProjectId),
@@ -351,8 +363,71 @@ export function ProposalListPage() {
   }
 
   const allProposals = proposalsQuery.data;
-  const pending = allProposals.filter((p) => p.status === "pending");
+  const pending = allProposals
+    .filter((p) => p.status === "pending")
+    .filter((p) => impactFilter === "all" || p.estimated_impact === impactFilter)
+    .sort((a, b) => IMPACT_ORDER[a.estimated_impact] - IMPACT_ORDER[b.estimated_impact]);
   const resolved = allProposals.filter((p) => p.status !== "pending");
+
+  function toggleSelect(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }
+
+  function selectAll() {
+    setSelectedIds(new Set(pending.map((p) => p.id)));
+  }
+
+  function deselectAll() {
+    setSelectedIds(new Set());
+  }
+
+  async function batchApprove() {
+    setBatchLoading(true);
+    try {
+      await Promise.all(
+        Array.from(selectedIds).map((id) =>
+          approveProposal(safeProjectId, id, {}),
+        ),
+      );
+      setSelectedIds(new Set());
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.proposals.all(safeProjectId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.dashboard.summary(safeProjectId),
+      });
+    } finally {
+      setBatchLoading(false);
+    }
+  }
+
+  async function batchReject() {
+    setBatchLoading(true);
+    try {
+      await Promise.all(
+        Array.from(selectedIds).map((id) =>
+          rejectProposal(safeProjectId, id),
+        ),
+      );
+      setSelectedIds(new Set());
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.proposals.all(safeProjectId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.dashboard.summary(safeProjectId),
+      });
+    } finally {
+      setBatchLoading(false);
+    }
+  }
 
   return (
     <PageShell
@@ -386,7 +461,65 @@ export function ProposalListPage() {
 
       {/* Pending Proposals */}
       <section>
-        <h3>Pending ({String(pending.length)})</h3>
+        <div style={{ display: "flex", alignItems: "center", gap: "12px", marginBottom: "12px", flexWrap: "wrap" }}>
+          <h3 style={{ margin: 0 }}>Pending ({String(pending.length)})</h3>
+
+          {/* Impact Filter */}
+          <select
+            value={impactFilter}
+            onChange={(e) => setImpactFilter(e.target.value as Impact | "all")}
+            style={{
+              fontSize: "0.8125rem",
+              padding: "4px 8px",
+              borderRadius: "6px",
+              border: "1px solid var(--md-sys-color-outline-variant, #ccc)",
+              background: "transparent",
+              color: "inherit",
+            }}
+          >
+            <option value="all">All Impact</option>
+            <option value="critical">Critical</option>
+            <option value="high">High</option>
+            <option value="medium">Medium</option>
+            <option value="low">Low</option>
+          </select>
+
+          {pending.length > 0 ? (
+            <>
+              <button
+                type="button"
+                className="button secondary small"
+                onClick={selectedIds.size === pending.length ? deselectAll : selectAll}
+              >
+                {selectedIds.size === pending.length ? "Deselect All" : "Select All"}
+              </button>
+
+              {selectedIds.size > 0 ? (
+                <>
+                  <button
+                    type="button"
+                    className="button small"
+                    onClick={() => void batchApprove()}
+                    disabled={batchLoading}
+                    style={{ backgroundColor: "#4caf50", color: "#fff", border: "none" }}
+                  >
+                    {batchLoading ? "Processing..." : `Approve Selected (${String(selectedIds.size)})`}
+                  </button>
+                  <button
+                    type="button"
+                    className="button small"
+                    onClick={() => void batchReject()}
+                    disabled={batchLoading}
+                    style={{ backgroundColor: "#f44336", color: "#fff", border: "none" }}
+                  >
+                    Reject Selected ({String(selectedIds.size)})
+                  </button>
+                </>
+              ) : null}
+            </>
+          ) : null}
+        </div>
+
         {pending.length === 0 ? (
           <div
             className="section-card"
@@ -402,11 +535,20 @@ export function ProposalListPage() {
           </div>
         ) : null}
         {pending.map((proposal) => (
-          <PendingProposalCard
-            key={proposal.id}
-            projectId={safeProjectId}
-            proposal={proposal}
-          />
+          <div key={proposal.id} style={{ display: "flex", alignItems: "flex-start", gap: "8px" }}>
+            <input
+              type="checkbox"
+              checked={selectedIds.has(proposal.id)}
+              onChange={() => toggleSelect(proposal.id)}
+              style={{ marginTop: "20px", flexShrink: 0 }}
+            />
+            <div style={{ flex: 1 }}>
+              <PendingProposalCard
+                projectId={safeProjectId}
+                proposal={proposal}
+              />
+            </div>
+          </div>
         ))}
       </section>
 
@@ -417,7 +559,13 @@ export function ProposalListPage() {
             Recent ({String(resolved.length)})
           </h3>
           {resolved.map((proposal) => (
-            <ResolvedProposalRow key={proposal.id} proposal={proposal} />
+            <Link
+              key={proposal.id}
+              to={`/projects/${encodeURIComponent(safeProjectId)}/proposals/${encodeURIComponent(proposal.id)}`}
+              style={{ textDecoration: "none", color: "inherit" }}
+            >
+              <ResolvedProposalRow proposal={proposal} />
+            </Link>
           ))}
         </section>
       ) : null}
