@@ -1220,10 +1220,14 @@ impl ProjectService {
         let exec_start = std::time::Instant::now();
         let executor = TaskExecutor::new(project_name.clone(), self.base_dir.clone());
 
-        // Resolve model override and routing rule from project settings
+        // Resolve model override and routing rule from project settings (with dept override)
         let routing_rule = project.as_ref().and_then(|p| {
             let cat = task.category.as_deref().unwrap_or("default");
-            p.settings.model_routing.get(cat).cloned()
+            crate::application::usecases::task_execution::routing_optimizer::resolve_routing_rule(
+                &p.settings.model_routing,
+                &dept.settings.model_routing,
+                cat,
+            )
         });
         let model_override = project.as_ref().and_then(|p| {
             prompt_builder::resolve_model_for_task(
@@ -1333,6 +1337,41 @@ impl ProjectService {
             }
         }
 
+        // Pre-execution cost estimation check
+        if let Some(ref proj) = project {
+            let budget = proj.settings.budget_config.as_ref()
+                .or(dept.settings.budget_config.as_ref());
+            let est_model = model_override.as_deref().unwrap_or("default");
+            if let Ok(estimate) = self.cost_tracker.estimate_task_cost(
+                project_id, est_model, &task.description, budget,
+            ).await {
+                if estimate.would_exceed_per_task {
+                    if let Some(b) = budget {
+                        if matches!(b.enforcement_mode, BudgetEnforcementMode::Hard) {
+                            tracing::error!(
+                                task_id = %task.id,
+                                estimated_cost = estimate.estimated_cost_usd,
+                                "Estimated cost exceeds per-task limit (hard mode) — blocking"
+                            );
+                            task.status = TaskStatus::Failed;
+                            task.result = Some(TaskResult {
+                                summary: format!(
+                                    "Estimated cost ${:.4} exceeds per-task limit — blocked",
+                                    estimate.estimated_cost_usd
+                                ),
+                                files_changed: vec![],
+                                stdout_excerpt: None,
+                                duration_sec: 0,
+                                trajectory: vec![],
+                            });
+                            let _ = task_store.save_task(&task).await;
+                            return Ok(None);
+                        }
+                    }
+                }
+            }
+        }
+
         // Routing optimizer: if enabled, use cost/quality profiles to select best model
         let model_override = if let Some(ref proj) = project {
             if proj.settings.optimizer_enabled {
@@ -1397,6 +1436,45 @@ impl ProjectService {
         } else {
             model_override
         };
+
+        // Record routing decision for audit log
+        {
+            use crate::infrastructure::routing_audit::{RoutingDecision, RoutingReason};
+            let selected_model = model_override.as_deref().unwrap_or("default").to_string();
+            let reason = if let Some((ref exp_id, _, is_b)) = ab_model_override {
+                RoutingReason::Experiment {
+                    experiment_id: exp_id.clone(),
+                    variant: if is_b { "B".into() } else { "A".into() },
+                }
+            } else if routing_rule.as_ref().map_or(false, |r| r.cost_weight > 0.0)
+                && project.as_ref().map_or(false, |p| p.settings.optimizer_enabled)
+            {
+                RoutingReason::Optimizer {
+                    score: 0.0,
+                    cost_weight: routing_rule.as_ref().map_or(0.0, |r| r.cost_weight),
+                }
+            } else if routing_rule.is_some() {
+                RoutingReason::CategoryRule {
+                    category: task.category.as_deref().unwrap_or("default").to_string(),
+                }
+            } else {
+                RoutingReason::Default
+            };
+            let decision = RoutingDecision {
+                task_id: task_id.clone(),
+                department_id: dept_id.to_string(),
+                timestamp: Utc::now(),
+                difficulty_level: difficulty.level.to_string(),
+                selected_model,
+                selection_reason: reason,
+                candidates: vec![],
+            };
+            if let Err(e) = crate::infrastructure::routing_audit::record_decision(
+                &self.base_dir, project_id, &decision
+            ).await {
+                tracing::warn!(error = %e, "Failed to record routing decision");
+            }
+        }
 
         // Auto-register HTTP endpoints from project settings into health checker
         if let Some(ref proj) = project {
@@ -1513,7 +1591,12 @@ impl ProjectService {
                 let tokens_out =
                     http_provider::estimate_tokens(result.stdout_excerpt.as_deref().unwrap_or(""));
                 let cost_usd = http_provider::estimate_cost(model_used, tokens_in, tokens_out);
-                let quality_score = if task.retry_count == 0 { Some(0.9) } else { Some(0.8) };
+                let output_text = result.stdout_excerpt.as_deref().unwrap_or("");
+                let quality_score = Some(
+                    crate::application::usecases::task_execution::quality_scorer::score_output(
+                        &task.description, output_text, difficulty.score,
+                    ).0
+                );
                 let cost_record = CostRecord {
                     task_id: task_id.clone(),
                     department_id: dept_id.to_string(),
@@ -1538,10 +1621,11 @@ impl ProjectService {
                         task_id: task_id.clone(),
                         model_used: model_used.to_string(),
                         is_model_b: is_b,
-                        quality_score: match task.status {
-                            TaskStatus::Completed => if task.retry_count == 0 { 0.9 } else { 0.8 },
-                            TaskStatus::WaitingForInput => 0.5,
-                            _ => 0.2,
+                        quality_score: {
+                            let ab_output = result.stdout_excerpt.as_deref().unwrap_or("");
+                            crate::application::usecases::task_execution::quality_scorer::score_output(
+                                &task.description, ab_output, difficulty.score,
+                            ).0
                         },
                         latency_ms: (duration_sec * 1000) as f64,
                         cost_usd,
@@ -1992,7 +2076,11 @@ impl ProjectService {
                     latency_ms: duration_sec * 1000,
                     timestamp: Utc::now(),
                     difficulty_level: Some(difficulty.level.to_string()),
-                    quality_score: Some(0.2),
+                    quality_score: Some(
+                        crate::application::usecases::task_execution::quality_scorer::score_output(
+                            &task.description, &e.to_string(), difficulty.score,
+                        ).0.min(0.3)
+                    ),
                 };
                 if let Err(ce) = self.cost_tracker.record(project_id, &failed_cost_record).await {
                     tracing::warn!(error = %ce, "Failed to record cost for failed task");

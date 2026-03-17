@@ -54,6 +54,7 @@ import { ModelRoutingDashboard } from "../ui/model-routing-dashboard";
 import { ShadowDashboard } from "../ui/shadow-dashboard";
 import { ExperimentPanel } from "../ui/experiment-panel";
 import { BudgetPanel } from "../ui/budget-panel";
+import { OperationsSummary } from "../ui/operations-summary";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -1768,6 +1769,9 @@ export function ProjectDashboardPage() {
         projectId={safeProjectId}
         departments={summary.departments}
       />
+
+      {/* Operations Summary */}
+      <OperationsSummary projectId={safeProjectId} />
 
       {/* Cost & Performance Analytics */}
       <CollapsibleSection title="Cost Dashboard">

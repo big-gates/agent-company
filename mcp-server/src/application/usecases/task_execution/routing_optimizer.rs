@@ -100,6 +100,20 @@ impl RoutingOptimizer {
     }
 }
 
+/// Resolve routing rule: department overrides take precedence over project rules.
+pub fn resolve_routing_rule(
+    project_routing: &std::collections::HashMap<String, ModelRoutingRule>,
+    dept_routing: &std::collections::HashMap<String, ModelRoutingRule>,
+    category: &str,
+) -> Option<ModelRoutingRule> {
+    // Department rule takes precedence
+    if let Some(rule) = dept_routing.get(category) {
+        return Some(rule.clone());
+    }
+    // Fall back to project rule
+    project_routing.get(category).cloned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1375,6 +1375,134 @@ export async function rollbackRecommendation(
   );
 }
 
+// --- Routing Decisions (audit log) ---
+
+export interface RoutingDecision {
+  task_id: string;
+  department_id: string;
+  timestamp: string;
+  difficulty_level: string;
+  selected_model: string;
+  selection_reason: {
+    type: string;
+    score?: number;
+    cost_weight?: number;
+    experiment_id?: string;
+    variant?: string;
+    category?: string;
+  };
+  candidates: { model_id: string; score: number; rejected: boolean }[];
+}
+
+export interface RoutingDecisionsResponse {
+  decisions: RoutingDecision[];
+}
+
+export async function getRoutingDecisions(
+  projectId: string,
+  limit = 50,
+): Promise<RoutingDecisionsResponse> {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<RoutingDecisionsResponse>(
+    `/api/v1/projects/${encoded}/routing/decisions?limit=${limit}`,
+  );
+}
+
+// --- Cost Estimation ---
+
+export interface CostEstimate {
+  estimated_cost_usd: number;
+  model_id: string;
+  estimated_tokens_in: number;
+  estimated_tokens_out: number;
+  would_exceed_per_task: boolean;
+  would_exceed_monthly: boolean;
+}
+
+export interface CostEstimateResponse {
+  estimate: CostEstimate;
+}
+
+export async function estimateTaskCost(
+  projectId: string,
+  model: string,
+  description: string,
+): Promise<CostEstimateResponse> {
+  const encoded = encodeURIComponent(projectId);
+  const params = new URLSearchParams({ model, description });
+  return await requestRuntimeJson<CostEstimateResponse>(
+    `/api/v1/projects/${encoded}/costs/estimate?${params.toString()}`,
+  );
+}
+
+// --- Operations Summary ---
+
+export interface OperationsSummary {
+  budget_usage_pct: number;
+  avg_quality_7d: number;
+  avg_cost_7d: number;
+  active_experiments: number;
+  pending_recommendations: number;
+  optimizer_enabled: boolean;
+  shadow_enabled: boolean;
+  alerts: { severity: string; message: string }[];
+}
+
+export async function getOperationsSummary(
+  projectId: string,
+): Promise<OperationsSummary> {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<OperationsSummary>(
+    `/api/v1/projects/${encoded}/operations/summary`,
+  );
+}
+
+// --- Department Model Routing ---
+
+export interface DeptModelRoutingResponse {
+  routing: Record<string, ModelRoutingRule>;
+}
+
+export async function getDeptModelRouting(
+  projectId: string,
+  deptId: string,
+): Promise<DeptModelRoutingResponse> {
+  const encodedProject = encodeURIComponent(projectId);
+  const encodedDept = encodeURIComponent(deptId);
+  return await requestRuntimeJson<DeptModelRoutingResponse>(
+    `/api/v1/projects/${encodedProject}/departments/${encodedDept}/model-routing`,
+  );
+}
+
+export async function upsertDeptModelRouting(
+  projectId: string,
+  deptId: string,
+  category: string,
+  rule: ModelRoutingRule,
+): Promise<{ status: string }> {
+  const encodedProject = encodeURIComponent(projectId);
+  const encodedDept = encodeURIComponent(deptId);
+  const encodedCat = encodeURIComponent(category);
+  return await requestRuntimeJson<{ status: string }>(
+    `/api/v1/projects/${encodedProject}/departments/${encodedDept}/model-routing/${encodedCat}`,
+    { method: "PUT", body: JSON.stringify(rule) },
+  );
+}
+
+export async function deleteDeptModelRouting(
+  projectId: string,
+  deptId: string,
+  category: string,
+): Promise<{ status: string }> {
+  const encodedProject = encodeURIComponent(projectId);
+  const encodedDept = encodeURIComponent(deptId);
+  const encodedCat = encodeURIComponent(category);
+  return await requestRuntimeJson<{ status: string }>(
+    `/api/v1/projects/${encodedProject}/departments/${encodedDept}/model-routing/${encodedCat}`,
+    { method: "DELETE" },
+  );
+}
+
 // --- Filesystem Browse ---
 
 export interface DirectoryEntry {

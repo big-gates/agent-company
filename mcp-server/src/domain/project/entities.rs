@@ -366,6 +366,9 @@ pub struct DepartmentSettings {
     /// Budget configuration for department-level cost management
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_config: Option<BudgetConfig>,
+    /// Department-level model routing overrides (category → rule)
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub model_routing: std::collections::HashMap<String, ModelRoutingRule>,
 }
 
 impl Default for DepartmentSettings {
@@ -377,6 +380,7 @@ impl Default for DepartmentSettings {
             execution_timeout_sec: 0, // 0 = no timeout (unlimited)
             enable_code_search: false,
             budget_config: None,
+            model_routing: std::collections::HashMap::new(),
         }
     }
 }

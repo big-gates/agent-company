@@ -3,6 +3,7 @@ import { useState } from "react";
 import {
   getBudget,
   updateBudget,
+  estimateTaskCost,
 } from "@/shared/api/project-api";
 import type { BudgetConfig } from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
@@ -277,6 +278,110 @@ export function BudgetPanel({ projectId }: BudgetPanelProps) {
               Cancel
             </button>
           </div>
+        </div>
+      )}
+      {/* Cost Estimator */}
+      <CostEstimator projectId={projectId} />
+    </div>
+  );
+}
+
+function CostEstimator({ projectId }: { projectId: string }) {
+  const [model, setModel] = useState("claude-sonnet");
+  const [description, setDescription] = useState("");
+  const [estimate, setEstimate] = useState<{
+    estimated_cost_usd: number;
+    estimated_tokens_in: number;
+    estimated_tokens_out: number;
+    would_exceed_per_task: boolean;
+    would_exceed_monthly: boolean;
+  } | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  async function handleEstimate() {
+    if (!description.trim()) return;
+    setLoading(true);
+    try {
+      const res = await estimateTaskCost(projectId, model, description);
+      setEstimate(res.estimate);
+    } catch {
+      setEstimate(null);
+    }
+    setLoading(false);
+  }
+
+  return (
+    <div style={{ marginTop: "16px", padding: "12px", background: "rgba(255,255,255,0.03)", borderRadius: "8px" }}>
+      <h4 style={{ margin: "0 0 8px 0", fontSize: "13px", color: "#e0e0e0" }}>Cost Estimator</h4>
+      <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "flex-end" }}>
+        <div>
+          <label style={{ fontSize: "11px", color: "#999", display: "block", marginBottom: "2px" }}>Model</label>
+          <select
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            style={{
+              padding: "5px 8px",
+              background: "#1a1a2e",
+              color: "#e0e0e0",
+              border: "1px solid #555",
+              borderRadius: "4px",
+              fontSize: "12px",
+            }}
+          >
+            <option value="claude-opus">claude-opus</option>
+            <option value="claude-sonnet">claude-sonnet</option>
+            <option value="claude-haiku">claude-haiku</option>
+            <option value="gpt-4">gpt-4</option>
+            <option value="gpt-3.5">gpt-3.5</option>
+          </select>
+        </div>
+        <div style={{ flex: 1, minWidth: "200px" }}>
+          <label style={{ fontSize: "11px", color: "#999", display: "block", marginBottom: "2px" }}>Task Description</label>
+          <input
+            type="text"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="Describe the task..."
+            style={{
+              width: "100%",
+              padding: "5px 8px",
+              background: "#1a1a2e",
+              color: "#e0e0e0",
+              border: "1px solid #555",
+              borderRadius: "4px",
+              fontSize: "12px",
+            }}
+          />
+        </div>
+        <button
+          onClick={handleEstimate}
+          disabled={loading || !description.trim()}
+          style={{
+            padding: "5px 12px",
+            background: "#2196f3",
+            color: "#fff",
+            border: "none",
+            borderRadius: "4px",
+            cursor: "pointer",
+            fontSize: "12px",
+            opacity: loading || !description.trim() ? 0.5 : 1,
+          }}
+        >
+          {loading ? "..." : "Estimate"}
+        </button>
+      </div>
+      {estimate && (
+        <div style={{ marginTop: "8px", fontSize: "12px", color: "#e0e0e0" }}>
+          <span>
+            Estimated: <strong style={{ color: "#90caf9" }}>${estimate.estimated_cost_usd.toFixed(4)}</strong>
+            {" "}({estimate.estimated_tokens_in} in / {estimate.estimated_tokens_out} out tokens)
+          </span>
+          {estimate.would_exceed_per_task && (
+            <span style={{ color: "#f44336", marginLeft: "8px" }}>Exceeds per-task limit</span>
+          )}
+          {estimate.would_exceed_monthly && (
+            <span style={{ color: "#ff9800", marginLeft: "8px" }}>Would exceed monthly budget</span>
+          )}
         </div>
       )}
     </div>

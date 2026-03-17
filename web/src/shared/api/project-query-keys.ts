@@ -134,4 +134,20 @@ export const projectQueryKeys = {
     department: (projectId: string, deptId: string) =>
       ["projects", projectId, "departments", deptId, "budget"] as const,
   },
+  routingDecisions: {
+    all: (projectId: string) =>
+      ["projects", projectId, "routing", "decisions"] as const,
+  },
+  costEstimate: {
+    query: (projectId: string, model: string) =>
+      ["projects", projectId, "costs", "estimate", model] as const,
+  },
+  operationsSummary: {
+    all: (projectId: string) =>
+      ["projects", projectId, "operations", "summary"] as const,
+  },
+  deptModelRouting: {
+    all: (projectId: string, deptId: string) =>
+      ["projects", projectId, "departments", deptId, "model-routing"] as const,
+  },
 };

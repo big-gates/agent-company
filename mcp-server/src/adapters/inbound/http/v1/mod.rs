@@ -214,6 +214,30 @@ fn project_routes() -> Router<AppState> {
             "/{project_id}/shadow/recommendations/applied",
             get(get_applied_recommendations),
         )
+        // Routing audit decisions
+        .route(
+            "/{project_id}/routing/decisions",
+            get(get_routing_decisions),
+        )
+        // Cost estimation
+        .route(
+            "/{project_id}/costs/estimate",
+            get(get_cost_estimate),
+        )
+        // Operations summary
+        .route(
+            "/{project_id}/operations/summary",
+            get(get_operations_summary),
+        )
+        // Department model routing
+        .route(
+            "/{project_id}/departments/{dept_id}/model-routing",
+            get(get_dept_model_routing),
+        )
+        .route(
+            "/{project_id}/departments/{dept_id}/model-routing/{category}",
+            axum::routing::put(upsert_dept_model_routing).delete(delete_dept_model_routing),
+        )
 }
 
 fn learning_routes() -> Router<AppState> {
@@ -3263,5 +3287,207 @@ async fn get_applied_recommendations(
                 Json(json!({ "error": e.to_string() })),
             )
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Routing Decisions (audit log)
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct RoutingDecisionsQuery {
+    #[serde(default = "default_decision_limit")]
+    limit: usize,
+}
+
+fn default_decision_limit() -> usize {
+    50
+}
+
+async fn get_routing_decisions(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Query(query): Query<RoutingDecisionsQuery>,
+) -> impl IntoResponse {
+    use crate::infrastructure::routing_audit;
+    match routing_audit::read_decisions(state.project_service.base_dir(), &project_id, query.limit).await {
+        Ok(decisions) => (StatusCode::OK, Json(json!({ "decisions": decisions }))),
+        Err(e) => {
+            error!("get routing decisions: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Cost Estimation
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct CostEstimateQuery {
+    model: String,
+    description: String,
+}
+
+async fn get_cost_estimate(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Query(query): Query<CostEstimateQuery>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+    let pstore = ProjectStore::new(base);
+    let budget = match pstore.get_project(&project_id).await {
+        Ok(Some(p)) => p.settings.budget_config,
+        _ => None,
+    };
+
+    let tracker = state.project_service.cost_tracker();
+    match tracker.estimate_task_cost(&project_id, &query.model, &query.description, budget.as_ref()).await {
+        Ok(estimate) => (StatusCode::OK, Json(json!({ "estimate": estimate }))),
+        Err(e) => {
+            error!("cost estimate: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Operations Summary
+// ---------------------------------------------------------------------------
+
+async fn get_operations_summary(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> impl IntoResponse {
+    use crate::application::usecases::task_execution::ab_experiment;
+    use crate::application::usecases::task_execution::routing_recommendation;
+
+    let base_dir = state.project_service.base_dir();
+    let tracker = state.project_service.cost_tracker();
+
+    // Budget usage
+    let pstore = ProjectStore::new(default_base_dir());
+    let project = pstore.get_project(&project_id).await.ok().flatten();
+    let budget_usage_pct = if let Some(ref p) = project {
+        if let Some(ref b) = p.settings.budget_config {
+            tracker.check_budget(&project_id, b).await
+                .map(|s| s.usage_pct)
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+
+    // Average quality and cost from last 7 days
+    let profiles = tracker.get_model_profiles(&project_id, 7).await.unwrap_or_default();
+    let (avg_quality_7d, avg_cost_7d) = if profiles.is_empty() {
+        (0.0, 0.0)
+    } else {
+        let total_q: f64 = profiles.iter().map(|p| p.avg_quality).sum();
+        let total_c: f64 = profiles.iter().map(|p| p.avg_cost).sum();
+        let n = profiles.len() as f64;
+        (total_q / n, total_c / n)
+    };
+
+    // Active experiments
+    let active_experiments = ab_experiment::list_experiments(base_dir, &project_id).await
+        .unwrap_or_default()
+        .iter()
+        .filter(|e| e.status == ab_experiment::ExperimentStatus::Running)
+        .count() as u64;
+
+    // Pending recommendations
+    let pending_recommendations = routing_recommendation::read_recommendations(base_dir, &project_id).await
+        .unwrap_or_default()
+        .iter()
+        .filter(|r| matches!(r.status, routing_recommendation::RecommendationStatus::Pending))
+        .count() as u64;
+
+    // Feature flags
+    let optimizer_enabled = project.as_ref().map_or(false, |p| p.settings.optimizer_enabled);
+    let shadow_enabled = project.as_ref().map_or(false, |p| {
+        p.settings.shadow_mode.as_ref().map_or(false, |s| s.enabled)
+    });
+
+    // Alerts
+    let mut alerts: Vec<serde_json::Value> = Vec::new();
+    if budget_usage_pct >= 1.0 {
+        alerts.push(json!({ "severity": "critical", "message": "Monthly budget exceeded" }));
+    } else if budget_usage_pct >= 0.8 {
+        alerts.push(json!({ "severity": "warning", "message": format!("Budget at {:.0}% of limit", budget_usage_pct * 100.0) }));
+    }
+    if avg_quality_7d > 0.0 && avg_quality_7d < 0.5 {
+        alerts.push(json!({ "severity": "warning", "message": format!("Average quality is low ({:.2})", avg_quality_7d) }));
+    }
+    if pending_recommendations > 3 {
+        alerts.push(json!({ "severity": "info", "message": format!("{} pending routing recommendations", pending_recommendations) }));
+    }
+
+    (StatusCode::OK, Json(json!({
+        "budget_usage_pct": budget_usage_pct,
+        "avg_quality_7d": avg_quality_7d,
+        "avg_cost_7d": avg_cost_7d,
+        "active_experiments": active_experiments,
+        "pending_recommendations": pending_recommendations,
+        "optimizer_enabled": optimizer_enabled,
+        "shadow_enabled": shadow_enabled,
+        "alerts": alerts,
+    })))
+}
+
+// ---------------------------------------------------------------------------
+// Department Model Routing
+// ---------------------------------------------------------------------------
+
+async fn get_dept_model_routing(
+    Path((project_id, dept_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+    let dstore = DepartmentStore::new(base);
+    match dstore.get_department(&project_id, &dept_id).await {
+        Ok(Some(dept)) => (StatusCode::OK, Json(json!({ "routing": dept.settings.model_routing }))),
+        Ok(None) => (StatusCode::NOT_FOUND, Json(json!({ "error": "Department not found" }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+    }
+}
+
+async fn upsert_dept_model_routing(
+    Path((project_id, dept_id, category)): Path<(String, String, String)>,
+    Json(rule): Json<crate::domain::project::entities::ModelRoutingRule>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+    let dstore = DepartmentStore::new(base);
+    match dstore.get_department(&project_id, &dept_id).await {
+        Ok(Some(mut dept)) => {
+            dept.settings.model_routing.insert(category.clone(), rule);
+            dept.updated_at = Utc::now();
+            match dstore.save_department(&dept).await {
+                Ok(_) => (StatusCode::OK, Json(json!({ "status": "updated", "category": category }))),
+                Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+            }
+        }
+        Ok(None) => (StatusCode::NOT_FOUND, Json(json!({ "error": "Department not found" }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+    }
+}
+
+async fn delete_dept_model_routing(
+    Path((project_id, dept_id, category)): Path<(String, String, String)>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+    let dstore = DepartmentStore::new(base);
+    match dstore.get_department(&project_id, &dept_id).await {
+        Ok(Some(mut dept)) => {
+            dept.settings.model_routing.remove(&category);
+            dept.updated_at = Utc::now();
+            match dstore.save_department(&dept).await {
+                Ok(_) => (StatusCode::OK, Json(json!({ "status": "deleted", "category": category }))),
+                Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+            }
+        }
+        Ok(None) => (StatusCode::NOT_FOUND, Json(json!({ "error": "Department not found" }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
     }
 }

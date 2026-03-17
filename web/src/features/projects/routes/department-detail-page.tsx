@@ -17,8 +17,11 @@ import {
   runPatrol,
   listDepartmentComms,
   getDepartmentBudget,
+  getDeptModelRouting,
+  upsertDeptModelRouting,
+  deleteDeptModelRouting,
 } from "@/shared/api/project-api";
-import type { BudgetStatus } from "@/shared/api/project-api";
+import type { BudgetStatus, ModelRoutingRule } from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
 import type {
   Agent,
@@ -1467,8 +1470,208 @@ export function DepartmentDetailPage() {
         })}
       </section>
 
+      {/* Department Model Routing */}
+      <DeptRoutingSection projectId={safeProjectId} deptId={safeDeptId} />
+
       {/* Communications Browser */}
       <CommsBrowser projectId={safeProjectId} deptId={safeDeptId} />
     </PageShell>
   );
 }
+
+// ---------------------------------------------------------------------------
+// Department Model Routing Override
+// ---------------------------------------------------------------------------
+
+function DeptRoutingSection({ projectId, deptId }: { projectId: string; deptId: string }) {
+  const queryClient = useQueryClient();
+  const [showForm, setShowForm] = useState(false);
+  const [formCat, setFormCat] = useState("");
+  const [formModel, setFormModel] = useState("");
+  const [formFallback, setFormFallback] = useState("");
+  const [formCostWeight, setFormCostWeight] = useState(0.3);
+
+  const routingQuery = useQuery({
+    queryKey: projectQueryKeys.deptModelRouting.all(projectId, deptId),
+    queryFn: () => getDeptModelRouting(projectId, deptId),
+  });
+
+  const upsertMutation = useMutation({
+    mutationFn: (params: { category: string; rule: ModelRoutingRule }) =>
+      upsertDeptModelRouting(projectId, deptId, params.category, params.rule),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: projectQueryKeys.deptModelRouting.all(projectId, deptId) });
+      setShowForm(false);
+      setFormCat("");
+      setFormModel("");
+      setFormFallback("");
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (category: string) => deleteDeptModelRouting(projectId, deptId, category),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: projectQueryKeys.deptModelRouting.all(projectId, deptId) });
+    },
+  });
+
+  const routing = routingQuery.data?.routing ?? {};
+  const entries = Object.entries(routing);
+
+  return (
+    <section style={{ marginTop: "24px" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
+        <h3 style={{ margin: 0, fontSize: "15px", color: "#e0e0e0" }}>Model Routing Overrides</h3>
+        <button
+          onClick={() => setShowForm(!showForm)}
+          style={{
+            padding: "4px 10px",
+            background: "#2196f3",
+            color: "#fff",
+            border: "none",
+            borderRadius: "4px",
+            cursor: "pointer",
+            fontSize: "12px",
+          }}
+        >
+          {showForm ? "Cancel" : "+ Add Rule"}
+        </button>
+      </div>
+
+      {showForm && (
+        <div style={{ display: "flex", gap: "8px", marginBottom: "10px", flexWrap: "wrap", alignItems: "flex-end" }}>
+          <div>
+            <label style={{ fontSize: "11px", color: "#999", display: "block" }}>Category</label>
+            <input
+              value={formCat}
+              onChange={(e) => setFormCat(e.target.value)}
+              placeholder="e.g. coding"
+              style={inputStyle}
+            />
+          </div>
+          <div>
+            <label style={{ fontSize: "11px", color: "#999", display: "block" }}>Preferred Model</label>
+            <input
+              value={formModel}
+              onChange={(e) => setFormModel(e.target.value)}
+              placeholder="claude-sonnet"
+              style={inputStyle}
+            />
+          </div>
+          <div>
+            <label style={{ fontSize: "11px", color: "#999", display: "block" }}>Fallback</label>
+            <input
+              value={formFallback}
+              onChange={(e) => setFormFallback(e.target.value)}
+              placeholder="optional"
+              style={inputStyle}
+            />
+          </div>
+          <div>
+            <label style={{ fontSize: "11px", color: "#999", display: "block" }}>Cost Weight</label>
+            <input
+              type="number"
+              min={0}
+              max={1}
+              step={0.1}
+              value={formCostWeight}
+              onChange={(e) => setFormCostWeight(Number(e.target.value))}
+              style={{ ...inputStyle, width: "60px" }}
+            />
+          </div>
+          <button
+            onClick={() => {
+              if (!formCat || !formModel) return;
+              upsertMutation.mutate({
+                category: formCat,
+                rule: {
+                  preferred_model: formModel,
+                  fallback_model: formFallback || undefined,
+                  cost_weight: formCostWeight,
+                },
+              });
+            }}
+            disabled={upsertMutation.isPending}
+            style={{
+              padding: "5px 12px",
+              background: "#4caf50",
+              color: "#fff",
+              border: "none",
+              borderRadius: "4px",
+              cursor: "pointer",
+              fontSize: "12px",
+            }}
+          >
+            Save
+          </button>
+        </div>
+      )}
+
+      {entries.length === 0 ? (
+        <p style={{ color: "#666", fontSize: "12px" }}>
+          No department-level routing overrides. Project-level rules will apply.
+        </p>
+      ) : (
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+          <thead>
+            <tr style={{ borderBottom: "1px solid #333" }}>
+              <th style={thStyle}>Category</th>
+              <th style={thStyle}>Preferred Model</th>
+              <th style={thStyle}>Fallback</th>
+              <th style={thStyle}>Cost Weight</th>
+              <th style={{ ...thStyle, textAlign: "right" }}>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {entries.map(([cat, rule]) => (
+              <tr key={cat} style={{ borderBottom: "1px solid #222" }}>
+                <td style={tdStyle}>{cat}</td>
+                <td style={tdStyle}>{rule.preferred_model}</td>
+                <td style={tdStyle}>{rule.fallback_model ?? "-"}</td>
+                <td style={tdStyle}>{rule.cost_weight}</td>
+                <td style={{ ...tdStyle, textAlign: "right" }}>
+                  <button
+                    onClick={() => deleteMutation.mutate(cat)}
+                    disabled={deleteMutation.isPending}
+                    style={{
+                      padding: "2px 8px",
+                      background: "#6b2a2a",
+                      color: "#ff6b6b",
+                      border: "none",
+                      borderRadius: "4px",
+                      cursor: "pointer",
+                      fontSize: "11px",
+                    }}
+                  >
+                    Delete
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
+  );
+}
+
+const inputStyle: React.CSSProperties = {
+  padding: "5px 8px",
+  background: "#1a1a2e",
+  color: "#e0e0e0",
+  border: "1px solid #555",
+  borderRadius: "4px",
+  fontSize: "12px",
+};
+
+const thStyle: React.CSSProperties = {
+  padding: "6px 8px",
+  textAlign: "left",
+  color: "#999",
+  fontWeight: 500,
+};
+
+const tdStyle: React.CSSProperties = {
+  padding: "6px 8px",
+  color: "#e0e0e0",
+};

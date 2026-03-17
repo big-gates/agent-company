@@ -11,3 +11,4 @@ pub(crate) mod migration;
 pub(crate) mod observability;
 pub(crate) mod project_service;
 pub(crate) mod provider_factory;
+pub(crate) mod routing_audit;

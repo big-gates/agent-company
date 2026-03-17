@@ -357,6 +357,64 @@ impl CostTracker {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Cost estimation
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CostEstimate {
+    pub estimated_cost_usd: f64,
+    pub model_id: String,
+    pub estimated_tokens_in: u64,
+    pub estimated_tokens_out: u64,
+    pub would_exceed_per_task: bool,
+    pub would_exceed_monthly: bool,
+}
+
+impl CostTracker {
+    /// Estimate cost for a task before execution.
+    pub async fn estimate_task_cost(
+        &self,
+        project_id: &str,
+        model_id: &str,
+        task_description: &str,
+        budget: Option<&crate::domain::project::entities::BudgetConfig>,
+    ) -> Result<CostEstimate> {
+        use crate::infrastructure::http_provider;
+
+        let tokens_in = http_provider::estimate_tokens(task_description);
+        // Estimate output as 2x input tokens (heuristic)
+        let tokens_out = tokens_in * 2;
+        let estimated_cost = http_provider::estimate_cost(model_id, tokens_in, tokens_out);
+
+        let mut would_exceed_per_task = false;
+        let mut would_exceed_monthly = false;
+
+        if let Some(budget) = budget {
+            if let Some(per_task_limit) = budget.per_task_limit_usd {
+                if estimated_cost > per_task_limit {
+                    would_exceed_per_task = true;
+                }
+            }
+            if let Some(monthly_limit) = budget.monthly_limit_usd {
+                let monthly_total = self.get_monthly_total(project_id).await.unwrap_or(0.0);
+                if monthly_total + estimated_cost > monthly_limit {
+                    would_exceed_monthly = true;
+                }
+            }
+        }
+
+        Ok(CostEstimate {
+            estimated_cost_usd: estimated_cost,
+            model_id: model_id.to_string(),
+            estimated_tokens_in: tokens_in,
+            estimated_tokens_out: tokens_out,
+            would_exceed_per_task,
+            would_exceed_monthly,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

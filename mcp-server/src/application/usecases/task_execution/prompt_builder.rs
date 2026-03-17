@@ -591,6 +591,7 @@ mod tests {
                 execution_timeout_sec: 600,
                 enable_code_search: false,
                 budget_config: None,
+                model_routing: std::collections::HashMap::new(),
             },
         }
     }

@@ -12,8 +12,9 @@ import {
   getRoutingTimeSeries,
   getAppliedRecommendations,
   rollbackRecommendation,
+  getRoutingDecisions,
 } from "@/shared/api/project-api";
-import type { ModelRoutingRule, ProviderHealthStatus, AppliedRecommendationRecord } from "@/shared/api/project-api";
+import type { ModelRoutingRule, ProviderHealthStatus, AppliedRecommendationRecord, RoutingDecision } from "@/shared/api/project-api";
 import { RoutingAnalyticsChart } from "./routing-analytics-chart";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
 
@@ -610,6 +611,80 @@ export function ModelRoutingDashboard({ projectId }: ModelRoutingDashboardProps)
           </div>
         </div>
       )}
+      {/* Recent Routing Decisions */}
+      <RecentRoutingDecisions projectId={projectId} />
     </div>
   );
 }
+
+function RecentRoutingDecisions({ projectId }: { projectId: string }) {
+  const decisionsQuery = useQuery({
+    queryKey: projectQueryKeys.routingDecisions.all(projectId),
+    queryFn: () => getRoutingDecisions(projectId, 20),
+    refetchInterval: 30000,
+  });
+
+  const decisions = decisionsQuery.data?.decisions ?? [];
+
+  if (decisions.length === 0) return null;
+
+  function formatReason(d: RoutingDecision): string {
+    const r = d.selection_reason;
+    switch (r.type) {
+      case "Optimizer":
+        return `Optimizer (score: ${r.score?.toFixed(2)}, cost_w: ${r.cost_weight?.toFixed(2)})`;
+      case "Experiment":
+        return `A/B ${r.variant} (${r.experiment_id?.slice(0, 8)})`;
+      case "CategoryRule":
+        return `Rule: ${r.category}`;
+      default:
+        return "Default";
+    }
+  }
+
+  return (
+    <div style={{ marginTop: "20px" }}>
+      <h4 style={{ color: "#e0e0e0", fontSize: "14px", marginBottom: "8px" }}>
+        Recent Routing Decisions
+      </h4>
+      <div style={{ overflowX: "auto" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+          <thead>
+            <tr style={{ borderBottom: "1px solid #333" }}>
+              <th style={thStyle}>Task ID</th>
+              <th style={thStyle}>Model</th>
+              <th style={thStyle}>Reason</th>
+              <th style={thStyle}>Difficulty</th>
+              <th style={thStyle}>Time</th>
+            </tr>
+          </thead>
+          <tbody>
+            {decisions.slice().reverse().map((d) => (
+              <tr key={`${d.task_id}-${d.timestamp}`} style={{ borderBottom: "1px solid #222" }}>
+                <td style={tdStyle}>{d.task_id.slice(0, 12)}</td>
+                <td style={tdStyle}>{d.selected_model}</td>
+                <td style={tdStyle}>{formatReason(d)}</td>
+                <td style={tdStyle}>{d.difficulty_level}</td>
+                <td style={{ ...tdStyle, color: "#888" }}>
+                  {new Date(d.timestamp).toLocaleTimeString()}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+const thStyle: React.CSSProperties = {
+  padding: "6px 8px",
+  textAlign: "left",
+  color: "#999",
+  fontWeight: 500,
+};
+
+const tdStyle: React.CSSProperties = {
+  padding: "6px 8px",
+  color: "#e0e0e0",
+};
