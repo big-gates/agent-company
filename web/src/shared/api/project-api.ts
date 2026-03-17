@@ -1152,6 +1152,7 @@ export interface ABExperiment {
   created_at: string;
   started_at?: string;
   completed_at?: string;
+  auto_promote?: boolean;
 }
 
 export interface ExperimentListResponse {
@@ -1164,6 +1165,7 @@ export interface CreateExperimentRequest {
   model_a: string;
   model_b: string;
   traffic_split?: number;
+  auto_promote?: boolean;
 }
 
 export interface RoutingAnalyticsEntry {
@@ -1177,6 +1179,27 @@ export interface RoutingAnalyticsEntry {
 
 export interface RoutingAnalyticsResponse {
   analytics: RoutingAnalyticsEntry[];
+}
+
+export interface BudgetConfig {
+  monthly_limit_usd: number | null;
+  per_task_limit_usd: number | null;
+  alert_threshold_pct: number;
+  enforcement_mode: "soft" | "hard";
+}
+
+export interface BudgetStatus {
+  monthly_total: number;
+  monthly_limit: number | null;
+  usage_pct: number;
+  exceeded: boolean;
+  alert: boolean;
+  enforcement_mode: "soft" | "hard";
+}
+
+export interface BudgetResponse {
+  budget_config: BudgetConfig;
+  status: BudgetStatus;
 }
 
 export async function listExperiments(
@@ -1243,6 +1266,39 @@ export async function getRoutingAnalytics(
   const encoded = encodeURIComponent(projectId);
   return await requestRuntimeJson<RoutingAnalyticsResponse>(
     `/api/v1/projects/${encoded}/routing/analytics`,
+  );
+}
+
+export async function getBudget(projectId: string): Promise<BudgetResponse> {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<BudgetResponse>(
+    `/api/v1/projects/${encoded}/budget`,
+  );
+}
+
+export async function updateBudget(
+  projectId: string,
+  config: BudgetConfig,
+): Promise<BudgetResponse> {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<BudgetResponse>(
+    `/api/v1/projects/${encoded}/budget`,
+    {
+      method: "PUT",
+      body: JSON.stringify(config),
+    },
+  );
+}
+
+export async function toggleExperimentAutoPromote(
+  projectId: string,
+  experimentId: string,
+): Promise<{ experiment: ABExperiment }> {
+  const encoded = encodeURIComponent(projectId);
+  const expEncoded = encodeURIComponent(experimentId);
+  return await requestRuntimeJson<{ experiment: ABExperiment }>(
+    `/api/v1/projects/${encoded}/experiments/${expEncoded}/auto-promote`,
+    { method: "POST" },
   );
 }
 

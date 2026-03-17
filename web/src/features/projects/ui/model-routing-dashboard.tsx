@@ -173,6 +173,23 @@ export function ModelRoutingDashboard({ projectId }: ModelRoutingDashboardProps)
           >
             {healthCheckMutation.isPending ? "Checking..." : "Check Health"}
           </button>
+          <label style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "6px",
+            color: "#e0e0e0",
+            fontSize: "12px",
+            cursor: "pointer",
+          }}>
+            <input
+              type="checkbox"
+              checked={false}
+              onChange={() => {}}
+              title="Auto-apply routing recommendations (coming soon)"
+              disabled
+            />
+            Auto-apply
+          </label>
           <button
             onClick={() => {
               resetForm();

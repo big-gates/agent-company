@@ -186,6 +186,14 @@ fn project_routes() -> Router<AppState> {
             post(stop_experiment),
         )
         .route(
+            "/{project_id}/experiments/{experiment_id}/auto-promote",
+            post(toggle_auto_promote),
+        )
+        .route(
+            "/{project_id}/budget",
+            get(get_budget).put(update_budget),
+        )
+        .route(
             "/{project_id}/routing/analytics",
             get(get_routing_analytics),
         )
@@ -2814,6 +2822,8 @@ struct CreateExperimentRequest {
     model_b: String,
     #[serde(default = "default_traffic_split")]
     traffic_split: f64,
+    #[serde(default)]
+    auto_promote: bool,
 }
 
 fn default_traffic_split() -> f64 {
@@ -2859,6 +2869,7 @@ async fn create_experiment(
         created_at: Utc::now(),
         started_at: None,
         completed_at: None,
+        auto_promote: req.auto_promote,
     };
 
     match crate::application::usecases::task_execution::ab_experiment::save_experiment(
@@ -3003,5 +3014,110 @@ async fn get_routing_analytics(
                 Json(json!({ "error": e.to_string() })),
             )
         }
+    }
+}
+
+async fn toggle_auto_promote(
+    State(state): State<AppState>,
+    Path((project_id, experiment_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    use crate::application::usecases::task_execution::ab_experiment;
+
+    match ab_experiment::get_experiment(state.project_service.base_dir(), &project_id, &experiment_id).await {
+        Ok(Some(mut exp)) => {
+            exp.auto_promote = !exp.auto_promote;
+            match ab_experiment::save_experiment(state.project_service.base_dir(), &project_id, &exp).await {
+                Ok(()) => (StatusCode::OK, Json(json!({ "experiment": exp }))),
+                Err(e) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                ),
+            }
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Experiment not found" })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn get_budget(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> impl IntoResponse {
+    let store = ProjectStore::new(state.project_service.base_dir().clone());
+    match store.get_project(&project_id).await {
+        Ok(Some(project)) => {
+            let budget_config = project.settings.budget_config.clone().unwrap_or_default();
+            match state.project_service.cost_tracker().check_budget(&project_id, &budget_config).await {
+                Ok(status) => (
+                    StatusCode::OK,
+                    Json(json!({
+                        "budget_config": budget_config,
+                        "status": status,
+                    })),
+                ),
+                Err(e) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })) as Json<serde_json::Value>,
+                ),
+            }
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Project not found" })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn update_budget(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Json(budget): Json<crate::domain::project::entities::BudgetConfig>,
+) -> impl IntoResponse {
+    let store = ProjectStore::new(state.project_service.base_dir().clone());
+    match store.get_project(&project_id).await {
+        Ok(Some(mut project)) => {
+            project.settings.budget_config = Some(budget);
+            project.updated_at = Utc::now();
+            match store.save_project(&project).await {
+                Ok(()) => {
+                    let budget_config = project.settings.budget_config.clone().unwrap_or_default();
+                    match state.project_service.cost_tracker().check_budget(&project_id, &budget_config).await {
+                        Ok(status) => (
+                            StatusCode::OK,
+                            Json(json!({
+                                "budget_config": budget_config,
+                                "status": status,
+                            })),
+                        ),
+                        Err(e) => (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({ "error": e.to_string() })) as Json<serde_json::Value>,
+                        ),
+                    }
+                }
+                Err(e) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                ),
+            }
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Project not found" })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }

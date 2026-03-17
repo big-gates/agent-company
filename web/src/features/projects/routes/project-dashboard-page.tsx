@@ -52,6 +52,8 @@ import { PerformanceMetrics } from "../ui/performance-metrics";
 import { BenchmarkResults } from "../ui/benchmark-results";
 import { ModelRoutingDashboard } from "../ui/model-routing-dashboard";
 import { ShadowDashboard } from "../ui/shadow-dashboard";
+import { ExperimentPanel } from "../ui/experiment-panel";
+import { BudgetPanel } from "../ui/budget-panel";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -1782,6 +1784,14 @@ export function ProjectDashboardPage() {
 
       <CollapsibleSection title="Shadow Mode">
         <ShadowDashboard projectId={safeProjectId} />
+      </CollapsibleSection>
+
+      <CollapsibleSection title="A/B Experiments">
+        <ExperimentPanel projectId={safeProjectId} />
+      </CollapsibleSection>
+
+      <CollapsibleSection title="Budget Management">
+        <BudgetPanel projectId={safeProjectId} />
       </CollapsibleSection>
 
       <CollapsibleSection title="Benchmarks">

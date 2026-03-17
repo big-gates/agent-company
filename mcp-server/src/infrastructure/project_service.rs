@@ -1244,6 +1244,53 @@ impl ProjectService {
             "task difficulty scored"
         );
 
+        // Budget check: verify project hasn't exceeded budget limits
+        if let Some(ref proj) = project {
+            if let Some(ref budget) = proj.settings.budget_config {
+                if let Ok(status) = self.cost_tracker.check_budget(project_id, budget).await {
+                    if status.alert {
+                        tracing::warn!(
+                            project_id = %project_id,
+                            usage_pct = status.usage_pct,
+                            "Budget alert threshold reached"
+                        );
+                        let _ = self.ws_tx.send(serde_json::json!({
+                            "type": "budget:warning",
+                            "project_id": project_id,
+                            "usage_pct": status.usage_pct,
+                            "monthly_total": status.monthly_total,
+                        }).to_string());
+                    }
+                    if status.exceeded {
+                        match budget.enforcement_mode {
+                            BudgetEnforcementMode::Hard => {
+                                tracing::error!(
+                                    project_id = %project_id,
+                                    "Budget exceeded (hard mode) — blocking task execution"
+                                );
+                                task.status = TaskStatus::Failed;
+                                task.result = Some(TaskResult {
+                                    summary: "Budget exceeded — task blocked by hard enforcement".into(),
+                                    files_changed: vec![],
+                                    stdout_excerpt: None,
+                                    duration_sec: 0,
+                                    trajectory: vec![],
+                                });
+                                let _ = task_store.save_task(&task).await;
+                                return Ok(None);
+                            }
+                            BudgetEnforcementMode::Soft => {
+                                tracing::warn!(
+                                    project_id = %project_id,
+                                    "Budget exceeded (soft mode) — continuing with warning"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // A/B experiment: check if there's a running experiment for this category
         let ab_model_override = if let Some(cat) = task.category.as_deref() {
             match ab_experiment::find_running_experiment(&self.base_dir, project_id, cat).await {
@@ -1410,13 +1457,30 @@ impl ProjectService {
                         task_id: task_id.clone(),
                         model_used: model_used.to_string(),
                         is_model_b: is_b,
-                        quality_score: if task.status == TaskStatus::Completed { 0.8 } else { 0.2 },
+                        quality_score: match task.status {
+                            TaskStatus::Completed => if task.retry_count == 0 { 0.9 } else { 0.8 },
+                            TaskStatus::WaitingForInput => 0.5,
+                            _ => 0.2,
+                        },
                         latency_ms: (duration_sec * 1000) as f64,
                         cost_usd,
                         timestamp: Utc::now(),
                     };
                     if let Err(e) = ab_experiment::save_observation(&self.base_dir, project_id, &obs).await {
                         tracing::warn!(error = %e, "Failed to record A/B experiment observation");
+                    }
+
+                    // Recompute metrics and check auto-promote
+                    if let Ok(Some(mut exp)) = ab_experiment::get_experiment(&self.base_dir, project_id, exp_id).await {
+                        let _ = ab_experiment::recompute_metrics(&self.base_dir, project_id, &mut exp).await;
+                        if ab_experiment::auto_complete_if_significant(&mut exp) {
+                            tracing::info!(
+                                experiment_id = %exp.id,
+                                winner = ?exp.metrics.winner,
+                                "A/B experiment auto-promoted"
+                            );
+                        }
+                        let _ = ab_experiment::save_experiment(&self.base_dir, project_id, &exp).await;
                     }
                 }
 

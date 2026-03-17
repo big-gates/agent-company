@@ -48,6 +48,12 @@ pub struct ProjectSettings {
     /// Shadow mode config for Phase D model comparison
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow_mode: Option<ShadowModeConfig>,
+    /// Budget configuration for cost management
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_config: Option<BudgetConfig>,
+    /// Auto-apply routing recommendations from shadow analysis
+    #[serde(default)]
+    pub auto_apply_recommendations: bool,
 }
 
 fn default_risk_threshold() -> f64 {
@@ -67,6 +73,8 @@ impl Default for ProjectSettings {
             auto_execution_policy: AutoExecutionPolicy::default(),
             github_config: None,
             shadow_mode: None,
+            budget_config: None,
+            auto_apply_recommendations: false,
         }
     }
 }
@@ -155,6 +163,37 @@ pub struct ShadowModeConfig {
     /// Provider config for the shadow model
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow_provider_config: Option<ProviderConfig>,
+}
+
+// ---------------------------------------------------------------------------
+// BudgetConfig
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BudgetConfig {
+    pub monthly_limit_usd: Option<f64>,
+    pub per_task_limit_usd: Option<f64>,
+    pub alert_threshold_pct: f64,
+    pub enforcement_mode: BudgetEnforcementMode,
+}
+
+impl Default for BudgetConfig {
+    fn default() -> Self {
+        Self {
+            monthly_limit_usd: None,
+            per_task_limit_usd: None,
+            alert_threshold_pct: 0.8,
+            enforcement_mode: BudgetEnforcementMode::Soft,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetEnforcementMode {
+    Soft,
+    Hard,
 }
 
 // ---------------------------------------------------------------------------

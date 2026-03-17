@@ -65,6 +65,9 @@ pub struct ABExperiment {
     pub started_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_at: Option<DateTime<Utc>>,
+    /// Auto-promote winner when statistically significant
+    #[serde(default)]
+    pub auto_promote: bool,
 }
 
 /// Record of a single task observation within an experiment.
@@ -256,6 +259,27 @@ pub async fn recompute_metrics(
     Ok(())
 }
 
+/// If auto_promote is enabled and experiment reaches significance, auto-complete it.
+pub fn auto_complete_if_significant(experiment: &mut ABExperiment) -> bool {
+    if !experiment.auto_promote {
+        return false;
+    }
+    if experiment.status != ExperimentStatus::Running {
+        return false;
+    }
+    if experiment.metrics.total_tasks < 30 {
+        return false;
+    }
+    if let Some(p) = experiment.metrics.p_value {
+        if p < 0.05 && experiment.metrics.winner.is_some() {
+            experiment.status = ExperimentStatus::Completed;
+            experiment.completed_at = Some(chrono::Utc::now());
+            return true;
+        }
+    }
+    false
+}
+
 /// Find a running experiment for a given task category.
 pub async fn find_running_experiment(
     base_dir: &PathBuf,
@@ -316,6 +340,7 @@ mod tests {
             created_at: Utc::now(),
             started_at: Some(Utc::now()),
             completed_at: None,
+            auto_promote: false,
         };
 
         save_experiment(&tmp, project_id, &exp).await.unwrap();
@@ -361,6 +386,7 @@ mod tests {
             created_at: Utc::now(),
             started_at: None,
             completed_at: None,
+            auto_promote: false,
         };
         assert_ne!(exp.status, ExperimentStatus::Running);
     }

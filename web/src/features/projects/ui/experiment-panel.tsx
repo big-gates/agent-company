@@ -5,6 +5,7 @@ import {
   createExperiment,
   startExperiment,
   stopExperiment,
+  toggleExperimentAutoPromote,
 } from "@/shared/api/project-api";
 import type {
   ABExperiment,
@@ -33,6 +34,7 @@ export function ExperimentPanel({ projectId }: ExperimentPanelProps) {
     model_a: "",
     model_b: "",
     traffic_split: 0.5,
+    auto_promote: false,
   });
 
   const experimentsQuery = useQuery({
@@ -48,7 +50,7 @@ export function ExperimentPanel({ projectId }: ExperimentPanelProps) {
         queryKey: projectQueryKeys.experiments.all(projectId),
       });
       setShowForm(false);
-      setFormData({ name: "", category: "", model_a: "", model_b: "", traffic_split: 0.5 });
+      setFormData({ name: "", category: "", model_a: "", model_b: "", traffic_split: 0.5, auto_promote: false });
     },
   });
 
@@ -63,6 +65,16 @@ export function ExperimentPanel({ projectId }: ExperimentPanelProps) {
 
   const stopMutation = useMutation({
     mutationFn: (experimentId: string) => stopExperiment(projectId, experimentId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.experiments.all(projectId),
+      });
+    },
+  });
+
+  const autoPromoteMutation = useMutation({
+    mutationFn: (experimentId: string) =>
+      toggleExperimentAutoPromote(projectId, experimentId),
     onSuccess: () => {
       queryClient.invalidateQueries({
         queryKey: projectQueryKeys.experiments.all(projectId),
@@ -223,6 +235,14 @@ export function ExperimentPanel({ projectId }: ExperimentPanelProps) {
                 style={{ width: "100%" }}
               />
             </div>
+            <label style={{ display: "flex", alignItems: "center", gap: "8px", color: "#e0e0e0", fontSize: "13px" }}>
+              <input
+                type="checkbox"
+                checked={formData.auto_promote}
+                onChange={(e) => setFormData((d) => ({ ...d, auto_promote: e.target.checked }))}
+              />
+              Auto-promote winner
+            </label>
           </div>
           <div style={{ marginTop: "12px", display: "flex", gap: "8px" }}>
             <button
@@ -292,6 +312,18 @@ export function ExperimentPanel({ projectId }: ExperimentPanelProps) {
                   <span style={{ marginLeft: "8px", color: "#888", fontSize: "12px" }}>
                     [{exp.category}]
                   </span>
+                  {exp.auto_promote && (
+                    <span style={{
+                      marginLeft: "8px",
+                      padding: "2px 8px",
+                      borderRadius: "4px",
+                      fontSize: "11px",
+                      background: "#6b4a2a22",
+                      color: "#ffb347",
+                    }}>
+                      auto-promote
+                    </span>
+                  )}
                 </div>
                 <div style={{ display: "flex", gap: "6px" }}>
                   {exp.status === "draft" && (
@@ -326,6 +358,23 @@ export function ExperimentPanel({ projectId }: ExperimentPanelProps) {
                       }}
                     >
                       Stop
+                    </button>
+                  )}
+                  {(exp.status === "running" || exp.status === "draft") && (
+                    <button
+                      onClick={() => autoPromoteMutation.mutate(exp.id)}
+                      disabled={autoPromoteMutation.isPending}
+                      style={{
+                        padding: "3px 10px",
+                        background: exp.auto_promote ? "#6b4a2a" : "transparent",
+                        color: exp.auto_promote ? "#ffb347" : "#999",
+                        border: "1px solid #555",
+                        borderRadius: "4px",
+                        cursor: "pointer",
+                        fontSize: "12px",
+                      }}
+                    >
+                      {exp.auto_promote ? "Auto ✓" : "Auto"}
                     </button>
                   )}
                 </div>

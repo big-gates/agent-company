@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -51,6 +51,16 @@ pub struct ModelCost {
     pub tokens_out: u64,
     pub request_count: u64,
     pub avg_latency_ms: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BudgetStatus {
+    pub monthly_total: f64,
+    pub monthly_limit: Option<f64>,
+    pub usage_pct: f64,
+    pub exceeded: bool,
+    pub alert: bool,
+    pub enforcement_mode: crate::domain::project::entities::BudgetEnforcementMode,
 }
 
 // ---------------------------------------------------------------------------
@@ -175,6 +185,47 @@ impl CostTracker {
     pub async fn get_by_model(&self, project_id: &str) -> Result<Vec<ModelCost>> {
         let summary = self.get_summary(project_id).await?;
         Ok(summary.by_model.into_values().collect())
+    }
+
+    /// Get total cost for the current month for a project.
+    pub async fn get_monthly_total(&self, project_id: &str) -> Result<f64> {
+        let records = self.read_records(project_id).await?;
+        let now = chrono::Utc::now();
+        let month_start = now
+            .date_naive()
+            .with_day(1)
+            .unwrap_or(now.date_naive());
+        let total = records
+            .iter()
+            .filter(|r| r.timestamp.date_naive() >= month_start)
+            .map(|r| r.cost_usd)
+            .sum();
+        Ok(total)
+    }
+
+    /// Check budget status for a project.
+    pub async fn check_budget(
+        &self,
+        project_id: &str,
+        budget: &crate::domain::project::entities::BudgetConfig,
+    ) -> Result<BudgetStatus> {
+        let monthly_total = self.get_monthly_total(project_id).await?;
+        let monthly_limit = budget.monthly_limit_usd.unwrap_or(f64::MAX);
+        let usage_pct = if monthly_limit > 0.0 {
+            monthly_total / monthly_limit
+        } else {
+            0.0
+        };
+        let exceeded = monthly_total >= monthly_limit;
+        let alert = usage_pct >= budget.alert_threshold_pct;
+        Ok(BudgetStatus {
+            monthly_total,
+            monthly_limit: budget.monthly_limit_usd,
+            usage_pct,
+            exceeded,
+            alert,
+            enforcement_mode: budget.enforcement_mode.clone(),
+        })
     }
 }
 
