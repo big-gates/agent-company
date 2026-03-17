@@ -5,6 +5,8 @@ import {
   getShadowRecommendations,
   applyShadowRecommendation,
   dismissShadowRecommendation,
+  getProject,
+  updateProject,
 } from "@/shared/api/project-api";
 import type {
   ShadowResult,
@@ -317,6 +319,28 @@ function RecommendationsPanel({ projectId }: { projectId: string }) {
 }
 
 export function ShadowDashboard({ projectId }: ShadowDashboardProps) {
+  const queryClient = useQueryClient();
+
+  const projectQuery = useQuery({
+    queryKey: projectQueryKeys.projects.detail(projectId),
+    queryFn: () => getProject(projectId),
+  });
+
+  const sampleRateMutation = useMutation({
+    mutationFn: (rate: number) => {
+      const current = projectQuery.data?.settings?.shadow_mode;
+      if (!current) return Promise.resolve(null);
+      return updateProject(projectId, {
+        settings: {
+          shadow_mode: { ...current, sample_rate: rate },
+        },
+      } as Record<string, unknown>);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: projectQueryKeys.projects.detail(projectId) });
+    },
+  });
+
   const { data, isLoading } = useQuery({
     queryKey: projectQueryKeys.shadow.results(projectId),
     queryFn: () => getShadowResults(projectId),
@@ -367,6 +391,25 @@ export function ShadowDashboard({ projectId }: ShadowDashboardProps) {
         </span>
         <span style={{ color: "#888", fontSize: "12px" }}>
           {results.length} shadow runs | Avg quality: {avgQuality.toFixed(2)}
+        </span>
+      </div>
+
+      {/* Sample Rate Control */}
+      <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+        <label style={{ color: "#aaa", fontSize: "12px", minWidth: "100px" }}>
+          Shadow Sample Rate: {((projectQuery.data?.settings?.shadow_mode?.sample_rate ?? 0.1) * 100).toFixed(0)}%
+        </label>
+        <input
+          type="range"
+          min="0"
+          max="1"
+          step="0.05"
+          value={projectQuery.data?.settings?.shadow_mode?.sample_rate ?? 0.1}
+          onChange={(e) => sampleRateMutation.mutate(parseFloat(e.target.value))}
+          style={{ width: "200px" }}
+        />
+        <span style={{ color: "#888", fontSize: "11px" }}>
+          {((projectQuery.data?.settings?.shadow_mode?.sample_rate ?? 0.1) * 100).toFixed(0)}% of tasks
         </span>
       </div>
 

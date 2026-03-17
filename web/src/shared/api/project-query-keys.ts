@@ -121,6 +121,12 @@ export const projectQueryKeys = {
   routingAnalytics: {
     all: (projectId: string) =>
       ["projects", projectId, "routing", "analytics"] as const,
+    timeseries: (projectId: string) =>
+      ["projects", projectId, "routing", "analytics", "timeseries"] as const,
+  },
+  appliedRecommendations: {
+    all: (projectId: string) =>
+      ["projects", projectId, "shadow", "recommendations", "applied"] as const,
   },
   budget: {
     status: (projectId: string) =>

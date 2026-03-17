@@ -393,6 +393,33 @@ export function ExperimentPanel({ projectId }: ExperimentPanelProps) {
               </div>
 
               {renderMetricsComparison(exp)}
+              {/* Progress bar */}
+              {exp.status === "running" && (
+                <div style={{ marginTop: "8px" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px", color: "#888", marginBottom: "4px" }}>
+                    <span>{exp.metrics.total_tasks}/60 samples ({Math.min((exp.metrics.total_tasks / 60) * 100, 100).toFixed(0)}%)</span>
+                    {exp.metrics.total_tasks < 60 && (
+                      <span>{60 - exp.metrics.total_tasks} remaining</span>
+                    )}
+                  </div>
+                  <div style={{ height: "4px", background: "#333", borderRadius: "2px" }}>
+                    <div
+                      style={{
+                        height: "100%",
+                        width: `${Math.min((exp.metrics.total_tasks / 60) * 100, 100)}%`,
+                        background: exp.metrics.total_tasks >= 60 ? "#4caf50" : "#7eb8ff",
+                        borderRadius: "2px",
+                        transition: "width 0.3s ease",
+                      }}
+                    />
+                  </div>
+                  {exp.metrics.p_value != null && (
+                    <div style={{ marginTop: "4px", fontSize: "11px", color: "#888" }}>
+                      Current p-value: <span style={{ color: exp.metrics.p_value < 0.05 ? "#4caf50" : "#ff9800" }}>{exp.metrics.p_value.toFixed(4)}</span>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           ))}
         </div>

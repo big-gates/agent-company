@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tracing::error;
 
+use crate::infrastructure::cost_tracker::CostTracker;
 use crate::{
     adapters::outbound::persistence::{
         agent_store::AgentStore, department_store::DepartmentStore, project_store::ProjectStore,
@@ -200,6 +201,18 @@ fn project_routes() -> Router<AppState> {
         .route(
             "/{project_id}/routing/analytics",
             get(get_routing_analytics),
+        )
+        .route(
+            "/{project_id}/routing/analytics/timeseries",
+            get(get_routing_timeseries),
+        )
+        .route(
+            "/{project_id}/shadow/recommendations/{rec_id}/rollback",
+            post(rollback_recommendation),
+        )
+        .route(
+            "/{project_id}/shadow/recommendations/applied",
+            get(get_applied_recommendations),
         )
 }
 
@@ -2885,7 +2898,21 @@ async fn get_experiment_detail(
                 &mut exp,
             )
             .await;
-            (StatusCode::OK, Json(json!({ "experiment": exp })))
+            {
+                let total_samples = exp.metrics.total_tasks;
+                let min_required: u64 = 60;
+                let progress_pct = ((total_samples as f64 / min_required as f64) * 100.0).min(100.0);
+                let estimated_remaining = if total_samples < min_required { min_required - total_samples } else { 0 };
+                (StatusCode::OK, Json(json!({
+                    "experiment": exp,
+                    "progress": {
+                        "total_samples": total_samples,
+                        "min_required": min_required,
+                        "progress_pct": progress_pct,
+                        "estimated_remaining": estimated_remaining,
+                    }
+                })))
+            }
         }
         Ok(None) => (
             StatusCode::NOT_FOUND,
@@ -3139,5 +3166,102 @@ async fn update_budget(
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
         ),
+    }
+}
+
+#[derive(Deserialize)]
+struct TimeseriesQuery {
+    #[serde(default = "default_timeseries_days")]
+    days: u32,
+}
+
+fn default_timeseries_days() -> u32 {
+    30
+}
+
+async fn get_routing_timeseries(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Query(query): Query<TimeseriesQuery>,
+) -> impl IntoResponse {
+    let tracker = CostTracker::new(state.project_service.base_dir().to_path_buf());
+    match tracker.get_time_series(&project_id, query.days).await {
+        Ok(series) => (StatusCode::OK, Json(json!({ "series": series }))),
+        Err(e) => {
+            error!("get routing timeseries: {e}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        }
+    }
+}
+
+async fn rollback_recommendation(
+    State(state): State<AppState>,
+    Path((project_id, rec_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    use crate::application::usecases::task_execution::routing_recommendation as rr;
+
+    let base_dir = state.project_service.base_dir();
+
+    let records = match rr::read_applied_records(base_dir, &project_id).await {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            );
+        }
+    };
+
+    let record = records.iter().find(|r| r.recommendation_id == rec_id && r.reverted_at.is_none());
+    let Some(record) = record else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Applied recommendation not found or already reverted" })),
+        );
+    };
+
+    let store = ProjectStore::new(base_dir.to_path_buf());
+    match store.get_project(&project_id).await {
+        Ok(Some(mut proj)) => {
+            rr::revert_recommendation_in_settings(&mut proj.settings, record);
+            if let Err(e) = store.save_project(&proj).await {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                );
+            }
+            let _ = rr::mark_reverted(base_dir, &project_id, &rec_id).await;
+            let _ = rr::update_recommendation_status(base_dir, &project_id, &rec_id, rr::RecommendationStatus::Pending).await;
+            (StatusCode::OK, Json(json!({ "status": "reverted" })))
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Project not found" })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn get_applied_recommendations(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> impl IntoResponse {
+    use crate::application::usecases::task_execution::routing_recommendation as rr;
+
+    match rr::read_applied_records(state.project_service.base_dir(), &project_id).await {
+        Ok(records) => (StatusCode::OK, Json(json!({ "records": records }))),
+        Err(e) => {
+            error!("get applied recommendations: {e}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        }
     }
 }

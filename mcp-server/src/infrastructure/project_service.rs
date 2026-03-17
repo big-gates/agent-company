@@ -1333,6 +1333,43 @@ impl ProjectService {
             }
         }
 
+        // Routing optimizer: if enabled, use cost/quality profiles to select best model
+        let model_override = if let Some(ref proj) = project {
+            if proj.settings.optimizer_enabled {
+                if let Some(ref rule) = routing_rule {
+                    if rule.cost_weight > 0.0 {
+                        match self.cost_tracker.get_model_profiles(project_id, 7).await {
+                            Ok(profiles) if !profiles.is_empty() => {
+                                use crate::application::usecases::task_execution::routing_optimizer::RoutingOptimizer;
+                                match RoutingOptimizer::optimize_route(rule, &profiles, &difficulty.level.to_string()) {
+                                    Some(optimized) => {
+                                        tracing::info!(
+                                            task_id = %task.id,
+                                            model = %optimized.model_id,
+                                            score = optimized.score,
+                                            "Optimizer selected model: {}",
+                                            optimized.reasoning
+                                        );
+                                        Some(optimized.model_id)
+                                    }
+                                    None => model_override,
+                                }
+                            }
+                            _ => model_override,
+                        }
+                    } else {
+                        model_override
+                    }
+                } else {
+                    model_override
+                }
+            } else {
+                model_override
+            }
+        } else {
+            model_override
+        };
+
         // A/B experiment: check if there's a running experiment for this category
         let ab_model_override = if let Some(cat) = task.category.as_deref() {
             match ab_experiment::find_running_experiment(&self.base_dir, project_id, cat).await {
@@ -1564,6 +1601,21 @@ impl ProjectService {
                 if let Some(ref proj) = project {
                     if let Some(ref shadow_cfg) = proj.settings.shadow_mode {
                         if shadow_cfg.enabled {
+                            // Shadow sampling: only run shadow on a fraction of tasks
+                            let should_shadow = {
+                                let nanos = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .unwrap_or_default()
+                                    .subsec_nanos();
+                                (nanos % 10000) as f64 / 10000.0 < shadow_cfg.sample_rate
+                            };
+                            if !should_shadow {
+                                tracing::debug!(
+                                    task_id = %task.id,
+                                    sample_rate = shadow_cfg.sample_rate,
+                                    "Shadow execution skipped (sampling)"
+                                );
+                            } else {
                             let shadow_provider: Arc<dyn crate::application::ports::model_provider::ModelProvider> =
                                 if let Some(ref pcfg) = shadow_cfg.shadow_provider_config {
                                     match HttpProvider::from_provider_config(pcfg) {
@@ -1633,6 +1685,17 @@ impl ProjectService {
                                                         for rec in &recs {
                                                             if rec.status == rr::RecommendationStatus::Pending {
                                                                 rr::apply_recommendation_to_settings(&mut proj.settings, rec);
+                                                                // Save applied record for rollback
+                                                                let applied_record = rr::AppliedRecommendationRecord {
+                                                                    recommendation_id: rec.id.clone(),
+                                                                    category: rec.category.clone(),
+                                                                    previous_model: rec.current_primary.clone(),
+                                                                    new_model: rec.recommended_model.clone(),
+                                                                    applied_at: chrono::Utc::now(),
+                                                                    reverted_at: None,
+                                                                    quality_before: rec.evidence.primary_avg_quality,
+                                                                };
+                                                                let _ = rr::save_applied_record(&base_dir, &project_id, &applied_record).await;
                                                                 let _ = rr::update_recommendation_status(
                                                                     &base_dir, &project_id, &rec.id, rr::RecommendationStatus::Applied,
                                                                 ).await;
@@ -1658,6 +1721,7 @@ impl ProjectService {
                                     }
                                 }
                             });
+                            } // end else should_shadow
                         }
                     }
                 }

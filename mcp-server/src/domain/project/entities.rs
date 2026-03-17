@@ -54,6 +54,9 @@ pub struct ProjectSettings {
     /// Auto-apply routing recommendations from shadow analysis
     #[serde(default)]
     pub auto_apply_recommendations: bool,
+    /// Enable routing optimizer for cost-aware model selection
+    #[serde(default)]
+    pub optimizer_enabled: bool,
 }
 
 fn default_risk_threshold() -> f64 {
@@ -75,6 +78,7 @@ impl Default for ProjectSettings {
             shadow_mode: None,
             budget_config: None,
             auto_apply_recommendations: false,
+            optimizer_enabled: false,
         }
     }
 }
@@ -163,6 +167,13 @@ pub struct ShadowModeConfig {
     /// Provider config for the shadow model
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow_provider_config: Option<ProviderConfig>,
+    /// Fraction of tasks to shadow (0.0-1.0, default 0.1)
+    #[serde(default = "default_shadow_sample_rate")]
+    pub sample_rate: f64,
+}
+
+fn default_shadow_sample_rate() -> f64 {
+    0.1
 }
 
 // ---------------------------------------------------------------------------

@@ -228,6 +228,108 @@ pub fn apply_recommendation_to_settings(
 }
 
 // ---------------------------------------------------------------------------
+// Applied Recommendation Record (for rollback)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AppliedRecommendationRecord {
+    pub recommendation_id: String,
+    pub category: String,
+    pub previous_model: String,
+    pub new_model: String,
+    pub applied_at: DateTime<Utc>,
+    pub reverted_at: Option<DateTime<Utc>>,
+    pub quality_before: f64,
+}
+
+fn applied_history_path(base_dir: &Path, project_id: &str) -> std::path::PathBuf {
+    base_dir
+        .join("projects")
+        .join(project_id)
+        .join("shadow-logs")
+        .join("applied-history.jsonl")
+}
+
+pub async fn save_applied_record(
+    base_dir: &Path,
+    project_id: &str,
+    record: &AppliedRecommendationRecord,
+) -> Result<()> {
+    let path = applied_history_path(base_dir, project_id);
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let line = serde_json::to_string(record)? + "\n";
+    let mut file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .await?;
+    use tokio::io::AsyncWriteExt;
+    file.write_all(line.as_bytes()).await?;
+    Ok(())
+}
+
+pub async fn read_applied_records(
+    base_dir: &Path,
+    project_id: &str,
+) -> Result<Vec<AppliedRecommendationRecord>> {
+    let path = applied_history_path(base_dir, project_id);
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let content = tokio::fs::read_to_string(&path).await?;
+    let mut records = Vec::new();
+    for line in content.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Ok(r) = serde_json::from_str::<AppliedRecommendationRecord>(line) {
+            records.push(r);
+        }
+    }
+    Ok(records)
+}
+
+pub async fn mark_reverted(
+    base_dir: &Path,
+    project_id: &str,
+    recommendation_id: &str,
+) -> Result<Option<AppliedRecommendationRecord>> {
+    let mut records = read_applied_records(base_dir, project_id).await?;
+    let mut found = None;
+    for rec in &mut records {
+        if rec.recommendation_id == recommendation_id && rec.reverted_at.is_none() {
+            rec.reverted_at = Some(Utc::now());
+            found = Some(rec.clone());
+            break;
+        }
+    }
+    if found.is_some() {
+        // Rewrite the file
+        let path = applied_history_path(base_dir, project_id);
+        let mut content = String::new();
+        for rec in &records {
+            content.push_str(&serde_json::to_string(rec)?);
+            content.push('\n');
+        }
+        tokio::fs::write(&path, content.as_bytes()).await?;
+    }
+    Ok(found)
+}
+
+/// Revert a recommendation: restore previous model as preferred, current as fallback
+pub fn revert_recommendation_in_settings(
+    settings: &mut crate::domain::project::entities::ProjectSettings,
+    record: &AppliedRecommendationRecord,
+) {
+    if let Some(rule) = settings.model_routing.get_mut(&record.category) {
+        rule.preferred_model = record.previous_model.clone();
+        rule.fallback_model = Some(record.new_model.clone());
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
@@ -371,5 +473,33 @@ mod tests {
 
         let loaded = read_recommendations(base, project_id).await.expect("load");
         assert_eq!(loaded[0].status, RecommendationStatus::Applied);
+    }
+
+    #[tokio::test]
+    async fn save_and_read_applied_records() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = dir.path();
+        let project_id = "test-proj";
+
+        let record = AppliedRecommendationRecord {
+            recommendation_id: "rec-1".to_string(),
+            category: "default".to_string(),
+            previous_model: "gpt-4".to_string(),
+            new_model: "claude-3".to_string(),
+            applied_at: Utc::now(),
+            reverted_at: None,
+            quality_before: 0.7,
+        };
+
+        save_applied_record(base, project_id, &record).await.expect("save");
+        let records = read_applied_records(base, project_id).await.expect("read");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].recommendation_id, "rec-1");
+        assert!(records[0].reverted_at.is_none());
+
+        let reverted = mark_reverted(base, project_id, "rec-1").await.expect("revert");
+        assert!(reverted.is_some());
+        let records = read_applied_records(base, project_id).await.expect("read");
+        assert!(records[0].reverted_at.is_some());
     }
 }

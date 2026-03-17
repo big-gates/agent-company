@@ -14,6 +14,16 @@ export interface ModelRoutingRule {
   fallback_model?: string;
 }
 
+export interface ShadowModeConfig {
+  enabled: boolean;
+  shadow_model_id: string;
+  shadow_provider_config?: {
+    endpoint?: string;
+    api_key?: string;
+  };
+  sample_rate?: number;
+}
+
 export interface ProjectSettings {
   auto_approve_proposals: boolean;
   cross_department_sharing: boolean;
@@ -24,6 +34,8 @@ export interface ProjectSettings {
   model_routing?: Record<string, ModelRoutingRule>;
   auto_execution_policy?: AutoExecutionPolicy;
   auto_apply_recommendations?: boolean;
+  optimizer_enabled?: boolean;
+  shadow_mode?: ShadowModeConfig;
 }
 
 export interface AutoExecutionPolicy {

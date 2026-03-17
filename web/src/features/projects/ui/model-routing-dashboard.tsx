@@ -9,8 +9,12 @@ import {
   getRoutingAnalytics,
   getProject,
   updateProject,
+  getRoutingTimeSeries,
+  getAppliedRecommendations,
+  rollbackRecommendation,
 } from "@/shared/api/project-api";
-import type { ModelRoutingRule, ProviderHealthStatus } from "@/shared/api/project-api";
+import type { ModelRoutingRule, ProviderHealthStatus, AppliedRecommendationRecord } from "@/shared/api/project-api";
+import { RoutingAnalyticsChart } from "./routing-analytics-chart";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
 
 interface ModelRoutingDashboardProps {
@@ -70,6 +74,33 @@ export function ModelRoutingDashboard({ projectId }: ModelRoutingDashboardProps)
   const analyticsQuery = useQuery({
     queryKey: projectQueryKeys.routingAnalytics.all(projectId),
     queryFn: () => getRoutingAnalytics(projectId),
+  });
+
+  const timeSeriesQuery = useQuery({
+    queryKey: projectQueryKeys.routingAnalytics.timeseries(projectId),
+    queryFn: () => getRoutingTimeSeries(projectId),
+  });
+
+  const appliedQuery = useQuery({
+    queryKey: projectQueryKeys.appliedRecommendations.all(projectId),
+    queryFn: () => getAppliedRecommendations(projectId),
+  });
+
+  const rollbackMutation = useMutation({
+    mutationFn: (recId: string) => rollbackRecommendation(projectId, recId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: projectQueryKeys.appliedRecommendations.all(projectId) });
+      queryClient.invalidateQueries({ queryKey: projectQueryKeys.modelRouting.all(projectId) });
+      queryClient.invalidateQueries({ queryKey: projectQueryKeys.shadow.recommendations(projectId) });
+    },
+  });
+
+  const optimizerMutation = useMutation({
+    mutationFn: (enabled: boolean) =>
+      updateProject(projectId, { settings: { optimizer_enabled: enabled } } as Record<string, unknown>),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: projectQueryKeys.projects.detail(projectId) });
+    },
   });
 
   const upsertMutation = useMutation({
@@ -205,6 +236,22 @@ export function ModelRoutingDashboard({ projectId }: ModelRoutingDashboardProps)
               title="Auto-apply routing recommendations from shadow analysis"
             />
             Auto-apply
+          </label>
+          <label style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "6px",
+            color: "#e0e0e0",
+            fontSize: "12px",
+            cursor: "pointer",
+          }}>
+            <input
+              type="checkbox"
+              checked={projectQuery.data?.settings?.optimizer_enabled ?? false}
+              onChange={(e) => optimizerMutation.mutate(e.target.checked)}
+              title="Enable routing optimizer for cost-aware model selection"
+            />
+            Optimizer
           </label>
           <button
             onClick={() => {
@@ -494,6 +541,68 @@ export function ModelRoutingDashboard({ projectId }: ModelRoutingDashboardProps)
                     <td style={{ padding: "8px", textAlign: "right" }}>${entry.total_cost.toFixed(4)}</td>
                     <td style={{ padding: "8px", textAlign: "right" }}>{entry.avg_quality.toFixed(3)}</td>
                     <td style={{ padding: "8px", textAlign: "right" }}>{entry.avg_latency_ms.toFixed(0)}ms</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Timeseries Chart */}
+      <RoutingAnalyticsChart projectId={projectId} />
+
+      {/* Applied Recommendations History */}
+      {(appliedQuery.data?.records?.length ?? 0) > 0 && (
+        <div>
+          <h4 style={{ margin: "0 0 12px", color: "#e0e0e0" }}>Applied Recommendation History</h4>
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px", color: "#d0d0d0" }}>
+              <thead>
+                <tr style={{ borderBottom: "1px solid #444" }}>
+                  <th style={{ textAlign: "left", padding: "8px" }}>Category</th>
+                  <th style={{ textAlign: "left", padding: "8px" }}>Previous</th>
+                  <th style={{ textAlign: "left", padding: "8px" }}>New</th>
+                  <th style={{ textAlign: "right", padding: "8px" }}>Quality Before</th>
+                  <th style={{ textAlign: "left", padding: "8px" }}>Applied</th>
+                  <th style={{ textAlign: "center", padding: "8px" }}>Status</th>
+                  <th style={{ textAlign: "right", padding: "8px" }}>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {appliedQuery.data?.records?.map((rec: AppliedRecommendationRecord) => (
+                  <tr key={rec.recommendation_id} style={{ borderBottom: "1px solid #333" }}>
+                    <td style={{ padding: "8px", fontWeight: 600 }}>{rec.category}</td>
+                    <td style={{ padding: "8px" }}>{rec.previous_model}</td>
+                    <td style={{ padding: "8px" }}>{rec.new_model}</td>
+                    <td style={{ padding: "8px", textAlign: "right" }}>{rec.quality_before.toFixed(3)}</td>
+                    <td style={{ padding: "8px", color: "#888" }}>{new Date(rec.applied_at).toLocaleDateString()}</td>
+                    <td style={{ padding: "8px", textAlign: "center" }}>
+                      {rec.reverted_at ? (
+                        <span style={{ color: "#ff9800", fontSize: "11px" }}>Reverted</span>
+                      ) : (
+                        <span style={{ color: "#7effab", fontSize: "11px" }}>Active</span>
+                      )}
+                    </td>
+                    <td style={{ padding: "8px", textAlign: "right" }}>
+                      {!rec.reverted_at && (
+                        <button
+                          onClick={() => rollbackMutation.mutate(rec.recommendation_id)}
+                          disabled={rollbackMutation.isPending}
+                          style={{
+                            padding: "3px 8px",
+                            background: "#6b2a2a",
+                            color: "#ff6b6b",
+                            border: "none",
+                            borderRadius: "4px",
+                            cursor: "pointer",
+                            fontSize: "12px",
+                          }}
+                        >
+                          Rollback
+                        </button>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>

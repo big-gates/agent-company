@@ -57,6 +57,16 @@ pub struct ModelCost {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TimeSeriesPoint {
+    pub date: String,
+    pub model_id: String,
+    pub avg_cost: f64,
+    pub avg_quality: f64,
+    pub avg_latency_ms: f64,
+    pub task_count: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BudgetStatus {
     pub monthly_total: f64,
     pub monthly_limit: Option<f64>,
@@ -246,6 +256,64 @@ impl CostTracker {
         })
     }
 
+    /// Get model profiles aggregated from the last N days of records.
+    pub async fn get_model_profiles(&self, project_id: &str, days: u32) -> Result<Vec<crate::application::usecases::task_execution::routing_optimizer::ModelProfile>> {
+        use crate::application::usecases::task_execution::routing_optimizer::ModelProfile;
+        let records = self.read_records(project_id).await?;
+        let cutoff = chrono::Utc::now() - chrono::Duration::days(days as i64);
+        let recent: Vec<_> = records.into_iter().filter(|r| r.timestamp >= cutoff).collect();
+
+        let mut by_model: HashMap<String, (f64, f64, f64, u64)> = HashMap::new(); // cost_sum, quality_sum, latency_sum, count
+        for r in &recent {
+            let entry = by_model.entry(r.model_id.clone()).or_insert((0.0, 0.0, 0.0, 0));
+            entry.0 += r.cost_usd;
+            entry.1 += r.quality_score.unwrap_or(0.5);
+            entry.2 += r.latency_ms as f64;
+            entry.3 += 1;
+        }
+
+        Ok(by_model.into_iter().map(|(model_id, (cost_sum, quality_sum, latency_sum, count))| {
+            let n = count as f64;
+            ModelProfile {
+                model_id,
+                avg_cost: cost_sum / n,
+                avg_quality: quality_sum / n,
+                avg_latency_ms: latency_sum / n,
+            }
+        }).collect())
+    }
+
+    /// Get daily time series of model metrics for the last N days.
+    pub async fn get_time_series(&self, project_id: &str, days: u32) -> Result<Vec<TimeSeriesPoint>> {
+        let records = self.read_records(project_id).await?;
+        let cutoff = chrono::Utc::now() - chrono::Duration::days(days as i64);
+        let recent: Vec<_> = records.into_iter().filter(|r| r.timestamp >= cutoff).collect();
+
+        let mut groups: HashMap<(String, String), (f64, f64, f64, u64)> = HashMap::new();
+        for r in &recent {
+            let date = r.timestamp.format("%Y-%m-%d").to_string();
+            let entry = groups.entry((date, r.model_id.clone())).or_insert((0.0, 0.0, 0.0, 0));
+            entry.0 += r.cost_usd;
+            entry.1 += r.quality_score.unwrap_or(0.5);
+            entry.2 += r.latency_ms as f64;
+            entry.3 += 1;
+        }
+
+        let mut series: Vec<TimeSeriesPoint> = groups.into_iter().map(|((date, model_id), (cost_sum, quality_sum, latency_sum, count))| {
+            let n = count as f64;
+            TimeSeriesPoint {
+                date,
+                model_id,
+                avg_cost: cost_sum / n,
+                avg_quality: quality_sum / n,
+                avg_latency_ms: latency_sum / n,
+                task_count: count,
+            }
+        }).collect();
+        series.sort_by(|a, b| a.date.cmp(&b.date).then(a.model_id.cmp(&b.model_id)));
+        Ok(series)
+    }
+
     /// Get total cost for the current month for a specific department within a project.
     pub async fn get_monthly_total_by_department(&self, project_id: &str, department_id: &str) -> Result<f64> {
         let records = self.read_records(project_id).await?;
@@ -345,6 +413,59 @@ mod tests {
         let Ok(summary) = summary else { return };
         assert_eq!(summary.total_requests, 3);
         assert!((summary.total_cost_usd - 0.03).abs() < 0.001);
+    }
+
+    #[tokio::test]
+    async fn get_model_profiles_aggregates() {
+        let dir = tempfile::tempdir().ok();
+        let Some(dir) = dir else { return };
+        let tracker = CostTracker::new(dir.path().to_path_buf());
+        for i in 0..5 {
+            let record = CostRecord {
+                task_id: format!("task-{i}"),
+                department_id: "dept-1".into(),
+                agent_id: "agent-1".into(),
+                model_id: "claude-3".into(),
+                tokens_in: 100,
+                tokens_out: 50,
+                cost_usd: 0.01,
+                latency_ms: 200,
+                timestamp: Utc::now(),
+                difficulty_level: None,
+                quality_score: Some(0.8),
+            };
+            tracker.record("proj-1", &record).await.ok();
+        }
+        let profiles = tracker.get_model_profiles("proj-1", 7).await.unwrap_or_default();
+        assert_eq!(profiles.len(), 1);
+        if let Some(p) = profiles.first() {
+            assert!((p.avg_cost - 0.01).abs() < 0.001);
+            assert!((p.avg_quality - 0.8).abs() < 0.01);
+        }
+    }
+
+    #[tokio::test]
+    async fn get_time_series_daily() {
+        let dir = tempfile::tempdir().ok();
+        let Some(dir) = dir else { return };
+        let tracker = CostTracker::new(dir.path().to_path_buf());
+        let record = CostRecord {
+            task_id: "task-1".into(),
+            department_id: "dept-1".into(),
+            agent_id: "agent-1".into(),
+            model_id: "claude-3".into(),
+            tokens_in: 100,
+            tokens_out: 50,
+            cost_usd: 0.02,
+            latency_ms: 150,
+            timestamp: Utc::now(),
+            difficulty_level: None,
+            quality_score: Some(0.9),
+        };
+        tracker.record("proj-1", &record).await.ok();
+        let series = tracker.get_time_series("proj-1", 7).await.unwrap_or_default();
+        assert_eq!(series.len(), 1);
+        assert_eq!(series[0].task_count, 1);
     }
 
     #[tokio::test]

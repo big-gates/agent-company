@@ -1313,6 +1313,68 @@ export async function toggleExperimentAutoPromote(
   );
 }
 
+// --- Routing Timeseries ---
+
+export interface TimeSeriesPoint {
+  date: string;
+  model_id: string;
+  avg_cost: number;
+  avg_quality: number;
+  avg_latency_ms: number;
+  task_count: number;
+}
+
+export interface TimeSeriesResponse {
+  series: TimeSeriesPoint[];
+}
+
+export async function getRoutingTimeSeries(
+  projectId: string,
+  days = 30,
+): Promise<TimeSeriesResponse> {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<TimeSeriesResponse>(
+    `/api/v1/projects/${encoded}/routing/analytics/timeseries?days=${days}`,
+  );
+}
+
+// --- Applied Recommendations (Rollback) ---
+
+export interface AppliedRecommendationRecord {
+  recommendation_id: string;
+  category: string;
+  previous_model: string;
+  new_model: string;
+  applied_at: string;
+  reverted_at: string | null;
+  quality_before: number;
+}
+
+export interface AppliedRecommendationsResponse {
+  records: AppliedRecommendationRecord[];
+}
+
+export async function getAppliedRecommendations(
+  projectId: string,
+): Promise<AppliedRecommendationsResponse> {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<AppliedRecommendationsResponse>(
+    `/api/v1/projects/${encoded}/shadow/recommendations/applied`,
+  );
+}
+
+export async function rollbackRecommendation(
+  projectId: string,
+  recId: string,
+): Promise<{ status: string }> {
+  const encoded = encodeURIComponent(projectId);
+  const recEncoded = encodeURIComponent(recId);
+  return await requestRuntimeJson<{ status: string }>(
+    `/api/v1/projects/${encoded}/shadow/recommendations/${recEncoded}/rollback`,
+    { method: "POST" },
+  );
+}
+
 // --- Filesystem Browse ---
 
 export interface DirectoryEntry {
