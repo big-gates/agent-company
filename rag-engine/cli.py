@@ -213,6 +213,75 @@ def search(
         console.print(f"   {preview}…\n")
 
 
+@app.command(name="ingest-code")
+def ingest_code(
+    source_dir: str = typer.Option(..., "--source-dir", "-s", help="소스 코드 디렉토리 경로"),
+    collection: str = typer.Option("code", "--collection", "-c", help="ChromaDB 컬렉션 이름"),
+) -> None:
+    """소스 코드 파일을 인덱싱하여 코드 검색용 RAG 청크를 생성합니다."""
+    from code_indexer import index_directory
+
+    console.print(f"\n[bold]RAG Engine — 코드 인덱싱[/bold]")
+    console.print(f"  소스 디렉토리: [cyan]{source_dir}[/cyan]")
+    console.print(f"  컬렉션: [cyan]{collection}[/cyan]\n")
+
+    chunks = index_directory(source_dir)
+    if not chunks:
+        console.print("[yellow]추출된 코드 청크가 없습니다.[/yellow]")
+        raise typer.Exit(0)
+
+    # Summary by language
+    lang_counts: dict[str, int] = {}
+    type_counts: dict[str, int] = {}
+    for chunk in chunks:
+        lang_counts[chunk.language] = lang_counts.get(chunk.language, 0) + 1
+        type_counts[chunk.symbol_type] = type_counts.get(chunk.symbol_type, 0) + 1
+
+    table = Table(title="코드 인덱싱 결과", show_header=True)
+    table.add_column("언어", style="cyan")
+    table.add_column("청크 수", justify="right")
+    for lang, count in sorted(lang_counts.items()):
+        table.add_row(lang, str(count))
+    table.add_section()
+    table.add_row("[bold]합계[/bold]", str(len(chunks)))
+    console.print(table)
+
+    type_table = Table(title="심볼 유형별", show_header=True)
+    type_table.add_column("유형", style="cyan")
+    type_table.add_column("수", justify="right")
+    for stype, count in sorted(type_counts.items()):
+        type_table.add_row(stype, str(count))
+    console.print(type_table)
+
+    # Convert to documents for indexing
+    documents = [chunk.to_document() for chunk in chunks]
+
+    try:
+        from src.auth import detect_embed_provider
+        from src.embedder import get_embedder, embedder_dimension
+
+        embed_provider = detect_embed_provider()
+        embed_dim = embedder_dimension(embed_provider)
+        embedder = get_embedder(embed_provider)
+
+        from src.store import VectorStore
+
+        vs = VectorStore(embed_dim, collection_name=collection)
+
+        console.print(f"\n[bold blue]임베딩 생성 중 ({len(documents)}개 청크)...[/bold blue]")
+        texts = [doc["content"] for doc in documents]
+        ids = [doc["id"] for doc in documents]
+        metadatas = [doc["metadata"] for doc in documents]
+
+        embeddings = embedder.embed_batch(texts)
+        vs.add(ids=ids, embeddings=embeddings, documents=texts, metadatas=metadatas)
+
+        console.print(f"\n[green]✓ 코드 인덱싱 완료 — {len(chunks)}개 청크 저장[/green]")
+    except Exception as e:
+        console.print(f"\n[yellow]벡터 저장 건너뜀 (임베딩 오류): {e}[/yellow]")
+        console.print(f"[green]✓ 코드 파싱 완료 — {len(chunks)}개 청크 추출[/green]")
+
+
 @app.command()
 def status() -> None:
     """인덱스 상태 및 프로바이더 정보를 출력합니다."""

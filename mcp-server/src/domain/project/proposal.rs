@@ -66,6 +66,26 @@ impl Impact {
     }
 }
 
+/// Calculate a risk score (0.0-1.0) based on proposal attributes.
+pub fn calculate_risk_score(proposal: &Proposal) -> f64 {
+    let impact_score: f64 = match proposal.estimated_impact {
+        Impact::Low => 0.1,
+        Impact::Medium => 0.4,
+        Impact::High => 0.7,
+        Impact::Critical => 0.95,
+    };
+
+    // Factor in the number of target departments
+    let dept_factor: f64 = match proposal.target_department_ids.len() {
+        0..=1 => 1.0,
+        2 => 1.1,
+        3 => 1.2,
+        _ => 1.3,
+    };
+
+    (impact_score * dept_factor).min(1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

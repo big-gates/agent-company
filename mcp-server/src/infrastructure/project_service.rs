@@ -180,6 +180,28 @@ pub struct ProjectService {
     cancel_signals: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
 }
 
+fn infer_task_category(title: &str, description: &str) -> Option<String> {
+    let text = format!("{} {}", title, description).to_ascii_lowercase();
+    let categories = [
+        ("bug", &["bug", "fix", "error", "crash", "broken", "issue"][..]),
+        ("feature", &["feature", "add", "implement", "create", "new"]),
+        ("refactor", &["refactor", "cleanup", "reorganize", "restructure"]),
+        ("test", &["test", "spec", "coverage", "assert"]),
+        ("docs", &["document", "readme", "doc", "guide", "comment"]),
+        ("devops", &["deploy", "ci", "cd", "pipeline", "docker", "kubernetes"]),
+        ("security", &["security", "auth", "permission", "vulnerability", "xss", "sql injection"]),
+        ("performance", &["performance", "optimize", "speed", "cache", "slow"]),
+        ("ui", &["ui", "ux", "design", "layout", "style", "css", "component"]),
+        ("api", &["api", "endpoint", "rest", "graphql", "webhook"]),
+    ];
+    for (cat, keywords) in &categories {
+        if keywords.iter().any(|kw| text.contains(kw)) {
+            return Some(cat.to_string());
+        }
+    }
+    None
+}
+
 impl ProjectService {
     pub fn new(base_dir: PathBuf) -> Self {
         let (ws_tx, _) = broadcast::channel(512);
@@ -896,6 +918,8 @@ impl ProjectService {
             None,
             TaskPriority::default(),
             0,
+            vec![],
+            None,
         )
         .await
     }
@@ -911,8 +935,11 @@ impl ProjectService {
         proposal_id: Option<String>,
         priority: TaskPriority,
         max_retries: u32,
+        tags: Vec<String>,
+        category: Option<String>,
     ) -> Result<Task> {
         let now = Utc::now();
+        let resolved_category = category.or_else(|| infer_task_category(&title, &description));
         let task = Task {
             id: Uuid::new_v4().to_string(),
             project_id: project_id.to_string(),
@@ -932,6 +959,8 @@ impl ProjectService {
             retry_context: None,
             interactions: vec![],
             continuation_count: 0,
+            tags,
+            category: resolved_category,
         };
 
         self.task_store()
@@ -1203,7 +1232,7 @@ impl ProjectService {
                 self.scheduler.mark_completed(&agent_id).await;
 
                 // 9. Record episode for learning
-                let _ = self
+                let episode_result = self
                     .learning
                     .record_episode(
                         project_id,
@@ -1216,6 +1245,29 @@ impl ProjectService {
                         true,
                     )
                     .await;
+
+                // 9b. Auto-review for low-risk completed tasks (autonomy level 3+)
+                if let Ok(episode) = &episode_result {
+                    if let Ok(Some(project)) = self.project_store().get_project(project_id).await {
+                        if project.settings.autonomy_level >= 3 {
+                            let task_cat = task.category.as_deref();
+                            let policy = &project.settings.auto_execution_policy;
+                            let is_allowed = task_cat
+                                .map(|c| policy.allowed_categories.iter().any(|ac| ac == c))
+                                .unwrap_or(false);
+                            if is_allowed || result.files_changed.len() <= 3 {
+                                let _ = self.learning.update_episode_feedback(
+                                    project_id, dept_id, &episode.id, true
+                                ).await;
+                                tracing::info!(
+                                    task_id = %task_id,
+                                    episode_id = %episode.id,
+                                    "auto-approved completed task (autonomy >= 3)"
+                                );
+                            }
+                        }
+                    }
+                }
 
                 // 10. Detect cross-department impacts
                 self.process_cross_department_impacts(project_id, dept_id, &dept, &result)
@@ -1259,6 +1311,7 @@ impl ProjectService {
                     files_changed: vec![],
                     stdout_excerpt: None,
                     duration_sec,
+                    trajectory: vec![],
                 };
                 let _ = self
                     .learning
@@ -1437,13 +1490,15 @@ impl ProjectService {
             };
 
             let now = Utc::now();
+            let task_title = format!("[Proposal] {}", proposal.title);
+            let resolved_category = infer_task_category(&task_title, &task_description);
             let task = Task {
                 id: Uuid::new_v4().to_string(),
                 project_id: project_id.to_string(),
                 department_id: target_dept_id.clone(),
                 proposal_id: Some(proposal_id.to_string()),
                 assigned_agent_id,
-                title: format!("[Proposal] {}", proposal.title),
+                title: task_title,
                 description: task_description,
                 status: TaskStatus::Queued,
                 priority: priority.clone(),
@@ -1456,6 +1511,8 @@ impl ProjectService {
                 retry_context: None,
                 interactions: vec![],
                 continuation_count: 0,
+                tags: vec![],
+                category: resolved_category,
             };
 
             self.task_store().save_task(&task).await?;
@@ -2364,7 +2421,16 @@ Rules:
                         if let Some(project) = project {
                             let autonomy = project.settings.autonomy_level;
                             let auto_flag = project.settings.auto_approve_proposals;
-                            if auto_flag || impact.should_auto_approve(autonomy) {
+                            let risk = crate::domain::project::proposal::calculate_risk_score(&proposal);
+                            let threshold = project.settings.risk_score_threshold;
+                            if risk > threshold {
+                                tracing::info!(
+                                    proposal_id = %proposal.id,
+                                    risk = risk,
+                                    threshold = threshold,
+                                    "proposal held for review: risk score exceeds threshold"
+                                );
+                            } else if auto_flag || impact.should_auto_approve(autonomy) {
                                 let comment = if auto_flag {
                                     "Auto-approved by auto_approve_proposals setting".to_string()
                                 } else {

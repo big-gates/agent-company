@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link } from "react-router-dom";
 import { useState } from "react";
 
@@ -8,6 +8,7 @@ import {
   getAgentMemory,
   getLearningInsights,
   getLearningStats,
+  submitEpisodeFeedback,
 } from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
 import type {
@@ -93,8 +94,30 @@ const TRAJECTORY_LABELS: Record<TrajectoryEvent["event_type"], string> = {
 // Episode Detail Panel
 // ---------------------------------------------------------------------------
 
-function EpisodeDetailPanel({ episode, onClose }: { episode: Episode; onClose: () => void }) {
-  const [feedback, setFeedback] = useState<"good" | "bad" | null>(null);
+function EpisodeDetailPanel({
+  episode,
+  onClose,
+  projectId,
+  deptId,
+}: {
+  episode: Episode;
+  onClose: () => void;
+  projectId: string;
+  deptId: string;
+}) {
+  const [feedback, setFeedback] = useState<"good" | "bad" | null>(
+    episode.patch_accepted === true ? "good" : episode.patch_accepted === false ? "bad" : null,
+  );
+  const queryClient = useQueryClient();
+  const feedbackMutation = useMutation({
+    mutationFn: (patchAccepted: boolean) =>
+      submitEpisodeFeedback(projectId, deptId, episode.id, patchAccepted),
+    onSuccess: () => {
+      queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.learning.episodes(projectId, deptId),
+      });
+    },
+  });
   const outcome = episode.outcome;
   const summary = outcome.status === "success" ? outcome.summary : outcome.reason;
   const trajectory = episode.trajectory ?? [];
@@ -253,14 +276,15 @@ function EpisodeDetailPanel({ episode, onClose }: { episode: Episode; onClose: (
           <span style={{ fontSize: "12px", color: "#94a3b8", alignSelf: "center" }}>Was this result helpful?</span>
           <button
             type="button"
-            onClick={() => setFeedback("good")}
+            onClick={() => { setFeedback("good"); feedbackMutation.mutate(true); }}
+            disabled={feedbackMutation.isPending}
             style={{
               padding: "4px 14px",
               borderRadius: "6px",
               border: `1px solid ${feedback === "good" ? "#4caf50" : "rgba(255,255,255,0.1)"}`,
               background: feedback === "good" ? "rgba(76,175,80,0.15)" : "transparent",
               color: feedback === "good" ? "#4caf50" : "#cbd5e1",
-              cursor: "pointer",
+              cursor: feedbackMutation.isPending ? "wait" : "pointer",
               fontSize: "13px",
             }}
           >
@@ -268,14 +292,15 @@ function EpisodeDetailPanel({ episode, onClose }: { episode: Episode; onClose: (
           </button>
           <button
             type="button"
-            onClick={() => setFeedback("bad")}
+            onClick={() => { setFeedback("bad"); feedbackMutation.mutate(false); }}
+            disabled={feedbackMutation.isPending}
             style={{
               padding: "4px 14px",
               borderRadius: "6px",
               border: `1px solid ${feedback === "bad" ? "#f44336" : "rgba(255,255,255,0.1)"}`,
               background: feedback === "bad" ? "rgba(244,67,54,0.15)" : "transparent",
               color: feedback === "bad" ? "#f44336" : "#cbd5e1",
-              cursor: "pointer",
+              cursor: feedbackMutation.isPending ? "wait" : "pointer",
               fontSize: "13px",
             }}
           >
@@ -295,10 +320,12 @@ function EpisodeBrowser({
   episodes,
   isLoading,
   departments,
+  projectId,
 }: {
   episodes: Episode[];
   isLoading: boolean;
   departments: DepartmentOverview[];
+  projectId: string;
 }) {
   const [selectedEpisode, setSelectedEpisode] = useState<Episode | null>(null);
   const deptMap = new Map(departments.map((d) => [d.id, d.name]));
@@ -361,6 +388,8 @@ function EpisodeBrowser({
         <EpisodeDetailPanel
           episode={selectedEpisode}
           onClose={() => setSelectedEpisode(null)}
+          projectId={projectId}
+          deptId={selectedEpisode.department_id}
         />
       ) : null}
     </div>
@@ -834,6 +863,7 @@ export function AgentLearningPage() {
             episodes={episodes}
             isLoading={episodesQuery.isPending}
             departments={departments}
+            projectId={safeProjectId}
           />
         </section>
 

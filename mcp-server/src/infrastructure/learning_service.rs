@@ -66,7 +66,7 @@ impl LearningService {
             duration_sec,
             created_at: Utc::now(),
             insights: vec![],
-            trajectory: vec![],
+            trajectory: result.trajectory.clone(),
             patch_accepted: None,
             reviewer_decision: None,
         };
@@ -569,6 +569,19 @@ impl LearningService {
         self.store.list_insights(project_id).await
     }
 
+    /// Update feedback on an episode.
+    pub async fn update_episode_feedback(
+        &self,
+        project_id: &str,
+        dept_id: &str,
+        episode_id: &str,
+        patch_accepted: bool,
+    ) -> Result<Episode> {
+        self.store
+            .update_episode_feedback(project_id, dept_id, episode_id, patch_accepted)
+            .await
+    }
+
     /// Get learning stats for a department.
     pub async fn get_learning_stats(
         &self,
@@ -637,6 +650,7 @@ mod tests {
             files_changed: files,
             stdout_excerpt: None,
             duration_sec: 60,
+            trajectory: vec![],
         }
     }
 

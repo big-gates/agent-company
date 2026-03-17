@@ -90,6 +90,7 @@ fn project_routes() -> Router<AppState> {
             get(list_department_comms),
         )
         .route("/{project_id}/execution/history", get(execution_history))
+        .route("/{project_id}/webhooks/intake", post(webhook_intake))
 }
 
 fn learning_routes() -> Router<AppState> {
@@ -100,6 +101,10 @@ fn learning_routes() -> Router<AppState> {
         .route(
             "/departments/{dept_id}/agents/{agent_id}/memory",
             get(agent_memory),
+        )
+        .route(
+            "/departments/{dept_id}/episodes/{episode_id}/feedback",
+            axum::routing::patch(update_episode_feedback),
         )
 }
 
@@ -749,6 +754,8 @@ async fn create_task(
 ) -> Result<impl IntoResponse, AppError> {
     let priority = req.priority.unwrap_or_default();
     let max_retries = req.max_retries.unwrap_or(0).min(5);
+    let tags = req.tags.unwrap_or_default();
+    let category = req.category;
     let task = state
         .project_service
         .submit_task_with_priority(
@@ -760,6 +767,8 @@ async fn create_task(
             None,
             priority,
             max_retries,
+            tags,
+            category,
         )
         .await?;
     Ok((StatusCode::CREATED, Json(task)))
@@ -1439,6 +1448,24 @@ async fn agent_memory(
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct EpisodeFeedbackRequest {
+    patch_accepted: bool,
+}
+
+async fn update_episode_feedback(
+    State(state): State<AppState>,
+    Path((project_id, dept_id, episode_id)): Path<(String, String, String)>,
+    Json(body): Json<EpisodeFeedbackRequest>,
+) -> Result<impl IntoResponse, AppError> {
+    let episode = state
+        .project_service
+        .learning()
+        .update_episode_feedback(&project_id, &dept_id, &episode_id, body.patch_accepted)
+        .await?;
+    Ok(Json(json!({ "episode": episode })))
+}
+
 // ---------------------------------------------------------------------------
 // Graph handler
 // ---------------------------------------------------------------------------
@@ -1620,4 +1647,119 @@ async fn browse_directories(Query(query): Query<BrowseQuery>) -> impl IntoRespon
         "entries": entries,
         "parent": scan_dir.to_string_lossy(),
     }))
+}
+
+// ---------------------------------------------------------------------------
+// Webhook intake handler
+// ---------------------------------------------------------------------------
+
+async fn webhook_intake(
+    Path(project_id): Path<String>,
+    Json(body): Json<crate::application::usecases::external_intake::webhook_handler::WebhookPayload>,
+) -> impl IntoResponse {
+    use crate::application::usecases::external_intake::{task_mapper, webhook_handler};
+
+    let event = webhook_handler::normalize_payload(&body);
+    let task_params = match task_mapper::map_event_to_task(&event) {
+        Some(params) => params,
+        None => {
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "status": "skipped",
+                    "reason": format!("Event type '{}' does not require a task", event.event_type),
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    let base = default_base_dir();
+    let dept_store = DepartmentStore::new(base.clone());
+    let departments = match dept_store.list_departments(&project_id).await {
+        Ok(d) => d,
+        Err(e) => {
+            error!("Failed to list departments: {e}");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "Failed to list departments" })),
+            )
+                .into_response();
+        }
+    };
+
+    if departments.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "No departments in project" })),
+        )
+            .into_response();
+    }
+
+    // Pick first department (simple strategy)
+    let dept = &departments[0];
+    let agent_store = AgentStore::new(base.clone());
+    let agents = agent_store
+        .list_agents(&project_id, &dept.id)
+        .await
+        .unwrap_or_default();
+    if agents.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "No agents in department" })),
+        )
+            .into_response();
+    }
+    let agent = &agents[0];
+
+    let priority = match task_params.priority.as_str() {
+        "high" | "critical" => crate::domain::project::task::TaskPriority::High,
+        "low" => crate::domain::project::task::TaskPriority::Low,
+        _ => crate::domain::project::task::TaskPriority::Normal,
+    };
+
+    let task = Task {
+        id: uuid::Uuid::new_v4().to_string(),
+        project_id: project_id.clone(),
+        department_id: dept.id.clone(),
+        proposal_id: None,
+        assigned_agent_id: agent.id.clone(),
+        title: task_params.title,
+        description: task_params.description,
+        status: TaskStatus::Queued,
+        priority,
+        result: None,
+        created_at: Utc::now(),
+        started_at: None,
+        completed_at: None,
+        retry_count: 0,
+        max_retries: 1,
+        retry_context: None,
+        interactions: vec![],
+        continuation_count: 0,
+        tags: task_params.tags,
+        category: task_params.category,
+    };
+
+    let task_store = TaskStore::new(base);
+    if let Err(e) = task_store.save_task(&task).await {
+        error!("Failed to save webhook task: {e}");
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Failed to create task" })),
+        )
+            .into_response();
+    }
+
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "status": "task_created",
+            "task_id": task.id,
+            "department_id": dept.id,
+            "agent_id": agent.id,
+            "event_type": event.event_type,
+        })),
+    )
+        .into_response()
 }

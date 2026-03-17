@@ -180,6 +180,10 @@ pub struct CreateTaskRequest {
     /// Maximum number of automatic retries on failure (0-5).
     #[serde(default)]
     pub max_retries: Option<u32>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub category: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

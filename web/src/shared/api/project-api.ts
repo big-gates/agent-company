@@ -428,6 +428,24 @@ export async function getAgentMemory(
   );
 }
 
+export async function submitEpisodeFeedback(
+  projectId: string,
+  deptId: string,
+  episodeId: string,
+  patchAccepted: boolean,
+) {
+  const encodedProject = encodeURIComponent(projectId);
+  const encodedDept = encodeURIComponent(deptId);
+  const encodedEpisode = encodeURIComponent(episodeId);
+  return await requestRuntimeJson<{ episode: Episode }>(
+    `/api/v1/projects/${encodedProject}/learning/departments/${encodedDept}/episodes/${encodedEpisode}/feedback`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ patch_accepted: patchAccepted }),
+    },
+  );
+}
+
 // --- SharedContexts ---
 
 export async function listSharedContexts(projectId: string) {
@@ -588,6 +606,24 @@ export async function sendChatMessage(
         orchestrator_type: orchestratorType ?? null,
         orchestrator_model: orchestratorModel ?? null,
       }),
+    },
+  );
+}
+
+// --- Webhooks ---
+
+export async function sendWebhookEvent(
+  projectId: string,
+  source: string,
+  eventType: string,
+  payload: Record<string, unknown>,
+) {
+  const encodedProject = encodeURIComponent(projectId);
+  return await requestRuntimeJson<{ status: string; task_id?: string }>(
+    `/api/v1/projects/${encodedProject}/webhooks/intake`,
+    {
+      method: "POST",
+      body: JSON.stringify({ source, event_type: eventType, payload }),
     },
   );
 }

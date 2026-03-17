@@ -33,6 +33,19 @@ pub struct ProjectSettings {
     pub orchestrator: OrchestratorConfig,
     /// Autonomy level (0-4): 0=manual, 1=result-only approval, 2=threshold, 3=auto-with-review, 4=full-auto
     pub autonomy_level: u8,
+    /// Risk score threshold (0.0-1.0). Proposals with risk above this are held for review even if auto_approve is on.
+    #[serde(default = "default_risk_threshold")]
+    pub risk_score_threshold: f64,
+    /// Model routing rules keyed by task category
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub model_routing: std::collections::HashMap<String, ModelRoutingRule>,
+    /// Auto-execution policy for Level 3+ autonomy
+    #[serde(default)]
+    pub auto_execution_policy: AutoExecutionPolicy,
+}
+
+fn default_risk_threshold() -> f64 {
+    0.6
 }
 
 impl Default for ProjectSettings {
@@ -43,6 +56,43 @@ impl Default for ProjectSettings {
             notification_level: NotificationLevel::Important,
             orchestrator: OrchestratorConfig::default(),
             autonomy_level: 0,
+            risk_score_threshold: default_risk_threshold(),
+            model_routing: std::collections::HashMap::new(),
+            auto_execution_policy: AutoExecutionPolicy::default(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ModelRoutingRule
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ModelRoutingRule {
+    pub preferred_model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_model: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// AutoExecutionPolicy
+// ---------------------------------------------------------------------------
+
+/// Policy controlling when tasks can be auto-executed without user approval.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoExecutionPolicy {
+    /// Maximum risk score for auto-execution (0.0-1.0)
+    pub max_auto_risk: f64,
+    /// Task categories allowed for auto-execution
+    pub allowed_categories: Vec<String>,
+}
+
+impl Default for AutoExecutionPolicy {
+    fn default() -> Self {
+        Self {
+            max_auto_risk: 0.3,
+            allowed_categories: vec!["bug".into(), "test".into(), "docs".into()],
         }
     }
 }
@@ -177,6 +227,9 @@ pub struct DepartmentSettings {
     pub rag_enabled: bool,
     pub max_agents: u32,
     pub execution_timeout_sec: u64,
+    /// Whether to search code index for task context
+    #[serde(default)]
+    pub enable_code_search: bool,
 }
 
 impl Default for DepartmentSettings {
@@ -186,6 +239,7 @@ impl Default for DepartmentSettings {
             rag_enabled: true,
             max_agents: 5,
             execution_timeout_sec: 0, // 0 = no timeout (unlimited)
+            enable_code_search: false,
         }
     }
 }

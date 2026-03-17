@@ -57,6 +57,72 @@ function level1Checklist(
   ];
 }
 
+function Level3MetricsPanel({ summary }: { summary: DashboardSummary }) {
+  const totalTasks = summary.total_tasks ?? 0;
+  const completedToday = summary.completed_tasks_today;
+  const failedTasks = summary.failed_tasks ?? 0;
+  const successRate = summary.success_rate ?? 0;
+  const autoApprovedEstimate = totalTasks > 0 ? Math.round(completedToday * (successRate / 100)) : 0;
+  const autoRate = totalTasks > 0 ? ((autoApprovedEstimate / totalTasks) * 100) : 0;
+
+  // Risk distribution based on department analytics
+  const analytics = summary.department_analytics ?? [];
+  const lowRisk = analytics.filter(d => d.avg_duration_sec <= 120).length;
+  const medRisk = analytics.filter(d => d.avg_duration_sec > 120 && d.avg_duration_sec <= 300).length;
+  const highRisk = analytics.filter(d => d.avg_duration_sec > 300).length;
+  const totalDepts = analytics.length || 1;
+
+  return (
+    <div style={{ marginTop: "16px" }}>
+      <h4 style={{ margin: "0 0 12px 0", fontSize: "0.8125rem", color: "var(--ac-ref-color-slate400, #94a3b8)" }}>
+        Level 3 Autonomy Metrics
+      </h4>
+      <div style={{ display: "grid", gap: "12px", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))" }}>
+        <div style={{ textAlign: "center", padding: "12px", background: "rgba(255,255,255,0.03)", borderRadius: "8px" }}>
+          <div style={{ fontSize: "20px", fontWeight: 700 }}>{String(autoApprovedEstimate)}</div>
+          <div style={{ fontSize: "12px", color: "#94a3b8" }}>Auto-Approved</div>
+          <div style={{ fontSize: "11px", color: "#64748b" }}>{autoRate.toFixed(0)}%</div>
+        </div>
+        <div style={{ textAlign: "center", padding: "12px", background: "rgba(255,255,255,0.03)", borderRadius: "8px" }}>
+          <div style={{ fontSize: "20px", fontWeight: 700 }}>{successRate.toFixed(1)}%</div>
+          <div style={{ fontSize: "12px", color: "#94a3b8" }}>Success Rate</div>
+        </div>
+        <div style={{ textAlign: "center", padding: "12px", background: "rgba(255,255,255,0.03)", borderRadius: "8px" }}>
+          <div style={{ fontSize: "20px", fontWeight: 700 }}>{String(failedTasks)}</div>
+          <div style={{ fontSize: "12px", color: "#94a3b8" }}>Failed Tasks</div>
+        </div>
+        <div style={{ textAlign: "center", padding: "12px", background: "rgba(255,255,255,0.03)", borderRadius: "8px" }}>
+          <div style={{ fontSize: "20px", fontWeight: 700 }}>{String(totalTasks)}</div>
+          <div style={{ fontSize: "12px", color: "#94a3b8" }}>Total Tasks</div>
+        </div>
+      </div>
+      {analytics.length > 0 ? (
+        <div style={{ marginTop: "12px" }}>
+          <div style={{ fontSize: "12px", color: "#94a3b8", marginBottom: "6px" }}>Risk Distribution (by dept avg duration)</div>
+          <div style={{ display: "flex", gap: "12px" }}>
+            <RiskBar label="Low" count={lowRisk} total={totalDepts} color="#4caf50" />
+            <RiskBar label="Medium" count={medRisk} total={totalDepts} color="#ff9800" />
+            <RiskBar label="High" count={highRisk} total={totalDepts} color="#f44336" />
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function RiskBar({ label, count, total, color }: { label: string; count: number; total: number; color: string }) {
+  const pct = total > 0 ? (count / total) * 100 : 0;
+  return (
+    <div style={{ flex: 1 }}>
+      <div style={{ fontSize: "12px", color: "#94a3b8", marginBottom: "4px" }}>{label}: {String(count)}</div>
+      <div style={{ height: "8px", borderRadius: "4px", background: "rgba(255,255,255,0.06)" }}>
+        <div style={{ height: "100%", borderRadius: "4px", background: color, width: `${String(pct)}%`, transition: "width 0.3s" }} />
+      </div>
+      <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>{pct.toFixed(0)}%</div>
+    </div>
+  );
+}
+
 function Level2ReadinessChecklist() {
   const items = [
     { label: "Benchmark pass rate >= 85%", value: "78%", met: false },
@@ -203,6 +269,10 @@ export function AutonomyDashboard({
       {/* Level 2 Readiness Checklist */}
       {currentLevel >= 1 && currentLevel < 2 ? (
         <Level2ReadinessChecklist />
+      ) : null}
+
+      {currentLevel >= 3 ? (
+        <Level3MetricsPanel summary={summary} />
       ) : null}
 
       {currentLevel < 1 ? (

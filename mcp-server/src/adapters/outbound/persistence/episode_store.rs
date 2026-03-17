@@ -153,6 +153,28 @@ impl EpisodeStore {
         Ok(all_episodes)
     }
 
+    /// Update feedback on an existing episode.
+    pub async fn update_episode_feedback(
+        &self,
+        project_id: &str,
+        dept_id: &str,
+        episode_id: &str,
+        patch_accepted: bool,
+    ) -> Result<Episode> {
+        let path = self
+            .episodes_dir(project_id, dept_id)
+            .join(format!("{episode_id}.json"));
+        if !path.exists() {
+            anyhow::bail!("Episode not found: {episode_id}");
+        }
+        let raw = fs::read_to_string(&path).await?;
+        let mut episode: Episode = serde_json::from_str(&raw)?;
+        episode.patch_accepted = Some(patch_accepted);
+        let json = serde_json::to_string_pretty(&episode)?;
+        fs::write(&path, json).await?;
+        Ok(episode)
+    }
+
     // -- Agent Memory -------------------------------------------------------
 
     pub async fn save_memory(&self, memory: &AgentMemory) -> Result<()> {

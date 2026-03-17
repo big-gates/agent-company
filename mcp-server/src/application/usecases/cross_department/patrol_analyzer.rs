@@ -167,6 +167,8 @@ mod tests {
             retry_context: None,
             interactions: vec![],
             continuation_count: 0,
+            tags: vec![],
+            category: None,
         }
     }
 

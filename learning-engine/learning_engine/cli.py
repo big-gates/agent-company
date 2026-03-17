@@ -184,6 +184,68 @@ def inspect(
         console.print(f"[dim]Vector dimension: {len(vec)}[/]")
 
 
+@app.command(name="export-dataset")
+def export_dataset(
+    workdir: str = typer.Option(..., help="프로젝트 워크디렉토리 경로"),
+    limit: int = typer.Option(500, help="최대 에피소드 수"),
+    format: str = typer.Option("jsonl", help="출력 형식 (jsonl)"),
+) -> None:
+    """에피소드 데이터를 JSONL 파일로 내보낸다 (trajectory, patch, preference)."""
+    import json as json_mod
+
+    console.print(f"[bold blue]Loading episodes from {workdir}...[/]")
+    episodes = data_loader.load_episodes(workdir, limit=limit)
+
+    if not episodes:
+        console.print("[yellow]No episodes found. Run some tasks first.[/]")
+        raise typer.Exit(0)
+
+    console.print(f"[green]Loaded {len(episodes)} episodes[/]")
+
+    output_dir = _resolve_output_dir(workdir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / "dataset.jsonl"
+
+    count = 0
+    with open(output_path, "w", encoding="utf-8") as f:
+        for ep in episodes:
+            record: dict = {
+                "type": "episode",
+                "episode_id": ep.get("id", ""),
+                "task_id": ep.get("task_id", ""),
+                "task_title": ep.get("task_title", ""),
+                "agent_id": ep.get("agent_id", ""),
+                "outcome": ep.get("outcome", {}),
+                "files_changed": ep.get("files_changed", []),
+                "duration_sec": ep.get("duration_sec", 0),
+            }
+
+            # Trajectory data
+            trajectory = ep.get("trajectory", [])
+            if trajectory:
+                record["trajectory"] = trajectory
+
+            # Patch acceptance (preference signal)
+            patch_accepted = ep.get("patch_accepted")
+            if patch_accepted is not None:
+                record["preference"] = {
+                    "patch_accepted": patch_accepted,
+                    "reviewer_decision": ep.get("reviewer_decision"),
+                }
+
+            f.write(json_mod.dumps(record, ensure_ascii=False) + "\n")
+            count += 1
+
+    console.print(f"[green]Exported {count} records to {output_path}[/]")
+
+    # Stats
+    with_trajectory = sum(1 for ep in episodes if ep.get("trajectory"))
+    with_feedback = sum(1 for ep in episodes if ep.get("patch_accepted") is not None)
+    console.print(f"  [dim]With trajectory: {with_trajectory}[/]")
+    console.print(f"  [dim]With feedback: {with_feedback}[/]")
+    console.print("[bold green]Dataset export complete.[/]")
+
+
 @app.command()
 def train(
     workdir: str = typer.Option(..., help="프로젝트 워크디렉토리 경로"),

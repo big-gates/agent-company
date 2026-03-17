@@ -421,6 +421,25 @@ fn default_extra_args(agent_type: &AgentType) -> &'static str {
 // Binary name
 // ---------------------------------------------------------------------------
 
+/// Select model override based on task category and project model routing rules.
+pub(crate) fn resolve_model_for_task(
+    agent: &Agent,
+    task_category: Option<&str>,
+    model_routing: &std::collections::HashMap<String, crate::domain::project::entities::ModelRoutingRule>,
+) -> Option<String> {
+    // If there's an agent-level override, it takes priority
+    if agent.model_override.is_some() {
+        return agent.model_override.clone();
+    }
+    // Try category-based routing
+    if let Some(cat) = task_category {
+        if let Some(rule) = model_routing.get(cat) {
+            return Some(rule.preferred_model.clone());
+        }
+    }
+    None
+}
+
 /// Map agent type to the CLI binary name.
 pub(crate) fn agent_type_to_binary(agent_type: &AgentType) -> &'static str {
     match agent_type {
@@ -533,6 +552,7 @@ mod tests {
                 rag_enabled: true,
                 max_agents: 5,
                 execution_timeout_sec: 600,
+                enable_code_search: false,
             },
         }
     }
@@ -557,6 +577,8 @@ mod tests {
             retry_context: None,
             interactions: vec![],
             continuation_count: 0,
+            tags: vec![],
+            category: None,
         }
     }
 
@@ -752,4 +774,18 @@ mod tests {
         assert!(!keywords.contains(&"to".to_string()));
         assert!(!keywords.contains(&"in".to_string()));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Code context (placeholder)
+// ---------------------------------------------------------------------------
+
+/// Build a code context section from RAG search results.
+/// Currently a placeholder — will be connected to rag-engine's code index.
+#[allow(dead_code)]
+pub fn build_code_context_section(_task_description: &str, _enable_code_search: bool) -> String {
+    // TODO: Connect to rag-engine code search
+    // When enable_code_search is true, search the code index for relevant chunks
+    // and format them as a context section
+    String::new()
 }

@@ -9,12 +9,25 @@ export interface Project {
   settings: ProjectSettings;
 }
 
+export interface ModelRoutingRule {
+  preferred_model: string;
+  fallback_model?: string;
+}
+
 export interface ProjectSettings {
   auto_approve_proposals: boolean;
   cross_department_sharing: boolean;
   notification_level: NotificationLevel;
   orchestrator: OrchestratorConfig;
   autonomy_level: AutonomyLevel;
+  risk_score_threshold: number;
+  model_routing?: Record<string, ModelRoutingRule>;
+  auto_execution_policy?: AutoExecutionPolicy;
+}
+
+export interface AutoExecutionPolicy {
+  max_auto_risk: number;
+  allowed_categories: string[];
 }
 
 /** 0=Manual, 1=Result-only approval, 2=Threshold, 3=Auto-with-review, 4=Full-auto */
@@ -62,6 +75,7 @@ export interface DepartmentSettings {
   rag_enabled: boolean;
   max_agents: number;
   execution_timeout_sec: number;
+  enable_code_search?: boolean;
 }
 
 // === Agent ===
@@ -145,6 +159,8 @@ export interface Task {
   retry_context: RetryContext | null;
   interactions?: InteractionRecord[];
   continuation_count?: number;
+  tags?: string[];
+  category?: string;
 }
 
 export interface RetryContext {
@@ -277,6 +293,8 @@ export interface CreateTaskRequest {
   assigned_agent_id: string;
   priority?: TaskPriority;
   max_retries?: number;
+  tags?: string[];
+  category?: string;
 }
 
 export interface ApproveProposalRequest {
@@ -482,6 +500,14 @@ export interface PatrolSuggestion {
 export interface PatrolResult {
   suggestions_count: number;
   proposals_created: number;
+}
+
+// === Webhook ===
+
+export interface WebhookPayload {
+  source: string;
+  event_type: string;
+  payload: Record<string, unknown>;
 }
 
 // === WebSocket Events ===

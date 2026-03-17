@@ -12,6 +12,7 @@ import { projectQueryKeys } from "@/shared/api/project-query-keys";
 import type {
   AgentType,
   AutonomyLevel,
+  ModelRoutingRule,
   NotificationLevel,
   Project,
 } from "@/shared/types/project-types";
@@ -34,6 +35,51 @@ const NOTIFICATION_LEVELS: readonly { value: NotificationLevel; label: string }[
 ] as const;
 
 const AGENT_TYPE_OPTIONS: readonly AgentType[] = ["claude", "codex", "gemini"] as const;
+
+function AddRoutingRule({ onAdd }: { onAdd: (cat: string, model: string) => void }) {
+  const [cat, setCat] = useState("");
+  const [model, setModel] = useState("");
+  return (
+    <div style={{ display: "flex", gap: "8px", alignItems: "center", marginTop: "8px" }}>
+      <input
+        value={cat}
+        onChange={(e) => setCat(e.target.value)}
+        placeholder="Category (e.g. bug)"
+        style={{
+          width: "120px",
+          background: "var(--ac-ref-color-slate900, #0f172a)",
+          color: "inherit",
+          border: "1px solid var(--ac-ref-color-slate700, #334155)",
+          borderRadius: "6px",
+          padding: "6px 10px",
+          fontSize: "13px",
+        }}
+      />
+      <input
+        value={model}
+        onChange={(e) => setModel(e.target.value)}
+        placeholder="Model ID"
+        style={{
+          flex: 1,
+          background: "var(--ac-ref-color-slate900, #0f172a)",
+          color: "inherit",
+          border: "1px solid var(--ac-ref-color-slate700, #334155)",
+          borderRadius: "6px",
+          padding: "6px 10px",
+          fontSize: "13px",
+        }}
+      />
+      <button
+        type="button"
+        onClick={() => { if (cat.trim() && model.trim()) { onAdd(cat.trim(), model.trim()); setCat(""); setModel(""); } }}
+        className="button"
+        style={{ padding: "6px 12px", fontSize: "13px" }}
+      >
+        Add
+      </button>
+    </div>
+  );
+}
 
 export function ProjectSettingsPage() {
   const { projectId } = useParams<{ projectId: string }>();
@@ -64,7 +110,11 @@ export function ProjectSettingsPage() {
   const [notificationLevel, setNotificationLevel] = useState<NotificationLevel>("all");
   const [orchAgentType, setOrchAgentType] = useState<AgentType>("claude");
   const [orchModelOverride, setOrchModelOverride] = useState("");
+  const [riskThreshold, setRiskThreshold] = useState(0.6);
+  const [maxAutoRisk, setMaxAutoRisk] = useState(0.3);
+  const [allowedCategories, setAllowedCategories] = useState("bug,test,docs");
   const [orchEnabled, setOrchEnabled] = useState(true);
+  const [modelRouting, setModelRouting] = useState<Record<string, { preferred_model: string; fallback_model?: string }>>({});
 
   useEffect(() => {
     if (project) {
@@ -74,6 +124,10 @@ export function ProjectSettingsPage() {
       setAutoApprove(project.settings.auto_approve_proposals);
       setCrossDeptSharing(project.settings.cross_department_sharing);
       setNotificationLevel(project.settings.notification_level);
+      setRiskThreshold(project.settings.risk_score_threshold ?? 0.6);
+      setMaxAutoRisk(project.settings.auto_execution_policy?.max_auto_risk ?? 0.3);
+      setAllowedCategories((project.settings.auto_execution_policy?.allowed_categories ?? ["bug", "test", "docs"]).join(","));
+      setModelRouting(project.settings.model_routing ?? {});
     }
   }, [project]);
 
@@ -95,6 +149,12 @@ export function ProjectSettingsPage() {
           auto_approve_proposals: autoApprove,
           cross_department_sharing: crossDeptSharing,
           notification_level: notificationLevel,
+          risk_score_threshold: riskThreshold,
+          model_routing: modelRouting,
+          auto_execution_policy: {
+            max_auto_risk: maxAutoRisk,
+            allowed_categories: allowedCategories.split(",").map(s => s.trim()).filter(Boolean),
+          },
         } as never,
       }),
     onSuccess: () => {
@@ -312,6 +372,75 @@ export function ProjectSettingsPage() {
               ))}
             </select>
           </div>
+
+          <div className="form-field" style={{ marginTop: "4px" }}>
+            <label htmlFor="risk-threshold">Risk Score Threshold</label>
+            <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+              <input
+                id="risk-threshold"
+                type="range"
+                min="0"
+                max="1"
+                step="0.05"
+                value={riskThreshold}
+                onChange={(e) => setRiskThreshold(Number(e.target.value))}
+                style={{ flex: 1, maxWidth: "300px" }}
+              />
+              <span style={{ fontSize: "14px", fontFamily: "monospace", minWidth: "40px" }}>
+                {riskThreshold.toFixed(2)}
+              </span>
+            </div>
+            <p style={{ margin: "4px 0 0 0", fontSize: "0.8125rem", color: "var(--ac-ref-color-slate400, #94a3b8)" }}>
+              Proposals with risk above this threshold require manual review
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* Auto Execution Policy */}
+      <section className="section-card" style={{ marginBottom: "16px" }}>
+        <h3 style={{ margin: "0 0 16px 0" }}>Auto Execution Policy</h3>
+        <p style={{ fontSize: "0.8125rem", color: "var(--ac-ref-color-slate400, #94a3b8)", marginBottom: "12px" }}>
+          Controls which tasks can run automatically (requires Autonomy L3+)
+        </p>
+        <div className="form-field" style={{ marginBottom: "12px" }}>
+          <label htmlFor="max-auto-risk">Max Auto-Execution Risk</label>
+          <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+            <input
+              id="max-auto-risk"
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+              value={maxAutoRisk}
+              onChange={(e) => setMaxAutoRisk(Number(e.target.value))}
+              style={{ flex: 1, maxWidth: "300px" }}
+            />
+            <span style={{ fontSize: "14px", fontFamily: "monospace", minWidth: "40px" }}>
+              {maxAutoRisk.toFixed(2)}
+            </span>
+          </div>
+        </div>
+        <div className="form-field">
+          <label htmlFor="allowed-categories">Allowed Categories</label>
+          <input
+            id="allowed-categories"
+            value={allowedCategories}
+            onChange={(e) => setAllowedCategories(e.target.value)}
+            placeholder="bug,test,docs"
+            style={{
+              background: "var(--ac-ref-color-slate900, #0f172a)",
+              color: "inherit",
+              border: "1px solid var(--ac-ref-color-slate700, #334155)",
+              borderRadius: "6px",
+              padding: "8px 12px",
+              fontSize: "14px",
+              maxWidth: "400px",
+            }}
+          />
+          <p style={{ margin: "4px 0 0 0", fontSize: "0.8125rem", color: "var(--ac-ref-color-slate400, #94a3b8)" }}>
+            Comma-separated list of task categories that can auto-execute
+          </p>
         </div>
       </section>
 
@@ -404,6 +533,59 @@ export function ProjectSettingsPage() {
             Saved
           </span>
         ) : null}
+      </section>
+
+      {/* Model Routing */}
+      <section className="section-card" style={{ marginBottom: "16px" }}>
+        <h3 style={{ margin: "0 0 16px 0" }}>Model Routing</h3>
+        <p style={{ fontSize: "0.8125rem", color: "var(--ac-ref-color-slate400, #94a3b8)", marginBottom: "12px" }}>
+          Route tasks to different models based on category
+        </p>
+        {Object.entries(modelRouting).map(([cat, rule]) => (
+          <div key={cat} style={{ display: "flex", gap: "8px", alignItems: "center", marginBottom: "8px" }}>
+            <span style={{ minWidth: "100px", fontSize: "14px" }}>{cat}</span>
+            <input
+              value={rule.preferred_model}
+              onChange={(e) => setModelRouting(prev => ({
+                ...prev,
+                [cat]: { ...prev[cat], preferred_model: e.target.value },
+              }))}
+              placeholder="Model ID"
+              style={{
+                flex: 1,
+                background: "var(--ac-ref-color-slate900, #0f172a)",
+                color: "inherit",
+                border: "1px solid var(--ac-ref-color-slate700, #334155)",
+                borderRadius: "6px",
+                padding: "6px 10px",
+                fontSize: "13px",
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => setModelRouting(prev => {
+                const next = { ...prev };
+                delete next[cat];
+                return next;
+              })}
+              style={{
+                background: "transparent",
+                border: "1px solid rgba(244,67,54,0.3)",
+                color: "#f44336",
+                borderRadius: "6px",
+                padding: "4px 8px",
+                cursor: "pointer",
+                fontSize: "12px",
+              }}
+            >
+              Remove
+            </button>
+          </div>
+        ))}
+        <AddRoutingRule onAdd={(cat, model) => setModelRouting(prev => ({
+          ...prev,
+          [cat]: { preferred_model: model },
+        }))} />
       </section>
     </PageShell>
   );

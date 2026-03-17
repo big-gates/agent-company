@@ -8,7 +8,8 @@ use tokio::process::Command;
 use tokio::sync::{Notify, broadcast};
 
 use crate::domain::project::entities::{Agent, Department};
-use crate::domain::project::episode::{AgentMemory, LearningInsight};
+use chrono::Utc;
+use crate::domain::project::episode::{AgentMemory, LearningInsight, TrajectoryEvent, TrajectoryEventType};
 use crate::domain::project::shared_context::SharedContext;
 use crate::domain::project::task::{Task, TaskResult};
 
@@ -131,6 +132,7 @@ impl TaskExecutor {
         let stdout_handle = tokio::spawn(async move {
             let mut reader = BufReader::new(stdout).lines();
             let mut lines: Vec<String> = Vec::new();
+            let mut trajectory: Vec<TrajectoryEvent> = Vec::new();
             let mut total_bytes: usize = 0;
             let mut last_activity = Instant::now() - Duration::from_secs(ACTIVITY_INTERVAL_SECS);
             loop {
@@ -149,11 +151,12 @@ impl TaskExecutor {
                             });
                             let _ = tx_out.send(msg.to_string());
 
-                            // Emit activity event if line is meaningful and rate-limit allows
-                            if last_activity.elapsed()
-                                >= Duration::from_secs(ACTIVITY_INTERVAL_SECS)
-                            {
-                                if let Some(activity) = classify_activity_line(&line) {
+                            // Collect trajectory event from classified activity
+                            if let Some(activity) = classify_activity_line(&line) {
+                                // Emit activity event if rate-limit allows
+                                if last_activity.elapsed()
+                                    >= Duration::from_secs(ACTIVITY_INTERVAL_SECS)
+                                {
                                     let activity_msg = serde_json::json!({
                                         "type": "task:activity",
                                         "projectId": project_id_out,
@@ -167,6 +170,19 @@ impl TaskExecutor {
                                     let _ = tx_out.send(activity_msg.to_string());
                                     last_activity = Instant::now();
                                 }
+
+                                // Always record trajectory (no rate-limiting)
+                                let event_type = match activity.kind {
+                                    "file" => TrajectoryEventType::FileWrite,
+                                    "action" => TrajectoryEventType::CommandExecute,
+                                    "thinking" => TrajectoryEventType::Thinking,
+                                    _ => TrajectoryEventType::Thinking,
+                                };
+                                trajectory.push(TrajectoryEvent {
+                                    event_type,
+                                    detail: activity.message,
+                                    timestamp: Utc::now(),
+                                });
                             }
 
                             lines.push(line);
@@ -183,7 +199,7 @@ impl TaskExecutor {
                     }
                 }
             }
-            lines
+            (lines, trajectory)
         });
 
         // 4. Spawn stderr reader
@@ -279,7 +295,7 @@ impl TaskExecutor {
         };
 
         // 6. Collect reader results
-        let stdout_lines = stdout_handle.await.unwrap_or_default();
+        let (stdout_lines, trajectory) = stdout_handle.await.unwrap_or_default();
         let stderr_lines = stderr_handle.await.unwrap_or_default();
 
         let duration_sec = start.elapsed().as_secs();
@@ -341,6 +357,7 @@ impl TaskExecutor {
             files_changed,
             stdout_excerpt,
             duration_sec,
+            trajectory,
         }))
     }
 }

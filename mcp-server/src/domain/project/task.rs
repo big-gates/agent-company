@@ -52,6 +52,10 @@ pub struct Task {
     pub interactions: Vec<InteractionRecord>,
     #[serde(default)]
     pub continuation_count: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -129,6 +133,9 @@ pub struct TaskResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stdout_excerpt: Option<String>,
     pub duration_sec: u64,
+    /// Trajectory events captured during execution
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trajectory: Vec<crate::domain::project::episode::TrajectoryEvent>,
 }
 
 #[cfg(test)]
@@ -155,6 +162,7 @@ mod tests {
             files_changed: vec!["src/main.rs".into(), "src/lib.rs".into()],
             stdout_excerpt: Some("All tests passed".into()),
             duration_sec: 120,
+            trajectory: vec![],
         };
         let json = serde_json::to_string(&result).unwrap();
         let parsed: TaskResult = serde_json::from_str(&json).unwrap();
@@ -203,6 +211,8 @@ mod tests {
             retry_context: None,
             interactions: vec![],
             continuation_count: 0,
+            tags: vec![],
+            category: None,
         };
         let json = serde_json::to_string(&task).unwrap();
         let parsed: Task = serde_json::from_str(&json).unwrap();
@@ -214,6 +224,8 @@ mod tests {
         assert_eq!(parsed.retry_count, 0);
         assert_eq!(parsed.max_retries, 0);
         assert!(parsed.retry_context.is_none());
+        assert!(parsed.tags.is_empty());
+        assert!(parsed.category.is_none());
     }
 
     #[test]
@@ -241,6 +253,7 @@ mod tests {
                 files_changed: vec!["src/handler.rs".into()],
                 stdout_excerpt: None,
                 duration_sec: 45,
+                trajectory: vec![],
             }),
             created_at: Utc::now(),
             started_at: Some(Utc::now()),
@@ -250,6 +263,8 @@ mod tests {
             retry_context: None,
             interactions: vec![],
             continuation_count: 0,
+            tags: vec![],
+            category: None,
         };
         let json = serde_json::to_string(&task).unwrap();
         let parsed: Task = serde_json::from_str(&json).unwrap();
@@ -281,6 +296,8 @@ mod tests {
             retry_context: None,
             interactions: vec![],
             continuation_count: 0,
+            tags: vec![],
+            category: None,
         };
         assert!(task.can_auto_retry());
         assert_eq!(task.next_retry_delay().as_secs(), 10);
@@ -318,6 +335,8 @@ mod tests {
             retry_context: None,
             interactions: vec![],
             continuation_count: 0,
+            tags: vec![],
+            category: None,
         };
         assert!(task.next_retry_delay().as_secs() <= 300);
     }
@@ -349,6 +368,8 @@ mod tests {
                 responded_at: None,
             }],
             continuation_count: 0,
+            tags: vec![],
+            category: None,
         };
         assert!(task.current_question().is_some());
         assert_eq!(task.current_question().unwrap().question, "Which DB?");
