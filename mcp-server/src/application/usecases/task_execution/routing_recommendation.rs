@@ -238,6 +238,8 @@ mod tests {
                 fallback_model: None,
                 provider_type: None,
                 provider_config: None,
+                cost_weight: 0.0,
+                max_cost_per_task: None,
             },
         );
 

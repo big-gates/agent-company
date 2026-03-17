@@ -84,6 +84,12 @@ pub struct ModelRoutingRule {
     pub provider_type: Option<ProviderType>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_config: Option<ProviderConfig>,
+    /// Weight for cost factor in routing decisions (0.0-1.0, default 0.0)
+    #[serde(default)]
+    pub cost_weight: f64,
+    /// Maximum cost per task in USD (optional)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_per_task: Option<f64>,
 }
 
 // ---------------------------------------------------------------------------

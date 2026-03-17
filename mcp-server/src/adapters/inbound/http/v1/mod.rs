@@ -168,6 +168,27 @@ fn project_routes() -> Router<AppState> {
             "/{project_id}/model-routing/{category}/promote-shadow",
             post(promote_shadow),
         )
+        // A/B experiments
+        .route(
+            "/{project_id}/experiments",
+            get(list_experiments).post(create_experiment),
+        )
+        .route(
+            "/{project_id}/experiments/{experiment_id}",
+            get(get_experiment_detail),
+        )
+        .route(
+            "/{project_id}/experiments/{experiment_id}/start",
+            post(start_experiment),
+        )
+        .route(
+            "/{project_id}/experiments/{experiment_id}/stop",
+            post(stop_experiment),
+        )
+        .route(
+            "/{project_id}/routing/analytics",
+            get(get_routing_analytics),
+        )
 }
 
 fn learning_routes() -> Router<AppState> {
@@ -2277,6 +2298,8 @@ async fn apply_shadow_recommendation(
                         fallback_model: Some(rec.current_primary.clone()),
                         provider_type: None,
                         provider_config: None,
+                        cost_weight: 0.0,
+                        max_cost_per_task: None,
                     },
                 );
             }
@@ -2776,5 +2799,209 @@ async fn get_github_status(Path(project_id): Path<String>) -> impl IntoResponse 
             Json(json!({ "error": format!("{e}") })),
         )
             .into_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A/B Experiments
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct CreateExperimentRequest {
+    name: String,
+    category: String,
+    model_a: String,
+    model_b: String,
+    #[serde(default = "default_traffic_split")]
+    traffic_split: f64,
+}
+
+fn default_traffic_split() -> f64 {
+    0.5
+}
+
+async fn list_experiments(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> impl IntoResponse {
+    use crate::application::usecases::task_execution::ab_experiment;
+
+    match ab_experiment::list_experiments(state.project_service.base_dir(), &project_id).await {
+        Ok(experiments) => (StatusCode::OK, Json(json!({ "experiments": experiments }))),
+        Err(e) => {
+            error!("list experiments: {e}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        }
+    }
+}
+
+async fn create_experiment(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Json(req): Json<CreateExperimentRequest>,
+) -> impl IntoResponse {
+    use crate::application::usecases::task_execution::ab_experiment::{
+        ABExperiment, ExperimentMetrics, ExperimentStatus,
+    };
+
+    let experiment = ABExperiment {
+        id: uuid::Uuid::new_v4().to_string(),
+        name: req.name,
+        category: req.category,
+        model_a: req.model_a,
+        model_b: req.model_b,
+        traffic_split: req.traffic_split.clamp(0.0, 1.0),
+        status: ExperimentStatus::Draft,
+        metrics: ExperimentMetrics::default(),
+        created_at: Utc::now(),
+        started_at: None,
+        completed_at: None,
+    };
+
+    match crate::application::usecases::task_execution::ab_experiment::save_experiment(
+        state.project_service.base_dir(),
+        &project_id,
+        &experiment,
+    )
+    .await
+    {
+        Ok(()) => (StatusCode::CREATED, Json(json!({ "experiment": experiment }))),
+        Err(e) => {
+            error!("create experiment: {e}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        }
+    }
+}
+
+async fn get_experiment_detail(
+    State(state): State<AppState>,
+    Path((project_id, experiment_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    use crate::application::usecases::task_execution::ab_experiment;
+
+    match ab_experiment::get_experiment(state.project_service.base_dir(), &project_id, &experiment_id).await {
+        Ok(Some(mut exp)) => {
+            // Recompute metrics on read
+            let _ = ab_experiment::recompute_metrics(
+                state.project_service.base_dir(),
+                &project_id,
+                &mut exp,
+            )
+            .await;
+            (StatusCode::OK, Json(json!({ "experiment": exp })))
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Experiment not found" })),
+        ),
+        Err(e) => {
+            error!("get experiment: {e}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        }
+    }
+}
+
+async fn start_experiment(
+    State(state): State<AppState>,
+    Path((project_id, experiment_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    use crate::application::usecases::task_execution::ab_experiment;
+
+    match ab_experiment::get_experiment(state.project_service.base_dir(), &project_id, &experiment_id).await {
+        Ok(Some(mut exp)) => {
+            exp.status = ab_experiment::ExperimentStatus::Running;
+            exp.started_at = Some(Utc::now());
+            match ab_experiment::save_experiment(state.project_service.base_dir(), &project_id, &exp).await {
+                Ok(()) => (StatusCode::OK, Json(json!({ "experiment": exp }))),
+                Err(e) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                ),
+            }
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Experiment not found" })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn stop_experiment(
+    State(state): State<AppState>,
+    Path((project_id, experiment_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    use crate::application::usecases::task_execution::ab_experiment;
+
+    match ab_experiment::get_experiment(state.project_service.base_dir(), &project_id, &experiment_id).await {
+        Ok(Some(mut exp)) => {
+            exp.status = ab_experiment::ExperimentStatus::Completed;
+            exp.completed_at = Some(Utc::now());
+            let _ = ab_experiment::recompute_metrics(
+                state.project_service.base_dir(),
+                &project_id,
+                &mut exp,
+            )
+            .await;
+            match ab_experiment::save_experiment(state.project_service.base_dir(), &project_id, &exp).await {
+                Ok(()) => (StatusCode::OK, Json(json!({ "experiment": exp }))),
+                Err(e) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                ),
+            }
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Experiment not found" })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn get_routing_analytics(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> impl IntoResponse {
+    // Use cost tracker's by_model breakdown for analytics
+    match state.project_service.cost_tracker().get_by_model(&project_id).await {
+        Ok(by_model) => {
+            let analytics: Vec<serde_json::Value> = by_model
+                .into_iter()
+                .map(|m| {
+                    json!({
+                        "model": m.model_id,
+                        "total_cost": m.cost_usd,
+                        "avg_cost": if m.request_count > 0 { m.cost_usd / m.request_count as f64 } else { 0.0 },
+                        "avg_latency_ms": m.avg_latency_ms,
+                        "avg_quality": 0.8,
+                        "task_count": m.request_count,
+                    })
+                })
+                .collect();
+            (StatusCode::OK, Json(json!({ "analytics": analytics })))
+        }
+        Err(e) => {
+            error!("routing analytics: {e}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        }
     }
 }

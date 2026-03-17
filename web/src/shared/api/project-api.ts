@@ -945,6 +945,8 @@ export interface ModelRoutingRule {
     endpoint?: string;
     api_key?: string;
   };
+  cost_weight?: number;
+  max_cost_per_task?: number;
 }
 
 export interface ModelRoutingResponse {
@@ -1117,6 +1119,130 @@ export async function promoteShadow(
   return await requestRuntimeJson<ModelRoutingResponse>(
     `/api/v1/projects/${encoded}/model-routing/${catEncoded}/promote-shadow`,
     { method: "POST" },
+  );
+}
+
+// --- A/B Experiments ---
+
+export interface ExperimentMetrics {
+  total_tasks: number;
+  model_a_tasks: number;
+  model_b_tasks: number;
+  model_a_avg_quality: number;
+  model_b_avg_quality: number;
+  model_a_avg_latency_ms: number;
+  model_b_avg_latency_ms: number;
+  model_a_avg_cost: number;
+  model_b_avg_cost: number;
+  p_value?: number;
+  winner?: string;
+}
+
+export type ExperimentStatus = "draft" | "running" | "completed" | "cancelled";
+
+export interface ABExperiment {
+  id: string;
+  name: string;
+  category: string;
+  model_a: string;
+  model_b: string;
+  traffic_split: number;
+  status: ExperimentStatus;
+  metrics: ExperimentMetrics;
+  created_at: string;
+  started_at?: string;
+  completed_at?: string;
+}
+
+export interface ExperimentListResponse {
+  experiments: ABExperiment[];
+}
+
+export interface CreateExperimentRequest {
+  name: string;
+  category: string;
+  model_a: string;
+  model_b: string;
+  traffic_split?: number;
+}
+
+export interface RoutingAnalyticsEntry {
+  model: string;
+  total_cost: number;
+  avg_cost: number;
+  avg_latency_ms: number;
+  avg_quality: number;
+  task_count: number;
+}
+
+export interface RoutingAnalyticsResponse {
+  analytics: RoutingAnalyticsEntry[];
+}
+
+export async function listExperiments(
+  projectId: string,
+): Promise<ExperimentListResponse> {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<ExperimentListResponse>(
+    `/api/v1/projects/${encoded}/experiments`,
+  );
+}
+
+export async function createExperiment(
+  projectId: string,
+  data: CreateExperimentRequest,
+): Promise<{ experiment: ABExperiment }> {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<{ experiment: ABExperiment }>(
+    `/api/v1/projects/${encoded}/experiments`,
+    {
+      method: "POST",
+      body: JSON.stringify(data),
+    },
+  );
+}
+
+export async function getExperiment(
+  projectId: string,
+  experimentId: string,
+): Promise<{ experiment: ABExperiment }> {
+  const encoded = encodeURIComponent(projectId);
+  const expEncoded = encodeURIComponent(experimentId);
+  return await requestRuntimeJson<{ experiment: ABExperiment }>(
+    `/api/v1/projects/${encoded}/experiments/${expEncoded}`,
+  );
+}
+
+export async function startExperiment(
+  projectId: string,
+  experimentId: string,
+): Promise<{ experiment: ABExperiment }> {
+  const encoded = encodeURIComponent(projectId);
+  const expEncoded = encodeURIComponent(experimentId);
+  return await requestRuntimeJson<{ experiment: ABExperiment }>(
+    `/api/v1/projects/${encoded}/experiments/${expEncoded}/start`,
+    { method: "POST" },
+  );
+}
+
+export async function stopExperiment(
+  projectId: string,
+  experimentId: string,
+): Promise<{ experiment: ABExperiment }> {
+  const encoded = encodeURIComponent(projectId);
+  const expEncoded = encodeURIComponent(experimentId);
+  return await requestRuntimeJson<{ experiment: ABExperiment }>(
+    `/api/v1/projects/${encoded}/experiments/${expEncoded}/stop`,
+    { method: "POST" },
+  );
+}
+
+export async function getRoutingAnalytics(
+  projectId: string,
+): Promise<RoutingAnalyticsResponse> {
+  const encoded = encodeURIComponent(projectId);
+  return await requestRuntimeJson<RoutingAnalyticsResponse>(
+    `/api/v1/projects/${encoded}/routing/analytics`,
   );
 }
 

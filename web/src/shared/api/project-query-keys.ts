@@ -112,4 +112,14 @@ export const projectQueryKeys = {
     all: (projectId: string) =>
       ["projects", projectId, "providers", "health"] as const,
   },
+  experiments: {
+    all: (projectId: string) =>
+      ["projects", projectId, "experiments"] as const,
+    detail: (projectId: string, experimentId: string) =>
+      ["projects", projectId, "experiments", experimentId] as const,
+  },
+  routingAnalytics: {
+    all: (projectId: string) =>
+      ["projects", projectId, "routing", "analytics"] as const,
+  },
 };

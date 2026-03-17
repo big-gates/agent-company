@@ -166,6 +166,8 @@ mod tests {
             fallback_model: None,
             provider_type: Some(ProviderType::Http),
             provider_config: None,
+            cost_weight: 0.0,
+            max_cost_per_task: None,
         };
         let provider = create_provider(&agent, "/tmp", Some(&rule), None, None);
         assert_eq!(provider.provider_name(), "claude-cli");
@@ -182,6 +184,8 @@ mod tests {
                 endpoint: Some("http://localhost:8080".to_string()),
                 api_key: None,
             }),
+            cost_weight: 0.0,
+            max_cost_per_task: None,
         };
         let provider = create_provider(&agent, "/tmp", Some(&rule), None, None);
         assert_eq!(provider.provider_name(), "http-openai-compatible");
@@ -204,6 +208,8 @@ mod tests {
                 endpoint: Some("http://127.0.0.1:1".to_string()),
                 api_key: None,
             }),
+            cost_weight: 0.0,
+            max_cost_per_task: None,
         };
         let provider = create_provider(&agent, "/tmp", Some(&rule), Some(&checker), None);
         assert_eq!(provider.provider_name(), "claude-cli");
@@ -220,6 +226,8 @@ mod tests {
                 endpoint: Some("http://localhost:8080".to_string()),
                 api_key: None,
             }),
+            cost_weight: 0.0,
+            max_cost_per_task: None,
         };
         let difficulty = DifficultyScore {
             score: 0.8,

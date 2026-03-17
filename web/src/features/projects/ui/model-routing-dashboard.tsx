@@ -6,6 +6,7 @@ import {
   deleteModelRouting,
   getProviderHealth,
   triggerHealthCheck,
+  getRoutingAnalytics,
 } from "@/shared/api/project-api";
 import type { ModelRoutingRule, ProviderHealthStatus } from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
@@ -25,6 +26,8 @@ export function ModelRoutingDashboard({ projectId }: ModelRoutingDashboardProps)
     provider_type: string;
     endpoint: string;
     api_key: string;
+    cost_weight: number;
+    max_cost_per_task: string;
   }>({
     category: "",
     preferred_model: "",
@@ -32,6 +35,8 @@ export function ModelRoutingDashboard({ projectId }: ModelRoutingDashboardProps)
     provider_type: "Http",
     endpoint: "",
     api_key: "",
+    cost_weight: 0,
+    max_cost_per_task: "",
   });
 
   const routingQuery = useQuery({
@@ -43,6 +48,11 @@ export function ModelRoutingDashboard({ projectId }: ModelRoutingDashboardProps)
     queryKey: projectQueryKeys.providerHealth.all(projectId),
     queryFn: () => getProviderHealth(projectId),
     refetchInterval: 30000,
+  });
+
+  const analyticsQuery = useQuery({
+    queryKey: projectQueryKeys.routingAnalytics.all(projectId),
+    queryFn: () => getRoutingAnalytics(projectId),
   });
 
   const upsertMutation = useMutation({
@@ -77,6 +87,7 @@ export function ModelRoutingDashboard({ projectId }: ModelRoutingDashboardProps)
 
   const routing = routingQuery.data?.routing ?? {};
   const healthStatuses = healthQuery.data?.statuses ?? [];
+  const analytics = analyticsQuery.data?.analytics ?? [];
 
   function resetForm() {
     setEditCategory("");
@@ -87,6 +98,8 @@ export function ModelRoutingDashboard({ projectId }: ModelRoutingDashboardProps)
       provider_type: "Http",
       endpoint: "",
       api_key: "",
+      cost_weight: 0,
+      max_cost_per_task: "",
     });
   }
 
@@ -99,6 +112,8 @@ export function ModelRoutingDashboard({ projectId }: ModelRoutingDashboardProps)
       provider_type: rule.provider_type ?? "Cli",
       endpoint: rule.provider_config?.endpoint ?? "",
       api_key: rule.provider_config?.api_key ?? "",
+      cost_weight: rule.cost_weight ?? 0,
+      max_cost_per_task: rule.max_cost_per_task?.toString() ?? "",
     });
     setShowForm(true);
   }
@@ -118,6 +133,8 @@ export function ModelRoutingDashboard({ projectId }: ModelRoutingDashboardProps)
               api_key: formData.api_key || undefined,
             }
           : undefined,
+      cost_weight: formData.cost_weight || undefined,
+      max_cost_per_task: formData.max_cost_per_task ? parseFloat(formData.max_cost_per_task) : undefined,
     };
     upsertMutation.mutate({ category: cat, rule });
   }
@@ -193,6 +210,7 @@ export function ModelRoutingDashboard({ projectId }: ModelRoutingDashboardProps)
               <th style={{ textAlign: "left", padding: "8px" }}>Fallback</th>
               <th style={{ textAlign: "left", padding: "8px" }}>Provider</th>
               <th style={{ textAlign: "left", padding: "8px" }}>Endpoint</th>
+              <th style={{ textAlign: "center", padding: "8px" }}>Cost Weight</th>
               <th style={{ textAlign: "center", padding: "8px" }}>Health</th>
               <th style={{ textAlign: "right", padding: "8px" }}>Actions</th>
             </tr>
@@ -218,6 +236,9 @@ export function ModelRoutingDashboard({ projectId }: ModelRoutingDashboardProps)
                     }}
                   >
                     {rule.provider_config?.endpoint ?? "-"}
+                  </td>
+                  <td style={{ padding: "8px", textAlign: "center" }}>
+                    {rule.cost_weight != null ? rule.cost_weight.toFixed(1) : "-"}
                   </td>
                   <td style={{ padding: "8px", textAlign: "center" }}>
                     {health ? (
@@ -277,7 +298,7 @@ export function ModelRoutingDashboard({ projectId }: ModelRoutingDashboardProps)
             })}
             {Object.keys(routing).length === 0 && (
               <tr>
-                <td colSpan={7} style={{ padding: "16px", textAlign: "center", color: "#666" }}>
+                <td colSpan={8} style={{ padding: "16px", textAlign: "center", color: "#666" }}>
                   No routing rules configured. Click "Add Rule" to create one.
                 </td>
               </tr>
@@ -347,6 +368,31 @@ export function ModelRoutingDashboard({ projectId }: ModelRoutingDashboardProps)
               onChange={(e) => setFormData((d) => ({ ...d, api_key: e.target.value }))}
               style={inputStyle}
             />
+            <div>
+              <label style={{ color: "#999", fontSize: "12px" }}>
+                Cost Weight: {formData.cost_weight.toFixed(1)}
+              </label>
+              <input
+                type="range"
+                min="0"
+                max="1"
+                step="0.1"
+                value={formData.cost_weight}
+                onChange={(e) =>
+                  setFormData((d) => ({ ...d, cost_weight: parseFloat(e.target.value) }))
+                }
+                style={{ width: "100%" }}
+              />
+            </div>
+            <input
+              placeholder="Max cost per task (USD)"
+              type="number"
+              min="0"
+              step="0.01"
+              value={formData.max_cost_per_task}
+              onChange={(e) => setFormData((d) => ({ ...d, max_cost_per_task: e.target.value }))}
+              style={inputStyle}
+            />
           </div>
           <div style={{ marginTop: "12px", display: "flex", gap: "8px" }}>
             <button
@@ -379,6 +425,46 @@ export function ModelRoutingDashboard({ projectId }: ModelRoutingDashboardProps)
             >
               Cancel
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Routing Analytics */}
+      {analytics.length > 0 && (
+        <div>
+          <h4 style={{ margin: "0 0 12px", color: "#e0e0e0" }}>Routing Analytics</h4>
+          <div style={{ overflowX: "auto" }}>
+            <table
+              style={{
+                width: "100%",
+                borderCollapse: "collapse",
+                fontSize: "13px",
+                color: "#d0d0d0",
+              }}
+            >
+              <thead>
+                <tr style={{ borderBottom: "1px solid #444" }}>
+                  <th style={{ textAlign: "left", padding: "8px" }}>Model</th>
+                  <th style={{ textAlign: "right", padding: "8px" }}>Tasks</th>
+                  <th style={{ textAlign: "right", padding: "8px" }}>Avg Cost</th>
+                  <th style={{ textAlign: "right", padding: "8px" }}>Total Cost</th>
+                  <th style={{ textAlign: "right", padding: "8px" }}>Avg Quality</th>
+                  <th style={{ textAlign: "right", padding: "8px" }}>Avg Latency</th>
+                </tr>
+              </thead>
+              <tbody>
+                {analytics.map((entry) => (
+                  <tr key={entry.model} style={{ borderBottom: "1px solid #333" }}>
+                    <td style={{ padding: "8px", fontWeight: 600 }}>{entry.model}</td>
+                    <td style={{ padding: "8px", textAlign: "right" }}>{entry.task_count}</td>
+                    <td style={{ padding: "8px", textAlign: "right" }}>${entry.avg_cost.toFixed(4)}</td>
+                    <td style={{ padding: "8px", textAlign: "right" }}>${entry.total_cost.toFixed(4)}</td>
+                    <td style={{ padding: "8px", textAlign: "right" }}>{entry.avg_quality.toFixed(3)}</td>
+                    <td style={{ padding: "8px", textAlign: "right" }}>{entry.avg_latency_ms.toFixed(0)}ms</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </div>
       )}

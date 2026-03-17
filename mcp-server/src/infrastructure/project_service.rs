@@ -32,6 +32,7 @@ use crate::domain::project::shared_context::*;
 use crate::domain::project::task::*;
 use crate::application::usecases::external_intake::discord_connector::DiscordConnector;
 use crate::application::usecases::external_intake::slack_connector::SlackConnector;
+use crate::application::usecases::task_execution::ab_experiment;
 use crate::application::usecases::task_execution::shadow_executor::{self, ShadowExecutor};
 use crate::infrastructure::cost_tracker::{CostRecord, CostTracker};
 use crate::infrastructure::health_checker::HealthChecker;
@@ -270,6 +271,10 @@ impl ProjectService {
 
     pub fn base_dir(&self) -> &PathBuf {
         &self.base_dir
+    }
+
+    pub fn cost_tracker(&self) -> &CostTracker {
+        &self.cost_tracker
     }
 
     pub fn learning(&self) -> &LearningService {
@@ -1239,6 +1244,34 @@ impl ProjectService {
             "task difficulty scored"
         );
 
+        // A/B experiment: check if there's a running experiment for this category
+        let ab_model_override = if let Some(cat) = task.category.as_deref() {
+            match ab_experiment::find_running_experiment(&self.base_dir, project_id, cat).await {
+                Ok(Some(exp)) => {
+                    let is_b = ab_experiment::assign_variant(exp.traffic_split);
+                    let selected = if is_b { &exp.model_b } else { &exp.model_a };
+                    tracing::info!(
+                        task_id = %task.id,
+                        experiment_id = %exp.id,
+                        variant = if is_b { "B" } else { "A" },
+                        model = %selected,
+                        "A/B experiment: assigned variant"
+                    );
+                    Some((exp.id.clone(), selected.clone(), is_b))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        // Override model if A/B experiment selected a variant
+        let model_override = if let Some((_, ref model, _)) = ab_model_override {
+            Some(model.clone())
+        } else {
+            model_override
+        };
+
         // Auto-register HTTP endpoints from project settings into health checker
         if let Some(ref proj) = project {
             for (cat, rule) in &proj.settings.model_routing {
@@ -1368,6 +1401,23 @@ impl ProjectService {
                 };
                 if let Err(e) = self.cost_tracker.record(project_id, &cost_record).await {
                     tracing::warn!(error = %e, "Failed to record cost");
+                }
+
+                // Record A/B experiment observation if applicable
+                if let Some((ref exp_id, ref _model, is_b)) = ab_model_override {
+                    let obs = ab_experiment::ExperimentObservation {
+                        experiment_id: exp_id.clone(),
+                        task_id: task_id.clone(),
+                        model_used: model_used.to_string(),
+                        is_model_b: is_b,
+                        quality_score: if task.status == TaskStatus::Completed { 0.8 } else { 0.2 },
+                        latency_ms: (duration_sec * 1000) as f64,
+                        cost_usd,
+                        timestamp: Utc::now(),
+                    };
+                    if let Err(e) = ab_experiment::save_observation(&self.base_dir, project_id, &obs).await {
+                        tracing::warn!(error = %e, "Failed to record A/B experiment observation");
+                    }
                 }
 
                 // 8c. Shadow mode — run same prompt against shadow model if configured
