@@ -194,6 +194,10 @@ fn project_routes() -> Router<AppState> {
             get(get_budget).put(update_budget),
         )
         .route(
+            "/{project_id}/departments/{dept_id}/budget",
+            get(get_department_budget),
+        )
+        .route(
             "/{project_id}/routing/analytics",
             get(get_routing_analytics),
         )
@@ -2292,25 +2296,14 @@ async fn apply_shadow_recommendation(
         }
     };
 
-    // Update routing: set recommended_model as preferred_model
+    // Apply recommendation to project routing
     let store = ProjectStore::new(base.clone());
     match store.get_project(&project_id).await {
         Ok(Some(mut p)) => {
-            if let Some(rule) = p.settings.model_routing.get_mut(&rec.category) {
-                rule.preferred_model = rec.recommended_model.clone();
-            } else {
-                p.settings.model_routing.insert(
-                    rec.category.clone(),
-                    crate::domain::project::entities::ModelRoutingRule {
-                        preferred_model: rec.recommended_model.clone(),
-                        fallback_model: Some(rec.current_primary.clone()),
-                        provider_type: None,
-                        provider_config: None,
-                        cost_weight: 0.0,
-                        max_cost_per_task: None,
-                    },
-                );
-            }
+            crate::application::usecases::task_execution::routing_recommendation::apply_recommendation_to_settings(
+                &mut p.settings,
+                &rec,
+            );
             if let Err(e) = store.save_project(&p).await {
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -2318,33 +2311,20 @@ async fn apply_shadow_recommendation(
                 )
                     .into_response();
             }
+            // Update recommendation status
+            let _ = crate::application::usecases::task_execution::routing_recommendation::update_recommendation_status(
+                &base, &project_id, &rec.id,
+                crate::application::usecases::task_execution::routing_recommendation::RecommendationStatus::Applied,
+            ).await;
+            (StatusCode::OK, Json(json!({ "status": "applied", "recommendation": rec }))).into_response()
         }
         Ok(None) => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(json!({ "error": "Project not found" })),
-            )
-                .into_response();
+            (StatusCode::NOT_FOUND, Json(json!({ "error": "Project not found" }))).into_response()
         }
         Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": format!("{e}") })),
-            )
-                .into_response();
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("{e}") }))).into_response()
         }
     }
-
-    // Update recommendation status
-    let _ = crate::application::usecases::task_execution::routing_recommendation::update_recommendation_status(
-        &base,
-        &project_id,
-        &rec_id,
-        crate::application::usecases::task_execution::routing_recommendation::RecommendationStatus::Applied,
-    )
-    .await;
-
-    (StatusCode::OK, Json(json!({ "status": "applied", "recommendation": rec }))).into_response()
 }
 
 async fn dismiss_shadow_recommendation(
@@ -2985,6 +2965,46 @@ async fn stop_experiment(
     }
 }
 
+async fn get_department_budget(
+    State(state): State<AppState>,
+    Path((project_id, dept_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let store = crate::adapters::outbound::persistence::department_store::DepartmentStore::new(
+        state.project_service.base_dir().clone(),
+    );
+    match store.get_department(&project_id, &dept_id).await {
+        Ok(Some(dept)) => {
+            let budget_config = dept.settings.budget_config.clone().unwrap_or_default();
+            match state
+                .project_service
+                .cost_tracker()
+                .check_department_budget(&project_id, &dept_id, &budget_config)
+                .await
+            {
+                Ok(status) => (
+                    StatusCode::OK,
+                    Json(json!({
+                        "budget_config": budget_config,
+                        "status": status,
+                    })),
+                ),
+                Err(e) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                ),
+            }
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Department not found" })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
+    }
+}
+
 async fn get_routing_analytics(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
@@ -3000,7 +3020,7 @@ async fn get_routing_analytics(
                         "total_cost": m.cost_usd,
                         "avg_cost": if m.request_count > 0 { m.cost_usd / m.request_count as f64 } else { 0.0 },
                         "avg_latency_ms": m.avg_latency_ms,
-                        "avg_quality": 0.8,
+                        "avg_quality": m.avg_quality,
                         "task_count": m.request_count,
                     })
                 })

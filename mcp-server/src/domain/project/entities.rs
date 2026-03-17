@@ -352,6 +352,9 @@ pub struct DepartmentSettings {
     /// Whether to search code index for task context
     #[serde(default)]
     pub enable_code_search: bool,
+    /// Budget configuration for department-level cost management
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_config: Option<BudgetConfig>,
 }
 
 impl Default for DepartmentSettings {
@@ -362,6 +365,7 @@ impl Default for DepartmentSettings {
             max_agents: 5,
             execution_timeout_sec: 0, // 0 = no timeout (unlimited)
             enable_code_search: false,
+            budget_config: None,
         }
     }
 }

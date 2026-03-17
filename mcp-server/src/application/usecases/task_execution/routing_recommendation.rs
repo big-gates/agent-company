@@ -202,6 +202,31 @@ pub async fn update_recommendation_status(
     Ok(updated)
 }
 
+/// Apply a recommendation's routing change to a mutable project settings.
+/// This modifies the project in-place — the caller is responsible for persisting.
+pub fn apply_recommendation_to_settings(
+    settings: &mut crate::domain::project::entities::ProjectSettings,
+    rec: &RoutingRecommendation,
+) {
+    if let Some(rule) = settings.model_routing.get_mut(&rec.category) {
+        let old_preferred = rule.preferred_model.clone();
+        rule.preferred_model = rec.recommended_model.clone();
+        rule.fallback_model = Some(old_preferred);
+    } else {
+        settings.model_routing.insert(
+            rec.category.clone(),
+            ModelRoutingRule {
+                preferred_model: rec.recommended_model.clone(),
+                fallback_model: Some(rec.current_primary.clone()),
+                provider_type: None,
+                provider_config: None,
+                cost_weight: 0.0,
+                max_cost_per_task: None,
+            },
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------

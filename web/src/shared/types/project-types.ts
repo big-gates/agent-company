@@ -23,6 +23,7 @@ export interface ProjectSettings {
   risk_score_threshold: number;
   model_routing?: Record<string, ModelRoutingRule>;
   auto_execution_policy?: AutoExecutionPolicy;
+  auto_apply_recommendations?: boolean;
 }
 
 export interface AutoExecutionPolicy {

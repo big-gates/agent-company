@@ -1291,6 +1291,48 @@ impl ProjectService {
             }
         }
 
+        // Department-level budget check
+        if let Some(ref dept_budget) = dept.settings.budget_config {
+            if let Ok(status) = self.cost_tracker.check_department_budget(project_id, dept_id, dept_budget).await {
+                if status.alert {
+                    tracing::warn!(
+                        project_id = %project_id,
+                        department_id = %dept_id,
+                        usage_pct = status.usage_pct,
+                        "Department budget alert threshold reached"
+                    );
+                }
+                if status.exceeded {
+                    match dept_budget.enforcement_mode {
+                        BudgetEnforcementMode::Hard => {
+                            tracing::error!(
+                                project_id = %project_id,
+                                department_id = %dept_id,
+                                "Department budget exceeded (hard mode) — blocking task execution"
+                            );
+                            task.status = TaskStatus::Failed;
+                            task.result = Some(TaskResult {
+                                summary: "Department budget exceeded — task blocked by hard enforcement".into(),
+                                files_changed: vec![],
+                                stdout_excerpt: None,
+                                duration_sec: 0,
+                                trajectory: vec![],
+                            });
+                            let _ = task_store.save_task(&task).await;
+                            return Ok(None);
+                        }
+                        BudgetEnforcementMode::Soft => {
+                            tracing::warn!(
+                                project_id = %project_id,
+                                department_id = %dept_id,
+                                "Department budget exceeded (soft mode) — continuing with warning"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
         // A/B experiment: check if there's a running experiment for this category
         let ab_model_override = if let Some(cat) = task.category.as_deref() {
             match ab_experiment::find_running_experiment(&self.base_dir, project_id, cat).await {
@@ -1434,6 +1476,7 @@ impl ProjectService {
                 let tokens_out =
                     http_provider::estimate_tokens(result.stdout_excerpt.as_deref().unwrap_or(""));
                 let cost_usd = http_provider::estimate_cost(model_used, tokens_in, tokens_out);
+                let quality_score = if task.retry_count == 0 { Some(0.9) } else { Some(0.8) };
                 let cost_record = CostRecord {
                     task_id: task_id.clone(),
                     department_id: dept_id.to_string(),
@@ -1445,6 +1488,7 @@ impl ProjectService {
                     latency_ms: duration_sec * 1000,
                     timestamp: Utc::now(),
                     difficulty_level: Some(difficulty.level.to_string()),
+                    quality_score,
                 };
                 if let Err(e) = self.cost_tracker.record(project_id, &cost_record).await {
                     tracing::warn!(error = %e, "Failed to record cost");
@@ -1477,8 +1521,40 @@ impl ProjectService {
                             tracing::info!(
                                 experiment_id = %exp.id,
                                 winner = ?exp.metrics.winner,
-                                "A/B experiment auto-promoted"
+                                "A/B experiment auto-completed"
                             );
+                            // Apply winner to routing rules
+                            if let Some(ref winner_model) = exp.metrics.winner {
+                                let store = ProjectStore::new(self.base_dir.clone());
+                                if let Ok(Some(mut proj)) = store.get_project(project_id).await {
+                                    let category = exp.category.clone();
+                                    if let Some(rule) = proj.settings.model_routing.get_mut(&category) {
+                                        let old_preferred = rule.preferred_model.clone();
+                                        rule.preferred_model = winner_model.clone();
+                                        rule.fallback_model = Some(old_preferred);
+                                    } else {
+                                        proj.settings.model_routing.insert(
+                                            category.clone(),
+                                            crate::domain::project::entities::ModelRoutingRule {
+                                                preferred_model: winner_model.clone(),
+                                                fallback_model: None,
+                                                provider_type: None,
+                                                provider_config: None,
+                                                cost_weight: 0.0,
+                                                max_cost_per_task: None,
+                                            },
+                                        );
+                                    }
+                                    let _ = store.save_project(&proj).await;
+                                    let _ = self.ws_tx.send(serde_json::json!({
+                                        "type": "routing:experiment_winner",
+                                        "project_id": project_id,
+                                        "experiment_id": exp.id,
+                                        "category": exp.category,
+                                        "winner": winner_model,
+                                    }).to_string());
+                                }
+                            }
                         }
                         let _ = ab_experiment::save_experiment(&self.base_dir, project_id, &exp).await;
                     }
@@ -1542,6 +1618,39 @@ impl ProjectService {
                                                 quality = shadow_result.quality_score,
                                                 "Shadow execution completed"
                                             );
+
+                                            // Auto-apply recommendations if enabled
+                                            let store = ProjectStore::new(base_dir.clone());
+                                            if let Ok(Some(mut proj)) = store.get_project(&project_id).await {
+                                                if proj.settings.auto_apply_recommendations {
+                                                    if let Ok(results) = shadow_executor::read_shadow_results(&base_dir, &project_id).await {
+                                                        use crate::application::usecases::task_execution::routing_recommendation as rr;
+                                                        let recs = rr::generate_recommendations(
+                                                            &results,
+                                                            &proj.settings.model_routing,
+                                                        );
+                                                        let mut applied_any = false;
+                                                        for rec in &recs {
+                                                            if rec.status == rr::RecommendationStatus::Pending {
+                                                                rr::apply_recommendation_to_settings(&mut proj.settings, rec);
+                                                                let _ = rr::update_recommendation_status(
+                                                                    &base_dir, &project_id, &rec.id, rr::RecommendationStatus::Applied,
+                                                                ).await;
+                                                                applied_any = true;
+                                                                tracing::info!(
+                                                                    rec_id = %rec.id,
+                                                                    recommended_model = %rec.recommended_model,
+                                                                    "Auto-applied shadow recommendation"
+                                                                );
+                                                            }
+                                                        }
+                                                        if applied_any {
+                                                            let _ = store.save_project(&proj).await;
+                                                        }
+                                                        let _ = rr::save_recommendations(&base_dir, &project_id, &recs).await;
+                                                    }
+                                                }
+                                            }
                                         }
                                         Err(e) => {
                                             tracing::warn!(error = %e, "Shadow execution failed");
@@ -1803,6 +1912,27 @@ impl ProjectService {
                 task.status = TaskStatus::Failed;
                 task.completed_at = Some(Utc::now());
                 task_store.save_task(&task).await?;
+
+                // Record cost for failed task
+                let model_used = model_override.as_deref().unwrap_or("default");
+                let tokens_in = http_provider::estimate_tokens(&task.description);
+                let cost_usd = http_provider::estimate_cost(model_used, tokens_in, 0);
+                let failed_cost_record = CostRecord {
+                    task_id: task_id.clone(),
+                    department_id: dept_id.to_string(),
+                    agent_id: agent_id.clone(),
+                    model_id: model_used.to_string(),
+                    tokens_in,
+                    tokens_out: 0,
+                    cost_usd,
+                    latency_ms: duration_sec * 1000,
+                    timestamp: Utc::now(),
+                    difficulty_level: Some(difficulty.level.to_string()),
+                    quality_score: Some(0.2),
+                };
+                if let Err(ce) = self.cost_tracker.record(project_id, &failed_cost_record).await {
+                    tracing::warn!(error = %ce, "Failed to record cost for failed task");
+                }
 
                 tracing::error!(
                     task_id = %task_id,

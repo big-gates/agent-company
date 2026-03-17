@@ -7,6 +7,8 @@ import {
   getProviderHealth,
   triggerHealthCheck,
   getRoutingAnalytics,
+  getProject,
+  updateProject,
 } from "@/shared/api/project-api";
 import type { ModelRoutingRule, ProviderHealthStatus } from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
@@ -37,6 +39,21 @@ export function ModelRoutingDashboard({ projectId }: ModelRoutingDashboardProps)
     api_key: "",
     cost_weight: 0,
     max_cost_per_task: "",
+  });
+
+  const projectQuery = useQuery({
+    queryKey: projectQueryKeys.projects.detail(projectId),
+    queryFn: () => getProject(projectId),
+  });
+
+  const autoApplyMutation = useMutation({
+    mutationFn: (enabled: boolean) =>
+      updateProject(projectId, { settings: { auto_apply_recommendations: enabled } } as Record<string, unknown>),
+    onSuccess: () => {
+      queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.projects.detail(projectId),
+      });
+    },
   });
 
   const routingQuery = useQuery({
@@ -183,10 +200,9 @@ export function ModelRoutingDashboard({ projectId }: ModelRoutingDashboardProps)
           }}>
             <input
               type="checkbox"
-              checked={false}
-              onChange={() => {}}
-              title="Auto-apply routing recommendations (coming soon)"
-              disabled
+              checked={projectQuery.data?.settings?.auto_apply_recommendations ?? false}
+              onChange={(e) => autoApplyMutation.mutate(e.target.checked)}
+              title="Auto-apply routing recommendations from shadow analysis"
             />
             Auto-apply
           </label>

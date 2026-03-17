@@ -22,6 +22,8 @@ pub struct CostRecord {
     pub timestamp: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub difficulty_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality_score: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -51,6 +53,7 @@ pub struct ModelCost {
     pub tokens_out: u64,
     pub request_count: u64,
     pub avg_latency_ms: f64,
+    pub avg_quality: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -172,6 +175,21 @@ impl CostTracker {
             model.avg_latency_ms = model.avg_latency_ms * (n - 1.0) / n + r.latency_ms as f64 / n;
         }
 
+        // Second pass: compute avg_quality from records that have quality_score
+        let mut quality_sums: HashMap<String, (f64, u64)> = HashMap::new();
+        for r in &records {
+            if let Some(q) = r.quality_score {
+                let entry = quality_sums.entry(r.model_id.clone()).or_insert((0.0, 0));
+                entry.0 += q;
+                entry.1 += 1;
+            }
+        }
+        for (model_id, (sum, count)) in &quality_sums {
+            if let Some(model) = summary.by_model.get_mut(model_id) {
+                model.avg_quality = sum / *count as f64;
+            }
+        }
+
         Ok(summary)
     }
 
@@ -227,6 +245,48 @@ impl CostTracker {
             enforcement_mode: budget.enforcement_mode.clone(),
         })
     }
+
+    /// Get total cost for the current month for a specific department within a project.
+    pub async fn get_monthly_total_by_department(&self, project_id: &str, department_id: &str) -> Result<f64> {
+        let records = self.read_records(project_id).await?;
+        let now = chrono::Utc::now();
+        let month_start = now
+            .date_naive()
+            .with_day(1)
+            .unwrap_or(now.date_naive());
+        let total = records
+            .iter()
+            .filter(|r| r.timestamp.date_naive() >= month_start && r.department_id == department_id)
+            .map(|r| r.cost_usd)
+            .sum();
+        Ok(total)
+    }
+
+    /// Check budget status for a department within a project.
+    pub async fn check_department_budget(
+        &self,
+        project_id: &str,
+        department_id: &str,
+        budget: &crate::domain::project::entities::BudgetConfig,
+    ) -> Result<BudgetStatus> {
+        let monthly_total = self.get_monthly_total_by_department(project_id, department_id).await?;
+        let monthly_limit = budget.monthly_limit_usd.unwrap_or(f64::MAX);
+        let usage_pct = if monthly_limit > 0.0 {
+            monthly_total / monthly_limit
+        } else {
+            0.0
+        };
+        let exceeded = monthly_total >= monthly_limit;
+        let alert = usage_pct >= budget.alert_threshold_pct;
+        Ok(BudgetStatus {
+            monthly_total,
+            monthly_limit: budget.monthly_limit_usd,
+            usage_pct,
+            exceeded,
+            alert,
+            enforcement_mode: budget.enforcement_mode.clone(),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -249,6 +309,7 @@ mod tests {
             latency_ms: 200,
             timestamp: Utc::now(),
             difficulty_level: None,
+            quality_score: None,
         };
 
         tracker.record("proj-1", &record).await.ok();
@@ -275,6 +336,7 @@ mod tests {
                 latency_ms: 200,
                 timestamp: Utc::now(),
                 difficulty_level: None,
+                quality_score: None,
             };
             tracker.record("proj-1", &record).await.ok();
         }

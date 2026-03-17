@@ -1290,6 +1290,17 @@ export async function updateBudget(
   );
 }
 
+export async function getDepartmentBudget(
+  projectId: string,
+  deptId: string,
+): Promise<BudgetResponse> {
+  const encodedProject = encodeURIComponent(projectId);
+  const encodedDept = encodeURIComponent(deptId);
+  return await requestRuntimeJson<BudgetResponse>(
+    `/api/v1/projects/${encodedProject}/departments/${encodedDept}/budget`,
+  );
+}
+
 export async function toggleExperimentAutoPromote(
   projectId: string,
   experimentId: string,

@@ -590,6 +590,7 @@ mod tests {
                 max_agents: 5,
                 execution_timeout_sec: 600,
                 enable_code_search: false,
+                budget_config: None,
             },
         }
     }

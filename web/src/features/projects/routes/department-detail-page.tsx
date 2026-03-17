@@ -16,7 +16,9 @@ import {
   getAgentMemory,
   runPatrol,
   listDepartmentComms,
+  getDepartmentBudget,
 } from "@/shared/api/project-api";
+import type { BudgetStatus } from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
 import type {
   Agent,
@@ -1072,6 +1074,40 @@ function CommsBrowser({ projectId, deptId }: { projectId: string; deptId: string
   );
 }
 
+function DepartmentBudgetBar({ projectId, deptId }: { projectId: string; deptId: string }) {
+  const budgetQuery = useQuery({
+    queryKey: projectQueryKeys.budget.department(projectId, deptId),
+    queryFn: () => getDepartmentBudget(projectId, deptId),
+    enabled: projectId.length > 0 && deptId.length > 0,
+  });
+
+  const data = budgetQuery.data;
+  if (!data || data.budget_config.monthly_limit_usd == null) return null;
+
+  const status: BudgetStatus = data.status;
+  const pct = Math.min(status.usage_pct * 100, 100);
+  const barColor = status.exceeded ? "#f44336" : status.alert ? "#ff9800" : "#4caf50";
+
+  return (
+    <div className="section-card" style={{ marginBottom: "16px", padding: "12px 16px" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
+        <span style={{ fontSize: "13px", fontWeight: 600 }}>Department Budget</span>
+        <span style={{ fontSize: "12px", color: "#999" }}>
+          ${status.monthly_total.toFixed(2)} / ${(status.monthly_limit ?? 0).toFixed(2)} USD
+        </span>
+      </div>
+      <div style={{ background: "#1a1a2e", borderRadius: "4px", height: "8px", overflow: "hidden" }}>
+        <div style={{ width: `${String(pct)}%`, height: "100%", background: barColor, borderRadius: "4px", transition: "width 0.3s" }} />
+      </div>
+      <div style={{ fontSize: "11px", color: "#999", marginTop: "4px" }}>
+        {pct.toFixed(1)}% used
+        {status.exceeded ? " — EXCEEDED" : status.alert ? " — Alert threshold reached" : ""}
+        {" "}({data.budget_config.enforcement_mode} mode)
+      </div>
+    </div>
+  );
+}
+
 export function DepartmentDetailPage() {
   const { projectId, deptId } = useParams<{
     projectId: string;
@@ -1269,6 +1305,9 @@ export function DepartmentDetailPage() {
           Patrol failed: {patrolMutation.error instanceof Error ? patrolMutation.error.message : "Unknown error"}
         </div>
       ) : null}
+
+      {/* Department Budget */}
+      <DepartmentBudgetBar projectId={safeProjectId} deptId={safeDeptId} />
 
       {/* Agents Section */}
       <section className="section-card">
