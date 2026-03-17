@@ -350,6 +350,15 @@ export interface Episode {
   duration_sec: number;
   created_at: string;
   insights: string[];
+  trajectory?: TrajectoryEvent[];
+  patch_accepted?: boolean;
+  reviewer_decision?: "approved" | "rejected" | "needs_revision";
+}
+
+export interface TrajectoryEvent {
+  event_type: "file_read" | "file_write" | "command_execute" | "thinking" | "question" | "response";
+  detail: string;
+  timestamp: string;
 }
 
 export type EpisodeOutcome =

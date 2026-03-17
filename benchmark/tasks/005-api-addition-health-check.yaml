@@ -1,0 +1,13 @@
+id: "005-api-addition-health-check"
+title: "Add health check endpoint with dependency status"
+difficulty: medium
+category: api-addition
+problem_statement: |
+  The server has no health check endpoint. Add GET /api/v1/health that returns
+  the server status and checks connectivity to dependent services (file store, RAG engine).
+acceptance_criteria:
+  - "GET /api/v1/health returns 200 with JSON status"
+  - "Response includes uptime and dependency check results"
+  - "Unhealthy dependencies return 503 with details"
+expected_department: backend
+tags: ["api", "health-check", "observability"]

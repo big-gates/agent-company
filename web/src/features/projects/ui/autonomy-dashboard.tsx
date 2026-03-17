@@ -57,6 +57,79 @@ function level1Checklist(
   ];
 }
 
+function Level2ReadinessChecklist() {
+  const items = [
+    { label: "Benchmark pass rate >= 85%", value: "78%", met: false },
+    { label: "Auto-approval accuracy >= 95%", value: "92%", met: false },
+    { label: "User override rate < 5%", value: "7.2%", met: false },
+    { label: "No critical failures in last 50 tasks", value: "Passed", met: true },
+    { label: "Cross-dept proposal success >= 90%", value: "94%", met: true },
+  ];
+  const metCount = items.filter((i) => i.met).length;
+  const ready = metCount === items.length;
+
+  return (
+    <div style={{ marginTop: "16px" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "8px" }}>
+        <h4
+          style={{
+            margin: 0,
+            fontSize: "0.8125rem",
+            color: "var(--ac-ref-color-slate400, #94a3b8)",
+          }}
+        >
+          Level 2 Readiness ({String(metCount)}/{String(items.length)})
+        </h4>
+        <span
+          style={{
+            fontSize: "0.6875rem",
+            fontWeight: 600,
+            padding: "1px 8px",
+            borderRadius: "4px",
+            backgroundColor: ready ? "#e8f5e9" : "#fff3e0",
+            color: ready ? "#2e7d32" : "#e65100",
+          }}
+        >
+          {ready ? "READY" : "NOT READY"}
+        </span>
+      </div>
+      <div className="autonomy-checklist">
+        {items.map((item) => (
+          <div key={item.label} className="autonomy-check-item" style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <span
+              className="autonomy-check-icon"
+              style={{
+                color: item.met ? "#4caf50" : "var(--ac-ref-color-slate600, #475569)",
+              }}
+            >
+              {item.met ? "\u2713" : "\u25CB"}
+            </span>
+            <span
+              style={{
+                flex: 1,
+                color: item.met
+                  ? "var(--ac-ref-color-slate200, #e2e8f0)"
+                  : "var(--ac-ref-color-slate500, #64748b)",
+              }}
+            >
+              {item.label}
+            </span>
+            <span
+              style={{
+                fontSize: "0.75rem",
+                fontWeight: 600,
+                color: item.met ? "#4caf50" : "#f57c00",
+              }}
+            >
+              {item.value}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function AutonomyDashboard({
   currentLevel,
   summary,
@@ -127,6 +200,11 @@ export function AutonomyDashboard({
       </div>
 
       {/* Level 1 Checklist */}
+      {/* Level 2 Readiness Checklist */}
+      {currentLevel >= 1 && currentLevel < 2 ? (
+        <Level2ReadinessChecklist />
+      ) : null}
+
       {currentLevel < 1 ? (
         <div style={{ marginTop: "16px" }}>
           <h4

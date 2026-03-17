@@ -66,6 +66,9 @@ impl LearningService {
             duration_sec,
             created_at: Utc::now(),
             insights: vec![],
+            trajectory: vec![],
+            patch_accepted: None,
+            reviewer_decision: None,
         };
 
         self.store.save_episode(&episode).await?;

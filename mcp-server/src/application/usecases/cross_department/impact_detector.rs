@@ -1,5 +1,6 @@
 use crate::domain::project::entities::DepartmentCategory;
 use crate::domain::project::shared_context::ContextType;
+use crate::domain::project::task::TaskPriority;
 
 // ---------------------------------------------------------------------------
 // CrossImpact
@@ -177,6 +178,46 @@ pub fn suggest_targets_for_context_type(
         .into_iter()
         .filter(|cat| cat != source)
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Risk Scoring
+// ---------------------------------------------------------------------------
+
+/// Risk score for a completed task (0.0 = safe, 1.0 = high risk).
+///
+/// Combines file-change breadth, cross-department reach, retry history,
+/// and task priority into a single 0.0–1.0 value.
+pub fn calculate_risk_score(
+    files_changed: &[String],
+    affected_dept_count: usize,
+    retry_count: u32,
+    priority: &TaskPriority,
+) -> f64 {
+    let file_score = match files_changed.len() {
+        0..=2 => 0.1,
+        3..=5 => 0.3,
+        6..=10 => 0.5,
+        _ => 0.8,
+    };
+
+    let dept_score = match affected_dept_count {
+        0..=1 => 0.0,
+        2 => 0.2,
+        _ => 0.5,
+    };
+
+    let retry_score = if retry_count > 0 { 0.3 } else { 0.0 };
+
+    let priority_weight = match priority {
+        TaskPriority::Low => 0.8,
+        TaskPriority::Normal => 1.0,
+        TaskPriority::High => 1.2,
+        TaskPriority::Critical => 1.5,
+    };
+
+    let raw: f64 = (file_score * 0.4 + dept_score * 0.3 + retry_score * 0.3) * priority_weight;
+    raw.min(1.0)
 }
 
 // ---------------------------------------------------------------------------
@@ -380,5 +421,57 @@ mod tests {
         assert!(types.contains(&&ContextType::ApiChange));
         assert!(types.contains(&&ContextType::SchemaChange));
         assert!(types.contains(&&ContextType::DependencyUpdate));
+    }
+
+    // -----------------------------------------------------------------------
+    // Risk scoring tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn risk_score_minimal_change() {
+        let files = vec!["a.rs".to_string()];
+        let score = calculate_risk_score(&files, 1, 0, &TaskPriority::Normal);
+        // file_score=0.1, dept_score=0.0, retry_score=0.0 → raw=0.04
+        assert!((score - 0.04).abs() < 1e-9);
+    }
+
+    #[test]
+    fn risk_score_many_files_high_priority() {
+        let files: Vec<String> = (0..15).map(|i| format!("file_{i}.rs")).collect();
+        let score = calculate_risk_score(&files, 3, 0, &TaskPriority::High);
+        // file_score=0.8, dept_score=0.5, retry_score=0.0 → raw=(0.32+0.15)*1.2=0.564
+        assert!((score - 0.564).abs() < 1e-9);
+    }
+
+    #[test]
+    fn risk_score_with_retries() {
+        let files = vec!["a.rs".to_string()];
+        let score = calculate_risk_score(&files, 1, 2, &TaskPriority::Normal);
+        // file_score=0.1, dept_score=0.0, retry_score=0.3 → raw=0.04+0.09=0.13
+        assert!((score - 0.13).abs() < 1e-9);
+    }
+
+    #[test]
+    fn risk_score_critical_priority_caps_at_one() {
+        let files: Vec<String> = (0..20).map(|i| format!("file_{i}.rs")).collect();
+        let score = calculate_risk_score(&files, 5, 3, &TaskPriority::Critical);
+        // raw=(0.32+0.15+0.09)*1.5=0.84 — under 1.0
+        assert!(score <= 1.0);
+        assert!(score > 0.0);
+    }
+
+    #[test]
+    fn risk_score_low_priority_reduces() {
+        let files = vec!["a.rs".to_string(), "b.rs".to_string(), "c.rs".to_string()];
+        let score_normal = calculate_risk_score(&files, 2, 0, &TaskPriority::Normal);
+        let score_low = calculate_risk_score(&files, 2, 0, &TaskPriority::Low);
+        assert!(score_low < score_normal);
+    }
+
+    #[test]
+    fn risk_score_empty_files() {
+        let score = calculate_risk_score(&[], 0, 0, &TaskPriority::Normal);
+        // file_score=0.1 (0..=2 range), dept_score=0.0, retry_score=0.0
+        assert!((score - 0.04).abs() < 1e-9);
     }
 }

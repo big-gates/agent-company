@@ -562,6 +562,9 @@ mod tests {
             duration_sec: 60,
             created_at: Utc::now() - Duration::days(days_ago),
             insights: vec![],
+            trajectory: vec![],
+            patch_accepted: None,
+            reviewer_decision: None,
         }
     }
 

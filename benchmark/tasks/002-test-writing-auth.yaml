@@ -1,0 +1,13 @@
+id: "002-test-writing-auth"
+title: "Write unit tests for auth module"
+difficulty: easy
+category: test-writing
+problem_statement: |
+  The authentication module at src/application/usecases/auth/ has no unit tests.
+  Write tests covering token generation, validation, and expiration edge cases.
+acceptance_criteria:
+  - "At least 5 unit tests covering happy path and error cases"
+  - "Tests cover token expiration scenarios"
+  - "All tests pass with cargo test"
+expected_department: backend
+tags: ["testing", "auth", "rust"]

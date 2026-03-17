@@ -1,0 +1,14 @@
+id: "008-security-input-sanitization"
+title: "Fix path traversal vulnerability in file store"
+difficulty: hard
+category: security
+problem_statement: |
+  The file-based persistence layer constructs file paths using user-supplied project and department IDs
+  without sanitization. A crafted ID like "../../etc" could read or write outside the data directory.
+acceptance_criteria:
+  - "All IDs are validated against path traversal patterns"
+  - "Reject IDs containing .., /, or backslash"
+  - "Return 400 Bad Request for invalid IDs"
+  - "Existing valid IDs continue to work"
+expected_department: backend
+tags: ["security", "path-traversal", "input-validation"]

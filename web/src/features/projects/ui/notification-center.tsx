@@ -61,6 +61,16 @@ function eventToNotification(
         timestamp: ts,
         read: false,
       };
+    case "task:waiting_for_input":
+      return {
+        id: `waiting-${event.taskId}`,
+        type: "waiting",
+        title: "Agent Question",
+        detail: event.question,
+        timestamp: ts,
+        read: false,
+        linkTo: `/projects/${encodeURIComponent(projectId)}`,
+      };
     default:
       return null;
   }
@@ -71,6 +81,7 @@ const TYPE_STYLES: Record<string, { color: string; icon: string }> = {
   proposal: { color: "#9c27b0", icon: "\u{1F4E5}" },
   failure: { color: "#f44336", icon: "\u2717" },
   success: { color: "#4caf50", icon: "\u2713" },
+  waiting: { color: "#f59e0b", icon: "\u2753" },
 };
 
 function formatAge(ts: number): string {

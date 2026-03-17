@@ -224,6 +224,41 @@ interface ResolvedProposalRowProps {
   proposal: Proposal;
 }
 
+function isAutoApproved(proposal: Proposal): boolean {
+  if (proposal.status !== "approved" && proposal.status !== "completed") return false;
+  return !proposal.user_comment || proposal.user_comment.toLowerCase().includes("auto");
+}
+
+function estimateRiskScore(proposal: Proposal): number {
+  const impactScores: Record<Impact, number> = {
+    low: 0.15,
+    medium: 0.35,
+    high: 0.6,
+    critical: 0.85,
+  };
+  return impactScores[proposal.estimated_impact];
+}
+
+function RiskScoreBadge({ score }: { score: number }) {
+  const color = score < 0.3 ? "#4caf50" : score <= 0.6 ? "#f9a825" : "#d32f2f";
+  const bgColor = score < 0.3 ? "#e8f5e9" : score <= 0.6 ? "#fffde7" : "#ffebee";
+  return (
+    <span
+      style={{
+        fontSize: "0.6875rem",
+        fontWeight: 600,
+        padding: "1px 6px",
+        borderRadius: "4px",
+        backgroundColor: bgColor,
+        color,
+        marginLeft: "6px",
+      }}
+    >
+      Risk {score.toFixed(2)}
+    </span>
+  );
+}
+
 function ResolvedProposalRow({ proposal }: ResolvedProposalRowProps) {
   const statusColor =
     proposal.status === "approved" || proposal.status === "completed"
@@ -270,20 +305,23 @@ function ResolvedProposalRow({ proposal }: ResolvedProposalRowProps) {
       <div style={{ flex: 1, minWidth: 0 }}>
         <strong>
           {proposal.title}
-          {proposal.user_comment?.startsWith("Auto-approved") ? (
-            <span
-              style={{
-                marginLeft: "8px",
-                fontSize: "0.6875rem",
-                fontWeight: 600,
-                padding: "1px 6px",
-                borderRadius: "4px",
-                backgroundColor: "#e3f2fd",
-                color: "#1565c0",
-              }}
-            >
-              Auto
-            </span>
+          {isAutoApproved(proposal) ? (
+            <>
+              <span
+                style={{
+                  marginLeft: "8px",
+                  fontSize: "0.6875rem",
+                  fontWeight: 600,
+                  padding: "1px 6px",
+                  borderRadius: "4px",
+                  backgroundColor: "#e3f2fd",
+                  color: "#1565c0",
+                }}
+              >
+                Auto
+              </span>
+              <RiskScoreBadge score={estimateRiskScore(proposal)} />
+            </>
           ) : null}
         </strong>
         {proposal.user_comment ? (

@@ -1,0 +1,13 @@
+id: "007-performance-query-optimization"
+title: "Optimize task listing with pagination and caching"
+difficulty: medium
+category: performance
+problem_statement: |
+  The GET /api/v1/projects/:id/departments/:deptId/tasks endpoint loads all tasks from disk
+  on every request. For departments with 100+ tasks this causes noticeable latency.
+acceptance_criteria:
+  - "Pagination support with limit/offset query parameters"
+  - "In-memory cache with TTL for recently accessed tasks"
+  - "Response time under 100ms for cached results"
+expected_department: backend
+tags: ["performance", "caching", "pagination"]

@@ -1,0 +1,13 @@
+id: "006-frontend-bugfix-layout"
+title: "Fix CSS layout overflow in department detail panel"
+difficulty: easy
+category: frontend-bugfix
+problem_statement: |
+  The department detail page agent list overflows its container on screens narrower than 1024px.
+  The task timeline also clips text content instead of wrapping.
+acceptance_criteria:
+  - "Agent list scrolls properly on narrow viewports"
+  - "Task timeline text wraps instead of clipping"
+  - "No horizontal scrollbar on the page"
+expected_department: frontend
+tags: ["css", "responsive", "layout"]

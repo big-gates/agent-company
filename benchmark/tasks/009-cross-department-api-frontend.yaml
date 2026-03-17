@@ -1,0 +1,13 @@
+id: "009-cross-department-api-frontend"
+title: "Add proposal status badge to frontend with backend event support"
+difficulty: hard
+category: cross-department
+problem_statement: |
+  When a cross-department proposal is created, the frontend has no real-time indication of its status.
+  Add a WebSocket event for proposal status changes and display a status badge in the proposals UI.
+acceptance_criteria:
+  - "Backend emits WebSocket event on proposal status change"
+  - "Frontend displays real-time status badge (pending/approved/rejected)"
+  - "Badge updates without page refresh"
+expected_department: backend,frontend
+tags: ["cross-department", "websocket", "proposals", "real-time"]

@@ -17,6 +17,7 @@ import type {
   EpisodeOutcome,
   LearningInsight,
   LearningStats,
+  TrajectoryEvent,
 } from "@/shared/types/project-types";
 import { PageShell } from "@/shared/ui/components/page-shell";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
@@ -67,6 +68,226 @@ function formatTime(iso: string): string {
 }
 
 // ---------------------------------------------------------------------------
+// Trajectory Event Icons
+// ---------------------------------------------------------------------------
+
+const TRAJECTORY_ICONS: Record<TrajectoryEvent["event_type"], string> = {
+  file_read: "\ud83d\udcc4",
+  file_write: "\u270f",
+  command_execute: "\u25b6",
+  thinking: "\ud83d\udca1",
+  question: "\u2753",
+  response: "\ud83d\udcac",
+};
+
+const TRAJECTORY_LABELS: Record<TrajectoryEvent["event_type"], string> = {
+  file_read: "File Read",
+  file_write: "File Write",
+  command_execute: "Command",
+  thinking: "Thinking",
+  question: "Question",
+  response: "Response",
+};
+
+// ---------------------------------------------------------------------------
+// Episode Detail Panel
+// ---------------------------------------------------------------------------
+
+function EpisodeDetailPanel({ episode, onClose }: { episode: Episode; onClose: () => void }) {
+  const [feedback, setFeedback] = useState<"good" | "bad" | null>(null);
+  const outcome = episode.outcome;
+  const summary = outcome.status === "success" ? outcome.summary : outcome.reason;
+  const trajectory = episode.trajectory ?? [];
+
+  return (
+    <div
+      style={{
+        position: "fixed",
+        inset: 0,
+        background: "rgba(0,0,0,0.6)",
+        display: "flex",
+        justifyContent: "center",
+        alignItems: "center",
+        zIndex: 1000,
+      }}
+      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+    >
+      <div
+        style={{
+          background: "var(--ac-ref-color-slate900, #0f172a)",
+          border: "1px solid var(--ac-ref-color-slate700, #334155)",
+          borderRadius: "12px",
+          padding: "24px",
+          maxWidth: "640px",
+          width: "90vw",
+          maxHeight: "80vh",
+          overflow: "auto",
+          color: "#e2e8f0",
+        }}
+      >
+        {/* Header */}
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "16px" }}>
+          <div>
+            <h3 style={{ margin: 0, fontSize: "16px" }}>{episode.task_title}</h3>
+            <span style={{ fontSize: "12px", color: "#94a3b8" }}>
+              {formatTime(episode.created_at)} &middot; {formatDuration(episode.duration_sec)}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            style={{ background: "none", border: "none", color: "#94a3b8", cursor: "pointer", fontSize: "18px", padding: "4px" }}
+          >
+            &times;
+          </button>
+        </div>
+
+        {/* Result summary */}
+        <div style={{
+          padding: "10px 12px",
+          borderRadius: "8px",
+          background: outcome.status === "success" ? "rgba(76,175,80,0.1)" : "rgba(244,67,54,0.1)",
+          border: `1px solid ${outcome.status === "success" ? "rgba(76,175,80,0.3)" : "rgba(244,67,54,0.3)"}`,
+          marginBottom: "16px",
+          fontSize: "13px",
+        }}>
+          <strong style={{ color: outcome.status === "success" ? "#4caf50" : "#f44336" }}>
+            {outcome.status === "success" ? "Success" : "Failed"}
+          </strong>
+          <div style={{ marginTop: "4px", color: "#cbd5e1" }}>{summary}</div>
+        </div>
+
+        {/* Trajectory timeline */}
+        {trajectory.length > 0 ? (
+          <div style={{ marginBottom: "16px" }}>
+            <h4 style={{ margin: "0 0 8px 0", fontSize: "13px", color: "#94a3b8" }}>
+              Trajectory ({String(trajectory.length)} events)
+            </h4>
+            <div style={{ display: "flex", flexDirection: "column", gap: "4px", maxHeight: "200px", overflow: "auto" }}>
+              {trajectory.map((evt, i) => (
+                <div
+                  key={`${evt.event_type}-${i}`}
+                  style={{
+                    display: "flex",
+                    gap: "8px",
+                    alignItems: "flex-start",
+                    padding: "6px 8px",
+                    borderRadius: "6px",
+                    background: "rgba(255,255,255,0.03)",
+                    fontSize: "12px",
+                  }}
+                >
+                  <span style={{ flexShrink: 0, width: "20px", textAlign: "center" }}>
+                    {TRAJECTORY_ICONS[evt.event_type]}
+                  </span>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <span style={{ color: "#818cf8", fontWeight: 600, marginRight: "6px" }}>
+                      {TRAJECTORY_LABELS[evt.event_type]}
+                    </span>
+                    <span style={{ color: "#cbd5e1" }}>{evt.detail}</span>
+                  </div>
+                  <span style={{ flexShrink: 0, color: "#64748b", fontSize: "10px" }}>
+                    {formatTime(evt.timestamp)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        {/* Files changed */}
+        {episode.files_changed.length > 0 ? (
+          <div style={{ marginBottom: "16px" }}>
+            <h4 style={{ margin: "0 0 8px 0", fontSize: "13px", color: "#94a3b8" }}>
+              Files Changed ({String(episode.files_changed.length)})
+            </h4>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "4px" }}>
+              {episode.files_changed.map((f) => (
+                <span
+                  key={f}
+                  style={{
+                    fontSize: "11px",
+                    padding: "2px 8px",
+                    borderRadius: "4px",
+                    background: "rgba(129,140,248,0.1)",
+                    border: "1px solid rgba(129,140,248,0.2)",
+                    color: "#cbd5e1",
+                    fontFamily: "monospace",
+                  }}
+                >
+                  {f}
+                </span>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        {/* Insights */}
+        {episode.insights.length > 0 ? (
+          <div style={{ marginBottom: "16px" }}>
+            <h4 style={{ margin: "0 0 8px 0", fontSize: "13px", color: "#94a3b8" }}>Insights</h4>
+            <ul style={{ margin: 0, paddingLeft: "18px", fontSize: "12px", color: "#cbd5e1" }}>
+              {episode.insights.map((ins, i) => (
+                <li key={`ins-${i}`}>{ins}</li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
+        {/* Reviewer decision */}
+        {episode.reviewer_decision ? (
+          <div style={{ marginBottom: "16px", fontSize: "12px" }}>
+            <span style={{ color: "#94a3b8" }}>Reviewer: </span>
+            <span style={{
+              color: episode.reviewer_decision === "approved" ? "#4caf50"
+                : episode.reviewer_decision === "rejected" ? "#f44336" : "#ff9800",
+              fontWeight: 600,
+            }}>
+              {episode.reviewer_decision.replace("_", " ")}
+            </span>
+          </div>
+        ) : null}
+
+        {/* User feedback buttons */}
+        <div style={{ display: "flex", gap: "8px", borderTop: "1px solid rgba(255,255,255,0.06)", paddingTop: "12px" }}>
+          <span style={{ fontSize: "12px", color: "#94a3b8", alignSelf: "center" }}>Was this result helpful?</span>
+          <button
+            type="button"
+            onClick={() => setFeedback("good")}
+            style={{
+              padding: "4px 14px",
+              borderRadius: "6px",
+              border: `1px solid ${feedback === "good" ? "#4caf50" : "rgba(255,255,255,0.1)"}`,
+              background: feedback === "good" ? "rgba(76,175,80,0.15)" : "transparent",
+              color: feedback === "good" ? "#4caf50" : "#cbd5e1",
+              cursor: "pointer",
+              fontSize: "13px",
+            }}
+          >
+            Good
+          </button>
+          <button
+            type="button"
+            onClick={() => setFeedback("bad")}
+            style={{
+              padding: "4px 14px",
+              borderRadius: "6px",
+              border: `1px solid ${feedback === "bad" ? "#f44336" : "rgba(255,255,255,0.1)"}`,
+              background: feedback === "bad" ? "rgba(244,67,54,0.15)" : "transparent",
+              color: feedback === "bad" ? "#f44336" : "#cbd5e1",
+              cursor: "pointer",
+              fontSize: "13px",
+            }}
+          >
+            Bad
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Episode Browser
 // ---------------------------------------------------------------------------
 
@@ -79,6 +300,7 @@ function EpisodeBrowser({
   isLoading: boolean;
   departments: DepartmentOverview[];
 }) {
+  const [selectedEpisode, setSelectedEpisode] = useState<Episode | null>(null);
   const deptMap = new Map(departments.map((d) => [d.id, d.name]));
 
   if (isLoading) {
@@ -113,7 +335,11 @@ function EpisodeBrowser({
           {sorted.map((ep) => {
             const status = outcomeStatus(ep.outcome);
             return (
-              <tr key={ep.id}>
+              <tr
+                key={ep.id}
+                onClick={() => setSelectedEpisode(ep)}
+                style={{ cursor: "pointer" }}
+              >
                 <td>{formatTime(ep.created_at)}</td>
                 <td>{deptMap.get(ep.department_id) ?? ep.department_id.slice(0, 8)}</td>
                 <td>{ep.task_title}</td>
@@ -131,6 +357,12 @@ function EpisodeBrowser({
           })}
         </tbody>
       </table>
+      {selectedEpisode ? (
+        <EpisodeDetailPanel
+          episode={selectedEpisode}
+          onClose={() => setSelectedEpisode(null)}
+        />
+      ) : null}
     </div>
   );
 }

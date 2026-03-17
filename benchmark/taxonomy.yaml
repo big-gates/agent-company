@@ -1,0 +1,25 @@
+failure_types:
+  wrong_file:
+    description: "Agent modified the wrong file"
+    severity: high
+  hallucinated_symbol:
+    description: "Agent referenced a non-existent function, variable, or module"
+    severity: high
+  incomplete_fix:
+    description: "Fix addresses part of the problem but not all"
+    severity: medium
+  wrong_dept_routing:
+    description: "Task was routed to the wrong department"
+    severity: medium
+  timeout:
+    description: "Agent exceeded execution time limit"
+    severity: low
+  agent_coordination_failure:
+    description: "Multi-agent collaboration breakdown"
+    severity: high
+  test_regression:
+    description: "Fix introduces new test failures"
+    severity: critical
+  syntax_error:
+    description: "Generated code has syntax errors"
+    severity: high

@@ -17,6 +17,7 @@ import {
   pauseDepartmentLoop,
   resumeDepartmentLoop,
   getLoopStatuses,
+  respondToTask,
 } from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
 import type {
@@ -281,6 +282,79 @@ function AutonomyLevelSelector({
 // ---------------------------------------------------------------------------
 // Impact Alerts Banner
 // ---------------------------------------------------------------------------
+
+function WaitingTasksSection({ projectId }: { projectId: string }) {
+  const waitingTasks = useExecutionStore((s) => s.waitingTasks);
+  const queryClient = useQueryClient();
+  const [responses, setResponses] = useState<Record<string, string>>({});
+  const [sending, setSending] = useState<Record<string, boolean>>({});
+
+  const entries = Object.entries(waitingTasks);
+  if (entries.length === 0) return null;
+
+  async function handleSend(taskId: string, deptId: string) {
+    const text = responses[taskId]?.trim();
+    if (!text) return;
+    setSending((prev) => ({ ...prev, [taskId]: true }));
+    try {
+      await respondToTask(projectId, deptId, taskId, text);
+      setResponses((prev) => {
+        const next = { ...prev };
+        delete next[taskId];
+        return next;
+      });
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.dashboard.summary(projectId),
+      });
+    } finally {
+      setSending((prev) => ({ ...prev, [taskId]: false }));
+    }
+  }
+
+  return (
+    <section className="section-card" style={{ marginBottom: "16px", borderLeft: "3px solid #f59e0b" }}>
+      <h3 style={{ margin: "0 0 12px 0", color: "#f59e0b" }}>
+        Agent Questions ({String(entries.length)})
+      </h3>
+      <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+        {entries.map(([taskId, info]) => (
+          <div key={taskId} style={{ background: "var(--ac-ref-color-slate800, #1e293b)", borderRadius: "6px", padding: "10px 12px" }}>
+            <div style={{ fontSize: "11px", color: "var(--ac-ref-color-slate400, #94a3b8)", marginBottom: "4px" }}>
+              Task {taskId.slice(0, 8)}...
+            </div>
+            <div style={{ fontSize: "13px", marginBottom: "8px", color: "var(--ac-ref-color-slate200, #e2e8f0)" }}>
+              {info.question}
+            </div>
+            <div style={{ display: "flex", gap: "6px" }}>
+              <textarea
+                placeholder="Type your response..."
+                value={responses[taskId] ?? ""}
+                onChange={(e) => setResponses((prev) => ({ ...prev, [taskId]: e.target.value }))}
+                rows={2}
+                style={{
+                  flex: 1, resize: "vertical", padding: "6px 8px",
+                  borderRadius: "4px", border: "1px solid #555",
+                  fontSize: "13px", fontFamily: "inherit",
+                  background: "var(--ac-ref-color-slate900, #0f172a)",
+                  color: "inherit",
+                }}
+              />
+              <button
+                type="button"
+                className="button small"
+                style={{ backgroundColor: "#f59e0b", color: "#000", alignSelf: "flex-end" }}
+                onClick={() => void handleSend(taskId, info.deptId)}
+                disabled={sending[taskId] || !(responses[taskId]?.trim())}
+              >
+                {sending[taskId] ? "Sending..." : "Send"}
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
 
 function ImpactAlerts() {
   const impactAlerts = useExecutionStore((s) => s.impactAlerts);
@@ -1506,6 +1580,9 @@ export function ProjectDashboardPage() {
 
       {/* Impact Alerts */}
       <ImpactAlerts />
+
+      {/* Waiting Tasks — Agent Questions */}
+      <WaitingTasksSection projectId={safeProjectId} />
 
       {/* Activity Feed */}
       <ActivityFeed />

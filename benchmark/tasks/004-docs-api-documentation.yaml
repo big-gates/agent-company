@@ -1,0 +1,13 @@
+id: "004-docs-api-documentation"
+title: "Add API documentation for project endpoints"
+difficulty: easy
+category: docs
+problem_statement: |
+  The /api/v1/projects endpoints lack inline documentation and usage examples.
+  Add comprehensive doc comments and create an API reference document.
+acceptance_criteria:
+  - "All public endpoint handlers have doc comments"
+  - "Request/response examples included"
+  - "API reference document created in docs/"
+expected_department: backend
+tags: ["documentation", "api", "rust"]

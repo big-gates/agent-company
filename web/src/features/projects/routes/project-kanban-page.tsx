@@ -22,6 +22,7 @@ import { useProjectWebSocket } from "@/shared/ui/hooks/use-project-websocket";
 const KANBAN_COLUMNS: { status: TaskStatus; label: string; color: string }[] = [
   { status: "queued", label: "Queued", color: "#64748b" },
   { status: "running", label: "Running", color: "#3b82f6" },
+  { status: "waiting_for_input", label: "Waiting", color: "#f59e0b" },
   { status: "completed", label: "Completed", color: "#22c55e" },
   { status: "failed", label: "Failed", color: "#ef4444" },
 ];
@@ -235,7 +236,9 @@ export function ProjectKanbanPage() {
         event.type === "task:started" ||
         event.type === "task:completed" ||
         event.type === "task:failed" ||
-        event.type === "task:retrying"
+        event.type === "task:retrying" ||
+        event.type === "task:waiting_for_input" ||
+        event.type === "task:resumed"
       ) {
         void queryClient.invalidateQueries({
           queryKey: projectQueryKeys.kanban.tasks(safeProjectId),

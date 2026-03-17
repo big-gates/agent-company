@@ -1,0 +1,13 @@
+id: "001-bugfix-null-check"
+title: "Fix null pointer in request handler"
+difficulty: easy
+category: bugfix
+problem_statement: |
+  The GET /api/users/:id endpoint crashes with a null pointer when the user ID does not exist in the database.
+  The handler assumes the database always returns a result and calls .unwrap() on the Option.
+acceptance_criteria:
+  - "Handler returns 404 for non-existent user IDs"
+  - "No unwrap() calls on database results"
+  - "Existing tests still pass"
+expected_department: backend
+tags: ["error-handling", "api", "rust"]

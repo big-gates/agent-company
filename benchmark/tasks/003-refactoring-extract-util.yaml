@@ -1,0 +1,13 @@
+id: "003-refactoring-extract-util"
+title: "Extract duplicate validation logic into utility function"
+difficulty: easy
+category: refactoring
+problem_statement: |
+  The same input validation logic for project names is duplicated in three handler functions.
+  Extract it into a shared utility function in src/shared/validation.rs.
+acceptance_criteria:
+  - "Shared validation function created in appropriate module"
+  - "All three handlers use the shared function"
+  - "No behavioral changes in existing functionality"
+expected_department: backend
+tags: ["refactoring", "dry", "rust"]

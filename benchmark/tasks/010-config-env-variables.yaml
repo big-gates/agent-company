@@ -1,0 +1,14 @@
+id: "010-config-env-variables"
+title: "Add environment variable support for server configuration"
+difficulty: easy
+category: config
+problem_statement: |
+  The mcp-server has hardcoded defaults for port, data directory, and log level.
+  Add support for configuring these via environment variables with sensible fallbacks.
+acceptance_criteria:
+  - "AGENT_COMPANY_PORT sets the server port (default 4070)"
+  - "AGENT_COMPANY_DATA_DIR sets the data directory (default ~/.agentCompany)"
+  - "AGENT_COMPANY_LOG_LEVEL sets log verbosity (default info)"
+  - "Hardcoded defaults remain as fallbacks"
+expected_department: backend
+tags: ["config", "environment", "devops"]
