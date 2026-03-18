@@ -1,4 +1,5 @@
 // Infrastructure is an internal implementation detail of this binary crate.
+pub(crate) mod autonomy_audit;
 pub(crate) mod bootstrap;
 pub(crate) mod cli_provider;
 pub(crate) mod config;

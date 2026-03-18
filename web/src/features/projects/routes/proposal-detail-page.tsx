@@ -8,7 +8,9 @@ import {
   rejectProposal,
   listDepartments,
   listTasks,
+  getAutonomyAudit,
 } from "@/shared/api/project-api";
+import type { AutonomyDecision } from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
 import type {
   AutonomyLevel,
@@ -145,6 +147,18 @@ export function ProposalDetailPage() {
       </PageShell>
     );
   }
+
+  // Fetch autonomy audit decisions for this proposal
+  const auditQuery = useQuery({
+    queryKey: projectQueryKeys.autonomy.audit(safeProjectId),
+    queryFn: () => getAutonomyAudit(safeProjectId, 100),
+    enabled: safeProjectId.length > 0,
+  });
+
+  const proposalAudit = (auditQuery.data ?? []).filter((d) => {
+    const dt = d.decision_type as Record<string, unknown>;
+    return dt.proposal_id === safeProposalId;
+  });
 
   const sourceDept = deptMap.get(proposal.source_department_id);
   const targetDepts = proposal.target_department_ids
@@ -575,6 +589,91 @@ export function ProposalDetailPage() {
           >
             No tasks created from this proposal yet.
           </p>
+        </div>
+      ) : null}
+
+      {/* Autonomy Audit Timeline */}
+      {proposalAudit.length > 0 ? (
+        <div className="section-card" style={{ marginBottom: "16px" }}>
+          <h3 style={{ margin: "0 0 12px 0" }}>
+            Autonomy Decision Timeline ({String(proposalAudit.length)})
+          </h3>
+          <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+            {proposalAudit.map((decision) => {
+              const dt = decision.decision_type as Record<string, unknown>;
+              const decisionLabel = String(dt.type ?? "unknown").replace(/([A-Z])/g, " $1").trim();
+              const outcomeColor =
+                decision.outcome === "success"
+                  ? "#4caf50"
+                  : decision.outcome === "failed"
+                    ? "#f44336"
+                    : "#ff9800";
+              return (
+                <div
+                  key={decision.id}
+                  style={{
+                    padding: "10px 14px",
+                    borderRadius: "8px",
+                    background: "rgba(255,255,255,0.03)",
+                    borderLeft: `3px solid ${outcomeColor}`,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      marginBottom: "4px",
+                    }}
+                  >
+                    <span
+                      style={{
+                        fontSize: "0.6875rem",
+                        fontWeight: 600,
+                        padding: "2px 6px",
+                        borderRadius: "4px",
+                        color: "#fff",
+                        backgroundColor: outcomeColor,
+                        textTransform: "uppercase",
+                      }}
+                    >
+                      {decision.outcome}
+                    </span>
+                    <span style={{ fontSize: "0.8125rem", fontWeight: 600 }}>
+                      {decisionLabel}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: "0.6875rem",
+                        color: "var(--ac-ref-color-slate400, #94a3b8)",
+                        marginLeft: "auto",
+                      }}
+                    >
+                      L{String(decision.autonomy_level)}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      fontSize: "0.75rem",
+                      color: "var(--ac-ref-color-slate400, #94a3b8)",
+                    }}
+                  >
+                    {formatTimestamp(decision.timestamp)}
+                    {dt.risk_score != null ? (
+                      <span style={{ marginLeft: "12px" }}>
+                        Risk: {String((dt.risk_score as number).toFixed(2))}
+                      </span>
+                    ) : null}
+                    {dt.user_comment ? (
+                      <span style={{ marginLeft: "12px" }}>
+                        Comment: {String(dt.user_comment)}
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       ) : null}
     </PageShell>

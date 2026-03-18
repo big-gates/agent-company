@@ -93,6 +93,7 @@ fn project_routes() -> Router<AppState> {
         .route("/{project_id}/execution/history", get(execution_history))
         .route("/{project_id}/webhooks/intake", post(webhook_intake))
         .route("/{project_id}/autonomy/metrics", get(get_autonomy_metrics))
+        .route("/{project_id}/autonomy/audit", get(get_autonomy_audit))
         .route("/{project_id}/costs", get(get_costs))
         .route(
             "/{project_id}/costs/by-department",
@@ -1806,6 +1807,42 @@ async fn get_autonomy_metrics(
         .await
     {
         Ok(metrics) => (StatusCode::OK, Json(metrics)).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("{e}") })),
+        )
+            .into_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Autonomy audit handler
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct AuditQuery {
+    #[serde(default = "default_audit_limit")]
+    limit: usize,
+}
+
+fn default_audit_limit() -> usize {
+    50
+}
+
+async fn get_autonomy_audit(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Query(query): Query<AuditQuery>,
+) -> impl IntoResponse {
+    let base_dir = state.project_service.base_dir();
+    match crate::infrastructure::autonomy_audit::read_decisions(
+        base_dir,
+        &project_id,
+        query.limit,
+    )
+    .await
+    {
+        Ok(decisions) => (StatusCode::OK, Json(json!({ "decisions": decisions }))).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": format!("{e}") })),

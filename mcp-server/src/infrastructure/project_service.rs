@@ -415,9 +415,34 @@ impl ProjectService {
         }
 
         // Record user response on the last interaction
+        let question_text = task.interactions.last().map(|i| i.question.clone()).unwrap_or_default();
         if let Some(last) = task.interactions.last_mut() {
             last.response = Some(response.to_string());
             last.responded_at = Some(Utc::now());
+        }
+
+        // Record autonomy audit for manual answer
+        {
+            let project = self.project_store().get_project(project_id).await.ok().flatten();
+            let autonomy = project.as_ref().map(|p| p.settings.autonomy_level).unwrap_or(0);
+            let audit_decision = crate::infrastructure::autonomy_audit::AutonomyDecision {
+                id: Uuid::new_v4().to_string(),
+                project_id: project_id.to_string(),
+                timestamp: Utc::now(),
+                decision_type: crate::infrastructure::autonomy_audit::AutonomyDecisionType::QuestionManuallyAnswered {
+                    task_id: task_id.to_string(),
+                    department_id: dept_id.to_string(),
+                    question: question_text,
+                    response: response.to_string(),
+                },
+                autonomy_level: autonomy,
+                outcome: crate::infrastructure::autonomy_audit::AutonomyOutcome::Success,
+            };
+            if let Err(e) = crate::infrastructure::autonomy_audit::record_decision(
+                &self.base_dir, project_id, &audit_decision,
+            ).await {
+                tracing::warn!(error = %e, "Failed to record autonomy audit for manual answer");
+            }
         }
 
         task.continuation_count += 1;
@@ -1555,28 +1580,97 @@ impl ProjectService {
                     agent_output_before_question: partial_output,
                     asked_at: Utc::now(),
                     responded_at: None,
+                    auto_resolved: None,
                 });
-                task.status = TaskStatus::WaitingForInput;
-                task_store.save_task(&task).await?;
 
-                // Broadcast task:waiting_for_input
-                let ws_waiting = serde_json::json!({
-                    "type": "task:waiting_for_input",
-                    "projectId": project_id,
-                    "departmentId": dept_id,
-                    "taskId": task.id,
-                    "agentId": agent_id,
-                    "question": question,
-                    "options": options,
-                });
-                let _ = self.ws_tx.send(ws_waiting.to_string());
-
-                tracing::info!(
-                    task_id = %task.id,
-                    "task waiting for user input"
+                // Try auto-resolve based on autonomy level
+                let auto_answer = crate::infrastructure::autonomy_audit::try_auto_resolve_question(
+                    autonomy_level,
+                    &question,
+                    &options,
                 );
 
-                Ok(None)
+                if let Some(ref answer) = auto_answer {
+                    // Auto-resolve: record response on the interaction
+                    if let Some(last) = task.interactions.last_mut() {
+                        last.response = Some(answer.clone());
+                        last.responded_at = Some(Utc::now());
+                        last.auto_resolved = Some(true);
+                    }
+                    task.continuation_count += 1;
+                    task.status = TaskStatus::Queued;
+                    task.started_at = None;
+                    task_store.save_task(&task).await?;
+
+                    // Record autonomy audit
+                    let audit_decision = crate::infrastructure::autonomy_audit::AutonomyDecision {
+                        id: Uuid::new_v4().to_string(),
+                        project_id: project_id.to_string(),
+                        timestamp: Utc::now(),
+                        decision_type: crate::infrastructure::autonomy_audit::AutonomyDecisionType::QuestionAutoResolved {
+                            task_id: task.id.clone(),
+                            department_id: dept_id.to_string(),
+                            question: question.clone(),
+                            auto_response: answer.clone(),
+                            had_options: !options.is_empty(),
+                        },
+                        autonomy_level,
+                        outcome: crate::infrastructure::autonomy_audit::AutonomyOutcome::Success,
+                    };
+                    if let Err(e) = crate::infrastructure::autonomy_audit::record_decision(
+                        &self.base_dir, project_id, &audit_decision,
+                    ).await {
+                        tracing::warn!(error = %e, "Failed to record autonomy audit for auto-resolve");
+                    }
+
+                    // Re-enqueue the task
+                    self.scheduler
+                        .enqueue(dept_id, &task.id, task.priority.clone(), task.created_at)
+                        .await;
+
+                    // Broadcast auto-resolved event
+                    let ws_auto = serde_json::json!({
+                        "type": "task:auto_resolved",
+                        "projectId": project_id,
+                        "departmentId": dept_id,
+                        "taskId": task.id,
+                        "agentId": agent_id,
+                        "question": question,
+                        "autoResponse": answer,
+                        "autonomyLevel": autonomy_level,
+                    });
+                    let _ = self.ws_tx.send(ws_auto.to_string());
+
+                    tracing::info!(
+                        task_id = %task.id,
+                        autonomy_level = autonomy_level,
+                        "question auto-resolved"
+                    );
+
+                    Ok(None)
+                } else {
+                    task.status = TaskStatus::WaitingForInput;
+                    task_store.save_task(&task).await?;
+
+                    // Broadcast task:waiting_for_input
+                    let ws_waiting = serde_json::json!({
+                        "type": "task:waiting_for_input",
+                        "projectId": project_id,
+                        "departmentId": dept_id,
+                        "taskId": task.id,
+                        "agentId": agent_id,
+                        "question": question,
+                        "options": options,
+                    });
+                    let _ = self.ws_tx.send(ws_waiting.to_string());
+
+                    tracing::info!(
+                        task_id = %task.id,
+                        "task waiting for user input"
+                    );
+
+                    Ok(None)
+                }
             }
             Ok(ExecutionOutcome::Completed(result)) => {
                 task.status = TaskStatus::Completed;
@@ -2002,11 +2096,21 @@ impl ProjectService {
 
                 // Smart auto-retry if configured
                 if task.can_auto_retry() {
+                    // Get learning-based retry strategy
+                    let retry_strategy = self.learning.suggest_retry_strategy(
+                        project_id,
+                        dept_id,
+                        &agent_id,
+                        &task.description,
+                        &e.to_string(),
+                        &fail_result.files_changed,
+                    ).await;
                     let retry_ctx = RetryContext {
                         previous_error: e.to_string(),
                         previous_files_changed: fail_result.files_changed.clone(),
                         attempt: task.retry_count + 2, // next attempt (1-indexed)
                         max_attempts: task.max_retries + 1,
+                        retry_strategy: Some(retry_strategy),
                     };
                     task.retry_count += 1;
                     task.retry_context = Some(retry_ctx);
@@ -2225,6 +2329,29 @@ impl ProjectService {
             tasks_created = created_tasks.len(),
             "proposal approved, tasks created"
         );
+
+        // Record autonomy audit for manual approval
+        {
+            let project = self.project_store().get_project(project_id).await.ok().flatten();
+            let autonomy = project.as_ref().map(|p| p.settings.autonomy_level).unwrap_or(0);
+            let audit_decision = crate::infrastructure::autonomy_audit::AutonomyDecision {
+                id: Uuid::new_v4().to_string(),
+                project_id: project_id.to_string(),
+                timestamp: Utc::now(),
+                decision_type: crate::infrastructure::autonomy_audit::AutonomyDecisionType::ProposalManualApproval {
+                    proposal_id: proposal_id.to_string(),
+                    user_comment: comment,
+                },
+                autonomy_level: autonomy,
+                outcome: crate::infrastructure::autonomy_audit::AutonomyOutcome::Success,
+            };
+            if let Err(e) = crate::infrastructure::autonomy_audit::record_decision(
+                &self.base_dir, project_id, &audit_decision,
+            ).await {
+                tracing::warn!(error = %e, "Failed to record autonomy audit for manual approval");
+            }
+        }
+
         Ok(created_tasks)
     }
 
@@ -2239,6 +2366,28 @@ impl ProjectService {
         proposal.status = ProposalStatus::Rejected;
         proposal.reviewed_at = Some(Utc::now());
         proposal_store.save_proposal(&proposal).await?;
+
+        // Record autonomy audit for manual rejection
+        {
+            let project = self.project_store().get_project(project_id).await.ok().flatten();
+            let autonomy = project.as_ref().map(|p| p.settings.autonomy_level).unwrap_or(0);
+            let audit_decision = crate::infrastructure::autonomy_audit::AutonomyDecision {
+                id: Uuid::new_v4().to_string(),
+                project_id: project_id.to_string(),
+                timestamp: Utc::now(),
+                decision_type: crate::infrastructure::autonomy_audit::AutonomyDecisionType::ProposalManualRejection {
+                    proposal_id: proposal_id.to_string(),
+                    user_comment: None,
+                },
+                autonomy_level: autonomy,
+                outcome: crate::infrastructure::autonomy_audit::AutonomyOutcome::Success,
+            };
+            if let Err(e) = crate::infrastructure::autonomy_audit::record_decision(
+                &self.base_dir, project_id, &audit_decision,
+            ).await {
+                tracing::warn!(error = %e, "Failed to record autonomy audit for rejection");
+            }
+        }
 
         tracing::info!(proposal_id = %proposal_id, "proposal rejected");
         Ok(())
@@ -3135,7 +3284,7 @@ Rules:
                                 } else {
                                     format!("Auto-approved by autonomy policy (level {})", autonomy)
                                 };
-                                match self
+                                let approve_outcome = match self
                                     .approve_proposal(project_id, &proposal.id, Some(comment))
                                     .await
                                 {
@@ -3145,13 +3294,34 @@ Rules:
                                             tasks = tasks.len(),
                                             "proposal auto-approved"
                                         );
+                                        crate::infrastructure::autonomy_audit::AutonomyOutcome::Success
                                     }
                                     Err(e) => {
                                         tracing::warn!(
                                             error = %e,
                                             "failed to auto-approve proposal"
                                         );
+                                        crate::infrastructure::autonomy_audit::AutonomyOutcome::Failed
                                     }
+                                };
+                                // Record autonomy audit for auto-approval
+                                let impact_str = format!("{:?}", impact).to_lowercase();
+                                let audit_decision = crate::infrastructure::autonomy_audit::AutonomyDecision {
+                                    id: Uuid::new_v4().to_string(),
+                                    project_id: project_id.to_string(),
+                                    timestamp: Utc::now(),
+                                    decision_type: crate::infrastructure::autonomy_audit::AutonomyDecisionType::ProposalAutoApproval {
+                                        proposal_id: proposal.id.clone(),
+                                        risk_score: risk,
+                                        impact: impact_str,
+                                    },
+                                    autonomy_level: autonomy,
+                                    outcome: approve_outcome,
+                                };
+                                if let Err(e) = crate::infrastructure::autonomy_audit::record_decision(
+                                    &self.base_dir, project_id, &audit_decision,
+                                ).await {
+                                    tracing::warn!(error = %e, "Failed to record autonomy audit for auto-approval");
                                 }
                             }
                         }
@@ -3376,6 +3546,66 @@ Rules:
             0.0
         };
 
+        // Read autonomy audit decisions for enhanced metrics
+        let decisions = crate::infrastructure::autonomy_audit::read_decisions(
+            &self.base_dir, project_id, 1000,
+        ).await.unwrap_or_default();
+
+        let auto_approved_proposals = decisions.iter().filter(|d| {
+            matches!(d.decision_type, crate::infrastructure::autonomy_audit::AutonomyDecisionType::ProposalAutoApproval { .. })
+        }).count() as u64;
+        let auto_approved_success = decisions.iter().filter(|d| {
+            matches!(d.decision_type, crate::infrastructure::autonomy_audit::AutonomyDecisionType::ProposalAutoApproval { .. })
+                && matches!(d.outcome, crate::infrastructure::autonomy_audit::AutonomyOutcome::Success)
+        }).count() as u64;
+        let auto_approved_success_rate = if auto_approved_proposals > 0 {
+            auto_approved_success as f64 / auto_approved_proposals as f64
+        } else {
+            0.0
+        };
+
+        let auto_resolved_questions = decisions.iter().filter(|d| {
+            matches!(d.decision_type, crate::infrastructure::autonomy_audit::AutonomyDecisionType::QuestionAutoResolved { .. })
+        }).count() as u64;
+        let auto_resolved_success = decisions.iter().filter(|d| {
+            matches!(d.decision_type, crate::infrastructure::autonomy_audit::AutonomyDecisionType::QuestionAutoResolved { .. })
+                && matches!(d.outcome, crate::infrastructure::autonomy_audit::AutonomyOutcome::Success)
+        }).count() as u64;
+        let auto_resolved_success_rate = if auto_resolved_questions > 0 {
+            auto_resolved_success as f64 / auto_resolved_questions as f64
+        } else {
+            0.0
+        };
+
+        // Manual overrides (manual approvals/rejections after auto decisions)
+        let manual_overrides = decisions.iter().filter(|d| {
+            matches!(d.decision_type,
+                crate::infrastructure::autonomy_audit::AutonomyDecisionType::ProposalManualApproval { .. }
+                | crate::infrastructure::autonomy_audit::AutonomyDecisionType::ProposalManualRejection { .. }
+            )
+        }).count() as u64;
+        let total_decisions = decisions.len() as u64;
+        let override_rate = if total_decisions > 0 {
+            manual_overrides as f64 / total_decisions as f64 * 100.0
+        } else {
+            0.0
+        };
+
+        // Compute readiness factors
+        let task_sr_pct = success_rate * 100.0;
+        let task_sr_met = task_sr_pct >= 80.0;
+        let auto_approval_pct = auto_approved_success_rate * 100.0;
+        let auto_approval_met = auto_approval_pct >= 90.0;
+        let auto_resolve_pct = auto_resolved_success_rate * 100.0;
+        let auto_resolve_met = auto_resolve_pct >= 85.0;
+        let override_met = override_rate <= 5.0;
+
+        let factors_met = [task_sr_met, auto_approval_met, auto_resolve_met, override_met]
+            .iter()
+            .filter(|&&x| x)
+            .count();
+        let autonomy_readiness_score = (factors_met as f64 / 4.0) * 100.0;
+
         Ok(serde_json::json!({
             "project_id": project_id,
             "autonomy_level": project.settings.autonomy_level,
@@ -3387,6 +3617,17 @@ Rules:
             "department_count": departments.len(),
             "model_routing_rules": project.settings.model_routing.len(),
             "auto_execution_categories": project.settings.auto_execution_policy.allowed_categories,
+            "auto_approved_proposals": auto_approved_proposals,
+            "auto_approved_success_rate": auto_approved_success_rate,
+            "auto_resolved_questions": auto_resolved_questions,
+            "auto_resolved_success_rate": auto_resolved_success_rate,
+            "autonomy_readiness_score": autonomy_readiness_score,
+            "readiness_factors": {
+                "task_success_rate": { "value": task_sr_pct, "target": 80, "met": task_sr_met },
+                "auto_approval_accuracy": { "value": auto_approval_pct, "target": 90, "met": auto_approval_met },
+                "auto_resolve_accuracy": { "value": auto_resolve_pct, "target": 85, "met": auto_resolve_met },
+                "low_override_rate": { "value": override_rate, "target": 5, "met": override_met },
+            },
         }))
     }
 

@@ -727,6 +727,12 @@ export async function updateOrchestratorConfig(
 
 // --- Autonomy Metrics ---
 
+export interface ReadinessFactor {
+  value: number;
+  target: number;
+  met: boolean;
+}
+
 export interface AutonomyMetrics {
   total_episodes: number;
   auto_approved: number;
@@ -735,6 +741,17 @@ export interface AutonomyMetrics {
   total_tasks: number;
   completed_tasks: number;
   failed_tasks: number;
+  auto_approved_proposals?: number;
+  auto_approved_success_rate?: number;
+  auto_resolved_questions?: number;
+  auto_resolved_success_rate?: number;
+  autonomy_readiness_score?: number;
+  readiness_factors?: {
+    task_success_rate: ReadinessFactor;
+    auto_approval_accuracy: ReadinessFactor;
+    auto_resolve_accuracy: ReadinessFactor;
+    low_override_rate: ReadinessFactor;
+  };
 }
 
 export async function getAutonomyMetrics(
@@ -744,6 +761,32 @@ export async function getAutonomyMetrics(
   return await requestRuntimeJson<AutonomyMetrics>(
     `/api/v1/projects/${encoded}/autonomy/metrics`,
   );
+}
+
+// --- Autonomy Audit ---
+
+export interface AutonomyDecision {
+  id: string;
+  project_id: string;
+  timestamp: string;
+  decision_type: Record<string, unknown>;
+  autonomy_level: number;
+  outcome: "success" | "failed" | "pending";
+}
+
+export interface AutonomyAuditResponse {
+  decisions: AutonomyDecision[];
+}
+
+export async function getAutonomyAudit(
+  projectId: string,
+  limit = 50,
+): Promise<AutonomyDecision[]> {
+  const encoded = encodeURIComponent(projectId);
+  const res = await requestRuntimeJson<AutonomyAuditResponse>(
+    `/api/v1/projects/${encoded}/autonomy/audit?limit=${String(limit)}`,
+  );
+  return res.decisions;
 }
 
 // --- Integrations (Plugin System) ---

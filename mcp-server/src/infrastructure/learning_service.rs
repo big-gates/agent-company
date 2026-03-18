@@ -612,6 +612,90 @@ impl LearningService {
             .await
     }
 
+    /// Suggest a retry strategy based on learning data for a failed task.
+    pub async fn suggest_retry_strategy(
+        &self,
+        project_id: &str,
+        dept_id: &str,
+        agent_id: &str,
+        task_description: &str,
+        previous_error: &str,
+        files_changed: &[String],
+    ) -> crate::domain::project::task::RetryStrategy {
+        let mut approach_parts = Vec::new();
+        let mut relevant_insights = Vec::new();
+        let mut suggest_model_change = false;
+
+        // Check agent memory for failure patterns on these files
+        if let Ok(Some(memory)) = self.get_agent_memory(project_id, dept_id, agent_id).await {
+            for conv in &memory.conventions {
+                // Check if any changed file matches a known failure pattern
+                for f in files_changed {
+                    if conv.description.contains("fail") && (conv.pattern == *f || f.contains(&conv.pattern)) {
+                        approach_parts.push(format!(
+                            "File '{}' has known issues: {}. Try a different approach.",
+                            f, conv.description
+                        ));
+                    }
+                }
+            }
+            if !memory.preferred_approaches.is_empty() {
+                approach_parts.push(format!(
+                    "Preferred approaches from past successes: {}",
+                    memory.preferred_approaches.join("; ")
+                ));
+            }
+        }
+
+        // Check department insights for relevant patterns
+        if let Ok(insights) = self.list_insights(project_id).await {
+            let dept_insights: Vec<_> = insights
+                .into_iter()
+                .filter(|i| i.department_id == dept_id)
+                .collect();
+            for insight in &dept_insights {
+                // Match insights against error or files
+                let desc_lower = insight.description.to_lowercase();
+                let error_lower = previous_error.to_lowercase();
+                let task_lower = task_description.to_lowercase();
+                if files_changed.iter().any(|f| desc_lower.contains(&f.to_lowercase()))
+                    || error_lower.split_whitespace().any(|w| w.len() > 3 && desc_lower.contains(w))
+                    || task_lower.split_whitespace().any(|w| w.len() > 4 && desc_lower.contains(w))
+                {
+                    relevant_insights.push(insight.description.clone());
+                }
+            }
+        }
+
+        // Check episodes for retry count pattern — if agent has failed before, suggest model change
+        if let Ok(episodes) = self.store.list_agent_episodes(project_id, dept_id, agent_id).await {
+            let recent_failures = episodes.iter().filter(|e| !e.outcome.is_success()).count();
+            if recent_failures >= 2 {
+                suggest_model_change = true;
+                approach_parts.push(
+                    "Multiple recent failures detected. Consider using a more capable model.".into(),
+                );
+            }
+        }
+
+        if approach_parts.is_empty() {
+            approach_parts.push(format!(
+                "Previous error: {}. Analyze the root cause and try a different approach.",
+                if previous_error.len() > 200 {
+                    format!("{}...", &previous_error[..200])
+                } else {
+                    previous_error.to_string()
+                }
+            ));
+        }
+
+        crate::domain::project::task::RetryStrategy {
+            approach_hint: approach_parts.join(" "),
+            suggest_model_change,
+            relevant_insights,
+        }
+    }
+
     /// Get learning stats for a department.
     pub async fn get_learning_stats(
         &self,

@@ -181,6 +181,13 @@ export interface RetryContext {
   previous_files_changed: string[];
   attempt: number;
   max_attempts: number;
+  retry_strategy?: RetryStrategy;
+}
+
+export interface RetryStrategy {
+  approach_hint: string;
+  suggest_model_change: boolean;
+  relevant_insights: string[];
 }
 
 export interface InteractionRecord {
@@ -190,6 +197,7 @@ export interface InteractionRecord {
   agent_output_before_question: string;
   asked_at: string;
   responded_at: string | null;
+  auto_resolved?: boolean;
 }
 
 export type TaskStatus =
@@ -652,4 +660,14 @@ export type WsEvent =
       departmentId: string;
       taskId: string;
       continuationCount: number;
+    }
+  | {
+      type: "task:auto_resolved";
+      projectId: string;
+      departmentId: string;
+      taskId: string;
+      agentId: string;
+      question: string;
+      autoResponse: string;
+      autonomyLevel: number;
     };

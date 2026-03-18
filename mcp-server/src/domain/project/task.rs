@@ -85,6 +85,17 @@ pub struct RetryContext {
     pub attempt: u32,
     /// Total allowed attempts (1 + max_retries).
     pub max_attempts: u32,
+    /// Learning-based retry strategy hints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_strategy: Option<RetryStrategy>,
+}
+
+/// Strategy hints from the learning engine to improve retry success.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RetryStrategy {
+    pub approach_hint: String,
+    pub suggest_model_change: bool,
+    pub relevant_insights: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -96,6 +107,8 @@ pub struct InteractionRecord {
     pub agent_output_before_question: String,
     pub asked_at: DateTime<Utc>,
     pub responded_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_resolved: Option<bool>,
 }
 
 impl Task {
@@ -376,6 +389,7 @@ mod tests {
                 agent_output_before_question: "partial work".into(),
                 asked_at: Utc::now(),
                 responded_at: None,
+                auto_resolved: None,
             }],
             continuation_count: 0,
             tags: vec![],

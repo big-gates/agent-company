@@ -229,6 +229,22 @@ pub(crate) fn build_task_prompt(
                 ctx.previous_files_changed.join(", ")
             ));
         }
+        // Inject learning-based retry strategy hints
+        if let Some(ref strategy) = ctx.retry_strategy {
+            prompt.push_str(&format!(
+                "\n## Retry Strategy Guidance\n{}\n",
+                strategy.approach_hint
+            ));
+            if !strategy.relevant_insights.is_empty() {
+                prompt.push_str("Relevant insights from past tasks:\n");
+                for insight in &strategy.relevant_insights {
+                    prompt.push_str(&format!("- {}\n", insight));
+                }
+            }
+            if strategy.suggest_model_change {
+                prompt.push_str("\nNote: Consider requesting a model change if available.\n");
+            }
+        }
         prompt.push_str(
             "\nAnalyze what went wrong in the previous attempt and take a different approach.\n\
              Do NOT repeat the same mistake.\n",

@@ -61,6 +61,64 @@ function level1Checklist(
   ];
 }
 
+function ReadinessGauge({ score }: { score: number }) {
+  const color = score >= 75 ? "#4caf50" : score >= 50 ? "#ff9800" : "#f44336";
+  return (
+    <div style={{ textAlign: "center", padding: "16px", background: "rgba(255,255,255,0.03)", borderRadius: "8px" }}>
+      <div style={{ position: "relative", width: "80px", height: "80px", margin: "0 auto 8px" }}>
+        <svg viewBox="0 0 36 36" style={{ width: "100%", height: "100%" }}>
+          <path
+            d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+            fill="none"
+            stroke="rgba(255,255,255,0.06)"
+            strokeWidth="3"
+          />
+          <path
+            d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+            fill="none"
+            stroke={color}
+            strokeWidth="3"
+            strokeDasharray={`${score}, 100`}
+            strokeLinecap="round"
+          />
+        </svg>
+        <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
+          <span style={{ fontSize: "16px", fontWeight: 700, color }}>{score.toFixed(0)}</span>
+        </div>
+      </div>
+      <div style={{ fontSize: "12px", color: "#94a3b8" }}>Readiness Score</div>
+    </div>
+  );
+}
+
+function ReadinessFactors({ factors }: { factors: Record<string, { value: number; target: number; met: boolean }> }) {
+  const labels: Record<string, string> = {
+    task_success_rate: "Task Success Rate",
+    auto_approval_accuracy: "Auto-Approval Accuracy",
+    auto_resolve_accuracy: "Auto-Resolve Accuracy",
+    low_override_rate: "Low Override Rate",
+  };
+
+  return (
+    <div style={{ marginTop: "12px" }}>
+      <div style={{ fontSize: "12px", color: "#94a3b8", marginBottom: "6px" }}>Readiness Factors</div>
+      {Object.entries(factors).map(([key, factor]) => (
+        <div key={key} style={{ display: "flex", alignItems: "center", gap: "8px", padding: "4px 0" }}>
+          <span style={{ color: factor.met ? "#4caf50" : "#64748b" }}>
+            {factor.met ? "\u2713" : "\u25CB"}
+          </span>
+          <span style={{ flex: 1, fontSize: "0.8125rem", color: factor.met ? "#e2e8f0" : "#64748b" }}>
+            {labels[key] ?? key}
+          </span>
+          <span style={{ fontSize: "0.75rem", fontWeight: 600, color: factor.met ? "#4caf50" : "#f57c00" }}>
+            {factor.value.toFixed(1)}{key === "low_override_rate" ? "%" : "%"} / {String(factor.target)}{key === "low_override_rate" ? "%" : "%"}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function Level3MetricsPanel({ projectId, summary }: { projectId: string; summary: DashboardSummary }) {
   const { data: metrics } = useQuery({
     queryKey: projectQueryKeys.autonomy.metrics(projectId),
@@ -74,6 +132,13 @@ function Level3MetricsPanel({ projectId, summary }: { projectId: string; summary
   const autoApproved = metrics?.auto_approved ?? 0;
   const autoRate = totalTasks > 0 ? ((autoApproved / totalTasks) * 100) : 0;
 
+  const autoApprovedProposals = metrics?.auto_approved_proposals ?? 0;
+  const autoApprovedSuccessRate = (metrics?.auto_approved_success_rate ?? 0) * 100;
+  const autoResolvedQuestions = metrics?.auto_resolved_questions ?? 0;
+  const autoResolvedSuccessRate = (metrics?.auto_resolved_success_rate ?? 0) * 100;
+  const readinessScore = metrics?.autonomy_readiness_score ?? 0;
+  const readinessFactors = metrics?.readiness_factors;
+
   // Risk distribution from API metrics or fallback to department analytics
   const riskDist = metrics?.risk_distribution;
   const analytics = summary.department_analytics ?? [];
@@ -85,13 +150,21 @@ function Level3MetricsPanel({ projectId, summary }: { projectId: string; summary
   return (
     <div style={{ marginTop: "16px" }}>
       <h4 style={{ margin: "0 0 12px 0", fontSize: "0.8125rem", color: "var(--ac-ref-color-slate400, #94a3b8)" }}>
-        Level 3 Autonomy Metrics
+        Level 3+ Autonomy Metrics
       </h4>
+
+      {/* Readiness Gauge + KPI Cards */}
       <div style={{ display: "grid", gap: "12px", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))" }}>
+        <ReadinessGauge score={readinessScore} />
         <div style={{ textAlign: "center", padding: "12px", background: "rgba(255,255,255,0.03)", borderRadius: "8px" }}>
-          <div style={{ fontSize: "20px", fontWeight: 700 }}>{String(autoApproved)}</div>
+          <div style={{ fontSize: "20px", fontWeight: 700 }}>{String(autoApprovedProposals)}</div>
           <div style={{ fontSize: "12px", color: "#94a3b8" }}>Auto-Approved</div>
-          <div style={{ fontSize: "11px", color: "#64748b" }}>{autoRate.toFixed(0)}%</div>
+          <div style={{ fontSize: "11px", color: "#64748b" }}>{autoApprovedSuccessRate.toFixed(0)}% success</div>
+        </div>
+        <div style={{ textAlign: "center", padding: "12px", background: "rgba(255,255,255,0.03)", borderRadius: "8px" }}>
+          <div style={{ fontSize: "20px", fontWeight: 700 }}>{String(autoResolvedQuestions)}</div>
+          <div style={{ fontSize: "12px", color: "#94a3b8" }}>Auto-Resolved Q&apos;s</div>
+          <div style={{ fontSize: "11px", color: "#64748b" }}>{autoResolvedSuccessRate.toFixed(0)}% success</div>
         </div>
         <div style={{ textAlign: "center", padding: "12px", background: "rgba(255,255,255,0.03)", borderRadius: "8px" }}>
           <div style={{ fontSize: "20px", fontWeight: 700 }}>{successRate.toFixed(1)}%</div>
@@ -106,6 +179,12 @@ function Level3MetricsPanel({ projectId, summary }: { projectId: string; summary
           <div style={{ fontSize: "12px", color: "#94a3b8" }}>Total Tasks</div>
         </div>
       </div>
+
+      {/* Readiness Factors Checklist */}
+      {readinessFactors ? (
+        <ReadinessFactors factors={readinessFactors} />
+      ) : null}
+
       {analytics.length > 0 ? (
         <div style={{ marginTop: "12px" }}>
           <div style={{ fontSize: "12px", color: "#94a3b8", marginBottom: "6px" }}>Risk Distribution (by dept avg duration)</div>

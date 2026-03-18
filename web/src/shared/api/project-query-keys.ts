@@ -69,6 +69,8 @@ export const projectQueryKeys = {
   autonomy: {
     metrics: (projectId: string) =>
       ["projects", projectId, "autonomy", "metrics"] as const,
+    audit: (projectId: string) =>
+      ["projects", projectId, "autonomy", "audit"] as const,
   },
   execution: {
     history: (projectId: string) =>
