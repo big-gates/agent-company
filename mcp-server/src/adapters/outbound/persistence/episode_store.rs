@@ -23,6 +23,10 @@ impl EpisodeStore {
         Self { base_dir }
     }
 
+    pub fn base_dir(&self) -> &PathBuf {
+        &self.base_dir
+    }
+
     fn episodes_dir(&self, project_id: &str, dept_id: &str) -> PathBuf {
         self.base_dir
             .join("projects")
@@ -271,6 +275,7 @@ mod tests {
             trajectory: vec![],
             patch_accepted: None,
             reviewer_decision: None,
+            task_category: None,
         }
     }
 

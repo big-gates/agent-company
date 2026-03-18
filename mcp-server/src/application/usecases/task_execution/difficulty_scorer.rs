@@ -189,6 +189,8 @@ mod tests {
             interactions: vec![],
             continuation_count: 0,
             tags: vec![],
+            depends_on: vec![],
+            blocked_reason: None,
         }
     }
 

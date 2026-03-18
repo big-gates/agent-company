@@ -14,6 +14,7 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use crate::adapters::outbound::persistence::episode_store::EpisodeStore;
+use crate::domain::project::agent_profile::AgentProfile;
 use crate::domain::project::episode::*;
 use crate::domain::project::task::TaskResult;
 
@@ -43,6 +44,7 @@ impl LearningService {
         result: &TaskResult,
         duration_sec: u64,
         succeeded: bool,
+        task_category: Option<&str>,
     ) -> Result<Episode> {
         let outcome = if succeeded {
             EpisodeOutcome::Success {
@@ -69,6 +71,7 @@ impl LearningService {
             trajectory: result.trajectory.clone(),
             patch_accepted: None,
             reviewer_decision: None,
+            task_category: task_category.map(|s| s.to_string()),
         };
 
         self.store.save_episode(&episode).await?;
@@ -696,6 +699,195 @@ impl LearningService {
         }
     }
 
+    /// Build an agent's performance profile from episode data.
+    pub async fn build_agent_profile(
+        &self,
+        project_id: &str,
+        dept_id: &str,
+        agent_id: &str,
+    ) -> Result<AgentProfile> {
+        let episodes = self
+            .store
+            .list_agent_episodes(project_id, dept_id, agent_id)
+            .await?;
+
+        let mut success_by_cat: HashMap<String, (u32, u32)> = HashMap::new(); // (success, total)
+        let mut duration_by_cat: HashMap<String, (u64, u32)> = HashMap::new(); // (total_sec, count)
+
+        for ep in &episodes {
+            let cat = ep
+                .task_category
+                .clone()
+                .unwrap_or_else(|| "uncategorized".to_string());
+            let entry = success_by_cat.entry(cat.clone()).or_insert((0, 0));
+            entry.1 += 1;
+            if ep.outcome.is_success() {
+                entry.0 += 1;
+            }
+            let dur = duration_by_cat.entry(cat).or_insert((0, 0));
+            dur.0 += ep.duration_sec;
+            dur.1 += 1;
+        }
+
+        let mut success_rate_by_category = HashMap::new();
+        let mut avg_duration_by_category = HashMap::new();
+        let mut total_tasks_by_category = HashMap::new();
+
+        for (cat, (successes, total)) in &success_by_cat {
+            let rate = if *total > 0 {
+                *successes as f64 / *total as f64
+            } else {
+                0.0
+            };
+            success_rate_by_category.insert(cat.clone(), rate);
+            total_tasks_by_category.insert(cat.clone(), *total);
+        }
+        for (cat, (total_dur, count)) in &duration_by_cat {
+            if *count > 0 {
+                avg_duration_by_category.insert(cat.clone(), total_dur / *count as u64);
+            }
+        }
+
+        // Strengths: top 3 by success rate (min 2 tasks)
+        let mut rate_sorted: Vec<_> = success_rate_by_category
+            .iter()
+            .filter(|(cat, _)| total_tasks_by_category.get(*cat).copied().unwrap_or(0) >= 2)
+            .collect();
+        rate_sorted.sort_by(|a, b| b.1.partial_cmp(a.1).unwrap_or(std::cmp::Ordering::Equal));
+        let strengths: Vec<String> = rate_sorted.iter().take(3).map(|(c, _)| c.to_string()).collect();
+
+        // Weaknesses: bottom 3 by success rate (min 2 tasks)
+        rate_sorted.reverse();
+        let weaknesses: Vec<String> = rate_sorted.iter().take(3).map(|(c, _)| c.to_string()).collect();
+
+        let total_success = episodes.iter().filter(|e| e.outcome.is_success()).count();
+        let overall_success_rate = if episodes.is_empty() {
+            0.0
+        } else {
+            total_success as f64 / episodes.len() as f64
+        };
+
+        let profile = AgentProfile {
+            agent_id: agent_id.to_string(),
+            department_id: dept_id.to_string(),
+            project_id: project_id.to_string(),
+            success_rate_by_category,
+            avg_duration_by_category,
+            total_tasks_by_category,
+            strengths,
+            weaknesses,
+            overall_success_rate,
+            updated_at: Some(Utc::now()),
+        };
+
+        // Save profile to disk
+        let profile_dir = self
+            .store
+            .base_dir()
+            .join("projects")
+            .join(project_id)
+            .join("departments")
+            .join(dept_id)
+            .join("profiles");
+        tokio::fs::create_dir_all(&profile_dir).await?;
+        let profile_path = profile_dir.join(format!("{agent_id}.json"));
+        let json = serde_json::to_string_pretty(&profile)?;
+        tokio::fs::write(&profile_path, json).await?;
+
+        Ok(profile)
+    }
+
+    /// Compute routing feedback from episode data across a project.
+    pub async fn compute_routing_feedback(
+        &self,
+        project_id: &str,
+    ) -> Result<RoutingFeedback> {
+        let all_episodes = self
+            .store
+            .list_all_project_episodes(project_id)
+            .await
+            .unwrap_or_default();
+
+        // Group by (model, category) — we infer model from agent_type for now
+        let mut model_cat_stats: HashMap<(String, String), ModelStats> = HashMap::new();
+
+        for ep in &all_episodes {
+            let model_id = ep.agent_id.clone(); // proxy; real impl would join with agent.model
+            let category = ep
+                .task_category
+                .clone()
+                .unwrap_or_else(|| "uncategorized".to_string());
+            let entry = model_cat_stats
+                .entry((model_id, category))
+                .or_insert_with(ModelStats::default);
+            entry.total += 1;
+            if ep.outcome.is_success() {
+                entry.successes += 1;
+            }
+            entry.total_duration += ep.duration_sec;
+        }
+
+        let model_performance: Vec<ModelPerformanceEntry> = model_cat_stats
+            .iter()
+            .map(|((model, cat), stats)| ModelPerformanceEntry {
+                model_id: model.clone(),
+                category: cat.clone(),
+                success_rate: if stats.total > 0 {
+                    stats.successes as f64 / stats.total as f64
+                } else {
+                    0.0
+                },
+                avg_quality: if stats.total > 0 {
+                    stats.successes as f64 / stats.total as f64
+                } else {
+                    0.0
+                },
+                avg_duration_sec: if stats.total > 0 {
+                    stats.total_duration / stats.total as u64
+                } else {
+                    0
+                },
+                task_count: stats.total,
+            })
+            .collect();
+
+        // Generate suggestions: for each category, if another model has 10%+ higher success
+        let mut suggestions = Vec::new();
+        let mut cat_best: HashMap<String, (String, f64, u32)> = HashMap::new();
+        for entry in &model_performance {
+            if entry.task_count < 5 {
+                continue;
+            }
+            let current = cat_best.entry(entry.category.clone()).or_insert((
+                entry.model_id.clone(),
+                entry.success_rate,
+                entry.task_count,
+            ));
+            if entry.success_rate > current.1 + 0.10 {
+                suggestions.push(RoutingSuggestion {
+                    category: entry.category.clone(),
+                    current_model: current.0.clone(),
+                    suggested_model: entry.model_id.clone(),
+                    reason: format!(
+                        "{:.0}% vs {:.0}% success rate",
+                        entry.success_rate * 100.0,
+                        current.1 * 100.0
+                    ),
+                    confidence: (entry.success_rate - current.1).min(1.0),
+                    evidence_tasks: entry.task_count,
+                });
+            }
+        }
+
+        Ok(RoutingFeedback {
+            project_id: project_id.to_string(),
+            computed_at: Utc::now(),
+            model_performance,
+            suggestions,
+            episode_count: all_episodes.len() as u32,
+        })
+    }
+
     /// Get learning stats for a department.
     pub async fn get_learning_stats(
         &self,
@@ -750,6 +942,46 @@ pub struct LearningStats {
 }
 
 // ---------------------------------------------------------------------------
+// RoutingFeedback types
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct RoutingFeedback {
+    pub project_id: String,
+    pub computed_at: chrono::DateTime<chrono::Utc>,
+    pub model_performance: Vec<ModelPerformanceEntry>,
+    pub suggestions: Vec<RoutingSuggestion>,
+    pub episode_count: u32,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct ModelPerformanceEntry {
+    pub model_id: String,
+    pub category: String,
+    pub success_rate: f64,
+    pub avg_quality: f64,
+    pub avg_duration_sec: u64,
+    pub task_count: u32,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct RoutingSuggestion {
+    pub category: String,
+    pub current_model: String,
+    pub suggested_model: String,
+    pub reason: String,
+    pub confidence: f64,
+    pub evidence_tasks: u32,
+}
+
+#[derive(Default)]
+struct ModelStats {
+    successes: u32,
+    total: u32,
+    total_duration: u64,
+}
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
@@ -776,7 +1008,7 @@ mod tests {
         let result = make_result("Fixed the bug", vec!["src/main.rs".into()]);
         let ep = svc
             .record_episode(
-                "proj-1", "dept-1", "agent-1", "task-1", "Fix bug", &result, 120, true,
+                "proj-1", "dept-1", "agent-1", "task-1", "Fix bug", &result, 120, true, None,
             )
             .await
             .unwrap();
@@ -794,12 +1026,12 @@ mod tests {
 
         let result = make_result("done", vec!["src/lib.rs".into()]);
         svc.record_episode(
-            "proj-1", "dept-1", "agent-1", "task-1", "Task A", &result, 60, true,
+            "proj-1", "dept-1", "agent-1", "task-1", "Task A", &result, 60, true, None,
         )
         .await
         .unwrap();
         svc.record_episode(
-            "proj-1", "dept-1", "agent-1", "task-2", "Task B", &result, 90, false,
+            "proj-1", "dept-1", "agent-1", "task-2", "Task B", &result, 90, false, None,
         )
         .await
         .unwrap();
@@ -830,6 +1062,7 @@ mod tests {
                 &result,
                 100,
                 i < 2,
+                None,
             )
             .await
             .unwrap();
@@ -859,6 +1092,7 @@ mod tests {
                 &result,
                 60,
                 false,
+                None,
             )
             .await
             .unwrap();

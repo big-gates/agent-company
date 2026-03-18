@@ -35,6 +35,9 @@ pub struct Episode {
     /// Auto-reviewer's decision if applicable
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewer_decision: Option<ReviewerDecision>,
+    /// Task category for profiling and routing feedback
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_category: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -212,6 +215,7 @@ mod tests {
             trajectory: vec![],
             patch_accepted: None,
             reviewer_decision: None,
+            task_category: None,
         };
         let json = serde_json::to_string(&ep).unwrap();
         let parsed: Episode = serde_json::from_str(&json).unwrap();
@@ -221,6 +225,7 @@ mod tests {
         assert!(!json.contains("trajectory"));
         assert!(!json.contains("reviewer_decision"));
         assert!(!json.contains("patch_accepted"));
+        assert!(!json.contains("task_category"));
     }
 
     #[test]
@@ -327,6 +332,7 @@ mod tests {
             ],
             patch_accepted: Some(true),
             reviewer_decision: Some(ReviewerDecision::Approved),
+            task_category: Some("backend".into()),
         };
         let json = serde_json::to_string(&ep).unwrap();
         assert!(json.contains("\"trajectory\""));

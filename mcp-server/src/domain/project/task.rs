@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +58,12 @@ pub struct Task {
     pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+    /// Task IDs that must complete before this task can start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    /// Reason this task is blocked (set when status = Blocked).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_reason: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -68,6 +76,7 @@ pub enum TaskStatus {
     Queued,
     Running,
     WaitingForInput,
+    Blocked,
     Completed,
     Failed,
     Cancelled,
@@ -132,6 +141,16 @@ impl Task {
         let secs = std::cmp::min(2u64.pow(self.retry_count) * 10, 300);
         std::time::Duration::from_secs(secs)
     }
+
+    /// Whether this task has any declared dependencies.
+    pub fn has_dependencies(&self) -> bool {
+        !self.depends_on.is_empty()
+    }
+
+    /// Whether all dependencies have been completed.
+    pub fn dependencies_satisfied(&self, completed_ids: &HashSet<String>) -> bool {
+        self.depends_on.iter().all(|dep| completed_ids.contains(dep))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -166,6 +185,11 @@ mod tests {
 
         let parsed: TaskStatus = serde_json::from_str(r#""cancelled""#).unwrap();
         assert_eq!(parsed, TaskStatus::Cancelled);
+
+        let blocked: TaskStatus = serde_json::from_str(r#""blocked""#).unwrap();
+        assert_eq!(blocked, TaskStatus::Blocked);
+        let json = serde_json::to_string(&TaskStatus::Blocked).unwrap();
+        assert_eq!(json, r#""blocked""#);
     }
 
     #[test]
@@ -226,6 +250,8 @@ mod tests {
             continuation_count: 0,
             tags: vec![],
             category: None,
+            depends_on: vec![],
+            blocked_reason: None,
         };
         let json = serde_json::to_string(&task).unwrap();
         let parsed: Task = serde_json::from_str(&json).unwrap();
@@ -239,6 +265,8 @@ mod tests {
         assert!(parsed.retry_context.is_none());
         assert!(parsed.tags.is_empty());
         assert!(parsed.category.is_none());
+        assert!(parsed.depends_on.is_empty());
+        assert!(parsed.blocked_reason.is_none());
     }
 
     #[test]
@@ -278,6 +306,8 @@ mod tests {
             continuation_count: 0,
             tags: vec![],
             category: None,
+            depends_on: vec![],
+            blocked_reason: None,
         };
         let json = serde_json::to_string(&task).unwrap();
         let parsed: Task = serde_json::from_str(&json).unwrap();
@@ -311,6 +341,8 @@ mod tests {
             continuation_count: 0,
             tags: vec![],
             category: None,
+            depends_on: vec![],
+            blocked_reason: None,
         };
         assert!(task.can_auto_retry());
         assert_eq!(task.next_retry_delay().as_secs(), 10);
@@ -350,6 +382,8 @@ mod tests {
             continuation_count: 0,
             tags: vec![],
             category: None,
+            depends_on: vec![],
+            blocked_reason: None,
         };
         assert!(task.next_retry_delay().as_secs() <= 300);
     }
@@ -394,6 +428,8 @@ mod tests {
             continuation_count: 0,
             tags: vec![],
             category: None,
+            depends_on: vec![],
+            blocked_reason: None,
         };
         assert!(task.current_question().is_some());
         assert_eq!(task.current_question().unwrap().question, "Which DB?");
@@ -412,5 +448,75 @@ mod tests {
         let parsed: Task = serde_json::from_str(json).unwrap();
         assert!(parsed.interactions.is_empty());
         assert_eq!(parsed.continuation_count, 0);
+        assert!(parsed.depends_on.is_empty());
+        assert!(parsed.blocked_reason.is_none());
+    }
+
+    #[test]
+    fn dependencies_satisfied_empty() {
+        let task = Task {
+            id: "t1".into(),
+            project_id: "p".into(),
+            department_id: "d".into(),
+            proposal_id: None,
+            assigned_agent_id: "a".into(),
+            title: "T".into(),
+            description: "D".into(),
+            status: TaskStatus::Queued,
+            priority: TaskPriority::Normal,
+            result: None,
+            created_at: Utc::now(),
+            started_at: None,
+            completed_at: None,
+            retry_count: 0,
+            max_retries: 0,
+            retry_context: None,
+            interactions: vec![],
+            continuation_count: 0,
+            tags: vec![],
+            category: None,
+            depends_on: vec![],
+            blocked_reason: None,
+        };
+        assert!(!task.has_dependencies());
+        assert!(task.dependencies_satisfied(&HashSet::new()));
+    }
+
+    #[test]
+    fn dependencies_satisfied_check() {
+        let task = Task {
+            id: "t2".into(),
+            project_id: "p".into(),
+            department_id: "d".into(),
+            proposal_id: None,
+            assigned_agent_id: "a".into(),
+            title: "T".into(),
+            description: "D".into(),
+            status: TaskStatus::Blocked,
+            priority: TaskPriority::Normal,
+            result: None,
+            created_at: Utc::now(),
+            started_at: None,
+            completed_at: None,
+            retry_count: 0,
+            max_retries: 0,
+            retry_context: None,
+            interactions: vec![],
+            continuation_count: 0,
+            tags: vec![],
+            category: None,
+            depends_on: vec!["dep-a".into(), "dep-b".into()],
+            blocked_reason: Some("Waiting for dep-a, dep-b".into()),
+        };
+        assert!(task.has_dependencies());
+
+        let mut completed = HashSet::new();
+        assert!(!task.dependencies_satisfied(&completed));
+
+        completed.insert("dep-a".into());
+        assert!(!task.dependencies_satisfied(&completed));
+
+        completed.insert("dep-b".into());
+        assert!(task.dependencies_satisfied(&completed));
     }
 }

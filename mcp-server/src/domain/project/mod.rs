@@ -1,3 +1,4 @@
+pub(crate) mod agent_profile;
 pub(crate) mod direction_graph;
 pub(crate) mod entities;
 pub(crate) mod episode;

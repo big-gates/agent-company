@@ -565,6 +565,7 @@ mod tests {
             trajectory: vec![],
             patch_accepted: None,
             reviewer_decision: None,
+            task_category: None,
         }
     }
 

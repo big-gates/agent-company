@@ -1000,6 +1000,7 @@ impl ProjectService {
             0,
             vec![],
             None,
+            vec![],
         )
         .await
     }
@@ -1017,9 +1018,40 @@ impl ProjectService {
         max_retries: u32,
         tags: Vec<String>,
         category: Option<String>,
+        depends_on: Vec<String>,
     ) -> Result<Task> {
         let now = Utc::now();
         let resolved_category = category.or_else(|| infer_task_category(&title, &description));
+
+        // Determine initial status: Blocked if has unsatisfied deps
+        let initial_status = if depends_on.is_empty() {
+            TaskStatus::Queued
+        } else {
+            // Check if all deps are already completed
+            let completed_ids: std::collections::HashSet<String> = {
+                let mut ids = std::collections::HashSet::new();
+                for dep_id in &depends_on {
+                    if let Ok(Some(dep_task)) = self.task_store().get_task(project_id, dept_id, dep_id).await {
+                        if dep_task.status == TaskStatus::Completed {
+                            ids.insert(dep_id.clone());
+                        }
+                    }
+                }
+                ids
+            };
+            if depends_on.iter().all(|d| completed_ids.contains(d)) {
+                TaskStatus::Queued
+            } else {
+                TaskStatus::Blocked
+            }
+        };
+
+        let blocked_reason = if initial_status == TaskStatus::Blocked {
+            Some(format!("Waiting for: {}", depends_on.join(", ")))
+        } else {
+            None
+        };
+
         let task = Task {
             id: Uuid::new_v4().to_string(),
             project_id: project_id.to_string(),
@@ -1028,7 +1060,7 @@ impl ProjectService {
             assigned_agent_id: agent_id.to_string(),
             title,
             description,
-            status: TaskStatus::Queued,
+            status: initial_status.clone(),
             priority: priority.clone(),
             result: None,
             created_at: now,
@@ -1041,21 +1073,70 @@ impl ProjectService {
             continuation_count: 0,
             tags,
             category: resolved_category,
+            depends_on,
+            blocked_reason,
         };
 
         self.task_store()
             .save_task(&task)
             .await
             .with_context(|| format!("failed to save task {}", task.id))?;
-        self.scheduler
-            .enqueue(dept_id, &task.id, priority, now)
-            .await;
+
+        // Record timeline: TaskCreated
+        let _ = crate::infrastructure::timeline_recorder::record_event(
+            &self.base_dir, project_id, dept_id, &task.id,
+            &crate::infrastructure::timeline_recorder::TimelineEvent {
+                event_type: crate::infrastructure::timeline_recorder::TimelineEventType::TaskCreated,
+                timestamp: Utc::now(),
+                detail: format!("Task created: {}", task.title),
+                metadata: None,
+            },
+        ).await;
+
+        if initial_status == TaskStatus::Blocked {
+            // Record timeline: TaskBlocked
+            let _ = crate::infrastructure::timeline_recorder::record_event(
+                &self.base_dir, project_id, dept_id, &task.id,
+                &crate::infrastructure::timeline_recorder::TimelineEvent {
+                    event_type: crate::infrastructure::timeline_recorder::TimelineEventType::TaskBlocked,
+                    timestamp: Utc::now(),
+                    detail: task.blocked_reason.clone().unwrap_or_default(),
+                    metadata: None,
+                },
+            ).await;
+
+            // Broadcast WS event
+            let ws_blocked = serde_json::json!({
+                "type": "task:blocked",
+                "projectId": project_id,
+                "departmentId": dept_id,
+                "taskId": task.id,
+                "reason": task.blocked_reason,
+            });
+            let _ = self.ws_tx.send(ws_blocked.to_string());
+        } else {
+            self.scheduler
+                .enqueue(dept_id, &task.id, priority, now)
+                .await;
+
+            // Record timeline: TaskQueued
+            let _ = crate::infrastructure::timeline_recorder::record_event(
+                &self.base_dir, project_id, dept_id, &task.id,
+                &crate::infrastructure::timeline_recorder::TimelineEvent {
+                    event_type: crate::infrastructure::timeline_recorder::TimelineEventType::TaskQueued,
+                    timestamp: Utc::now(),
+                    detail: format!("Enqueued with priority {:?}", task.priority),
+                    metadata: None,
+                },
+            ).await;
+        }
 
         tracing::info!(
             project_id = %project_id,
             dept_id = %dept_id,
             task_id = %task.id,
-            "task submitted and enqueued"
+            status = ?initial_status,
+            "task submitted"
         );
         Ok(task)
     }
@@ -1170,6 +1251,17 @@ impl ProjectService {
             "title": task.title,
         });
         let _ = self.ws_tx.send(ws_started.to_string());
+
+        // Record timeline: TaskStarted
+        let _ = crate::infrastructure::timeline_recorder::record_event(
+            &self.base_dir, project_id, dept_id, &task_id,
+            &crate::infrastructure::timeline_recorder::TimelineEvent {
+                event_type: crate::infrastructure::timeline_recorder::TimelineEventType::TaskStarted,
+                timestamp: Utc::now(),
+                detail: format!("Agent {} started execution", agent_id),
+                metadata: Some(serde_json::json!({"agent_id": agent_id})),
+            },
+        ).await;
 
         // 6. Load project name and autonomy level for prompts
         let project = self.project_store().get_project(project_id).await?;
@@ -1679,6 +1771,84 @@ impl ProjectService {
                 task_store.save_task(&task).await?;
                 self.scheduler.mark_completed(&agent_id).await;
 
+                // Record timeline: TaskCompleted
+                let _ = crate::infrastructure::timeline_recorder::record_event(
+                    &self.base_dir, project_id, dept_id, &task_id,
+                    &crate::infrastructure::timeline_recorder::TimelineEvent {
+                        event_type: crate::infrastructure::timeline_recorder::TimelineEventType::TaskCompleted,
+                        timestamp: Utc::now(),
+                        detail: result.summary.clone(),
+                        metadata: Some(serde_json::json!({"duration_sec": duration_sec})),
+                    },
+                ).await;
+
+                // Unblock dependent tasks across the project
+                if let Ok(all_depts) = self.department_store().list_departments(project_id).await {
+                    for dep in &all_depts {
+                        if let Ok(dept_tasks) = task_store.list_tasks(project_id, &dep.id).await {
+                            for mut blocked_task in dept_tasks {
+                                if blocked_task.status == TaskStatus::Blocked
+                                    && blocked_task.depends_on.contains(&task_id)
+                                {
+                                    // Check if all deps are now satisfied
+                                    let mut completed_ids = std::collections::HashSet::new();
+                                    for dep_id in &blocked_task.depends_on {
+                                        if *dep_id == task_id {
+                                            completed_ids.insert(dep_id.clone());
+                                        } else if let Ok(Some(dt)) = task_store.get_task(project_id, &dep.id, dep_id).await {
+                                            if dt.status == TaskStatus::Completed {
+                                                completed_ids.insert(dep_id.clone());
+                                            }
+                                        }
+                                        // Also search in other departments
+                                        for other_dep in &all_depts {
+                                            if other_dep.id != dep.id {
+                                                if let Ok(Some(dt)) = task_store.get_task(project_id, &other_dep.id, dep_id).await {
+                                                    if dt.status == TaskStatus::Completed {
+                                                        completed_ids.insert(dep_id.clone());
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if blocked_task.dependencies_satisfied(&completed_ids) {
+                                        blocked_task.status = TaskStatus::Queued;
+                                        blocked_task.blocked_reason = None;
+                                        let _ = task_store.save_task(&blocked_task).await;
+                                        self.scheduler
+                                            .enqueue(&dep.id, &blocked_task.id, blocked_task.priority.clone(), blocked_task.created_at)
+                                            .await;
+
+                                        // Record timeline: TaskUnblocked
+                                        let _ = crate::infrastructure::timeline_recorder::record_event(
+                                            &self.base_dir, project_id, &dep.id, &blocked_task.id,
+                                            &crate::infrastructure::timeline_recorder::TimelineEvent {
+                                                event_type: crate::infrastructure::timeline_recorder::TimelineEventType::TaskUnblocked,
+                                                timestamp: Utc::now(),
+                                                detail: "Dependencies satisfied, task unblocked".to_string(),
+                                                metadata: None,
+                                            },
+                                        ).await;
+
+                                        let ws_unblocked = serde_json::json!({
+                                            "type": "task:unblocked",
+                                            "projectId": project_id,
+                                            "departmentId": dep.id,
+                                            "taskId": blocked_task.id,
+                                        });
+                                        let _ = self.ws_tx.send(ws_unblocked.to_string());
+
+                                        tracing::info!(
+                                            task_id = %blocked_task.id,
+                                            "blocked task unblocked after dependency completed"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // 8b. Record cost
                 let model_used = model_override.as_deref().unwrap_or("default");
                 let tokens_in = http_provider::estimate_tokens(&task.description);
@@ -1962,6 +2132,7 @@ impl ProjectService {
                         &result,
                         duration_sec,
                         true,
+                        task.category.as_deref(),
                     )
                     .await;
 
@@ -2044,6 +2215,7 @@ impl ProjectService {
                         &fail_result,
                         duration_sec,
                         false,
+                        task.category.as_deref(),
                     )
                     .await;
 
@@ -2164,6 +2336,17 @@ impl ProjectService {
                 task.status = TaskStatus::Failed;
                 task.completed_at = Some(Utc::now());
                 task_store.save_task(&task).await?;
+
+                // Record timeline: TaskFailed
+                let _ = crate::infrastructure::timeline_recorder::record_event(
+                    &self.base_dir, project_id, dept_id, &task_id,
+                    &crate::infrastructure::timeline_recorder::TimelineEvent {
+                        event_type: crate::infrastructure::timeline_recorder::TimelineEventType::TaskFailed,
+                        timestamp: Utc::now(),
+                        detail: e.to_string(),
+                        metadata: None,
+                    },
+                ).await;
 
                 // Record cost for failed task
                 let model_used = model_override.as_deref().unwrap_or("default");
@@ -2315,6 +2498,8 @@ impl ProjectService {
                 continuation_count: 0,
                 tags: vec![],
                 category: resolved_category,
+                depends_on: vec![],
+                blocked_reason: None,
             };
 
             self.task_store().save_task(&task).await?;
@@ -3735,6 +3920,7 @@ Rules:
                                     1,
                                     tags,
                                     category,
+                                    vec![],
                                 )
                                 .await
                             {

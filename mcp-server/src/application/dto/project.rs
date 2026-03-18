@@ -184,6 +184,9 @@ pub struct CreateTaskRequest {
     pub tags: Option<Vec<String>>,
     #[serde(default)]
     pub category: Option<String>,
+    /// Task IDs that must complete before this task starts.
+    #[serde(default)]
+    pub depends_on: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

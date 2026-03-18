@@ -152,4 +152,32 @@ export const projectQueryKeys = {
     all: (projectId: string, deptId: string) =>
       ["projects", projectId, "departments", deptId, "model-routing"] as const,
   },
+  timeline: {
+    detail: (projectId: string, deptId: string, taskId: string) =>
+      [
+        "projects",
+        projectId,
+        "departments",
+        deptId,
+        "tasks",
+        taskId,
+        "timeline",
+      ] as const,
+  },
+  agentProfile: {
+    detail: (projectId: string, deptId: string, agentId: string) =>
+      [
+        "projects",
+        projectId,
+        "departments",
+        deptId,
+        "agents",
+        agentId,
+        "profile",
+      ] as const,
+  },
+  learningFeedback: {
+    routing: (projectId: string) =>
+      ["projects", projectId, "learning", "routing-feedback"] as const,
+  },
 };

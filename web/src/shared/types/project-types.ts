@@ -36,6 +36,7 @@ export interface ProjectSettings {
   auto_apply_recommendations?: boolean;
   optimizer_enabled?: boolean;
   shadow_mode?: ShadowModeConfig;
+  auto_apply_learning_feedback?: boolean;
 }
 
 export interface AutoExecutionPolicy {
@@ -174,6 +175,8 @@ export interface Task {
   continuation_count?: number;
   tags?: string[];
   category?: string;
+  depends_on?: string[];
+  blocked_reason?: string;
 }
 
 export interface RetryContext {
@@ -204,6 +207,7 @@ export type TaskStatus =
   | "queued"
   | "running"
   | "waiting_for_input"
+  | "blocked"
   | "completed"
   | "failed"
   | "cancelled";
@@ -316,6 +320,7 @@ export interface CreateTaskRequest {
   max_retries?: number;
   tags?: string[];
   category?: string;
+  depends_on?: string[];
 }
 
 export interface ApproveProposalRequest {
@@ -393,6 +398,7 @@ export interface Episode {
   trajectory?: TrajectoryEvent[];
   patch_accepted?: boolean;
   reviewer_decision?: "approved" | "rejected" | "needs_revision";
+  task_category?: string;
 }
 
 export interface TrajectoryEvent {
@@ -670,4 +676,88 @@ export type WsEvent =
       question: string;
       autoResponse: string;
       autonomyLevel: number;
+    }
+  | {
+      type: "task:blocked";
+      projectId: string;
+      departmentId: string;
+      taskId: string;
+      reason?: string;
+    }
+  | {
+      type: "task:unblocked";
+      projectId: string;
+      departmentId: string;
+      taskId: string;
+    }
+  | {
+      type: "learning:routing_feedback_applied";
+      projectId: string;
+      suggestions: number;
     };
+
+// === Timeline ===
+
+export type TimelineEventType =
+  | "task_created"
+  | "task_queued"
+  | "task_blocked"
+  | "task_unblocked"
+  | "task_started"
+  | "question_asked"
+  | "question_answered"
+  | "question_auto_resolved"
+  | "task_completed"
+  | "task_failed"
+  | "task_cancelled"
+  | "retry_started";
+
+export interface TimelineEvent {
+  event_type: TimelineEventType;
+  timestamp: string;
+  detail: string;
+  metadata?: Record<string, unknown>;
+}
+
+// === Agent Profile ===
+
+export interface AgentProfile {
+  agent_id: string;
+  department_id: string;
+  project_id: string;
+  success_rate_by_category: Record<string, number>;
+  avg_duration_by_category: Record<string, number>;
+  total_tasks_by_category: Record<string, number>;
+  strengths: string[];
+  weaknesses: string[];
+  overall_success_rate: number;
+  updated_at: string | null;
+}
+
+// === Routing Feedback ===
+
+export interface RoutingFeedback {
+  project_id: string;
+  computed_at: string;
+  model_performance: ModelPerformanceEntry[];
+  suggestions: RoutingSuggestion[];
+  episode_count: number;
+}
+
+export interface ModelPerformanceEntry {
+  model_id: string;
+  category: string;
+  success_rate: number;
+  avg_quality: number;
+  avg_duration_sec: number;
+  task_count: number;
+}
+
+export interface RoutingSuggestion {
+  category: string;
+  current_model: string;
+  suggested_model: string;
+  reason: string;
+  confidence: number;
+  evidence_tasks: number;
+}

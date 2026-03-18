@@ -5,6 +5,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use tokio::sync::Mutex;
 
+use crate::domain::project::agent_profile::AgentProfile;
 use crate::domain::project::entities::Agent;
 use crate::domain::project::task::TaskPriority;
 
@@ -117,6 +118,48 @@ impl TaskScheduler {
             }
         }
         None
+    }
+
+    /// Select the best available agent based on performance profiles.
+    /// Falls back to first-available if no profiles match.
+    pub(crate) async fn select_best_agent(
+        &self,
+        agents: &[Agent],
+        profiles: &HashMap<String, AgentProfile>,
+        task_category: Option<&str>,
+    ) -> Option<String> {
+        let running = self.running.lock().await;
+        let available: Vec<&Agent> = agents
+            .iter()
+            .filter(|a| a.is_active && !running.contains_key(&a.id))
+            .collect();
+
+        if available.is_empty() {
+            return None;
+        }
+
+        // If no category or no profiles, return first available
+        let cat = match task_category {
+            Some(c) if !profiles.is_empty() => c,
+            _ => return available.first().map(|a| a.id.clone()),
+        };
+
+        // Score each available agent by their category success rate
+        let mut best_id = available[0].id.clone();
+        let mut best_rate: f64 = -1.0;
+
+        for agent in &available {
+            if let Some(profile) = profiles.get(&agent.id) {
+                if let Some(&rate) = profile.success_rate_by_category.get(cat) {
+                    if rate > best_rate {
+                        best_rate = rate;
+                        best_id = agent.id.clone();
+                    }
+                }
+            }
+        }
+
+        Some(best_id)
     }
 }
 
@@ -300,5 +343,40 @@ mod tests {
 
         assert_eq!(scheduler.dequeue("dept-b").await, Some("task-2".into()));
         assert_eq!(scheduler.dequeue("dept-a").await, Some("task-1".into()));
+    }
+
+    #[tokio::test]
+    async fn select_best_agent_by_category() {
+        let scheduler = TaskScheduler::new();
+        let agents = vec![
+            make_agent("a1", true),
+            make_agent("a2", true),
+        ];
+
+        let mut profiles = HashMap::new();
+        let mut p1 = AgentProfile::default();
+        p1.success_rate_by_category.insert("backend".into(), 0.6);
+        profiles.insert("a1".into(), p1);
+
+        let mut p2 = AgentProfile::default();
+        p2.success_rate_by_category.insert("backend".into(), 0.9);
+        profiles.insert("a2".into(), p2);
+
+        let selected = scheduler
+            .select_best_agent(&agents, &profiles, Some("backend"))
+            .await;
+        assert_eq!(selected, Some("a2".into()));
+    }
+
+    #[tokio::test]
+    async fn select_best_agent_fallback_no_profiles() {
+        let scheduler = TaskScheduler::new();
+        let agents = vec![make_agent("a1", true), make_agent("a2", true)];
+        let profiles = HashMap::new();
+
+        let selected = scheduler
+            .select_best_agent(&agents, &profiles, Some("backend"))
+            .await;
+        assert_eq!(selected, Some("a1".into()));
     }
 }

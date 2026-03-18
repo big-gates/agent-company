@@ -212,6 +212,8 @@ mod tests {
             continuation_count: 0,
             tags: vec![],
             category: None,
+            depends_on: vec![],
+            blocked_reason: None,
         }
     }
 

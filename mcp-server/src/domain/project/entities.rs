@@ -57,6 +57,9 @@ pub struct ProjectSettings {
     /// Enable routing optimizer for cost-aware model selection
     #[serde(default)]
     pub optimizer_enabled: bool,
+    /// Automatically apply routing suggestions from learning feedback loop
+    #[serde(default)]
+    pub auto_apply_learning_feedback: bool,
 }
 
 fn default_risk_threshold() -> f64 {
@@ -79,6 +82,7 @@ impl Default for ProjectSettings {
             budget_config: None,
             auto_apply_recommendations: false,
             optimizer_enabled: false,
+            auto_apply_learning_feedback: false,
         }
     }
 }

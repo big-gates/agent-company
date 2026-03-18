@@ -71,6 +71,7 @@ const TASK_STATUS_COLORS: Record<TaskStatus, string> = {
   queued: "#9e9e9e",
   running: "#2196f3",
   waiting_for_input: "#e040fb",
+  blocked: "#f59e0b",
   completed: "#4caf50",
   failed: "#f44336",
   cancelled: "#ff9800",

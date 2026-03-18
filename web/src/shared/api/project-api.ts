@@ -2,6 +2,7 @@ import { requestRuntimeJson, requestRuntimeVoid } from "./runtime-client";
 import type {
   Agent,
   AgentMemory,
+  AgentProfile,
   ApproveProposalRequest,
   CommsMessage,
   CreateAgentRequest,
@@ -20,8 +21,10 @@ import type {
   Project,
   ProjectListResponse,
   ProjectResponse,
+  RoutingFeedback,
   SharedContext,
   Task,
+  TimelineEvent,
 } from "@/shared/types/project-types";
 
 // --- Backend wrapper types (not exported — unwrapped before returning) ---
@@ -1563,5 +1566,44 @@ export async function browseDirectories(path: string) {
   const encoded = encodeURIComponent(path);
   return await requestRuntimeJson<BrowseDirectoriesResponse>(
     `/api/v1/system/browse-directories?path=${encoded}`,
+  );
+}
+
+// --- Task Timeline ---
+
+export async function getTaskTimeline(
+  projectId: string,
+  deptId: string,
+  taskId: string,
+) {
+  const p = encodeURIComponent(projectId);
+  const d = encodeURIComponent(deptId);
+  const t = encodeURIComponent(taskId);
+  return await requestRuntimeJson<TimelineEvent[]>(
+    `/api/v1/projects/${p}/departments/${d}/tasks/${t}/timeline`,
+  );
+}
+
+// --- Agent Profile ---
+
+export async function getAgentProfile(
+  projectId: string,
+  deptId: string,
+  agentId: string,
+) {
+  const p = encodeURIComponent(projectId);
+  const d = encodeURIComponent(deptId);
+  const a = encodeURIComponent(agentId);
+  return await requestRuntimeJson<AgentProfile>(
+    `/api/v1/projects/${p}/learning/departments/${d}/agents/${a}/profile`,
+  );
+}
+
+// --- Routing Feedback ---
+
+export async function getRoutingFeedback(projectId: string) {
+  const p = encodeURIComponent(projectId);
+  return await requestRuntimeJson<RoutingFeedback>(
+    `/api/v1/projects/${p}/learning/routing-feedback`,
   );
 }

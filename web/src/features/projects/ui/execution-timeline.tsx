@@ -12,6 +12,7 @@ const STATUS_ICONS: Record<TaskStatus, { icon: string; color: string }> = {
   queued: { icon: "\u25CB", color: "#9e9e9e" },
   running: { icon: "\u25CF", color: "#2196f3" },
   waiting_for_input: { icon: "\u2753", color: "#e040fb" },
+  blocked: { icon: "\u26D4", color: "#f59e0b" },
 };
 
 function formatRelativeTime(iso: string): string {

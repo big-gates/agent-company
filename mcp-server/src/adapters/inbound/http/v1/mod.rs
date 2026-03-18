@@ -251,9 +251,14 @@ fn learning_routes() -> Router<AppState> {
             get(agent_memory),
         )
         .route(
+            "/departments/{dept_id}/agents/{agent_id}/profile",
+            get(get_agent_profile),
+        )
+        .route(
             "/departments/{dept_id}/episodes/{episode_id}/feedback",
             axum::routing::patch(update_episode_feedback),
         )
+        .route("/routing-feedback", get(get_routing_feedback))
 }
 
 fn department_routes() -> Router<AppState> {
@@ -285,6 +290,7 @@ fn task_routes() -> Router<AppState> {
         .route("/{task_id}/retry", post(retry_task))
         .route("/{task_id}/cancel", post(cancel_task))
         .route("/{task_id}/respond", post(respond_to_task))
+        .route("/{task_id}/timeline", get(get_task_timeline))
 }
 
 fn proposal_routes() -> Router<AppState> {
@@ -904,6 +910,7 @@ async fn create_task(
     let max_retries = req.max_retries.unwrap_or(0).min(5);
     let tags = req.tags.unwrap_or_default();
     let category = req.category;
+    let depends_on = req.depends_on.unwrap_or_default();
     let task = state
         .project_service
         .submit_task_with_priority(
@@ -917,6 +924,7 @@ async fn create_task(
             max_retries,
             tags,
             category,
+            depends_on,
         )
         .await?;
     Ok((StatusCode::CREATED, Json(task)))
@@ -1944,6 +1952,8 @@ async fn webhook_intake(
         continuation_count: 0,
         tags: task_params.tags,
         category: task_params.category,
+        depends_on: vec![],
+        blocked_reason: None,
     };
 
     let task_store = TaskStore::new(base);
@@ -3526,5 +3536,73 @@ async fn delete_dept_model_routing(
         }
         Ok(None) => (StatusCode::NOT_FOUND, Json(json!({ "error": "Department not found" }))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Task Timeline
+// ---------------------------------------------------------------------------
+
+async fn get_task_timeline(
+    Path((project_id, dept_id, task_id)): Path<(String, String, String)>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+    match crate::infrastructure::timeline_recorder::read_timeline(
+        &base, &project_id, &dept_id, &task_id, 100,
+    )
+    .await
+    {
+        Ok(events) => (StatusCode::OK, Json(json!(events))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Agent Profile
+// ---------------------------------------------------------------------------
+
+async fn get_agent_profile(
+    State(state): State<AppState>,
+    Path((project_id, dept_id, agent_id)): Path<(String, String, String)>,
+) -> impl IntoResponse {
+    match state
+        .project_service
+        .learning()
+        .build_agent_profile(&project_id, &dept_id, &agent_id)
+        .await
+    {
+        Ok(profile) => (StatusCode::OK, Json(json!(profile))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Routing Feedback
+// ---------------------------------------------------------------------------
+
+async fn get_routing_feedback(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> impl IntoResponse {
+    match state
+        .project_service
+        .learning()
+        .compute_routing_feedback(&project_id)
+        .await
+    {
+        Ok(feedback) => (StatusCode::OK, Json(json!(feedback))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
