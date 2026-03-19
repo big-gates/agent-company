@@ -797,6 +797,27 @@ impl LearningService {
         Ok(profile)
     }
 
+    /// Get all agent profiles for a department. Returns HashMap<agent_id, AgentProfile>.
+    pub async fn get_agent_profiles(
+        &self,
+        project_id: &str,
+        dept_id: &str,
+    ) -> HashMap<String, AgentProfile> {
+        use crate::adapters::outbound::persistence::agent_store::AgentStore;
+        let agent_store = AgentStore::new(self.store.base_dir().clone());
+        let agents = agent_store
+            .list_agents(project_id, dept_id)
+            .await
+            .unwrap_or_default();
+        let mut profiles = HashMap::new();
+        for agent in &agents {
+            if let Ok(profile) = self.build_agent_profile(project_id, dept_id, &agent.id).await {
+                profiles.insert(agent.id.clone(), profile);
+            }
+        }
+        profiles
+    }
+
     /// Compute routing feedback from episode data across a project.
     pub async fn compute_routing_feedback(
         &self,

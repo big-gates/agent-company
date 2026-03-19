@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use chrono::Utc;
+use chrono::{Datelike, Utc};
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
@@ -117,6 +117,8 @@ pub async fn detect_anomalies(
     project_id: &str,
     departments: &[Department],
     episodes: &[Episode],
+    budget_monthly_limit: Option<f64>,
+    current_month_cost: f64,
 ) -> Vec<ProjectAlert> {
     let mut alerts = Vec::new();
 
@@ -132,6 +134,11 @@ pub async fn detect_anomalies(
 
     // 3. Agent degradation
     detect_agent_degradation(project_id, episodes, &mut alerts);
+
+    // 4. Budget burn rate
+    if let Some(limit) = budget_monthly_limit {
+        detect_budget_burn_rate(project_id, limit, current_month_cost, episodes, &mut alerts);
+    }
 
     alerts
 }
@@ -297,6 +304,63 @@ fn detect_agent_degradation(
     }
 }
 
+fn detect_budget_burn_rate(
+    project_id: &str,
+    limit: f64,
+    current_month_cost: f64,
+    _episodes: &[Episode],
+    alerts: &mut Vec<ProjectAlert>,
+) {
+    let now = Utc::now();
+    let days_elapsed = now.day() as f64; // 1-based day of month
+    if days_elapsed < 1.0 || limit <= 0.0 {
+        return;
+    }
+
+    let projected = current_month_cost / days_elapsed * 30.0;
+    let ratio = projected / limit;
+
+    if ratio >= 1.5 {
+        alerts.push(ProjectAlert {
+            id: Uuid::new_v4().to_string(),
+            project_id: project_id.to_string(),
+            alert_type: AlertType::BudgetBurnRate,
+            severity: AlertSeverity::Critical,
+            title: "Budget burn rate critical".to_string(),
+            description: format!(
+                "Projected monthly cost ${:.0} exceeds {:.0}% of limit ${:.0}",
+                projected,
+                ratio * 100.0,
+                limit,
+            ),
+            department_id: None,
+            agent_id: None,
+            created_at: Utc::now(),
+            acknowledged: false,
+            acknowledged_at: None,
+        });
+    } else if ratio >= 1.2 {
+        alerts.push(ProjectAlert {
+            id: Uuid::new_v4().to_string(),
+            project_id: project_id.to_string(),
+            alert_type: AlertType::BudgetBurnRate,
+            severity: AlertSeverity::Warning,
+            title: "Budget burn rate warning".to_string(),
+            description: format!(
+                "Projected monthly cost ${:.0} exceeds {:.0}% of limit ${:.0}",
+                projected,
+                ratio * 100.0,
+                limit,
+            ),
+            department_id: None,
+            agent_id: None,
+            created_at: Utc::now(),
+            acknowledged: false,
+            acknowledged_at: None,
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,7 +424,7 @@ mod tests {
         episodes.extend((0..3).map(|_| make_episode("d1", "a1", true, 10, None)));
         episodes.extend((0..10).map(|_| make_episode("d2", "a2", true, 10, None)));
 
-        let alerts = detect_anomalies(&PathBuf::from("/tmp"), "p1", &depts, &episodes).await;
+        let alerts = detect_anomalies(&PathBuf::from("/tmp"), "p1", &depts, &episodes, None, 0.0).await;
         assert!(
             alerts
                 .iter()
@@ -376,7 +440,7 @@ mod tests {
             .collect();
         episodes.extend((0..5).map(|_| make_episode("d1", "bad", false, 10, None)));
 
-        let alerts = detect_anomalies(&PathBuf::from("/tmp"), "p1", &depts, &episodes).await;
+        let alerts = detect_anomalies(&PathBuf::from("/tmp"), "p1", &depts, &episodes, None, 0.0).await;
         assert!(
             alerts
                 .iter()
@@ -391,7 +455,7 @@ mod tests {
             .map(|_| make_episode("d1", "a1", true, 10, Some("build")))
             .collect();
 
-        let alerts = detect_anomalies(&PathBuf::from("/tmp"), "p1", &depts, &episodes).await;
+        let alerts = detect_anomalies(&PathBuf::from("/tmp"), "p1", &depts, &episodes, None, 0.0).await;
         assert!(alerts.is_empty());
     }
 
@@ -449,5 +513,32 @@ mod tests {
         let all = read_alerts(&base, "p1", true, 10).await.unwrap();
         assert_eq!(all.len(), 1);
         assert!(all[0].acknowledged);
+    }
+
+    #[tokio::test]
+    async fn detect_budget_burn_rate_fires() {
+        let depts = vec![make_dept("d1", "Backend")];
+        // Need at least 1 episode for detect_anomalies to not short-circuit
+        let episodes = vec![make_episode("d1", "a1", true, 10, None)];
+
+        // budget limit = 100, current cost = 80
+        // projected = 80 / day_of_month * 30 — on any day <= 20 this exceeds 120% of 100
+        let alerts = detect_anomalies(
+            &PathBuf::from("/tmp"),
+            "p1",
+            &depts,
+            &episodes,
+            Some(100.0),
+            80.0,
+        )
+        .await;
+
+        assert!(
+            alerts
+                .iter()
+                .any(|a| a.alert_type == AlertType::BudgetBurnRate),
+            "Expected BudgetBurnRate alert, got: {:?}",
+            alerts.iter().map(|a| &a.alert_type).collect::<Vec<_>>()
+        );
     }
 }

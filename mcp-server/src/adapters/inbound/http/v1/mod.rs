@@ -24,8 +24,10 @@ use crate::{
         ApproveProposalRequest, ApproveProposalResponse, ChatRequest, ChatResponse,
         CommsListResponse, CreateAgentRequest, CreateDepartmentRequest, CreateProjectRequest,
         CreateTaskRequest, CreateWorkflowTemplateRequest, DashboardProjectInfo,
-        DashboardSummaryResponse, DepartmentListResponse, DepartmentOverviewDto,
-        DepartmentResponse, EnrichedTaskDto, ExecuteWorkflowRequest, ExecuteWorkflowResponse,
+        AgentWorkloadEntry, DashboardSummaryResponse, DeadlockResponse,
+        DepartmentListResponse, DepartmentOverviewDto,
+        DepartmentResponse, DepartmentWorkloadResponse, EnrichedTaskDto,
+        ExecuteWorkflowRequest, ExecuteWorkflowResponse,
         HealthReportsQuery, ProjectListResponse, ProjectResponse,
         ProjectStats, ProjectSummary, ProjectTaskListResponse, ProjectTasksQuery,
         ProposalListResponse, TaskAssignment, TaskListResponse, TaskRespondRequest,
@@ -270,6 +272,16 @@ fn project_routes() -> Router<AppState> {
         .route(
             "/{project_id}/health-reports",
             get(list_health_reports).post(generate_health_report),
+        )
+        // D-12: Workload, deadlocks, force timeout
+        .route(
+            "/{project_id}/departments/{dept_id}/workload",
+            get(get_department_workload),
+        )
+        .route("/{project_id}/deadlocks", get(detect_deadlocks_handler))
+        .route(
+            "/{project_id}/departments/{dept_id}/tasks/{task_id}/timeout",
+            post(force_timeout_task),
         )
 }
 
@@ -1986,6 +1998,8 @@ async fn webhook_intake(
         category: task_params.category,
         depends_on: vec![],
         blocked_reason: None,
+        blocked_at: None,
+        block_timeout_minutes: 60,
     };
 
     let task_store = TaskStore::new(base);
@@ -2532,7 +2546,8 @@ async fn get_provider_health(
 ) -> impl IntoResponse {
     let _ = project_id;
     let statuses = state.project_service.health_checker().get_all_statuses().await;
-    (StatusCode::OK, Json(json!({ "statuses": statuses }))).into_response()
+    let circuit_breaker = state.project_service.health_checker().get_circuit_statuses().await;
+    (StatusCode::OK, Json(json!({ "statuses": statuses, "circuit_breaker": circuit_breaker }))).into_response()
 }
 
 async fn trigger_health_check(
@@ -3686,13 +3701,26 @@ async fn run_anomaly_detection(
     let base = state.project_service.base_dir().clone();
     let dept_store = DepartmentStore::new(default_base_dir());
     let ep_store = EpisodeStore::new(default_base_dir());
+    let proj_store = ProjectStore::new(default_base_dir());
     let departments = dept_store.list_departments(&project_id).await.unwrap_or_default();
     let episodes = ep_store
         .list_all_project_episodes(&project_id)
         .await
         .unwrap_or_default();
 
-    let new_alerts = anomaly_detector::detect_anomalies(&base, &project_id, &departments, &episodes).await;
+    // D-12: Fetch budget info for burn rate detection
+    let (budget_limit, current_cost) = {
+        let monthly_total = state.project_service.cost_tracker()
+            .get_monthly_total(&project_id).await.unwrap_or(0.0);
+        let limit = proj_store.get_project(&project_id).await.ok().flatten()
+            .and_then(|p| p.settings.budget_config)
+            .and_then(|b| b.monthly_limit_usd);
+        (limit, monthly_total)
+    };
+
+    let new_alerts = anomaly_detector::detect_anomalies(
+        &base, &project_id, &departments, &episodes, budget_limit, current_cost,
+    ).await;
     let mut recorded = 0;
     for alert in &new_alerts {
         if anomaly_detector::record_alert(&base, alert).await.is_ok() {
@@ -3913,6 +3941,128 @@ async fn generate_health_report(
     .await
     {
         Ok(report) => (StatusCode::CREATED, Json(json!(report))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// D-12: Workload, Deadlocks, Force Timeout
+// ---------------------------------------------------------------------------
+
+async fn get_department_workload(
+    Path((project_id, dept_id)): Path<(String, String)>,
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    use crate::adapters::outbound::persistence::episode_store::EpisodeStore;
+
+    let agent_store = AgentStore::new(default_base_dir());
+    let agents = agent_store
+        .list_agents(&project_id, &dept_id)
+        .await
+        .unwrap_or_default();
+
+    let ep_store = EpisodeStore::new(default_base_dir());
+    let episodes = ep_store
+        .list_all_project_episodes(&project_id)
+        .await
+        .unwrap_or_default();
+
+    let scheduler = &state.project_service;
+    let mut entries: Vec<AgentWorkloadEntry> = Vec::new();
+
+    for agent in &agents {
+        let is_busy = state.project_service.scheduler().is_agent_busy(&agent.id).await;
+        // Compute success rate from episodes
+        let agent_eps: Vec<_> = episodes.iter().filter(|e| e.agent_id == agent.id).collect();
+        let success_count = agent_eps.iter().filter(|e| e.outcome.is_success()).count();
+        let success_rate = if agent_eps.is_empty() {
+            0.0
+        } else {
+            success_count as f64 / agent_eps.len() as f64
+        };
+        let queue_depth = if is_busy { 1 } else { 0 };
+
+        entries.push(AgentWorkloadEntry {
+            agent_id: agent.id.clone(),
+            agent_name: agent.name.clone(),
+            is_busy,
+            queue_depth,
+            success_rate,
+        });
+    }
+
+    let _ = scheduler;
+    (
+        StatusCode::OK,
+        Json(json!(DepartmentWorkloadResponse { agents: entries })),
+    )
+        .into_response()
+}
+
+async fn detect_deadlocks_handler(
+    Path(project_id): Path<String>,
+) -> impl IntoResponse {
+    use crate::adapters::outbound::persistence::department_store::DepartmentStore;
+    use crate::application::usecases::task_execution::deadlock_detector;
+
+    let base = default_base_dir();
+    let dept_store = DepartmentStore::new(base.clone());
+    let task_store = TaskStore::new(base);
+    let departments = dept_store.list_departments(&project_id).await.unwrap_or_default();
+
+    let mut all_tasks = Vec::new();
+    for dept in &departments {
+        if let Ok(tasks) = task_store.list_tasks(&project_id, &dept.id).await {
+            all_tasks.extend(tasks);
+        }
+    }
+
+    let report = deadlock_detector::detect_deadlocks(&all_tasks);
+    (
+        StatusCode::OK,
+        Json(json!(DeadlockResponse {
+            cycles: report.cycles,
+            timed_out: report.timed_out,
+        })),
+    )
+        .into_response()
+}
+
+async fn force_timeout_task(
+    Path((project_id, dept_id, task_id)): Path<(String, String, String)>,
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    let task_store = TaskStore::new(default_base_dir());
+    match task_store.get_task(&project_id, &dept_id, &task_id).await {
+        Ok(Some(mut task)) => {
+            task.status = TaskStatus::Cancelled;
+            task.completed_at = Some(Utc::now());
+            if let Err(e) = task_store.save_task(&task).await {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+                    .into_response();
+            }
+            // Broadcast WS event
+            let ws_event = serde_json::json!({
+                "type": "task:timeout",
+                "projectId": project_id,
+                "departmentId": dept_id,
+                "taskId": task_id,
+            });
+            let _ = state.project_service.ws_sender().send(ws_event.to_string());
+            (StatusCode::OK, Json(json!({ "status": "cancelled" }))).into_response()
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Task not found" })),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),

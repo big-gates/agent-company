@@ -108,6 +108,16 @@ impl TaskScheduler {
         queues.get(dept_id).map_or(0, |q| q.len())
     }
 
+    /// Get agent-wise queue depth from the running map.
+    pub(crate) async fn get_agent_queue_depths(&self) -> HashMap<String, usize> {
+        let running = self.running.lock().await;
+        let mut depths: HashMap<String, usize> = HashMap::new();
+        for agent_id in running.keys() {
+            *depths.entry(agent_id.clone()).or_default() += 1;
+        }
+        depths
+    }
+
     /// Find the first agent that is active and not currently busy.
     /// Returns the agent's ID, or `None` if all agents are busy/inactive.
     pub(crate) async fn select_available_agent(&self, agents: &[Agent]) -> Option<String> {
@@ -144,18 +154,30 @@ impl TaskScheduler {
             _ => return available.first().map(|a| a.id.clone()),
         };
 
-        // Score each available agent by their category success rate
+        // Compute queue depths for load balancing
+        let depths = {
+            // running lock is already held above, so we compute from it directly
+            let mut d: HashMap<String, usize> = HashMap::new();
+            for aid in running.keys() {
+                *d.entry(aid.clone()).or_default() += 1;
+            }
+            d
+        };
+        let max_depth = depths.values().copied().max().unwrap_or(1).max(1) as f64;
+
         let mut best_id = available[0].id.clone();
-        let mut best_rate: f64 = -1.0;
+        let mut best_score: f64 = f64::NEG_INFINITY;
 
         for agent in &available {
-            if let Some(profile) = profiles.get(&agent.id) {
-                if let Some(&rate) = profile.success_rate_by_category.get(cat) {
-                    if rate > best_rate {
-                        best_rate = rate;
-                        best_id = agent.id.clone();
-                    }
-                }
+            let success_rate = profiles
+                .get(&agent.id)
+                .and_then(|p| p.success_rate_by_category.get(cat).copied())
+                .unwrap_or(0.5);
+            let queue_depth = *depths.get(&agent.id).unwrap_or(&0) as f64;
+            let score = success_rate * 0.6 + (1.0 - queue_depth / max_depth) * 0.4;
+            if score > best_score {
+                best_score = score;
+                best_id = agent.id.clone();
             }
         }
 
@@ -378,5 +400,44 @@ mod tests {
             .select_best_agent(&agents, &profiles, Some("backend"))
             .await;
         assert_eq!(selected, Some("a1".into()));
+    }
+
+    #[tokio::test]
+    async fn select_best_agent_load_balancing() {
+        let scheduler = TaskScheduler::new();
+        let agents = vec![
+            make_agent("a1", true),
+            make_agent("a2", true),
+        ];
+
+        // a1 has better success rate but is busy
+        scheduler.mark_running("a1", "task-1").await;
+
+        let mut profiles = HashMap::new();
+        let mut p1 = AgentProfile::default();
+        p1.success_rate_by_category.insert("backend".into(), 0.95);
+        profiles.insert("a1".into(), p1);
+
+        let mut p2 = AgentProfile::default();
+        p2.success_rate_by_category.insert("backend".into(), 0.7);
+        profiles.insert("a2".into(), p2);
+
+        // a1 is busy so should not be selected (filtered out as busy)
+        let selected = scheduler
+            .select_best_agent(&agents, &profiles, Some("backend"))
+            .await;
+        // a2 is the only available agent
+        assert_eq!(selected, Some("a2".into()));
+    }
+
+    #[tokio::test]
+    async fn get_agent_queue_depths_works() {
+        let scheduler = TaskScheduler::new();
+        scheduler.mark_running("a1", "task-1").await;
+        scheduler.mark_running("a2", "task-2").await;
+        let depths = scheduler.get_agent_queue_depths().await;
+        assert_eq!(depths.get("a1"), Some(&1));
+        assert_eq!(depths.get("a2"), Some(&1));
+        assert_eq!(depths.get("a3"), None);
     }
 }

@@ -184,6 +184,14 @@ export const projectQueryKeys = {
     all: (projectId: string) =>
       ["projects", projectId, "alerts"] as const,
   },
+  workload: {
+    department: (projectId: string, deptId: string) =>
+      ["projects", projectId, "departments", deptId, "workload"] as const,
+  },
+  deadlocks: {
+    all: (projectId: string) =>
+      ["projects", projectId, "deadlocks"] as const,
+  },
   workflowTemplates: {
     all: (projectId: string) =>
       ["projects", projectId, "workflow-templates"] as const,

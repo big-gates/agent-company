@@ -17,9 +17,19 @@ pub struct ProviderHealthStatus {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct CircuitBreakerStatus {
+    pub provider_name: String,
+    pub consecutive_failures: u32,
+    pub is_circuit_open: bool,
+    pub disabled_until: Option<DateTime<Utc>>,
+}
+
 pub struct HealthChecker {
     statuses: Arc<RwLock<HashMap<String, ProviderHealthStatus>>>,
     client: reqwest::Client,
+    consecutive_failures: Arc<RwLock<HashMap<String, u32>>>,
+    disabled_until: Arc<RwLock<HashMap<String, DateTime<Utc>>>>,
 }
 
 impl HealthChecker {
@@ -31,6 +41,8 @@ impl HealthChecker {
         Self {
             statuses: Arc::new(RwLock::new(HashMap::new())),
             client,
+            consecutive_failures: Arc::new(RwLock::new(HashMap::new())),
+            disabled_until: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -140,6 +152,85 @@ impl HealthChecker {
         }
     }
 
+    /// Check if the circuit is open (provider is disabled) for the given provider.
+    /// Returns true if the provider has >= 3 consecutive failures or is in the disabled window.
+    pub async fn is_circuit_open(&self, name: &str) -> bool {
+        // Check disabled_until first
+        {
+            let disabled = self.disabled_until.read().await;
+            if let Some(&until) = disabled.get(name) {
+                if Utc::now() < until {
+                    return true;
+                }
+            }
+        }
+        // Check consecutive failures
+        let failures = self.consecutive_failures.read().await;
+        failures.get(name).copied().unwrap_or(0) >= 3
+    }
+
+    /// Non-blocking version of is_circuit_open.
+    pub fn is_circuit_open_sync(&self, name: &str) -> bool {
+        // Check disabled_until first
+        if let Ok(disabled) = self.disabled_until.try_read() {
+            if let Some(&until) = disabled.get(name) {
+                if Utc::now() < until {
+                    return true;
+                }
+            }
+        }
+        if let Ok(failures) = self.consecutive_failures.try_read() {
+            return failures.get(name).copied().unwrap_or(0) >= 3;
+        }
+        false // Lock contended — assume closed
+    }
+
+    /// Record a successful call to a provider, resetting its failure counter.
+    pub async fn record_success(&self, name: &str) {
+        let mut failures = self.consecutive_failures.write().await;
+        failures.remove(name);
+        let mut disabled = self.disabled_until.write().await;
+        disabled.remove(name);
+    }
+
+    /// Record a failed call to a provider. After 3 consecutive failures,
+    /// the circuit opens and the provider is disabled for 5 minutes.
+    pub async fn record_failure(&self, name: &str) {
+        let mut failures = self.consecutive_failures.write().await;
+        let count = failures.entry(name.to_string()).or_insert(0);
+        *count += 1;
+        if *count >= 3 {
+            let mut disabled = self.disabled_until.write().await;
+            disabled.insert(
+                name.to_string(),
+                Utc::now() + chrono::Duration::minutes(5),
+            );
+        }
+    }
+
+    /// Get circuit breaker statuses for all known providers.
+    pub async fn get_circuit_statuses(&self) -> Vec<CircuitBreakerStatus> {
+        let statuses = self.statuses.read().await;
+        let failures = self.consecutive_failures.read().await;
+        let disabled = self.disabled_until.read().await;
+
+        statuses
+            .keys()
+            .map(|name| {
+                let fail_count = failures.get(name).copied().unwrap_or(0);
+                let until = disabled.get(name).copied();
+                let is_open = fail_count >= 3
+                    || until.map(|u| Utc::now() < u).unwrap_or(false);
+                CircuitBreakerStatus {
+                    provider_name: name.clone(),
+                    consecutive_failures: fail_count,
+                    is_circuit_open: is_open,
+                    disabled_until: until,
+                }
+            })
+            .collect()
+    }
+
     pub fn start_background_loop(self: &Arc<Self>) {
         let checker = Arc::clone(self);
         tokio::spawn(async move {
@@ -181,5 +272,60 @@ mod tests {
     async fn is_healthy_returns_false_for_unknown() {
         let checker = HealthChecker::new();
         assert!(!checker.is_healthy("http://nonexistent:1234").await);
+    }
+
+    #[tokio::test]
+    async fn circuit_breaker_opens_after_3_failures() {
+        let checker = HealthChecker::new();
+        checker.register_endpoint("test", "http://localhost:9999").await;
+
+        assert!(!checker.is_circuit_open("test").await);
+
+        checker.record_failure("test").await;
+        assert!(!checker.is_circuit_open("test").await);
+
+        checker.record_failure("test").await;
+        assert!(!checker.is_circuit_open("test").await);
+
+        checker.record_failure("test").await;
+        assert!(checker.is_circuit_open("test").await);
+    }
+
+    #[tokio::test]
+    async fn circuit_breaker_resets_on_success() {
+        let checker = HealthChecker::new();
+        checker.register_endpoint("test", "http://localhost:9999").await;
+
+        // Open the circuit
+        for _ in 0..3 {
+            checker.record_failure("test").await;
+        }
+        assert!(checker.is_circuit_open("test").await);
+
+        // Reset
+        checker.record_success("test").await;
+        assert!(!checker.is_circuit_open("test").await);
+    }
+
+    #[tokio::test]
+    async fn get_circuit_statuses_returns_all() {
+        let checker = HealthChecker::new();
+        checker.register_endpoint("provider-a", "http://a:1234").await;
+        checker.register_endpoint("provider-b", "http://b:1234").await;
+
+        checker.record_failure("provider-a").await;
+        checker.record_failure("provider-a").await;
+        checker.record_failure("provider-a").await;
+
+        let statuses = checker.get_circuit_statuses().await;
+        assert_eq!(statuses.len(), 2);
+
+        let a = statuses.iter().find(|s| s.provider_name == "provider-a").unwrap();
+        assert!(a.is_circuit_open);
+        assert_eq!(a.consecutive_failures, 3);
+
+        let b = statuses.iter().find(|s| s.provider_name == "provider-b").unwrap();
+        assert!(!b.is_circuit_open);
+        assert_eq!(b.consecutive_failures, 0);
     }
 }

@@ -421,3 +421,31 @@ pub struct HealthReportsQuery {
     #[serde(default)]
     pub limit: Option<usize>,
 }
+
+// ---------------------------------------------------------------------------
+// Workload DTOs (D-12)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentWorkloadEntry {
+    pub agent_id: String,
+    pub agent_name: String,
+    pub is_busy: bool,
+    pub queue_depth: usize,
+    pub success_rate: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DepartmentWorkloadResponse {
+    pub agents: Vec<AgentWorkloadEntry>,
+}
+
+// ---------------------------------------------------------------------------
+// Deadlock DTOs (D-12)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DeadlockResponse {
+    pub cycles: Vec<Vec<String>>,
+    pub timed_out: Vec<String>,
+}

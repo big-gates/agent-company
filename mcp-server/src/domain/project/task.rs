@@ -64,6 +64,16 @@ pub struct Task {
     /// Reason this task is blocked (set when status = Blocked).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_reason: Option<String>,
+    /// When this task was blocked (set automatically by mark_blocked).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_at: Option<DateTime<Utc>>,
+    /// Timeout in minutes for blocked state (default: 60).
+    #[serde(default = "default_block_timeout")]
+    pub block_timeout_minutes: u32,
+}
+
+fn default_block_timeout() -> u32 {
+    60
 }
 
 // ---------------------------------------------------------------------------
@@ -150,6 +160,26 @@ impl Task {
     /// Whether all dependencies have been completed.
     pub fn dependencies_satisfied(&self, completed_ids: &HashSet<String>) -> bool {
         self.depends_on.iter().all(|dep| completed_ids.contains(dep))
+    }
+
+    /// Whether this blocked task has exceeded its timeout.
+    pub fn is_block_timed_out(&self) -> bool {
+        if self.status != TaskStatus::Blocked {
+            return false;
+        }
+        if let Some(blocked_at) = self.blocked_at {
+            let elapsed = Utc::now() - blocked_at;
+            elapsed.num_minutes() >= self.block_timeout_minutes as i64
+        } else {
+            false
+        }
+    }
+
+    /// Set status to Blocked and record the timestamp.
+    pub fn mark_blocked(&mut self, reason: String) {
+        self.status = TaskStatus::Blocked;
+        self.blocked_reason = Some(reason);
+        self.blocked_at = Some(Utc::now());
     }
 }
 
@@ -252,6 +282,8 @@ mod tests {
             category: None,
             depends_on: vec![],
             blocked_reason: None,
+            blocked_at: None,
+            block_timeout_minutes: 60,
         };
         let json = serde_json::to_string(&task).unwrap();
         let parsed: Task = serde_json::from_str(&json).unwrap();
@@ -308,6 +340,8 @@ mod tests {
             category: None,
             depends_on: vec![],
             blocked_reason: None,
+            blocked_at: None,
+            block_timeout_minutes: 60,
         };
         let json = serde_json::to_string(&task).unwrap();
         let parsed: Task = serde_json::from_str(&json).unwrap();
@@ -343,6 +377,8 @@ mod tests {
             category: None,
             depends_on: vec![],
             blocked_reason: None,
+            blocked_at: None,
+            block_timeout_minutes: 60,
         };
         assert!(task.can_auto_retry());
         assert_eq!(task.next_retry_delay().as_secs(), 10);
@@ -384,6 +420,8 @@ mod tests {
             category: None,
             depends_on: vec![],
             blocked_reason: None,
+            blocked_at: None,
+            block_timeout_minutes: 60,
         };
         assert!(task.next_retry_delay().as_secs() <= 300);
     }
@@ -430,6 +468,8 @@ mod tests {
             category: None,
             depends_on: vec![],
             blocked_reason: None,
+            blocked_at: None,
+            block_timeout_minutes: 60,
         };
         assert!(task.current_question().is_some());
         assert_eq!(task.current_question().unwrap().question, "Which DB?");
@@ -477,6 +517,8 @@ mod tests {
             category: None,
             depends_on: vec![],
             blocked_reason: None,
+            blocked_at: None,
+            block_timeout_minutes: 60,
         };
         assert!(!task.has_dependencies());
         assert!(task.dependencies_satisfied(&HashSet::new()));
@@ -507,6 +549,8 @@ mod tests {
             category: None,
             depends_on: vec!["dep-a".into(), "dep-b".into()],
             blocked_reason: Some("Waiting for dep-a, dep-b".into()),
+            blocked_at: None,
+            block_timeout_minutes: 60,
         };
         assert!(task.has_dependencies());
 
@@ -518,5 +562,48 @@ mod tests {
 
         completed.insert("dep-b".into());
         assert!(task.dependencies_satisfied(&completed));
+    }
+
+    #[test]
+    fn mark_blocked_sets_fields() {
+        let mut task = Task {
+            id: "t".into(), project_id: "p".into(), department_id: "d".into(),
+            proposal_id: None, assigned_agent_id: "a".into(), title: "T".into(),
+            description: "D".into(), status: TaskStatus::Queued,
+            priority: TaskPriority::Normal, result: None, created_at: Utc::now(),
+            started_at: None, completed_at: None, retry_count: 0, max_retries: 0,
+            retry_context: None, interactions: vec![], continuation_count: 0,
+            tags: vec![], category: None, depends_on: vec![], blocked_reason: None,
+            blocked_at: None, block_timeout_minutes: 60,
+        };
+        task.mark_blocked("waiting for dep".into());
+        assert_eq!(task.status, TaskStatus::Blocked);
+        assert!(task.blocked_at.is_some());
+        assert_eq!(task.blocked_reason.as_deref(), Some("waiting for dep"));
+    }
+
+    #[test]
+    fn is_block_timed_out_works() {
+        let mut task = Task {
+            id: "t".into(), project_id: "p".into(), department_id: "d".into(),
+            proposal_id: None, assigned_agent_id: "a".into(), title: "T".into(),
+            description: "D".into(), status: TaskStatus::Blocked,
+            priority: TaskPriority::Normal, result: None, created_at: Utc::now(),
+            started_at: None, completed_at: None, retry_count: 0, max_retries: 0,
+            retry_context: None, interactions: vec![], continuation_count: 0,
+            tags: vec![], category: None, depends_on: vec!["dep-1".into()],
+            blocked_reason: Some("waiting".into()),
+            blocked_at: Some(Utc::now() - chrono::Duration::minutes(120)),
+            block_timeout_minutes: 60,
+        };
+        assert!(task.is_block_timed_out());
+
+        // Not timed out if recent
+        task.blocked_at = Some(Utc::now());
+        assert!(!task.is_block_timed_out());
+
+        // Not timed out if not blocked
+        task.status = TaskStatus::Queued;
+        assert!(!task.is_block_timed_out());
     }
 }

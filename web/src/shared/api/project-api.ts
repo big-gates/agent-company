@@ -29,6 +29,8 @@ import type {
   Task,
   TimelineEvent,
   WorkflowTemplate,
+  DepartmentWorkloadResponse,
+  DeadlockReport,
 } from "@/shared/types/project-types";
 
 // --- Backend wrapper types (not exported — unwrapped before returning) ---
@@ -1721,6 +1723,42 @@ export async function generateHealthReport(projectId: string) {
   const p = encodeURIComponent(projectId);
   return await requestRuntimeJson<HealthReport>(
     `/api/v1/projects/${p}/health-reports`,
+    { method: "POST" },
+  );
+}
+
+// --- D-12: Workload, Deadlocks, Force Timeout ---
+
+export async function getDepartmentWorkload(
+  projectId: string,
+  deptId: string,
+): Promise<DepartmentWorkloadResponse> {
+  const p = encodeURIComponent(projectId);
+  const d = encodeURIComponent(deptId);
+  return await requestRuntimeJson<DepartmentWorkloadResponse>(
+    `/api/v1/projects/${p}/departments/${d}/workload`,
+  );
+}
+
+export async function detectDeadlocks(
+  projectId: string,
+): Promise<DeadlockReport> {
+  const p = encodeURIComponent(projectId);
+  return await requestRuntimeJson<DeadlockReport>(
+    `/api/v1/projects/${p}/deadlocks`,
+  );
+}
+
+export async function forceTimeoutTask(
+  projectId: string,
+  deptId: string,
+  taskId: string,
+): Promise<{ status: string }> {
+  const p = encodeURIComponent(projectId);
+  const d = encodeURIComponent(deptId);
+  const t = encodeURIComponent(taskId);
+  return await requestRuntimeJson<{ status: string }>(
+    `/api/v1/projects/${p}/departments/${d}/tasks/${t}/timeout`,
     { method: "POST" },
   );
 }

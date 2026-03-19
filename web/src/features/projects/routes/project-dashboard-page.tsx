@@ -58,6 +58,7 @@ import { ShadowDashboard } from "../ui/shadow-dashboard";
 import { ExperimentPanel } from "../ui/experiment-panel";
 import { BudgetPanel } from "../ui/budget-panel";
 import { OperationsSummary } from "../ui/operations-summary";
+import { AgentWorkloadPanel } from "../ui/agent-workload-panel";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -1398,6 +1399,12 @@ export function ProjectDashboardPage() {
           queryKey: projectQueryKeys.dashboard.summary(safeProjectId),
         });
       }
+      // D-12: Auto-invalidate alerts on new alert
+      if (event.type === "alert:new") {
+        void queryClient.invalidateQueries({
+          queryKey: projectQueryKeys.alerts.all(safeProjectId),
+        });
+      }
     },
     [executionStore, queryClient, safeProjectId],
   );
@@ -1803,6 +1810,13 @@ export function ProjectDashboardPage() {
 
       <CollapsibleSection title="Benchmarks">
         <BenchmarkResults projectId={safeProjectId} />
+      </CollapsibleSection>
+
+      <CollapsibleSection title="Agent Workload">
+        <AgentWorkloadPanel
+          projectId={safeProjectId}
+          departments={summary.departments.map((d) => ({ id: d.id, name: d.name }))}
+        />
       </CollapsibleSection>
 
       <CollapsibleSection title="Alerts &amp; Anomaly Detection">

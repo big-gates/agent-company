@@ -177,6 +177,8 @@ export interface Task {
   category?: string;
   depends_on?: string[];
   blocked_reason?: string;
+  blocked_at?: string;
+  block_timeout_minutes?: number;
 }
 
 export interface RetryContext {
@@ -702,6 +704,27 @@ export type WsEvent =
       alertType: string;
       severity: string;
       title: string;
+    }
+  | {
+      type: "task:timeout";
+      projectId: string;
+      departmentId: string;
+      taskId: string;
+    }
+  | {
+      type: "deadlock:detected";
+      projectId: string;
+      cycles: string[][];
+    }
+  | {
+      type: "provider:circuit_open";
+      projectId: string;
+      providerName: string;
+    }
+  | {
+      type: "provider:circuit_closed";
+      projectId: string;
+      providerName: string;
     };
 
 // === Timeline ===
@@ -881,4 +904,34 @@ export interface CategoryIssue {
   avg_duration_sec: number;
   task_count: number;
   issue: string;
+}
+
+// === Agent Workload (D-12) ===
+
+export interface AgentWorkloadEntry {
+  agent_id: string;
+  agent_name: string;
+  is_busy: boolean;
+  queue_depth: number;
+  success_rate: number;
+}
+
+export interface DepartmentWorkloadResponse {
+  agents: AgentWorkloadEntry[];
+}
+
+// === Deadlock Detection (D-12) ===
+
+export interface DeadlockReport {
+  cycles: string[][];
+  timed_out: string[];
+}
+
+// === Circuit Breaker (D-12) ===
+
+export interface CircuitBreakerStatus {
+  provider_name: string;
+  consecutive_failures: number;
+  is_circuit_open: boolean;
+  disabled_until: string | null;
 }

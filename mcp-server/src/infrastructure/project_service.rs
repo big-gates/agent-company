@@ -280,6 +280,10 @@ impl ProjectService {
         &self.cost_tracker
     }
 
+    pub fn scheduler(&self) -> &TaskScheduler {
+        &self.scheduler
+    }
+
     pub fn learning(&self) -> &LearningService {
         &self.learning
     }
@@ -856,6 +860,41 @@ impl ProjectService {
         SharedContextStore::new(self.base_dir.clone())
     }
 
+    /// D-12: Auto anomaly detection after episode recording.
+    async fn auto_detect_and_alert(&self, project_id: &str) {
+        use crate::infrastructure::anomaly_detector;
+        use crate::adapters::outbound::persistence::episode_store::EpisodeStore;
+
+        let departments = self.department_store().list_departments(project_id).await.unwrap_or_default();
+        let ep_store = EpisodeStore::new(self.base_dir.clone());
+        let episodes = ep_store.list_all_project_episodes(project_id).await.unwrap_or_default();
+
+        // Get budget info
+        let budget_limit = self.project_store().get_project(project_id).await
+            .ok().flatten()
+            .and_then(|p| p.settings.budget_config)
+            .and_then(|b| b.monthly_limit_usd);
+        let current_cost = self.cost_tracker.get_monthly_total(project_id).await.unwrap_or(0.0);
+
+        let new_alerts = anomaly_detector::detect_anomalies(
+            &self.base_dir, project_id, &departments, &episodes, budget_limit, current_cost,
+        ).await;
+
+        for alert in &new_alerts {
+            if anomaly_detector::record_alert(&self.base_dir, alert).await.is_ok() {
+                let ws_event = serde_json::json!({
+                    "type": "alert:new",
+                    "projectId": project_id,
+                    "alertId": alert.id,
+                    "alertType": alert.alert_type.to_string(),
+                    "severity": alert.severity.to_string(),
+                    "title": alert.title,
+                });
+                let _ = self.ws_tx.send(ws_event.to_string());
+            }
+        }
+    }
+
     // -- Core methods ------------------------------------------------------
 
     /// Create a new project.
@@ -1049,11 +1088,13 @@ impl ProjectService {
             }
         };
 
-        let blocked_reason = if initial_status == TaskStatus::Blocked {
+        let is_blocked = initial_status == TaskStatus::Blocked;
+        let blocked_reason = if is_blocked {
             Some(format!("Waiting for: {}", depends_on.join(", ")))
         } else {
             None
         };
+        let blocked_at = if is_blocked { Some(now) } else { None };
 
         let task = Task {
             id: Uuid::new_v4().to_string(),
@@ -1078,6 +1119,8 @@ impl ProjectService {
             category: resolved_category,
             depends_on,
             blocked_reason,
+            blocked_at,
+            block_timeout_minutes: 60,
         };
 
         self.task_store()
@@ -1202,13 +1245,18 @@ impl ProjectService {
             }
         };
 
-        // 2. Find available agent
+        // 2. Find best available agent (D-12: smart selection with profiles + load balancing)
         let agents = self
             .agent_store()
             .list_agents(project_id, dept_id)
             .await
             .unwrap_or_default();
-        let agent_id = match self.scheduler.select_available_agent(&agents).await {
+        let profiles = self.learning.get_agent_profiles(project_id, dept_id).await;
+        let agent_id = match self
+            .scheduler
+            .select_best_agent(&agents, &profiles, task.category.as_deref())
+            .await
+        {
             Some(id) => id,
             None => {
                 // Re-enqueue the task since no agent is available
@@ -1817,6 +1865,7 @@ impl ProjectService {
                                     if blocked_task.dependencies_satisfied(&completed_ids) {
                                         blocked_task.status = TaskStatus::Queued;
                                         blocked_task.blocked_reason = None;
+                                        blocked_task.blocked_at = None;
                                         let _ = task_store.save_task(&blocked_task).await;
                                         self.scheduler
                                             .enqueue(&dep.id, &blocked_task.id, blocked_task.priority.clone(), blocked_task.created_at)
@@ -1880,6 +1929,10 @@ impl ProjectService {
                 if let Err(e) = self.cost_tracker.record(project_id, &cost_record).await {
                     tracing::warn!(error = %e, "Failed to record cost");
                 }
+
+                // D-12: Circuit breaker — record success
+                let provider_name = format!("{:?}", agent.agent_type).to_lowercase();
+                self.health_checker.record_success(&provider_name).await;
 
                 // Record A/B experiment observation if applicable
                 if let Some((ref exp_id, ref _model, is_b)) = ab_model_override {
@@ -2139,6 +2192,9 @@ impl ProjectService {
                     )
                     .await;
 
+                // D-12: Auto anomaly detection after episode
+                self.auto_detect_and_alert(project_id).await;
+
                 // 9b. Auto-review for low-risk completed tasks (autonomy level 3+)
                 if let Ok(episode) = &episode_result {
                     if let Ok(Some(project)) = self.project_store().get_project(project_id).await {
@@ -2221,6 +2277,9 @@ impl ProjectService {
                         task.category.as_deref(),
                     )
                     .await;
+
+                // D-12: Auto anomaly detection after failed episode
+                self.auto_detect_and_alert(project_id).await;
 
                 // Notify Slack/Discord on failure
                 {
@@ -2376,6 +2435,20 @@ impl ProjectService {
                     tracing::warn!(error = %ce, "Failed to record cost for failed task");
                 }
 
+                // D-12: Circuit breaker — record failure
+                {
+                    let provider_name = format!("{:?}", agent.agent_type).to_lowercase();
+                    self.health_checker.record_failure(&provider_name).await;
+                    if self.health_checker.is_circuit_open(&provider_name).await {
+                        let ws_circuit = serde_json::json!({
+                            "type": "provider:circuit_open",
+                            "projectId": project_id,
+                            "providerName": provider_name,
+                        });
+                        let _ = self.ws_tx.send(ws_circuit.to_string());
+                    }
+                }
+
                 tracing::error!(
                     task_id = %task_id,
                     error = %e,
@@ -2440,9 +2513,11 @@ impl ProjectService {
                 .list_agents(project_id, &dept.id)
                 .await
                 .unwrap_or_default();
+            // D-12: Smart agent selection
+            let profiles = self.learning.get_agent_profiles(project_id, &dept.id).await;
             let available_agent_id = self
                 .scheduler
-                .select_available_agent(&agents)
+                .select_best_agent(&agents, &profiles, None)
                 .await
                 .or_else(|| agents.first().map(|a| a.id.clone()));
 
@@ -2503,6 +2578,8 @@ impl ProjectService {
                 category: resolved_category,
                 depends_on: vec![],
                 blocked_reason: None,
+                blocked_at: None,
+                block_timeout_minutes: 60,
             };
 
             self.task_store().save_task(&task).await?;
@@ -2710,7 +2787,9 @@ impl ProjectService {
                     .find(|a| a.is_active && agent_ids.contains(&a.id))
                     .or_else(|| agents.iter().find(|a| a.is_active))
             } else {
-                let selected_id = self.scheduler.select_available_agent(&agents).await;
+                // D-12: Smart agent selection
+                let profiles = self.learning.get_agent_profiles(project_id, &dept.id).await;
+                let selected_id = self.scheduler.select_best_agent(&agents, &profiles, None).await;
                 match selected_id {
                     Some(ref id) => agents.iter().find(|a| a.id == *id),
                     None => agents.iter().find(|a| a.is_active),
@@ -2766,9 +2845,7 @@ impl ProjectService {
                     if let Some(dep_task_id) = plan_idx_to_task_id.get(&dep_idx) {
                         let (ref mut task, _, _) = results[result_idx];
                         task.depends_on = vec![dep_task_id.clone()];
-                        task.status = TaskStatus::Blocked;
-                        task.blocked_reason =
-                            Some(format!("Waiting for task {dep_task_id} to complete"));
+                        task.mark_blocked(format!("Waiting for task {dep_task_id} to complete"));
 
                         // Persist updated task
                         let _ = self

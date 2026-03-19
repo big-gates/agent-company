@@ -636,6 +636,8 @@ mod tests {
             category: None,
             depends_on: vec![],
             blocked_reason: None,
+            blocked_at: None,
+            block_timeout_minutes: 60,
         }
     }
 
