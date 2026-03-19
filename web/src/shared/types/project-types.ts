@@ -694,6 +694,14 @@ export type WsEvent =
       type: "learning:routing_feedback_applied";
       projectId: string;
       suggestions: number;
+    }
+  | {
+      type: "alert:new";
+      projectId: string;
+      alertId: string;
+      alertType: string;
+      severity: string;
+      title: string;
     };
 
 // === Timeline ===
@@ -760,4 +768,117 @@ export interface RoutingSuggestion {
   reason: string;
   confidence: number;
   evidence_tasks: number;
+}
+
+// === Alerts ===
+
+export type AlertSeverity = "info" | "warning" | "critical";
+export type AlertType =
+  | "failure_rate_spike"
+  | "duration_anomaly"
+  | "budget_burn_rate"
+  | "agent_degradation";
+
+export interface ProjectAlert {
+  id: string;
+  project_id: string;
+  alert_type: AlertType;
+  severity: AlertSeverity;
+  title: string;
+  description: string;
+  department_id: string | null;
+  agent_id: string | null;
+  created_at: string;
+  acknowledged: boolean;
+  acknowledged_at: string | null;
+}
+
+// === Workflow Templates ===
+
+export interface WorkflowTemplate {
+  id: string;
+  project_id: string;
+  name: string;
+  description: string;
+  steps: TemplateStep[];
+  created_at: string;
+  updated_at: string;
+  variables: string[];
+}
+
+export interface TemplateStep {
+  title_pattern: string;
+  description_pattern: string;
+  department_id: string;
+  category: string | null;
+  priority: TaskPriority;
+  depends_on_step: number | null;
+}
+
+export interface CreateWorkflowTemplateRequest {
+  name: string;
+  description: string;
+  steps: {
+    title_pattern: string;
+    description_pattern: string;
+    department_id: string;
+    category?: string;
+    priority?: TaskPriority;
+    depends_on_step?: number;
+  }[];
+}
+
+export interface ExecuteWorkflowRequest {
+  variables: Record<string, string>;
+}
+
+// === Health Reports ===
+
+export interface HealthReport {
+  id: string;
+  project_id: string;
+  generated_at: string;
+  metrics: OverallMetrics;
+  trends: TrendComparison;
+  top_agents: AgentRanking[];
+  problematic_categories: CategoryIssue[];
+  active_alerts_count: number;
+  recommendations: string[];
+}
+
+export interface OverallMetrics {
+  total_tasks: number;
+  completed: number;
+  failed: number;
+  success_rate: number;
+  avg_duration_sec: number;
+  total_agents: number;
+  total_departments: number;
+}
+
+export interface TrendComparison {
+  current_period_tasks: number;
+  previous_period_tasks: number;
+  current_success_rate: number;
+  previous_success_rate: number;
+  current_avg_duration: number;
+  previous_avg_duration: number;
+  tasks_direction: "up" | "stable" | "down";
+  success_direction: "up" | "stable" | "down";
+  duration_direction: "up" | "stable" | "down";
+}
+
+export interface AgentRanking {
+  agent_id: string;
+  department_id: string;
+  success_rate: number;
+  total_tasks: number;
+}
+
+export interface CategoryIssue {
+  category: string;
+  success_rate: number;
+  avg_duration_sec: number;
+  task_count: number;
+  issue: string;
 }

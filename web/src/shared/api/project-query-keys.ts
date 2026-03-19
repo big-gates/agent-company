@@ -180,4 +180,18 @@ export const projectQueryKeys = {
     routing: (projectId: string) =>
       ["projects", projectId, "learning", "routing-feedback"] as const,
   },
+  alerts: {
+    all: (projectId: string) =>
+      ["projects", projectId, "alerts"] as const,
+  },
+  workflowTemplates: {
+    all: (projectId: string) =>
+      ["projects", projectId, "workflow-templates"] as const,
+    detail: (projectId: string, templateId: string) =>
+      ["projects", projectId, "workflow-templates", templateId] as const,
+  },
+  healthReports: {
+    all: (projectId: string) =>
+      ["projects", projectId, "health-reports"] as const,
+  },
 };

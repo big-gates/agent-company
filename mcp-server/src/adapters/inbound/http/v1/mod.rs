@@ -17,16 +17,20 @@ use crate::{
     adapters::outbound::persistence::{
         agent_store::AgentStore, department_store::DepartmentStore, project_store::ProjectStore,
         proposal_store::ProposalStore, task_store::TaskStore,
+        workflow_template_store::WorkflowTemplateStore,
     },
     application::dto::project::{
-        AgentListResponse, AgentOverviewDto, AgentResponse, ApproveProposalRequest,
-        ApproveProposalResponse, ChatRequest, ChatResponse, CommsListResponse, CreateAgentRequest,
-        CreateDepartmentRequest, CreateProjectRequest, CreateTaskRequest, DashboardProjectInfo,
+        AgentListResponse, AgentOverviewDto, AgentResponse, AlertListResponse, AlertsQuery,
+        ApproveProposalRequest, ApproveProposalResponse, ChatRequest, ChatResponse,
+        CommsListResponse, CreateAgentRequest, CreateDepartmentRequest, CreateProjectRequest,
+        CreateTaskRequest, CreateWorkflowTemplateRequest, DashboardProjectInfo,
         DashboardSummaryResponse, DepartmentListResponse, DepartmentOverviewDto,
-        DepartmentResponse, EnrichedTaskDto, ProjectListResponse, ProjectResponse, ProjectStats,
-        ProjectSummary, ProjectTaskListResponse, ProjectTasksQuery, ProposalListResponse,
-        TaskAssignment, TaskListResponse, TaskRespondRequest, UpdateAgentRequest,
-        UpdateDepartmentRequest, UpdateProjectRequest,
+        DepartmentResponse, EnrichedTaskDto, ExecuteWorkflowRequest, ExecuteWorkflowResponse,
+        HealthReportsQuery, ProjectListResponse, ProjectResponse,
+        ProjectStats, ProjectSummary, ProjectTaskListResponse, ProjectTasksQuery,
+        ProposalListResponse, TaskAssignment, TaskListResponse, TaskRespondRequest,
+        UpdateAgentRequest, UpdateDepartmentRequest, UpdateProjectRequest,
+        WorkflowTemplateListResponse,
     },
     domain::project::{
         entities::{AgentRole, AgentType, DepartmentCategory},
@@ -238,6 +242,34 @@ fn project_routes() -> Router<AppState> {
         .route(
             "/{project_id}/departments/{dept_id}/model-routing/{category}",
             axum::routing::put(upsert_dept_model_routing).delete(delete_dept_model_routing),
+        )
+        // Alerts
+        .route("/{project_id}/alerts", get(list_alerts))
+        .route(
+            "/{project_id}/alerts/{alert_id}/acknowledge",
+            post(acknowledge_alert),
+        )
+        .route(
+            "/{project_id}/alerts/detect",
+            post(run_anomaly_detection),
+        )
+        // Workflow templates
+        .route(
+            "/{project_id}/workflow-templates",
+            get(list_workflow_templates).post(create_workflow_template),
+        )
+        .route(
+            "/{project_id}/workflow-templates/{template_id}",
+            get(get_workflow_template).delete(delete_workflow_template),
+        )
+        .route(
+            "/{project_id}/workflow-templates/{template_id}/execute",
+            post(execute_workflow_template),
+        )
+        // Health reports
+        .route(
+            "/{project_id}/health-reports",
+            get(list_health_reports).post(generate_health_report),
         )
 }
 
@@ -3599,6 +3631,288 @@ async fn get_routing_feedback(
         .await
     {
         Ok(feedback) => (StatusCode::OK, Json(json!(feedback))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Alerts
+// ---------------------------------------------------------------------------
+
+async fn list_alerts(
+    Path(project_id): Path<String>,
+    Query(query): Query<AlertsQuery>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+    let include_acked = query.include_acknowledged.unwrap_or(false);
+    let limit = query.limit.unwrap_or(50);
+    match crate::infrastructure::anomaly_detector::read_alerts(&base, &project_id, include_acked, limit)
+        .await
+    {
+        Ok(alerts) => (StatusCode::OK, Json(json!(AlertListResponse { alerts }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn acknowledge_alert(
+    Path((project_id, alert_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+    match crate::infrastructure::anomaly_detector::acknowledge_alert(&base, &project_id, &alert_id)
+        .await
+    {
+        Ok(true) => (StatusCode::OK, Json(json!({ "status": "acknowledged", "alert_id": alert_id }))),
+        Ok(false) => (StatusCode::NOT_FOUND, Json(json!({ "error": "Alert not found or already acknowledged" }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+    }
+}
+
+async fn run_anomaly_detection(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> impl IntoResponse {
+    use crate::adapters::outbound::persistence::department_store::DepartmentStore;
+    use crate::adapters::outbound::persistence::episode_store::EpisodeStore;
+    use crate::infrastructure::anomaly_detector;
+
+    let base = state.project_service.base_dir().clone();
+    let dept_store = DepartmentStore::new(default_base_dir());
+    let ep_store = EpisodeStore::new(default_base_dir());
+    let departments = dept_store.list_departments(&project_id).await.unwrap_or_default();
+    let episodes = ep_store
+        .list_all_project_episodes(&project_id)
+        .await
+        .unwrap_or_default();
+
+    let new_alerts = anomaly_detector::detect_anomalies(&base, &project_id, &departments, &episodes).await;
+    let mut recorded = 0;
+    for alert in &new_alerts {
+        if anomaly_detector::record_alert(&base, alert).await.is_ok() {
+            recorded += 1;
+            // Broadcast WS event
+            let ws_event = serde_json::json!({
+                "type": "alert:new",
+                "projectId": project_id,
+                "alertId": alert.id,
+                "alertType": alert.alert_type.to_string(),
+                "severity": alert.severity.to_string(),
+                "title": alert.title,
+            });
+            let _ = state.project_service.ws_sender().send(ws_event.to_string());
+        }
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "detected": new_alerts.len(),
+            "recorded": recorded,
+            "alerts": new_alerts,
+        })),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Workflow Templates
+// ---------------------------------------------------------------------------
+
+async fn list_workflow_templates(
+    Path(project_id): Path<String>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+    let store = WorkflowTemplateStore::new(base);
+    match store.list_templates(&project_id).await {
+        Ok(templates) => (
+            StatusCode::OK,
+            Json(json!(WorkflowTemplateListResponse { templates })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn create_workflow_template(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Json(body): Json<CreateWorkflowTemplateRequest>,
+) -> impl IntoResponse {
+    use crate::domain::project::workflow_template::TemplateStep;
+    use crate::domain::project::task::TaskPriority;
+
+    let steps: Vec<TemplateStep> = body
+        .steps
+        .into_iter()
+        .map(|s| TemplateStep {
+            title_pattern: s.title_pattern,
+            description_pattern: s.description_pattern,
+            department_id: s.department_id,
+            category: s.category,
+            priority: s.priority.unwrap_or(TaskPriority::Normal),
+            depends_on_step: s.depends_on_step,
+        })
+        .collect();
+
+    match state
+        .project_service
+        .create_workflow_template(&project_id, body.name, body.description, steps)
+        .await
+    {
+        Ok(template) => (StatusCode::CREATED, Json(json!(template))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn get_workflow_template(
+    Path((project_id, template_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let store = WorkflowTemplateStore::new(default_base_dir());
+    match store.get_template(&project_id, &template_id).await {
+        Ok(Some(template)) => (StatusCode::OK, Json(json!(template))).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Template not found" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn delete_workflow_template(
+    Path((project_id, template_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let store = WorkflowTemplateStore::new(default_base_dir());
+    match store.delete_template(&project_id, &template_id).await {
+        Ok(_) => (StatusCode::OK, Json(json!({ "status": "deleted" }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+    }
+}
+
+async fn execute_workflow_template(
+    State(state): State<AppState>,
+    Path((project_id, template_id)): Path<(String, String)>,
+    Json(body): Json<ExecuteWorkflowRequest>,
+) -> impl IntoResponse {
+    match state
+        .project_service
+        .execute_workflow_template(&project_id, &template_id, &body.variables)
+        .await
+    {
+        Ok(results) => {
+            let tasks_created: Vec<TaskAssignment> = results
+                .iter()
+                .map(|(task, dept_name, agent_name)| TaskAssignment {
+                    task_id: task.id.clone(),
+                    department_id: task.department_id.clone(),
+                    department_name: dept_name.clone(),
+                    agent_id: task.assigned_agent_id.clone(),
+                    agent_name: agent_name.clone(),
+                    title: task.title.clone(),
+                })
+                .collect();
+            (
+                StatusCode::CREATED,
+                Json(json!(ExecuteWorkflowResponse {
+                    template_id: template_id.clone(),
+                    tasks_created,
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Health Reports
+// ---------------------------------------------------------------------------
+
+async fn list_health_reports(
+    Path(project_id): Path<String>,
+    Query(query): Query<HealthReportsQuery>,
+) -> impl IntoResponse {
+    let base = default_base_dir();
+    let limit = query.limit.unwrap_or(20);
+    match crate::infrastructure::health_reporter::list_reports(&base, &project_id, limit).await {
+        Ok(reports) => (
+            StatusCode::OK,
+            Json(json!({ "reports": reports })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn generate_health_report(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> impl IntoResponse {
+    use crate::adapters::outbound::persistence::department_store::DepartmentStore;
+    use crate::adapters::outbound::persistence::agent_store::AgentStore;
+    use crate::adapters::outbound::persistence::episode_store::EpisodeStore;
+    use crate::infrastructure::anomaly_detector;
+
+    let base = state.project_service.base_dir().clone();
+    let dept_store = DepartmentStore::new(default_base_dir());
+    let agent_store = AgentStore::new(default_base_dir());
+    let ep_store = EpisodeStore::new(default_base_dir());
+    let departments = dept_store.list_departments(&project_id).await.unwrap_or_default();
+    let episodes = ep_store
+        .list_all_project_episodes(&project_id)
+        .await
+        .unwrap_or_default();
+
+    let active_alerts = anomaly_detector::read_alerts(&base, &project_id, false, 0)
+        .await
+        .unwrap_or_default();
+
+    let mut total_agents = 0u32;
+    for dept in &departments {
+        total_agents += agent_store
+            .list_agents(&project_id, &dept.id)
+            .await
+            .map(|a| a.len() as u32)
+            .unwrap_or(0);
+    }
+
+    match crate::infrastructure::health_reporter::generate_report(
+        &base,
+        &project_id,
+        &departments,
+        &episodes,
+        active_alerts.len() as u32,
+        total_agents,
+    )
+    .await
+    {
+        Ok(report) => (StatusCode::CREATED, Json(json!(report))).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),

@@ -9,13 +9,16 @@ import type {
   CreateDepartmentRequest,
   CreateProjectRequest,
   CreateTaskRequest,
+  CreateWorkflowTemplateRequest,
   DashboardSummary,
   Department,
   EnrichedTask,
   Episode,
+  HealthReport,
   LearningInsight,
   LearningStats,
   PatrolResult,
+  ProjectAlert,
   ProjectDirectionGraph,
   Proposal,
   Project,
@@ -25,6 +28,7 @@ import type {
   SharedContext,
   Task,
   TimelineEvent,
+  WorkflowTemplate,
 } from "@/shared/types/project-types";
 
 // --- Backend wrapper types (not exported — unwrapped before returning) ---
@@ -1605,5 +1609,118 @@ export async function getRoutingFeedback(projectId: string) {
   const p = encodeURIComponent(projectId);
   return await requestRuntimeJson<RoutingFeedback>(
     `/api/v1/projects/${p}/learning/routing-feedback`,
+  );
+}
+
+// --- Alerts ---
+
+export async function listAlerts(
+  projectId: string,
+  includeAcknowledged = false,
+  limit = 50,
+) {
+  const p = encodeURIComponent(projectId);
+  return await requestRuntimeJson<{ alerts: ProjectAlert[] }>(
+    `/api/v1/projects/${p}/alerts?include_acknowledged=${includeAcknowledged}&limit=${limit}`,
+  );
+}
+
+export async function acknowledgeAlert(
+  projectId: string,
+  alertId: string,
+) {
+  const p = encodeURIComponent(projectId);
+  const a = encodeURIComponent(alertId);
+  return await requestRuntimeJson<{ status: string }>(
+    `/api/v1/projects/${p}/alerts/${a}/acknowledge`,
+    { method: "POST" },
+  );
+}
+
+export async function runAnomalyDetection(projectId: string) {
+  const p = encodeURIComponent(projectId);
+  return await requestRuntimeJson<{
+    detected: number;
+    recorded: number;
+    alerts: ProjectAlert[];
+  }>(`/api/v1/projects/${p}/alerts/detect`, { method: "POST" });
+}
+
+// --- Workflow Templates ---
+
+export async function listWorkflowTemplates(projectId: string) {
+  const p = encodeURIComponent(projectId);
+  return await requestRuntimeJson<{ templates: WorkflowTemplate[] }>(
+    `/api/v1/projects/${p}/workflow-templates`,
+  );
+}
+
+export async function getWorkflowTemplate(
+  projectId: string,
+  templateId: string,
+) {
+  const p = encodeURIComponent(projectId);
+  const t = encodeURIComponent(templateId);
+  return await requestRuntimeJson<WorkflowTemplate>(
+    `/api/v1/projects/${p}/workflow-templates/${t}`,
+  );
+}
+
+export async function createWorkflowTemplate(
+  projectId: string,
+  body: CreateWorkflowTemplateRequest,
+) {
+  const p = encodeURIComponent(projectId);
+  return await requestRuntimeJson<WorkflowTemplate>(
+    `/api/v1/projects/${p}/workflow-templates`,
+    { method: "POST", body: JSON.stringify(body) },
+  );
+}
+
+export async function deleteWorkflowTemplate(
+  projectId: string,
+  templateId: string,
+) {
+  const p = encodeURIComponent(projectId);
+  const t = encodeURIComponent(templateId);
+  return await requestRuntimeJson<{ status: string }>(
+    `/api/v1/projects/${p}/workflow-templates/${t}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function executeWorkflowTemplate(
+  projectId: string,
+  templateId: string,
+  variables: Record<string, string>,
+) {
+  const p = encodeURIComponent(projectId);
+  const t = encodeURIComponent(templateId);
+  return await requestRuntimeJson<{
+    template_id: string;
+    tasks_created: TaskAssignment[];
+  }>(`/api/v1/projects/${p}/workflow-templates/${t}/execute`, {
+    method: "POST",
+    body: JSON.stringify({ variables }),
+  });
+}
+
+// --- Health Reports ---
+
+export async function listHealthReports(
+  projectId: string,
+  limit = 20,
+) {
+  const p = encodeURIComponent(projectId);
+  return await requestRuntimeJson<{ reports: HealthReport[] }>(
+    `/api/v1/projects/${p}/health-reports?limit=${limit}`,
+  );
+}
+
+export async function generateHealthReport(projectId: string) {
+  const p = encodeURIComponent(projectId);
+  return await requestRuntimeJson<HealthReport>(
+    `/api/v1/projects/${p}/health-reports`,
+    { method: "POST" },
   );
 }

@@ -1,9 +1,13 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use std::collections::HashMap;
+
+use crate::domain::project::alert::ProjectAlert;
 use crate::domain::project::entities::*;
 use crate::domain::project::proposal::Proposal;
 use crate::domain::project::task::{Task, TaskPriority};
+use crate::domain::project::workflow_template::WorkflowTemplate;
 
 // ---------------------------------------------------------------------------
 // Project DTOs
@@ -319,7 +323,7 @@ pub struct UpdateOrchestratorRequest {
     pub model_override: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct TaskAssignment {
     pub task_id: String,
     pub department_id: String,
@@ -348,4 +352,72 @@ pub struct CommsMessageDto {
 #[derive(Debug, Clone, Serialize)]
 pub struct CommsListResponse {
     pub messages: Vec<CommsMessageDto>,
+}
+
+// ---------------------------------------------------------------------------
+// Alert DTOs
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AlertsQuery {
+    #[serde(default)]
+    pub include_acknowledged: Option<bool>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AlertListResponse {
+    pub alerts: Vec<ProjectAlert>,
+}
+
+// ---------------------------------------------------------------------------
+// Workflow Template DTOs
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateWorkflowTemplateRequest {
+    pub name: String,
+    pub description: String,
+    pub steps: Vec<TemplateStepDto>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TemplateStepDto {
+    pub title_pattern: String,
+    pub description_pattern: String,
+    pub department_id: String,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub priority: Option<TaskPriority>,
+    #[serde(default)]
+    pub depends_on_step: Option<usize>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ExecuteWorkflowRequest {
+    #[serde(default)]
+    pub variables: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ExecuteWorkflowResponse {
+    pub template_id: String,
+    pub tasks_created: Vec<TaskAssignment>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkflowTemplateListResponse {
+    pub templates: Vec<WorkflowTemplate>,
+}
+
+// ---------------------------------------------------------------------------
+// Health Report DTOs
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct HealthReportsQuery {
+    #[serde(default)]
+    pub limit: Option<usize>,
 }

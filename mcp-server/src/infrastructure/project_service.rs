@@ -56,6 +56,9 @@ pub struct OrchestratorTaskPlan {
     pub department_id: String,
     pub title: String,
     pub description: String,
+    /// Index of the task this depends on (0-based within the tasks array).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depends_on_index: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2684,6 +2687,10 @@ impl ProjectService {
         };
 
         let mut results = Vec::new();
+        // Track plan_index → task_id for dependency wiring
+        let mut plan_idx_to_task_id: HashMap<usize, String> = HashMap::new();
+        // Track (plan_index, result_index) pairs for deferred dependency wiring
+        let mut deferred_deps: Vec<(usize, usize)> = Vec::new();
 
         for dept in &target_depts {
             let agents = agent_store
@@ -2719,21 +2726,82 @@ impl ProjectService {
             };
 
             // Use AI-generated task title/description if available
-            let (task_title, task_desc) = if let Some(ref plans) = ai_task_plan {
-                plans
-                    .iter()
-                    .find(|p| p.department_id == dept.id)
-                    .map(|p| (p.title.clone(), p.description.clone()))
-                    .unwrap_or_else(|| (message.to_string(), message.to_string()))
-            } else {
-                (message.to_string(), message.to_string())
-            };
+            let (task_title, task_desc, plan_index, depends_on_index) =
+                if let Some(ref plans) = ai_task_plan {
+                    if let Some((idx, plan)) =
+                        plans.iter().enumerate().find(|(_, p)| p.department_id == dept.id)
+                    {
+                        (
+                            plan.title.clone(),
+                            plan.description.clone(),
+                            Some(idx),
+                            plan.depends_on_index,
+                        )
+                    } else {
+                        (message.to_string(), message.to_string(), None, None)
+                    }
+                } else {
+                    (message.to_string(), message.to_string(), None, None)
+                };
 
             let task = self
                 .submit_task(project_id, &dept.id, task_title, task_desc, &agent.id)
                 .await?;
 
+            let result_idx = results.len();
+            if let Some(idx) = plan_index {
+                plan_idx_to_task_id.insert(idx, task.id.clone());
+                if depends_on_index.is_some() {
+                    deferred_deps.push((idx, result_idx));
+                }
+            }
+
             results.push((task, dept.name.clone(), agent.name.clone()));
+        }
+
+        // Second pass: wire depends_on from plan_index → actual task IDs
+        if let Some(ref plans) = ai_task_plan {
+            for (plan_idx, result_idx) in deferred_deps {
+                if let Some(dep_idx) = plans[plan_idx].depends_on_index {
+                    if let Some(dep_task_id) = plan_idx_to_task_id.get(&dep_idx) {
+                        let (ref mut task, _, _) = results[result_idx];
+                        task.depends_on = vec![dep_task_id.clone()];
+                        task.status = TaskStatus::Blocked;
+                        task.blocked_reason =
+                            Some(format!("Waiting for task {dep_task_id} to complete"));
+
+                        // Persist updated task
+                        let _ = self
+                            .task_store()
+                            .save_task(task)
+                            .await;
+
+                        // Broadcast blocked event
+                        let ws_blocked = serde_json::json!({
+                            "type": "task:blocked",
+                            "projectId": project_id,
+                            "departmentId": task.department_id,
+                            "taskId": task.id,
+                            "reason": task.blocked_reason,
+                        });
+                        let _ = self.ws_tx.send(ws_blocked.to_string());
+
+                        // Record timeline event
+                        let _ = crate::infrastructure::timeline_recorder::record_event(
+                            &self.base_dir,
+                            project_id,
+                            &task.department_id,
+                            &task.id,
+                            &crate::infrastructure::timeline_recorder::TimelineEvent {
+                                event_type: crate::infrastructure::timeline_recorder::TimelineEventType::TaskBlocked,
+                                timestamp: Utc::now(),
+                                detail: format!("Blocked: waiting for dependency {dep_task_id}"),
+                                metadata: None,
+                            },
+                        ).await;
+                    }
+                }
+            }
         }
 
         Ok((results, orchestrator_reasoning))
@@ -3056,7 +3124,8 @@ Respond ONLY with valid JSON (no markdown, no explanation outside JSON):
     {{
       "department_id": "<department id from the list>",
       "title": "<concise task title>",
-      "description": "<detailed task description for the assigned agent>"
+      "description": "<detailed task description for the assigned agent>",
+      "depends_on_index": null
     }}
   ],
   "reasoning": "<brief explanation of your routing decision>"
@@ -3067,7 +3136,8 @@ Rules:
 - Create 1 task per relevant department (not all departments, only those needed).
 - Task titles should be concise (under 80 chars).
 - Task descriptions should be actionable and specific.
-- If the request is ambiguous, route to the most likely department."#,
+- If the request is ambiguous, route to the most likely department.
+- If tasks have a sequential dependency (e.g. "first do X, then Y"), set depends_on_index to the 0-based index of the prerequisite task in the tasks array. Leave null for independent tasks."#,
         );
 
         let binary = match agent_type {
@@ -3972,6 +4042,133 @@ Rules:
                 tokio::time::sleep(poll_interval).await;
             }
         });
+    }
+
+    // -----------------------------------------------------------------------
+    // Workflow Template methods
+    // -----------------------------------------------------------------------
+
+    pub async fn create_workflow_template(
+        &self,
+        project_id: &str,
+        name: String,
+        description: String,
+        steps: Vec<crate::domain::project::workflow_template::TemplateStep>,
+    ) -> Result<crate::domain::project::workflow_template::WorkflowTemplate> {
+        use crate::adapters::outbound::persistence::workflow_template_store::WorkflowTemplateStore;
+        use crate::domain::project::workflow_template::{WorkflowTemplate, extract_variables};
+
+        // Validate department IDs exist
+        let dept_store = self.department_store();
+        for step in &steps {
+            if dept_store
+                .get_department(project_id, &step.department_id)
+                .await?
+                .is_none()
+            {
+                bail!("department {} not found", step.department_id);
+            }
+        }
+
+        // Extract variables from all patterns
+        let mut all_vars = Vec::new();
+        let mut seen = HashSet::new();
+        for step in &steps {
+            for v in extract_variables(&step.title_pattern) {
+                if seen.insert(v.clone()) {
+                    all_vars.push(v);
+                }
+            }
+            for v in extract_variables(&step.description_pattern) {
+                if seen.insert(v.clone()) {
+                    all_vars.push(v);
+                }
+            }
+        }
+
+        let now = Utc::now();
+        let template = WorkflowTemplate {
+            id: Uuid::new_v4().to_string(),
+            project_id: project_id.to_string(),
+            name,
+            description,
+            steps,
+            created_at: now,
+            updated_at: now,
+            variables: all_vars,
+        };
+
+        let store = WorkflowTemplateStore::new(self.base_dir.clone());
+        store.save_template(&template).await?;
+        Ok(template)
+    }
+
+    pub async fn execute_workflow_template(
+        &self,
+        project_id: &str,
+        template_id: &str,
+        variables: &HashMap<String, String>,
+    ) -> Result<Vec<(Task, String, String)>> {
+        use crate::adapters::outbound::persistence::workflow_template_store::WorkflowTemplateStore;
+        use crate::domain::project::workflow_template::substitute_variables;
+
+        let store = WorkflowTemplateStore::new(self.base_dir.clone());
+        let template = store
+            .get_template(project_id, template_id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("workflow template {template_id} not found"))?;
+
+        let agent_store = self.agent_store();
+        let dept_store = self.department_store();
+        let mut results = Vec::new();
+        let mut step_idx_to_task_id: HashMap<usize, String> = HashMap::new();
+
+        for (idx, step) in template.steps.iter().enumerate() {
+            let title = substitute_variables(&step.title_pattern, variables);
+            let description = substitute_variables(&step.description_pattern, variables);
+
+            let dept = dept_store
+                .get_department(project_id, &step.department_id)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("department {} not found", step.department_id))?;
+
+            let agents = agent_store
+                .list_agents(project_id, &step.department_id)
+                .await
+                .unwrap_or_default();
+            let agent = agents
+                .iter()
+                .find(|a| a.is_active)
+                .ok_or_else(|| anyhow::anyhow!("no active agent in dept {}", step.department_id))?;
+
+            // Build depends_on from step reference
+            let depends_on: Vec<String> = step
+                .depends_on_step
+                .and_then(|dep_idx| step_idx_to_task_id.get(&dep_idx).cloned())
+                .into_iter()
+                .collect();
+
+            let task = self
+                .submit_task_with_priority(
+                    project_id,
+                    &step.department_id,
+                    title,
+                    description,
+                    &agent.id,
+                    None,
+                    step.priority.clone(),
+                    0,
+                    vec![],
+                    step.category.clone(),
+                    depends_on,
+                )
+                .await?;
+
+            step_idx_to_task_id.insert(idx, task.id.clone());
+            results.push((task, dept.name.clone(), agent.name.clone()));
+        }
+
+        Ok(results)
     }
 }
 

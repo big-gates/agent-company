@@ -42,6 +42,7 @@ import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
 import { useProjectWebSocket } from "@/shared/ui/hooks/use-project-websocket";
 import { useExecutionStore } from "../store/execution-store";
 import { ActivityFeed } from "../ui/activity-feed";
+import { AlertPanel } from "../ui/alert-panel";
 import { AutonomyDashboard } from "../ui/autonomy-dashboard";
 import { ChatOverlay } from "../ui/chat-overlay";
 import { CollaborationFlow } from "../ui/collaboration-flow";
@@ -50,6 +51,8 @@ import { NotificationCenter } from "../ui/notification-center";
 import { CostDashboard } from "../ui/cost-dashboard";
 import { PerformanceMetrics } from "../ui/performance-metrics";
 import { BenchmarkResults } from "../ui/benchmark-results";
+import { HealthReportPanel } from "../ui/health-report-panel";
+import { WorkflowTemplatePanel } from "../ui/workflow-template-panel";
 import { ModelRoutingDashboard } from "../ui/model-routing-dashboard";
 import { ShadowDashboard } from "../ui/shadow-dashboard";
 import { ExperimentPanel } from "../ui/experiment-panel";
@@ -1800,6 +1803,21 @@ export function ProjectDashboardPage() {
 
       <CollapsibleSection title="Benchmarks">
         <BenchmarkResults projectId={safeProjectId} />
+      </CollapsibleSection>
+
+      <CollapsibleSection title="Alerts &amp; Anomaly Detection">
+        <AlertPanel projectId={safeProjectId} />
+      </CollapsibleSection>
+
+      <CollapsibleSection title="Workflow Templates">
+        <WorkflowTemplatePanel
+          projectId={safeProjectId}
+          departments={summary.departments}
+        />
+      </CollapsibleSection>
+
+      <CollapsibleSection title="Health Reports">
+        <HealthReportPanel projectId={safeProjectId} />
       </CollapsibleSection>
 
       {/* Spacer so content isn't hidden behind the fixed ChatOverlay */}

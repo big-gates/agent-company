@@ -6,3 +6,4 @@ pub(crate) mod project_store;
 pub(crate) mod proposal_store;
 pub(crate) mod shared_context_store;
 pub(crate) mod task_store;
+pub(crate) mod workflow_template_store;
