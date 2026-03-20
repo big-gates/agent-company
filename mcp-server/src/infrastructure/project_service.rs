@@ -344,6 +344,10 @@ impl ProjectService {
         self.suggestion_svc.list_pending(project_id).await
     }
 
+    pub async fn list_suggestion_history(&self, project_id: &str) -> Result<Vec<Suggestion>> {
+        self.suggestion_svc.list_history(project_id).await
+    }
+
     pub async fn accept_suggestion(
         &self,
         project_id: &str,

@@ -28,6 +28,7 @@ pub enum SuggestionStatus {
     Accepted,
     Dismissed,
     Expired,
+    AutoExecuted,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -60,6 +61,12 @@ pub struct Suggestion {
     pub created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executed_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_result: Option<String>,
+    #[serde(default)]
+    pub auto_executed: bool,
 }
 
 impl std::fmt::Display for SuggestionSource {
@@ -108,6 +115,9 @@ mod tests {
             agent_id: None,
             created_at: Utc::now(),
             resolved_at: None,
+            executed_at: None,
+            execution_result: None,
+            auto_executed: false,
         };
 
         let json = serde_json::to_string(&suggestion).unwrap();
@@ -126,6 +136,9 @@ mod tests {
 
         let parsed: SuggestionStatus = serde_json::from_str(r#""dismissed""#).unwrap();
         assert_eq!(parsed, SuggestionStatus::Dismissed);
+
+        let auto: SuggestionStatus = serde_json::from_str(r#""auto_executed""#).unwrap();
+        assert_eq!(auto, SuggestionStatus::AutoExecuted);
     }
 
     #[test]

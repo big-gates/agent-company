@@ -49,6 +49,12 @@ pub enum AutonomyDecisionType {
         question: String,
         response: String,
     },
+    SuggestionAutoExecuted {
+        suggestion_id: String,
+        action: String,
+        priority: String,
+        result: String,
+    },
 }
 
 /// The outcome of an autonomy decision.

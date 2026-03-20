@@ -340,6 +340,7 @@ fn proposal_routes() -> Router<AppState> {
 fn suggestion_routes() -> Router<AppState> {
     Router::new()
         .route("/", get(list_suggestions))
+        .route("/history", get(list_suggestion_history))
         .route("/{suggestion_id}/accept", post(accept_suggestion))
         .route("/{suggestion_id}/dismiss", post(dismiss_suggestion))
 }
@@ -1304,7 +1305,12 @@ async fn accept_suggestion(
     {
         Ok(s) => Ok((
             StatusCode::OK,
-            Json(json!({ "suggestion_id": s.id, "status": "accepted" })),
+            Json(json!({
+                "suggestion_id": s.id,
+                "status": "accepted",
+                "execution_result": s.execution_result,
+                "executed_at": s.executed_at,
+            })),
         )
             .into_response()),
         Err(e) => {
@@ -1316,6 +1322,17 @@ async fn accept_suggestion(
             }
         }
     }
+}
+
+async fn list_suggestion_history(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let suggestions = state
+        .project_service
+        .list_suggestion_history(&project_id)
+        .await?;
+    Ok(Json(json!({ "suggestions": suggestions })))
 }
 
 async fn dismiss_suggestion(

@@ -1,6 +1,8 @@
+import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   listSuggestions,
+  listSuggestionHistory,
   acceptSuggestion,
   dismissSuggestion,
 } from "@/shared/api/project-api";
@@ -9,6 +11,7 @@ import type {
   Suggestion,
   SuggestionPriority,
   SuggestionSource,
+  SuggestionStatus,
 } from "@/shared/types/project-types";
 
 interface SuggestionInboxProps {
@@ -38,15 +41,41 @@ const sourceLabel: Record<SuggestionSource, string> = {
   patrol_scan: "Patrol",
 };
 
+const statusLabel: Record<SuggestionStatus, string> = {
+  pending: "Pending",
+  accepted: "Accepted",
+  dismissed: "Dismissed",
+  expired: "Expired",
+  auto_executed: "Auto",
+};
+
+const statusColor: Record<SuggestionStatus, string> = {
+  pending: "#eab308",
+  accepted: "#22c55e",
+  dismissed: "#6b7280",
+  expired: "#9ca3af",
+  auto_executed: "#8b5cf6",
+};
+
 const PRIORITY_ORDER: SuggestionPriority[] = ["critical", "high", "medium", "low"];
+
+type TabValue = "pending" | "history";
 
 export function SuggestionInbox({ projectId }: SuggestionInboxProps) {
   const queryClient = useQueryClient();
+  const [activeTab, setActiveTab] = useState<TabValue>("pending");
 
   const suggestionsQuery = useQuery({
     queryKey: projectQueryKeys.suggestions.all(projectId),
     queryFn: () => listSuggestions(projectId),
     refetchInterval: 30_000,
+  });
+
+  const historyQuery = useQuery({
+    queryKey: projectQueryKeys.suggestions.history(projectId),
+    queryFn: () => listSuggestionHistory(projectId),
+    refetchInterval: 60_000,
+    enabled: activeTab === "history",
   });
 
   const acceptMutation = useMutation({
@@ -55,6 +84,9 @@ export function SuggestionInbox({ projectId }: SuggestionInboxProps) {
     onSuccess: () => {
       queryClient.invalidateQueries({
         queryKey: projectQueryKeys.suggestions.all(projectId),
+      });
+      queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.suggestions.history(projectId),
       });
     },
   });
@@ -66,12 +98,16 @@ export function SuggestionInbox({ projectId }: SuggestionInboxProps) {
       queryClient.invalidateQueries({
         queryKey: projectQueryKeys.suggestions.all(projectId),
       });
+      queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.suggestions.history(projectId),
+      });
     },
   });
 
   const suggestions = suggestionsQuery.data ?? [];
+  const history = historyQuery.data ?? [];
 
-  // Group by priority
+  // Group pending by priority
   const grouped: Record<SuggestionPriority, Suggestion[]> = {
     critical: [],
     high: [],
@@ -125,75 +161,145 @@ export function SuggestionInbox({ projectId }: SuggestionInboxProps) {
             </span>
           )}
         </h3>
+        <div style={{ display: "flex", gap: "4px" }}>
+          <TabButton
+            active={activeTab === "pending"}
+            onClick={() => setActiveTab("pending")}
+          >
+            Pending
+          </TabButton>
+          <TabButton
+            active={activeTab === "history"}
+            onClick={() => setActiveTab("history")}
+          >
+            History
+          </TabButton>
+        </div>
       </div>
 
-      {suggestionsQuery.isLoading && (
-        <p style={{ color: "#9ca3af", fontSize: "0.85rem" }}>Loading...</p>
+      {activeTab === "pending" && (
+        <>
+          {suggestionsQuery.isLoading && (
+            <p style={{ color: "#9ca3af", fontSize: "0.85rem" }}>Loading...</p>
+          )}
+
+          {!suggestionsQuery.isLoading && totalCount === 0 && (
+            <p style={{ color: "#6b7280", fontSize: "0.85rem", margin: 0 }}>
+              No pending suggestions
+            </p>
+          )}
+
+          {PRIORITY_ORDER.map((priority) => {
+            const items = grouped[priority];
+            if (items.length === 0) return null;
+            return (
+              <div key={priority} style={{ marginBottom: "12px" }}>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    marginBottom: "8px",
+                  }}
+                >
+                  <span
+                    style={{
+                      width: "8px",
+                      height: "8px",
+                      borderRadius: "50%",
+                      background: priorityColor[priority],
+                      display: "inline-block",
+                    }}
+                  />
+                  <span
+                    style={{
+                      fontSize: "0.75rem",
+                      fontWeight: 600,
+                      color: priorityColor[priority],
+                      textTransform: "uppercase",
+                      letterSpacing: "0.05em",
+                    }}
+                  >
+                    {priorityLabel[priority]} ({items.length})
+                  </span>
+                </div>
+                {items.map((suggestion) => (
+                  <SuggestionCard
+                    key={suggestion.id}
+                    suggestion={suggestion}
+                    onAccept={() => acceptMutation.mutate(suggestion.id)}
+                    onDismiss={() => dismissMutation.mutate(suggestion.id)}
+                    isActing={
+                      acceptMutation.isPending || dismissMutation.isPending
+                    }
+                    showActions
+                  />
+                ))}
+              </div>
+            );
+          })}
+        </>
       )}
 
-      {!suggestionsQuery.isLoading && totalCount === 0 && (
-        <p style={{ color: "#6b7280", fontSize: "0.85rem", margin: 0 }}>
-          No pending suggestions
-        </p>
-      )}
+      {activeTab === "history" && (
+        <>
+          {historyQuery.isLoading && (
+            <p style={{ color: "#9ca3af", fontSize: "0.85rem" }}>Loading...</p>
+          )}
 
-      {PRIORITY_ORDER.map((priority) => {
-        const items = grouped[priority];
-        if (items.length === 0) return null;
-        return (
-          <div key={priority} style={{ marginBottom: "12px" }}>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "6px",
-                marginBottom: "8px",
-              }}
-            >
-              <span
-                style={{
-                  width: "8px",
-                  height: "8px",
-                  borderRadius: "50%",
-                  background: priorityColor[priority],
-                  display: "inline-block",
-                }}
-              />
-              <span
-                style={{
-                  fontSize: "0.75rem",
-                  fontWeight: 600,
-                  color: priorityColor[priority],
-                  textTransform: "uppercase",
-                  letterSpacing: "0.05em",
-                }}
-              >
-                {priorityLabel[priority]} ({items.length})
-              </span>
-            </div>
-            {items.map((suggestion) => (
-              <SuggestionCard
-                key={suggestion.id}
-                suggestion={suggestion}
-                onAccept={() => acceptMutation.mutate(suggestion.id)}
-                onDismiss={() => dismissMutation.mutate(suggestion.id)}
-                isActing={
-                  acceptMutation.isPending || dismissMutation.isPending
-                }
-              />
-            ))}
-          </div>
-        );
-      })}
+          {!historyQuery.isLoading && history.length === 0 && (
+            <p style={{ color: "#6b7280", fontSize: "0.85rem", margin: 0 }}>
+              No suggestion history
+            </p>
+          )}
+
+          {history.map((suggestion) => (
+            <SuggestionCard
+              key={suggestion.id}
+              suggestion={suggestion}
+              showActions={false}
+            />
+          ))}
+        </>
+      )}
     </section>
+  );
+}
+
+interface TabButtonProps {
+  active: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}
+
+function TabButton({ active, onClick, children }: TabButtonProps) {
+  return (
+    <button
+      onClick={onClick}
+      style={{
+        padding: "4px 10px",
+        borderRadius: "6px",
+        border: "1px solid rgba(255,255,255,0.12)",
+        background: active ? "rgba(255,255,255,0.1)" : "transparent",
+        color: active
+          ? "var(--md-sys-color-on-surface, #e6e0e9)"
+          : "#6b7280",
+        fontSize: "0.75rem",
+        cursor: "pointer",
+        fontWeight: active ? 600 : 400,
+      }}
+    >
+      {children}
+    </button>
   );
 }
 
 interface SuggestionCardProps {
   suggestion: Suggestion;
-  onAccept: () => void;
-  onDismiss: () => void;
-  isActing: boolean;
+  onAccept?: () => void;
+  onDismiss?: () => void;
+  isActing?: boolean;
+  showActions: boolean;
 }
 
 function SuggestionCard({
@@ -201,6 +307,7 @@ function SuggestionCard({
   onAccept,
   onDismiss,
   isActing,
+  showActions,
 }: SuggestionCardProps) {
   return (
     <div
@@ -232,6 +339,34 @@ function SuggestionCard({
         >
           {sourceLabel[suggestion.source] ?? suggestion.source}
         </span>
+        {suggestion.auto_executed && (
+          <span
+            style={{
+              padding: "1px 6px",
+              borderRadius: "4px",
+              fontSize: "0.65rem",
+              fontWeight: 600,
+              background: "rgba(139,92,246,0.15)",
+              color: "#8b5cf6",
+            }}
+          >
+            Auto
+          </span>
+        )}
+        {!showActions && (
+          <span
+            style={{
+              padding: "1px 6px",
+              borderRadius: "4px",
+              fontSize: "0.65rem",
+              fontWeight: 600,
+              background: `${statusColor[suggestion.status]}22`,
+              color: statusColor[suggestion.status],
+            }}
+          >
+            {statusLabel[suggestion.status]}
+          </span>
+        )}
         <span
           style={{
             fontSize: "0.85rem",
@@ -253,40 +388,59 @@ function SuggestionCard({
       >
         {suggestion.description}
       </p>
-      <div style={{ display: "flex", gap: "6px", justifyContent: "flex-end" }}>
-        <button
-          onClick={onDismiss}
-          disabled={isActing}
+
+      {suggestion.execution_result && (
+        <p
           style={{
-            padding: "4px 10px",
-            borderRadius: "6px",
-            border: "1px solid rgba(255,255,255,0.12)",
-            background: "transparent",
-            color: "#9ca3af",
+            margin: "0 0 8px",
             fontSize: "0.75rem",
-            cursor: isActing ? "not-allowed" : "pointer",
-            opacity: isActing ? 0.5 : 1,
+            color: "#22c55e",
+            fontFamily: "monospace",
+            padding: "4px 8px",
+            borderRadius: "4px",
+            background: "rgba(34,197,94,0.08)",
           }}
         >
-          Dismiss
-        </button>
-        <button
-          onClick={onAccept}
-          disabled={isActing}
-          style={{
-            padding: "4px 10px",
-            borderRadius: "6px",
-            border: "none",
-            background: "#3b82f6",
-            color: "#fff",
-            fontSize: "0.75rem",
-            cursor: isActing ? "not-allowed" : "pointer",
-            opacity: isActing ? 0.5 : 1,
-          }}
-        >
-          Accept
-        </button>
-      </div>
+          {suggestion.execution_result}
+        </p>
+      )}
+
+      {showActions && (
+        <div style={{ display: "flex", gap: "6px", justifyContent: "flex-end" }}>
+          <button
+            onClick={onDismiss}
+            disabled={isActing}
+            style={{
+              padding: "4px 10px",
+              borderRadius: "6px",
+              border: "1px solid rgba(255,255,255,0.12)",
+              background: "transparent",
+              color: "#9ca3af",
+              fontSize: "0.75rem",
+              cursor: isActing ? "not-allowed" : "pointer",
+              opacity: isActing ? 0.5 : 1,
+            }}
+          >
+            Dismiss
+          </button>
+          <button
+            onClick={onAccept}
+            disabled={isActing}
+            style={{
+              padding: "4px 10px",
+              borderRadius: "6px",
+              border: "none",
+              background: "#3b82f6",
+              color: "#fff",
+              fontSize: "0.75rem",
+              cursor: isActing ? "not-allowed" : "pointer",
+              opacity: isActing ? 0.5 : 1,
+            }}
+          >
+            Accept
+          </button>
+        </div>
+      )}
     </div>
   );
 }

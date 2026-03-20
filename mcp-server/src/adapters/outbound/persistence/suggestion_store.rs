@@ -22,6 +22,10 @@ impl SuggestionStore {
         Self { base_dir }
     }
 
+    pub fn base_dir(&self) -> &PathBuf {
+        &self.base_dir
+    }
+
     fn suggestions_dir(&self, project_id: &str) -> PathBuf {
         self.base_dir
             .join("projects")
@@ -163,6 +167,9 @@ mod tests {
             agent_id: None,
             created_at: Utc::now(),
             resolved_at: None,
+            executed_at: None,
+            execution_result: None,
+            auto_executed: false,
         }
     }
 

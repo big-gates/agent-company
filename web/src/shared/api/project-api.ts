@@ -1841,10 +1841,10 @@ export async function listSuggestions(
 export async function acceptSuggestion(
   projectId: string,
   suggestionId: string,
-): Promise<void> {
+): Promise<{ suggestion_id: string; status: string; execution_result?: string; executed_at?: string }> {
   const p = encodeURIComponent(projectId);
   const s = encodeURIComponent(suggestionId);
-  await requestRuntimeVoid(
+  return requestRuntimeJson<{ suggestion_id: string; status: string; execution_result?: string; executed_at?: string }>(
     `/api/v1/projects/${p}/suggestions/${s}/accept`,
     { method: "POST" },
   );
@@ -1860,4 +1860,14 @@ export async function dismissSuggestion(
     `/api/v1/projects/${p}/suggestions/${s}/dismiss`,
     { method: "POST" },
   );
+}
+
+export async function listSuggestionHistory(
+  projectId: string,
+): Promise<import("@/shared/types/project-types").Suggestion[]> {
+  const p = encodeURIComponent(projectId);
+  const res = await requestRuntimeJson<{
+    suggestions: import("@/shared/types/project-types").Suggestion[];
+  }>(`/api/v1/projects/${p}/suggestions/history`);
+  return res.suggestions;
 }

@@ -189,6 +189,8 @@ export const projectQueryKeys = {
   suggestions: {
     all: (projectId: string) =>
       ["projects", projectId, "suggestions"] as const,
+    history: (projectId: string) =>
+      ["projects", projectId, "suggestions", "history"] as const,
   },
   alerts: {
     all: (projectId: string) =>

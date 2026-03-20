@@ -3,14 +3,17 @@ use std::path::PathBuf;
 use anyhow::{Result, bail};
 use chrono::{Duration, Utc};
 use tokio::sync::broadcast;
-use tracing::info;
+use tracing::{info, warn};
 use uuid::Uuid;
 
-use crate::adapters::outbound::persistence::suggestion_store::SuggestionStore;
+use crate::adapters::outbound::persistence::{
+    agent_store::AgentStore, suggestion_store::SuggestionStore, task_store::TaskStore,
+};
 use crate::domain::project::alert::{AlertSeverity, AlertType, ProjectAlert};
 use crate::domain::project::episode::{InsightType, LearningInsight};
 use crate::domain::project::suggestion::*;
-use crate::domain::project::task::{Task, TaskStatus};
+use crate::domain::project::task::{Task, TaskPriority, TaskStatus};
+use crate::infrastructure::autonomy_audit::{self, AutonomyDecision, AutonomyDecisionType, AutonomyOutcome};
 use crate::infrastructure::monitoring_service::PerformanceAnalysis;
 
 pub struct SuggestionService {
@@ -30,6 +33,14 @@ impl SuggestionService {
         self.store.list_pending(project_id).await
     }
 
+    pub async fn list_history(&self, project_id: &str) -> Result<Vec<Suggestion>> {
+        let all = self.store.list_suggestions(project_id).await?;
+        Ok(all
+            .into_iter()
+            .filter(|s| s.status != SuggestionStatus::Pending)
+            .collect())
+    }
+
     pub async fn accept_suggestion(
         &self,
         project_id: &str,
@@ -47,6 +58,18 @@ impl SuggestionService {
         }
         suggestion.status = SuggestionStatus::Accepted;
         suggestion.resolved_at = Some(Utc::now());
+
+        match self.execute_suggestion_action(&mut suggestion).await {
+            Ok(result) => {
+                info!(suggestion_id, %result, "suggestion executed");
+            }
+            Err(e) => {
+                warn!(suggestion_id, error = %e, "suggestion execution failed");
+                suggestion.execution_result = Some(format!("execution_failed: {e}"));
+                suggestion.executed_at = Some(Utc::now());
+            }
+        }
+
         self.store.save_suggestion(&suggestion).await?;
         info!(suggestion_id, "suggestion accepted");
         Ok(suggestion)
@@ -124,6 +147,9 @@ impl SuggestionService {
                 agent_id: alert.agent_id.clone(),
                 created_at: Utc::now(),
                 resolved_at: None,
+                executed_at: None,
+                execution_result: None,
+                auto_executed: false,
             };
 
             if self.create_if_not_duplicate(suggestion).await? {
@@ -188,6 +214,9 @@ impl SuggestionService {
                 agent_id: None,
                 created_at: Utc::now(),
                 resolved_at: None,
+                executed_at: None,
+                execution_result: None,
+                auto_executed: false,
             };
 
             if self.create_if_not_duplicate(suggestion).await? {
@@ -243,6 +272,9 @@ impl SuggestionService {
                 agent_id: None,
                 created_at: Utc::now(),
                 resolved_at: None,
+                executed_at: None,
+                execution_result: None,
+                auto_executed: false,
             };
 
             if self.create_if_not_duplicate(suggestion).await? {
@@ -293,6 +325,9 @@ impl SuggestionService {
                 agent_id: Some(task.assigned_agent_id.clone()),
                 created_at: Utc::now(),
                 resolved_at: None,
+                executed_at: None,
+                execution_result: None,
+                auto_executed: false,
             };
 
             if self.create_if_not_duplicate(suggestion).await? {
@@ -323,6 +358,283 @@ impl SuggestionService {
         Ok(count)
     }
 
+    // -----------------------------------------------------------------------
+    // Execution engine
+    // -----------------------------------------------------------------------
+
+    /// Execute the action associated with a suggestion. Updates executed_at and execution_result.
+    async fn execute_suggestion_action(&self, suggestion: &mut Suggestion) -> Result<String> {
+        let result = match suggestion.suggested_action {
+            SuggestedAction::CreateTask => self.execute_create_task(suggestion).await?,
+            SuggestedAction::InvestigateAgent => self.execute_investigate_agent(suggestion).await?,
+            SuggestedAction::RunPatrol => {
+                format!(
+                    "patrol_requested:{}:{}",
+                    suggestion.project_id,
+                    suggestion.department_id.as_deref().unwrap_or("all")
+                )
+            }
+            SuggestedAction::ChangeRouting => {
+                "routing_change_logged: manual review required".into()
+            }
+            SuggestedAction::ReviewConfig => "config_review_advisory_logged".into(),
+        };
+
+        suggestion.executed_at = Some(Utc::now());
+        suggestion.execution_result = Some(result.clone());
+        Ok(result)
+    }
+
+    async fn execute_create_task(&self, suggestion: &Suggestion) -> Result<String> {
+        let dept_id = suggestion
+            .department_id
+            .clone()
+            .or_else(|| {
+                suggestion
+                    .action_payload
+                    .get("department_id")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+            })
+            .unwrap_or_else(|| "unknown".into());
+
+        let base_dir = self.store.base_dir().clone();
+        let agent_store = AgentStore::new(base_dir.clone());
+        let task_store = TaskStore::new(base_dir);
+
+        let agents = agent_store
+            .list_agents(&suggestion.project_id, &dept_id)
+            .await
+            .unwrap_or_default();
+        let agent_id = agents
+            .first()
+            .map(|a| a.id.clone())
+            .unwrap_or_else(|| "unassigned".into());
+
+        let task_id = Uuid::new_v4().to_string();
+        let task = Task {
+            id: task_id.clone(),
+            project_id: suggestion.project_id.clone(),
+            department_id: dept_id.clone(),
+            proposal_id: None,
+            assigned_agent_id: agent_id,
+            title: format!("[Auto] {}", suggestion.title),
+            description: suggestion.description.clone(),
+            status: TaskStatus::Queued,
+            priority: map_suggestion_priority(&suggestion.priority),
+            result: None,
+            created_at: Utc::now(),
+            started_at: None,
+            completed_at: None,
+            retry_count: 0,
+            max_retries: 1,
+            retry_context: None,
+            interactions: Vec::new(),
+            continuation_count: 0,
+            tags: vec![
+                "auto-suggestion".into(),
+                format!("suggestion:{}", suggestion.id),
+            ],
+            category: Some(suggestion.category.clone()),
+            depends_on: Vec::new(),
+            blocked_reason: None,
+            blocked_at: None,
+            block_timeout_minutes: 60,
+        };
+
+        task_store.save_task(&task).await?;
+
+        let ws_msg = serde_json::json!({
+            "type": "task:started",
+            "projectId": suggestion.project_id,
+            "departmentId": dept_id,
+            "taskId": task_id,
+            "agentId": task.assigned_agent_id,
+            "title": task.title,
+        });
+        let _ = self.ws_tx.send(ws_msg.to_string());
+
+        Ok(format!("task_created:{task_id}"))
+    }
+
+    async fn execute_investigate_agent(&self, suggestion: &Suggestion) -> Result<String> {
+        let dept_id = suggestion
+            .department_id
+            .clone()
+            .or_else(|| {
+                suggestion
+                    .action_payload
+                    .get("department_id")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+            })
+            .unwrap_or_else(|| "unknown".into());
+
+        let base_dir = self.store.base_dir().clone();
+        let agent_store = AgentStore::new(base_dir.clone());
+        let task_store = TaskStore::new(base_dir);
+
+        let agents = agent_store
+            .list_agents(&suggestion.project_id, &dept_id)
+            .await
+            .unwrap_or_default();
+        let agent_id = agents
+            .first()
+            .map(|a| a.id.clone())
+            .unwrap_or_else(|| "unassigned".into());
+
+        let task_id = Uuid::new_v4().to_string();
+        let task = Task {
+            id: task_id.clone(),
+            project_id: suggestion.project_id.clone(),
+            department_id: dept_id.clone(),
+            proposal_id: None,
+            assigned_agent_id: agent_id,
+            title: format!("[Investigation] {}", suggestion.title),
+            description: suggestion.description.clone(),
+            status: TaskStatus::Queued,
+            priority: map_suggestion_priority(&suggestion.priority),
+            result: None,
+            created_at: Utc::now(),
+            started_at: None,
+            completed_at: None,
+            retry_count: 0,
+            max_retries: 1,
+            retry_context: None,
+            interactions: Vec::new(),
+            continuation_count: 0,
+            tags: vec![
+                "auto-suggestion".into(),
+                format!("suggestion:{}", suggestion.id),
+            ],
+            category: Some("investigation".into()),
+            depends_on: Vec::new(),
+            blocked_reason: None,
+            blocked_at: None,
+            block_timeout_minutes: 60,
+        };
+
+        task_store.save_task(&task).await?;
+
+        let ws_msg = serde_json::json!({
+            "type": "task:started",
+            "projectId": suggestion.project_id,
+            "departmentId": dept_id,
+            "taskId": task_id,
+            "agentId": task.assigned_agent_id,
+            "title": task.title,
+        });
+        let _ = self.ws_tx.send(ws_msg.to_string());
+
+        Ok(format!("investigation_task_created:{task_id}"))
+    }
+
+    // -----------------------------------------------------------------------
+    // Autonomy-based auto-execution
+    // -----------------------------------------------------------------------
+
+    /// Determine if a suggestion should be auto-executed at the given autonomy level.
+    pub fn should_auto_execute(autonomy_level: u8, suggestion: &Suggestion) -> bool {
+        if suggestion.suggested_action == SuggestedAction::ChangeRouting {
+            return false;
+        }
+        match autonomy_level {
+            0 | 1 => false,
+            2 => {
+                matches!(
+                    suggestion.priority,
+                    SuggestionPriority::Low | SuggestionPriority::Medium
+                ) && matches!(
+                    suggestion.suggested_action,
+                    SuggestedAction::CreateTask
+                        | SuggestedAction::RunPatrol
+                        | SuggestedAction::ReviewConfig
+                )
+            }
+            3 => !matches!(suggestion.priority, SuggestionPriority::Critical),
+            _ => true,
+        }
+    }
+
+    /// Auto-execute all eligible pending suggestions for a project.
+    pub async fn auto_execute_eligible(
+        &self,
+        project_id: &str,
+        autonomy_level: u8,
+    ) -> Result<u32> {
+        let pending = self.store.list_pending(project_id).await?;
+        let mut count = 0u32;
+
+        for mut s in pending {
+            if !Self::should_auto_execute(autonomy_level, &s) {
+                continue;
+            }
+
+            s.status = SuggestionStatus::AutoExecuted;
+            s.auto_executed = true;
+            s.resolved_at = Some(Utc::now());
+
+            let exec_result = match self.execute_suggestion_action(&mut s).await {
+                Ok(result) => {
+                    info!(
+                        suggestion_id = %s.id,
+                        %result,
+                        "auto-executed suggestion"
+                    );
+                    result
+                }
+                Err(e) => {
+                    warn!(
+                        suggestion_id = %s.id,
+                        error = %e,
+                        "auto-execution failed"
+                    );
+                    s.execution_result = Some(format!("execution_failed: {e}"));
+                    s.executed_at = Some(Utc::now());
+                    format!("execution_failed: {e}")
+                }
+            };
+
+            self.store.save_suggestion(&s).await?;
+
+            // Record autonomy audit
+            let decision = AutonomyDecision {
+                id: Uuid::new_v4().to_string(),
+                project_id: project_id.to_string(),
+                timestamp: Utc::now(),
+                decision_type: AutonomyDecisionType::SuggestionAutoExecuted {
+                    suggestion_id: s.id.clone(),
+                    action: format!("{:?}", s.suggested_action),
+                    priority: format!("{}", s.priority),
+                    result: exec_result,
+                },
+                autonomy_level,
+                outcome: AutonomyOutcome::Success,
+            };
+            let _ = autonomy_audit::record_decision(
+                self.store.base_dir(),
+                project_id,
+                &decision,
+            )
+            .await;
+
+            let ws_msg = serde_json::json!({
+                "type": "suggestion:auto_executed",
+                "projectId": project_id,
+                "suggestionId": s.id,
+                "action": format!("{:?}", s.suggested_action),
+            });
+            let _ = self.ws_tx.send(ws_msg.to_string());
+
+            count += 1;
+        }
+
+        if count > 0 {
+            info!(project_id, count, "auto-executed suggestions");
+        }
+        Ok(count)
+    }
+
     /// Create a suggestion only if no pending duplicate (by dedup_key) exists.
     /// Returns true if created, false if duplicate found.
     async fn create_if_not_duplicate(&self, suggestion: Suggestion) -> Result<bool> {
@@ -343,5 +655,14 @@ impl SuggestionService {
         self.store.save_suggestion(&suggestion).await?;
         let _ = self.ws_tx.send(ws_msg.to_string());
         Ok(true)
+    }
+}
+
+fn map_suggestion_priority(p: &SuggestionPriority) -> TaskPriority {
+    match p {
+        SuggestionPriority::Critical => TaskPriority::Critical,
+        SuggestionPriority::High => TaskPriority::High,
+        SuggestionPriority::Medium => TaskPriority::Normal,
+        SuggestionPriority::Low => TaskPriority::Low,
     }
 }

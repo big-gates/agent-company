@@ -66,9 +66,18 @@ impl BackgroundAnalyzer {
     }
 
     async fn analyze_project(&self, project_id: &str) -> anyhow::Result<()> {
+        let project_store = ProjectStore::new(self.base_dir.clone());
         let dept_store = DepartmentStore::new(self.base_dir.clone());
         let episode_store = EpisodeStore::new(self.base_dir.clone());
         let task_store = TaskStore::new(self.base_dir.clone());
+
+        let autonomy_level = project_store
+            .get_project(project_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|p| p.settings.autonomy_level)
+            .unwrap_or(0);
 
         let departments = dept_store.list_departments(project_id).await?;
 
@@ -149,7 +158,24 @@ impl BackgroundAnalyzer {
             }
         }
 
-        // 4. Expire old suggestions
+        // 4. Auto-execute eligible suggestions based on autonomy level
+        if autonomy_level >= 2 {
+            match self
+                .suggestion_svc
+                .auto_execute_eligible(project_id, autonomy_level)
+                .await
+            {
+                Ok(count) if count > 0 => {
+                    info!(project_id, count, "auto-executed suggestions");
+                }
+                Err(e) => {
+                    warn!(project_id, error = %e, "auto-execute suggestions failed");
+                }
+                _ => {}
+            }
+        }
+
+        // 5. Expire old suggestions
         self.suggestion_svc
             .expire_old_suggestions(project_id)
             .await?;
