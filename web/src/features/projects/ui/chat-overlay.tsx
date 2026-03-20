@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import {
   sendChatMessage,
   getOrchestratorConfig,
@@ -8,6 +9,7 @@ import {
 import type { TaskAssignment } from "@/shared/api/project-api";
 import type { DepartmentOverview, AgentType, WsEvent } from "@/shared/types/project-types";
 import { useProjectWebSocket } from "@/shared/ui/hooks/use-project-websocket";
+import { buildProposalReviewSummary } from "../model/opportunity-metadata";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -28,6 +30,7 @@ interface ChatMessage {
   content: string;
   tasks?: TaskAssignment[];
   reasoning?: string;
+  linkTo?: string;
   timestamp: Date;
   progressType?: "started" | "completed" | "failed" | "stdout" | "waiting";
   /** Accumulated activity lines for progress messages */
@@ -54,6 +57,7 @@ interface StoredMessage {
   content: string;
   tasks?: TaskAssignment[];
   reasoning?: string;
+  linkTo?: string;
   timestamp: string; // ISO string
   progressType?: "started" | "completed" | "failed" | "stdout" | "waiting";
   activityLog?: string[];
@@ -369,9 +373,23 @@ export function ChatOverlay({
             ? prev.map((m) => (m.id === id ? msg : m))
             : [...prev, msg];
         });
+      } else if (event.type === "opportunity:detected") {
+        const signalSummary = event.signals
+          .slice(0, 2)
+          .map((signal) => signal.summary)
+          .join(" / ");
+        const msg: ChatMessage = {
+          id: `opportunity-${event.proposal.id}`,
+          role: "system",
+          content: `새 개발 제안이 감지됐어요: ${event.proposal.title}`,
+          reasoning: `${buildProposalReviewSummary(event.proposal)}${signalSummary ? ` · ${signalSummary}` : ""}`,
+          linkTo: `/projects/${encodeURIComponent(projectId)}/proposals/${encodeURIComponent(event.proposal.id)}`,
+          timestamp: new Date(),
+        };
+        setMessages((prev) => [...prev, msg]);
       }
     },
-    [nameMap, taskMsgId],
+    [nameMap, projectId, taskMsgId],
   );
 
   useProjectWebSocket(projectId, { onEvent: handleWsEvent });
@@ -635,6 +653,18 @@ export function ChatOverlay({
                             <span className="chat-task-title">{t.title}</span>
                           </div>
                         ))}
+                      </div>
+                    ) : null}
+                    {msg.linkTo ? (
+                      <div style={{ marginTop: "10px" }}>
+                        <Link
+                          to={msg.linkTo}
+                          className="button secondary small"
+                          style={{ textDecoration: "none" }}
+                          onClick={onToggle}
+                        >
+                          Review proposal
+                        </Link>
                       </div>
                     ) : null}
                   </div>

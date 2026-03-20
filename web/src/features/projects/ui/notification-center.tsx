@@ -3,6 +3,12 @@ import { Link } from "react-router-dom";
 
 import { useExecutionStore } from "../store/execution-store";
 import type { WsEvent } from "@/shared/types/project-types";
+import {
+  OPPORTUNITY_CATEGORY_LABELS,
+  formatPercent,
+  getProposalCategory,
+  getProposalConfidence,
+} from "../model/opportunity-metadata";
 
 interface Notification {
   id: string;
@@ -46,8 +52,8 @@ function eventToNotification(
       return {
         id: `opportunity-${event.proposal.id}`,
         type: "opportunity",
-        title: "Development Opportunity",
-        detail: event.proposal.title,
+        title: "Review Opportunity",
+        detail: `${event.proposal.title} · ${OPPORTUNITY_CATEGORY_LABELS[getProposalCategory(event.proposal)]} · Confidence ${formatPercent(getProposalConfidence(event.proposal))}`,
         timestamp: ts,
         read: false,
         linkTo: `/projects/${encodeURIComponent(projectId)}/proposals/${encodeURIComponent(event.proposal.id)}`,

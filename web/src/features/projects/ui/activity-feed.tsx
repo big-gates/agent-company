@@ -1,5 +1,10 @@
 import { useExecutionStore } from "../store/execution-store";
 import type { WsEvent } from "@/shared/types/project-types";
+import {
+  OPPORTUNITY_CATEGORY_LABELS,
+  buildProposalReviewSummary,
+  getProposalCategory,
+} from "../model/opportunity-metadata";
 
 function formatRelativeTime(timestamp: number): string {
   const diff = Math.floor((Date.now() - timestamp) / 1000);
@@ -46,8 +51,8 @@ function getEventDisplay(event: WsEvent): EventDisplay | null {
       return {
         color: "#60a5fa",
         icon: "\u{1F4A1}",
-        label: `Opportunity: ${event.proposal.title}`,
-        subText: `${event.signals.length} signal(s) triggered`,
+        label: `Review proposal: ${event.proposal.title}`,
+        subText: `${OPPORTUNITY_CATEGORY_LABELS[getProposalCategory(event.proposal)]} · ${buildProposalReviewSummary(event.proposal)} · ${event.signals.length} signal(s)`,
       };
     default:
       return null;

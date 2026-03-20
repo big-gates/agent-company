@@ -1153,7 +1153,8 @@ impl ProjectService {
         proposal_id: &str,
         comment: Option<String>,
     ) -> Result<Vec<Task>> {
-        self.proposal_svc
+        let tasks = self
+            .proposal_svc
             .approve_proposal(
                 project_id,
                 proposal_id,
@@ -1161,7 +1162,18 @@ impl ProjectService {
                 &self.scheduler,
                 &self.learning,
             )
-            .await
+            .await?;
+
+        if let Err(error) = self.monitoring.scan_opportunities(project_id, None).await {
+            tracing::warn!(
+                error = %error,
+                project_id = %project_id,
+                proposal_id = %proposal_id,
+                "opportunity scan failed after proposal approval"
+            );
+        }
+
+        Ok(tasks)
     }
 
     /// Reject a proposal.

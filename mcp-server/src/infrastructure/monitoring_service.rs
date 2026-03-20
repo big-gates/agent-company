@@ -163,7 +163,7 @@ impl MonitoringService {
     }
 
     /// D-12: Auto anomaly detection after episode recording.
-    pub async fn auto_detect_and_alert(&self, project_id: &str) {
+    pub async fn auto_detect_and_alert(&self, project_id: &str, dept_filter: Option<&str>) {
         use crate::infrastructure::anomaly_detector;
 
         let departments = self
@@ -216,6 +216,15 @@ impl MonitoringService {
                 });
                 let _ = self.ws_tx.send(ws_event.to_string());
             }
+        }
+
+        if let Err(error) = self.scan_opportunities(project_id, dept_filter).await {
+            tracing::warn!(
+                error = %error,
+                project_id = %project_id,
+                dept_filter = dept_filter.unwrap_or("all"),
+                "opportunity scan failed after anomaly detection"
+            );
         }
     }
 
@@ -763,6 +772,10 @@ impl MonitoringService {
         dept_filter: Option<&str>,
     ) -> Result<OpportunityProjectSnapshot> {
         let all_contexts = self.context_store().list_contexts(project_id).await?;
+        let all_insights = EpisodeStore::new(self.base_dir.clone())
+            .list_insights(project_id)
+            .await
+            .unwrap_or_default();
         let existing_proposals = self.proposal_store().list_proposals(project_id).await?;
         let departments = self
             .department_store()
@@ -784,11 +797,18 @@ impl MonitoringService {
                 })
                 .cloned()
                 .collect::<Vec<_>>();
+            let learning_insights = all_insights
+                .iter()
+                .filter(|insight| insight.department_id == dept.id)
+                .take(5)
+                .cloned()
+                .collect::<Vec<_>>();
 
             dept_inputs.push(DepartmentOpportunityInput {
                 department: dept,
                 tasks,
                 pending_contexts,
+                learning_insights,
                 active_agents: agents.iter().filter(|agent| agent.is_active).count(),
             });
         }

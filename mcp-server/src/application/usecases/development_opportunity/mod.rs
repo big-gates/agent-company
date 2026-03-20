@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::project::{
     entities::Department,
+    episode::{InsightType, LearningInsight},
     proposal::{
         EstimatedEffort, Impact, OpportunitySignal, Proposal, ProposalCategory, ProposalKind,
         ProposalOrigin, ProposalStatus, calculate_risk_score,
@@ -22,6 +23,7 @@ pub struct DepartmentOpportunityInput {
     pub department: Department,
     pub tasks: Vec<Task>,
     pub pending_contexts: Vec<SharedContext>,
+    pub learning_insights: Vec<LearningInsight>,
     pub active_agents: usize,
 }
 
@@ -319,6 +321,13 @@ fn analyze_department(input: &DepartmentOpportunityInput) -> Vec<OpportunityCand
     } else {
         total_tasks as f64 / input.active_agents as f64
     };
+    let actionable_insights = input
+        .learning_insights
+        .iter()
+        .filter(|insight| !matches!(insight.insight_type, InsightType::SuccessPattern))
+        .take(3)
+        .cloned()
+        .collect::<Vec<_>>();
 
     let mut candidates = Vec::new();
 
@@ -586,6 +595,60 @@ fn analyze_department(input: &DepartmentOpportunityInput) -> Vec<OpportunityCand
         ));
     }
 
+    if let Some(primary_insight) = actionable_insights.first() {
+        let category = learning_insight_category(&primary_insight.insight_type);
+        let impact = learning_insight_impact(
+            &primary_insight.insight_type,
+            primary_insight.evidence_count,
+        );
+        let confidence_score = (0.68
+            + (actionable_insights.len().saturating_sub(1) as f64 * 0.06)
+            + if primary_insight.evidence_count >= 3 {
+                0.06
+            } else {
+                0.0
+            })
+        .clamp(0.0, 0.92);
+        let signals = actionable_insights
+            .iter()
+            .map(|insight| {
+                make_signal(
+                    learning_insight_signal_type(&insight.insight_type),
+                    learning_insight_impact(&insight.insight_type, insight.evidence_count),
+                    ProposalOrigin::LearningInsight,
+                    learning_insight_category(&insight.insight_type),
+                    insight.description.clone(),
+                    Some(insight.evidence_count as f64),
+                    Some(1.0),
+                    Some(dept.id.clone()),
+                )
+            })
+            .collect::<Vec<_>>();
+        let insight_summary = actionable_insights
+            .iter()
+            .map(|insight| insight.description.clone())
+            .collect::<Vec<_>>()
+            .join(" ");
+
+        candidates.push(build_candidate(
+            input,
+            learning_insight_title(&primary_insight.insight_type),
+            format!(
+                "{} has recent learning insights that point to concrete follow-up work. {}",
+                dept.name, insight_summary
+            ),
+            "Learning insights extracted from recent episodes indicate a recurring improvement opportunity that should be translated into executable work.",
+            impact,
+            category,
+            ProposalOrigin::LearningInsight,
+            confidence_score,
+            learning_insight_effort(&primary_insight.insight_type),
+            signals,
+            Some(learning_insight_plan(&primary_insight.insight_type).to_string()),
+            actionable_insights.len().min(3) as u32,
+        ));
+    }
+
     candidates.truncate(4);
     candidates
 }
@@ -810,6 +873,88 @@ fn context_to_signal_severity(context_type: &ContextType) -> Impact {
     }
 }
 
+fn learning_insight_signal_type(insight_type: &InsightType) -> &'static str {
+    match insight_type {
+        InsightType::FailurePattern => "learning_failure_pattern",
+        InsightType::SuccessPattern => "learning_success_pattern",
+        InsightType::FileHotspot => "learning_file_hotspot",
+        InsightType::DurationAnomaly => "learning_duration_anomaly",
+        InsightType::CrossDepartmentCorrelation => "learning_cross_department",
+    }
+}
+
+fn learning_insight_title(insight_type: &InsightType) -> &'static str {
+    match insight_type {
+        InsightType::FailurePattern => "Address repeated failure pattern",
+        InsightType::SuccessPattern => "Scale successful execution pattern",
+        InsightType::FileHotspot => "Refactor recurring hotspot",
+        InsightType::DurationAnomaly => "Reduce long-running execution path",
+        InsightType::CrossDepartmentCorrelation => "Resolve cross-department bottleneck",
+    }
+}
+
+fn learning_insight_plan(insight_type: &InsightType) -> &'static str {
+    match insight_type {
+        InsightType::FailurePattern => {
+            "Review the repeated failure pattern, isolate the root cause, implement the fix, and add a regression guardrail."
+        }
+        InsightType::SuccessPattern => {
+            "Capture the working pattern as a reusable template so the team can apply it consistently."
+        }
+        InsightType::FileHotspot => {
+            "Inspect the hotspot file or module, reduce the change surface, and add focused safety checks around it."
+        }
+        InsightType::DurationAnomaly => {
+            "Profile the long-running path, remove the main bottleneck, and confirm the task duration drops to an acceptable range."
+        }
+        InsightType::CrossDepartmentCorrelation => {
+            "Convert the cross-department dependency into explicit follow-up tasks and coordinate ownership before more work blocks."
+        }
+    }
+}
+
+fn learning_insight_category(insight_type: &InsightType) -> ProposalCategory {
+    match insight_type {
+        InsightType::FailurePattern => ProposalCategory::Reliability,
+        InsightType::SuccessPattern => ProposalCategory::OpsOptimization,
+        InsightType::FileHotspot => ProposalCategory::Refactor,
+        InsightType::DurationAnomaly => ProposalCategory::Performance,
+        InsightType::CrossDepartmentCorrelation => ProposalCategory::CrossDeptFollowUp,
+    }
+}
+
+fn learning_insight_effort(insight_type: &InsightType) -> EstimatedEffort {
+    match insight_type {
+        InsightType::FailurePattern => EstimatedEffort::Medium,
+        InsightType::SuccessPattern => EstimatedEffort::Small,
+        InsightType::FileHotspot => EstimatedEffort::Medium,
+        InsightType::DurationAnomaly => EstimatedEffort::Medium,
+        InsightType::CrossDepartmentCorrelation => EstimatedEffort::Large,
+    }
+}
+
+fn learning_insight_impact(insight_type: &InsightType, evidence_count: u32) -> Impact {
+    match insight_type {
+        InsightType::FailurePattern => {
+            if evidence_count >= 3 {
+                Impact::High
+            } else {
+                Impact::Medium
+            }
+        }
+        InsightType::SuccessPattern => Impact::Low,
+        InsightType::FileHotspot => Impact::Medium,
+        InsightType::DurationAnomaly => Impact::Medium,
+        InsightType::CrossDepartmentCorrelation => {
+            if evidence_count >= 2 {
+                Impact::High
+            } else {
+                Impact::Medium
+            }
+        }
+    }
+}
+
 fn build_fingerprint(
     project_id: &str,
     kind: &str,
@@ -964,6 +1109,7 @@ mod tests {
                     sample_task(TaskStatus::Completed, 1, 0),
                 ],
                 pending_contexts: vec![],
+                learning_insights: vec![],
                 active_agents: 1,
             }],
             existing_proposals: vec![],
@@ -991,6 +1137,7 @@ mod tests {
                         sample_task(TaskStatus::Completed, 1, 0),
                     ],
                     pending_contexts: vec![],
+                    learning_insights: vec![],
                     active_agents: 1,
                 },
                 DepartmentOpportunityInput {
@@ -1002,6 +1149,7 @@ mod tests {
                         sample_task(TaskStatus::Completed, 1, 0),
                     ],
                     pending_contexts: vec![],
+                    learning_insights: vec![],
                     active_agents: 1,
                 },
             ],
@@ -1101,6 +1249,7 @@ mod tests {
                     created_at: Utc::now(),
                     consumed_by: vec![],
                 }],
+                learning_insights: vec![],
                 active_agents: 1,
             }],
             existing_proposals: vec![],
@@ -1111,6 +1260,37 @@ mod tests {
             candidates
                 .iter()
                 .any(|candidate| candidate.origin == ProposalOrigin::SharedContext)
+        );
+    }
+
+    #[test]
+    fn learning_insight_creates_candidate() {
+        let snapshot = OpportunityProjectSnapshot {
+            project_id: "proj-1".to_string(),
+            departments: vec![DepartmentOpportunityInput {
+                department: sample_department("dept-1", "Backend"),
+                tasks: vec![],
+                pending_contexts: vec![],
+                learning_insights: vec![LearningInsight {
+                    id: "insight-1".to_string(),
+                    project_id: "proj-1".to_string(),
+                    department_id: "dept-1".to_string(),
+                    insight_type: InsightType::FailurePattern,
+                    description: "Backend keeps failing in the same API validation path."
+                        .to_string(),
+                    evidence_count: 3,
+                    created_at: Utc::now(),
+                }],
+                active_agents: 1,
+            }],
+            existing_proposals: vec![],
+        };
+
+        let candidates = detect_opportunities(&snapshot);
+        assert!(
+            candidates
+                .iter()
+                .any(|candidate| candidate.origin == ProposalOrigin::LearningInsight)
         );
     }
 }

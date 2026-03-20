@@ -1733,70 +1733,47 @@ pub(crate) async fn execute_next_task(
 // Helper: auto anomaly detection
 // ---------------------------------------------------------------------------
 
-async fn auto_detect_and_alert(ctx: &ExecCtx<'_>, project_id: &str, dept_id: &str) {
-    use crate::adapters::outbound::persistence::episode_store::EpisodeStore;
-    use crate::infrastructure::anomaly_detector;
-    use crate::infrastructure::monitoring_service::MonitoringService;
-
-    let departments = department_store(ctx)
-        .list_departments(project_id)
-        .await
-        .unwrap_or_default();
-    let ep_store = EpisodeStore::new(ctx.base_dir.clone());
-    let episodes = ep_store
-        .list_all_project_episodes(project_id)
-        .await
-        .unwrap_or_default();
-
-    // Get budget info
-    let budget_limit = project_store(ctx)
-        .get_project(project_id)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|p| p.settings.budget_config)
-        .and_then(|b| b.monthly_limit_usd);
-    let current_cost = ctx
-        .cost_tracker
-        .get_monthly_total(project_id)
-        .await
-        .unwrap_or(0.0);
-
-    let new_alerts = anomaly_detector::detect_anomalies(
-        ctx.base_dir,
-        project_id,
-        &departments,
-        &episodes,
-        budget_limit,
-        current_cost,
-    )
-    .await;
-
-    for alert in &new_alerts {
-        if anomaly_detector::record_alert(ctx.base_dir, alert)
-            .await
-            .is_ok()
-        {
-            let ws_event = serde_json::json!({
-                "type": "alert:new",
-                "projectId": project_id,
-                "alertId": alert.id,
-                "alertType": alert.alert_type.to_string(),
-                "severity": alert.severity.to_string(),
-                "title": alert.title,
-            });
-            let _ = ctx.ws_tx.send(ws_event.to_string());
-        }
-    }
-
-    let monitoring = MonitoringService::new(
+fn monitoring_service(
+    ctx: &ExecCtx<'_>,
+) -> crate::infrastructure::monitoring_service::MonitoringService {
+    crate::infrastructure::monitoring_service::MonitoringService::new(
         ctx.base_dir.clone(),
         ctx.ws_tx.clone(),
         Arc::clone(ctx.health_checker),
         CostTracker::new(ctx.base_dir.clone()),
-    );
-    if let Err(error) = monitoring.scan_opportunities(project_id, Some(dept_id)).await {
-        tracing::warn!(error = %error, project_id = %project_id, dept_id = %dept_id, "opportunity scan failed");
+    )
+}
+
+async fn auto_detect_and_alert(ctx: &ExecCtx<'_>, project_id: &str, dept_id: &str) {
+    monitoring_service(ctx)
+        .auto_detect_and_alert(project_id, Some(dept_id))
+        .await;
+}
+
+async fn trigger_opportunity_scan(ctx: &ExecCtx<'_>, project_id: &str, reason: &str) {
+    match monitoring_service(ctx)
+        .scan_opportunities(project_id, None)
+        .await
+    {
+        Ok(report) => {
+            if report.proposals_created > 0 || report.candidates_detected > 0 {
+                tracing::info!(
+                    project_id = %project_id,
+                    reason = %reason,
+                    candidates = report.candidates_detected,
+                    created = report.proposals_created,
+                    "opportunity scan completed"
+                );
+            }
+        }
+        Err(error) => {
+            tracing::warn!(
+                error = %error,
+                project_id = %project_id,
+                reason = %reason,
+                "opportunity scan failed"
+            );
+        }
     }
 }
 
@@ -1817,6 +1794,7 @@ async fn process_cross_department_impacts(
     }
 
     let cs = context_store(ctx);
+    let mut shared_context_saved = false;
 
     for impact in impacts {
         let context = SharedContext {
@@ -1839,6 +1817,7 @@ async fn process_cross_department_impacts(
             );
             continue;
         }
+        shared_context_saved = true;
 
         // Publish internal event
         ctx.event_bus
@@ -1866,6 +1845,10 @@ async fn process_cross_department_impacts(
             "affectedFiles": &context.relevant_files,
         });
         let _ = ctx.ws_tx.send(ws_impact.to_string());
+    }
+
+    if shared_context_saved {
+        trigger_opportunity_scan(ctx, project_id, "shared_context_saved").await;
     }
 }
 
@@ -1930,6 +1913,8 @@ async fn process_comms_messages(
     // 2. Create domain entities for each message
     let cs = context_store(ctx);
     let ps = proposal_store(ctx);
+    let mut shared_context_saved = false;
+    let mut approved_follow_up_created = false;
 
     for msg in &messages {
         match msg.message_type {
@@ -1947,6 +1932,8 @@ async fn process_comms_messages(
                 };
                 if let Err(e) = cs.save_context(&context).await {
                     tracing::error!(error = %e, "failed to save comms SharedContext");
+                } else {
+                    shared_context_saved = true;
                 }
             }
             scanner::CommsType::Propose => {
@@ -2071,6 +2058,8 @@ async fn process_comms_messages(
                                 .await
                             {
                                 Ok(tasks) => {
+                                    approved_follow_up_created =
+                                        approved_follow_up_created || !tasks.is_empty();
                                     tracing::info!(
                                         proposal_id = %proposal.id,
                                         tasks = tasks.len(),
@@ -2127,6 +2116,8 @@ async fn process_comms_messages(
                 };
                 if let Err(e) = cs.save_context(&context).await {
                     tracing::error!(error = %e, "failed to save comms suggest context");
+                } else {
+                    shared_context_saved = true;
                 }
             }
         }
@@ -2145,5 +2136,13 @@ async fn process_comms_messages(
             }
         }
         Err(e) => tracing::error!(error = %e, "failed to archive comms"),
+    }
+
+    if shared_context_saved {
+        trigger_opportunity_scan(ctx, project_id, "comms_shared_context").await;
+    }
+
+    if approved_follow_up_created {
+        trigger_opportunity_scan(ctx, project_id, "proposal_approved").await;
     }
 }

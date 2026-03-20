@@ -7,62 +7,28 @@ import {
   scanOpportunities,
 } from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
+import {
+  OPPORTUNITY_CATEGORY_LABELS,
+  OPPORTUNITY_EFFORT_LABELS,
+  OPPORTUNITY_IMPACT_COLORS,
+  formatPercent,
+  formatSignalMetric,
+  getProposalCategory,
+  getProposalConfidence,
+  getProposalEffort,
+  getProposalKind,
+  getProposalRisk,
+  getProposalTaskCount,
+} from "../model/opportunity-metadata";
 import type {
   DepartmentOverview,
-  EstimatedEffort,
-  Impact,
   OpportunitySignal,
   Proposal,
-  ProposalCategory,
-  ProposalKind,
 } from "@/shared/types/project-types";
 
 interface DevelopmentOpportunitiesPanelProps {
   projectId: string;
   departments: DepartmentOverview[];
-}
-
-const CATEGORY_LABELS: Record<ProposalCategory, string> = {
-  general: "General",
-  bugfix: "Bugfix",
-  test_gap: "Test Gap",
-  refactor: "Refactor",
-  docs: "Docs",
-  dependency: "Dependency",
-  performance: "Performance",
-  reliability: "Reliability",
-  cross_dept_follow_up: "Cross-Dept",
-  product_improvement: "Product",
-  ops_optimization: "Ops",
-};
-
-const IMPACT_COLORS: Record<Impact, string> = {
-  low: "#4caf50",
-  medium: "#2196f3",
-  high: "#ff9800",
-  critical: "#f44336",
-};
-
-const EFFORT_LABELS: Record<EstimatedEffort, string> = {
-  small: "Small",
-  medium: "Medium",
-  large: "Large",
-};
-
-function proposalKind(proposal: Proposal): ProposalKind {
-  return proposal.proposal_kind ?? "task";
-}
-
-function proposalCategory(proposal: Proposal): ProposalCategory {
-  return proposal.category ?? "general";
-}
-
-function proposalEffort(proposal: Proposal): EstimatedEffort {
-  return proposal.estimated_effort ?? "small";
-}
-
-function formatPercent(value: number | undefined): string {
-  return `${Math.round((value ?? 0) * 100)}%`;
 }
 
 function SignalPill({ signal }: { signal: OpportunitySignal }) {
@@ -85,7 +51,7 @@ function SignalPill({ signal }: { signal: OpportunitySignal }) {
           width: "7px",
           height: "7px",
           borderRadius: "999px",
-          background: IMPACT_COLORS[signal.severity],
+          background: OPPORTUNITY_IMPACT_COLORS[signal.severity],
         }}
       />
       {signal.signal_type}
@@ -102,10 +68,10 @@ function OpportunityCard({
   proposal: Proposal;
   departmentMap: Map<string, string>;
 }) {
-  const category = proposalCategory(proposal);
-  const effort = proposalEffort(proposal);
-  const confidence = proposal.confidence_score ?? 0;
-  const risk = proposal.risk_score ?? 0;
+  const category = getProposalCategory(proposal);
+  const effort = getProposalEffort(proposal);
+  const confidence = getProposalConfidence(proposal);
+  const risk = getProposalRisk(proposal);
   const targetNames = (proposal.target_department_ids ?? [])
     .map((id) => departmentMap.get(id) ?? id)
     .join(", ");
@@ -126,17 +92,17 @@ function OpportunityCard({
               style={{
                 fontSize: "11px",
                 fontWeight: 700,
-                color: IMPACT_COLORS[proposal.estimated_impact],
+                color: OPPORTUNITY_IMPACT_COLORS[proposal.estimated_impact],
                 textTransform: "uppercase",
               }}
             >
               {proposal.estimated_impact}
             </span>
             <span style={{ fontSize: "11px", color: "#94a3b8" }}>
-              {CATEGORY_LABELS[category]}
+              {OPPORTUNITY_CATEGORY_LABELS[category]}
             </span>
             <span style={{ fontSize: "11px", color: "#94a3b8" }}>
-              {EFFORT_LABELS[effort]}
+              {OPPORTUNITY_EFFORT_LABELS[effort]}
             </span>
           </div>
           <h4 style={{ margin: "6px 0 0 0", fontSize: "0.95rem" }}>{proposal.title}</h4>
@@ -160,7 +126,7 @@ function OpportunityCard({
       <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", fontSize: "12px", color: "#94a3b8" }}>
         <span>Confidence {formatPercent(confidence)}</span>
         <span>Risk {Math.round(risk * 100)}%</span>
-        <span>Tasks {String(proposal.suggested_task_count ?? 1)}</span>
+        <span>Tasks {String(getProposalTaskCount(proposal))}</span>
         {targetNames ? <span>Targets {targetNames}</span> : null}
       </div>
 
@@ -201,7 +167,7 @@ function SignalRow({
           style={{
             fontSize: "11px",
             fontWeight: 700,
-            color: IMPACT_COLORS[signal.severity],
+            color: OPPORTUNITY_IMPACT_COLORS[signal.severity],
             textTransform: "uppercase",
           }}
         >
@@ -210,9 +176,8 @@ function SignalRow({
         <span style={{ fontSize: "12px", color: "#e2e8f0" }}>{signal.summary}</span>
       </div>
       <div style={{ fontSize: "11px", color: "#94a3b8" }}>
-        {deptLabel} · {CATEGORY_LABELS[signal.suggested_category]}
-        {signal.metric_value !== undefined && signal.metric_value !== null ? ` · value ${signal.metric_value.toFixed(1)}` : ""}
-        {signal.threshold !== undefined && signal.threshold !== null ? ` / threshold ${signal.threshold.toFixed(1)}` : ""}
+        {deptLabel} · {OPPORTUNITY_CATEGORY_LABELS[signal.suggested_category]}
+        {formatSignalMetric(signal) ? ` · ${formatSignalMetric(signal)}` : ""}
       </div>
     </div>
   );
@@ -260,8 +225,8 @@ export function DevelopmentOpportunitiesPanel({
   });
 
   const opportunities = opportunitiesQuery.data ?? [];
-  const immediateActions = opportunities.filter((proposal) => proposalKind(proposal) === "task");
-  const epics = opportunities.filter((proposal) => proposalKind(proposal) === "epic");
+  const immediateActions = opportunities.filter((proposal) => getProposalKind(proposal) === "task");
+  const epics = opportunities.filter((proposal) => getProposalKind(proposal) === "epic");
   const signals = signalsQuery.data ?? [];
 
   return (

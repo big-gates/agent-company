@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useParams, Link, useNavigate } from "react-router-dom";
+import { useParams, Link } from "react-router-dom";
 import { useState } from "react";
 
 import {
@@ -10,17 +10,30 @@ import {
   listTasks,
   getAutonomyAudit,
 } from "@/shared/api/project-api";
-import type { AutonomyDecision } from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
 import type {
-  AutonomyLevel,
   Department,
   Impact,
-  Proposal,
   Task,
 } from "@/shared/types/project-types";
 import { PageShell } from "@/shared/ui/components/page-shell";
 import { usePageTitle } from "@/shared/ui/hooks/use-page-title";
+import {
+  OPPORTUNITY_CATEGORY_LABELS,
+  OPPORTUNITY_EFFORT_LABELS,
+  OPPORTUNITY_KIND_LABELS,
+  OPPORTUNITY_ORIGIN_LABELS,
+  buildProposalReviewSummary,
+  formatPercent,
+  formatSignalMetric,
+  getProposalCategory,
+  getProposalConfidence,
+  getProposalEffort,
+  getProposalKind,
+  getProposalOrigin,
+  getProposalRisk,
+  getProposalTaskCount,
+} from "../model/opportunity-metadata";
 
 const IMPACT_COLORS: Record<Impact, string> = {
   critical: "#d32f2f",
@@ -50,6 +63,66 @@ function formatTimestamp(iso: string | null): string {
   return new Date(iso).toLocaleString();
 }
 
+function MetaPill({
+  label,
+  tone = "neutral",
+}: {
+  label: string;
+  tone?: "neutral" | "accent" | "warning";
+}) {
+  const palette =
+    tone === "accent"
+      ? { color: "#1565c0", background: "#e3f2fd" }
+      : tone === "warning"
+        ? { color: "#b45309", background: "#fef3c7" }
+        : { color: "#94a3b8", background: "rgba(148, 163, 184, 0.12)" };
+
+  return (
+    <span
+      style={{
+        fontSize: "0.6875rem",
+        fontWeight: 600,
+        padding: "2px 8px",
+        borderRadius: "999px",
+        color: palette.color,
+        background: palette.background,
+      }}
+    >
+      {label}
+    </span>
+  );
+}
+
+function SummaryMetric({
+  label,
+  value,
+}: {
+  label: string;
+  value: string;
+}) {
+  return (
+    <div
+      style={{
+        padding: "10px 12px",
+        borderRadius: "8px",
+        background: "rgba(255,255,255,0.04)",
+      }}
+    >
+      <strong
+        style={{
+          display: "block",
+          fontSize: "0.75rem",
+          color: "var(--ac-ref-color-slate400, #94a3b8)",
+          marginBottom: "4px",
+        }}
+      >
+        {label}
+      </strong>
+      <span style={{ fontSize: "0.9375rem" }}>{value}</span>
+    </div>
+  );
+}
+
 export function ProposalDetailPage() {
   const { projectId, proposalId } = useParams<{
     projectId: string;
@@ -58,7 +131,6 @@ export function ProposalDetailPage() {
   const safeProjectId = projectId ?? "";
   const safeProposalId = proposalId ?? "";
   const queryClient = useQueryClient();
-  const navigate = useNavigate();
   const [comment, setComment] = useState("");
 
   usePageTitle("Proposal Detail");
@@ -105,6 +177,12 @@ export function ProposalDetailPage() {
       void queryClient.invalidateQueries({
         queryKey: projectQueryKeys.dashboard.summary(safeProjectId),
       });
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.opportunities.all(safeProjectId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.opportunities.signals(safeProjectId),
+      });
     },
   });
 
@@ -116,6 +194,12 @@ export function ProposalDetailPage() {
       });
       void queryClient.invalidateQueries({
         queryKey: projectQueryKeys.dashboard.summary(safeProjectId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.opportunities.all(safeProjectId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.opportunities.signals(safeProjectId),
       });
     },
   });
@@ -168,6 +252,13 @@ export function ProposalDetailPage() {
   const proposalTasks = relatedTasks.filter(
     (t) => t.proposal_id === proposal.id,
   );
+  const proposalKind = getProposalKind(proposal);
+  const proposalCategory = getProposalCategory(proposal);
+  const proposalOrigin = getProposalOrigin(proposal);
+  const proposalEffort = getProposalEffort(proposal);
+  const proposalConfidence = getProposalConfidence(proposal);
+  const proposalRisk = getProposalRisk(proposal);
+  const proposalSignals = proposal.source_signals ?? [];
 
   return (
     <PageShell
@@ -184,7 +275,6 @@ export function ProposalDetailPage() {
         </div>
       }
     >
-      {/* Header */}
       <div className="section-card" style={{ marginBottom: "16px" }}>
         <div
           style={{
@@ -192,6 +282,7 @@ export function ProposalDetailPage() {
             alignItems: "center",
             gap: "12px",
             marginBottom: "16px",
+            flexWrap: "wrap",
           }}
         >
           <span
@@ -220,19 +311,14 @@ export function ProposalDetailPage() {
           >
             {proposal.status}
           </span>
+          <MetaPill label={OPPORTUNITY_KIND_LABELS[proposalKind]} />
+          <MetaPill label={OPPORTUNITY_CATEGORY_LABELS[proposalCategory]} />
+          <MetaPill label={OPPORTUNITY_ORIGIN_LABELS[proposalOrigin]} />
+          <MetaPill label={OPPORTUNITY_EFFORT_LABELS[proposalEffort]} />
+          {proposal.cli_enriched ? <MetaPill label="CLI Enriched" tone="accent" /> : null}
+          {proposal.requires_user_review ? <MetaPill label="Review Required" tone="warning" /> : null}
           {proposal.user_comment?.startsWith("Auto-approved") ? (
-            <span
-              style={{
-                fontSize: "0.6875rem",
-                fontWeight: 600,
-                padding: "2px 8px",
-                borderRadius: "4px",
-                backgroundColor: "#e3f2fd",
-                color: "#1565c0",
-              }}
-            >
-              Auto-approved
-            </span>
+            <MetaPill label="Auto-approved" tone="accent" />
           ) : null}
         </div>
 
@@ -274,6 +360,94 @@ export function ProposalDetailPage() {
             >
               {proposal.reason}
             </p>
+          </div>
+        ) : null}
+
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))",
+            gap: "12px",
+            marginBottom: "12px",
+          }}
+        >
+          <SummaryMetric label="Confidence" value={formatPercent(proposalConfidence)} />
+          <SummaryMetric label="Risk" value={formatPercent(proposalRisk)} />
+          <SummaryMetric label="Suggested Tasks" value={String(getProposalTaskCount(proposal))} />
+          <SummaryMetric label="Review Summary" value={buildProposalReviewSummary(proposal)} />
+        </div>
+
+        {proposal.execution_plan_summary ? (
+          <div
+            style={{
+              padding: "10px 14px",
+              borderRadius: "8px",
+              backgroundColor: "rgba(255,255,255,0.04)",
+              marginBottom: "12px",
+            }}
+          >
+            <strong
+              style={{
+                fontSize: "0.75rem",
+                color: "var(--ac-ref-color-slate400, #94a3b8)",
+                textTransform: "uppercase",
+              }}
+            >
+              Execution Plan Summary
+            </strong>
+            <p style={{ margin: "4px 0 0 0", fontSize: "0.875rem", lineHeight: 1.6 }}>
+              {proposal.execution_plan_summary}
+            </p>
+          </div>
+        ) : null}
+
+        {proposalSignals.length > 0 ? (
+          <div
+            style={{
+              padding: "10px 14px",
+              borderRadius: "8px",
+              backgroundColor: "rgba(255,255,255,0.04)",
+              marginBottom: "12px",
+            }}
+          >
+            <strong
+              style={{
+                fontSize: "0.75rem",
+                color: "var(--ac-ref-color-slate400, #94a3b8)",
+                textTransform: "uppercase",
+              }}
+            >
+              Detection Signals
+            </strong>
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginTop: "8px" }}>
+              {proposalSignals.map((signal, index) => (
+                <div
+                  key={`${signal.signal_type}-${signal.summary}-${index}`}
+                  style={{
+                    padding: "10px 12px",
+                    borderRadius: "8px",
+                    background: "rgba(148, 163, 184, 0.08)",
+                  }}
+                >
+                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", marginBottom: "4px" }}>
+                    <span
+                      style={{
+                        fontSize: "0.6875rem",
+                        fontWeight: 700,
+                        color: IMPACT_COLORS[signal.severity],
+                        textTransform: "uppercase",
+                      }}
+                    >
+                      {signal.severity}
+                    </span>
+                    <MetaPill label={signal.signal_type} />
+                    <MetaPill label={OPPORTUNITY_CATEGORY_LABELS[signal.suggested_category]} />
+                    {formatSignalMetric(signal) ? <MetaPill label={formatSignalMetric(signal) ?? ""} /> : null}
+                  </div>
+                  <div style={{ fontSize: "0.8125rem", lineHeight: 1.5 }}>{signal.summary}</div>
+                </div>
+              ))}
+            </div>
           </div>
         ) : null}
 
@@ -407,6 +581,21 @@ export function ProposalDetailPage() {
       {proposal.status === "pending" ? (
         <div className="section-card" style={{ marginBottom: "16px" }}>
           <h3 style={{ margin: "0 0 12px 0" }}>Review</h3>
+          <div
+            style={{
+              padding: "10px 12px",
+              borderRadius: "8px",
+              background: "rgba(255,255,255,0.04)",
+              marginBottom: "12px",
+              fontSize: "0.8125rem",
+              color: "var(--ac-ref-color-slate400, #94a3b8)",
+            }}
+          >
+            Approval will create {String(getProposalTaskCount(proposal))} executable task(s).
+            {proposal.target_department_ids.length > 0
+              ? ` Targets: ${proposal.target_department_ids.join(", ")}`
+              : ""}
+          </div>
           <textarea
             placeholder="Add a comment (optional)"
             value={comment}
