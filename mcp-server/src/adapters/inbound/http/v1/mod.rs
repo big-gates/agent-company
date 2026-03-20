@@ -20,16 +20,15 @@ use crate::{
         workflow_template_store::WorkflowTemplateStore,
     },
     application::dto::project::{
-        AgentListResponse, AgentOverviewDto, AgentResponse, AlertListResponse, AlertsQuery,
-        ApproveProposalRequest, ApproveProposalResponse, ChatRequest, ChatResponse,
+        AgentListResponse, AgentOverviewDto, AgentResponse, AgentWorkloadEntry, AlertListResponse,
+        AlertsQuery, ApproveProposalRequest, ApproveProposalResponse, ChatRequest, ChatResponse,
         CommsListResponse, CreateAgentRequest, CreateDepartmentRequest, CreateProjectRequest,
         CreateTaskRequest, CreateWorkflowTemplateRequest, DashboardProjectInfo,
-        AgentWorkloadEntry, DashboardSummaryResponse, DeadlockResponse,
-        DepartmentListResponse, DepartmentOverviewDto,
-        DepartmentResponse, DepartmentWorkloadResponse, EnrichedTaskDto,
-        ExecuteWorkflowRequest, ExecuteWorkflowResponse,
-        HealthReportsQuery, ProjectListResponse, ProjectResponse,
-        ProjectStats, ProjectSummary, ProjectTaskListResponse, ProjectTasksQuery,
+        DashboardSummaryResponse, DeadlockResponse, DepartmentListResponse, DepartmentOverviewDto,
+        DepartmentResponse, DepartmentWorkloadResponse, EnrichedTaskDto, ExecuteWorkflowRequest,
+        ExecuteWorkflowResponse, HealthReportsQuery, OpportunityListResponse,
+        OpportunityScanResponse, OpportunitySignalListResponse, ProjectListResponse,
+        ProjectResponse, ProjectStats, ProjectSummary, ProjectTaskListResponse, ProjectTasksQuery,
         ProposalListResponse, TaskAssignment, TaskListResponse, TaskRespondRequest,
         UpdateAgentRequest, UpdateDepartmentRequest, UpdateProjectRequest,
         WorkflowTemplateListResponse,
@@ -68,6 +67,7 @@ fn project_routes() -> Router<AppState> {
         .nest("/{project_id}/departments", department_routes())
         .route("/{project_id}/tasks", get(list_project_tasks))
         .nest("/{project_id}/proposals", proposal_routes())
+        .nest("/{project_id}/opportunities", opportunity_routes())
         .nest("/{project_id}/dashboard", dashboard_routes())
         .nest("/{project_id}/learning", learning_routes())
         .route("/{project_id}/execution/start", post(start_execution))
@@ -156,10 +156,7 @@ fn project_routes() -> Router<AppState> {
             "/{project_id}/shadow/recommendations/{rec_id}/dismiss",
             post(dismiss_shadow_recommendation),
         )
-        .route(
-            "/{project_id}/providers/health",
-            get(get_provider_health),
-        )
+        .route("/{project_id}/providers/health", get(get_provider_health))
         .route(
             "/{project_id}/providers/health/check",
             post(trigger_health_check),
@@ -168,10 +165,7 @@ fn project_routes() -> Router<AppState> {
             "/{project_id}/providers/{provider_name}/reset-circuit",
             post(reset_provider_circuit),
         )
-        .route(
-            "/{project_id}/model-routing",
-            get(get_model_routing),
-        )
+        .route("/{project_id}/model-routing", get(get_model_routing))
         .route(
             "/{project_id}/model-routing/{category}",
             axum::routing::put(upsert_model_routing).delete(delete_model_routing),
@@ -201,10 +195,7 @@ fn project_routes() -> Router<AppState> {
             "/{project_id}/experiments/{experiment_id}/auto-promote",
             post(toggle_auto_promote),
         )
-        .route(
-            "/{project_id}/budget",
-            get(get_budget).put(update_budget),
-        )
+        .route("/{project_id}/budget", get(get_budget).put(update_budget))
         .route(
             "/{project_id}/departments/{dept_id}/budget",
             get(get_department_budget),
@@ -231,10 +222,7 @@ fn project_routes() -> Router<AppState> {
             get(get_routing_decisions),
         )
         // Cost estimation
-        .route(
-            "/{project_id}/costs/estimate",
-            get(get_cost_estimate),
-        )
+        .route("/{project_id}/costs/estimate", get(get_cost_estimate))
         // Operations summary
         .route(
             "/{project_id}/operations/summary",
@@ -255,10 +243,7 @@ fn project_routes() -> Router<AppState> {
             "/{project_id}/alerts/{alert_id}/acknowledge",
             post(acknowledge_alert),
         )
-        .route(
-            "/{project_id}/alerts/detect",
-            post(run_anomaly_detection),
-        )
+        .route("/{project_id}/alerts/detect", post(run_anomaly_detection))
         // Workflow templates
         .route(
             "/{project_id}/workflow-templates",
@@ -349,6 +334,13 @@ fn proposal_routes() -> Router<AppState> {
         .route("/{proposal_id}", get(get_proposal))
         .route("/{proposal_id}/approve", post(approve_proposal))
         .route("/{proposal_id}/reject", post(reject_proposal))
+}
+
+fn opportunity_routes() -> Router<AppState> {
+    Router::new()
+        .route("/", get(list_opportunities))
+        .route("/scan", post(scan_opportunities))
+        .route("/signals", get(list_opportunity_signals))
 }
 
 fn dashboard_routes() -> Router<AppState> {
@@ -1165,6 +1157,39 @@ async fn get_proposal(
     }
 }
 
+async fn list_opportunities(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let opportunities = state
+        .project_service
+        .list_opportunities(&project_id)
+        .await?;
+    Ok(Json(OpportunityListResponse { opportunities }))
+}
+
+async fn scan_opportunities(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let report = state
+        .project_service
+        .scan_opportunities(&project_id, None)
+        .await?;
+    Ok(Json(OpportunityScanResponse::from(report)))
+}
+
+async fn list_opportunity_signals(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let signals = state
+        .project_service
+        .list_opportunity_signals(&project_id, None)
+        .await?;
+    Ok(Json(OpportunitySignalListResponse { signals }))
+}
+
 async fn approve_proposal(
     State(state): State<AppState>,
     Path((project_id, proposal_id)): Path<(String, String)>,
@@ -1664,7 +1689,13 @@ async fn update_episode_feedback(
     let episode = state
         .project_service
         .learning()
-        .update_episode_feedback(&project_id, &dept_id, &episode_id, body.patch_accepted, body.reason)
+        .update_episode_feedback(
+            &project_id,
+            &dept_id,
+            &episode_id,
+            body.patch_accepted,
+            body.reason,
+        )
         .await?;
     Ok(Json(json!({ "episode": episode })))
 }
@@ -1729,22 +1760,24 @@ async fn execution_history(
 // ---------------------------------------------------------------------------
 
 async fn run_patrol(
+    State(state): State<AppState>,
     Path((project_id, dept_id)): Path<(String, String)>,
 ) -> Result<impl IntoResponse, AppError> {
-    let base = default_base_dir();
-    let registry = std::sync::Arc::new(crate::application::ports::tool_provider_registry::ToolProviderRegistry::new());
-    let service = crate::infrastructure::project_service::ProjectService::new(base, registry);
-    let result = service.run_patrol(&project_id, &dept_id).await?;
+    let result = state
+        .project_service
+        .run_patrol(&project_id, &dept_id)
+        .await?;
     Ok(Json(result))
 }
 
 async fn list_shared_contexts(
+    State(state): State<AppState>,
     Path(project_id): Path<String>,
 ) -> Result<impl IntoResponse, AppError> {
-    let base = default_base_dir();
-    let registry = std::sync::Arc::new(crate::application::ports::tool_provider_registry::ToolProviderRegistry::new());
-    let service = crate::infrastructure::project_service::ProjectService::new(base, registry);
-    let contexts = service.list_shared_contexts(&project_id).await?;
+    let contexts = state
+        .project_service
+        .list_shared_contexts(&project_id)
+        .await?;
     Ok(Json(json!({ "contexts": contexts })))
 }
 
@@ -1896,12 +1929,8 @@ async fn get_autonomy_audit(
     Query(query): Query<AuditQuery>,
 ) -> impl IntoResponse {
     let base_dir = state.project_service.base_dir();
-    match crate::infrastructure::autonomy_audit::read_decisions(
-        base_dir,
-        &project_id,
-        query.limit,
-    )
-    .await
+    match crate::infrastructure::autonomy_audit::read_decisions(base_dir, &project_id, query.limit)
+        .await
     {
         Ok(decisions) => (StatusCode::OK, Json(json!({ "decisions": decisions }))).into_response(),
         Err(e) => (
@@ -2339,21 +2368,22 @@ async fn get_shadow_recommendations(Path(project_id): Path<String>) -> impl Into
     let base = default_base_dir();
 
     // Read shadow results and current routing
-    let results = match crate::application::usecases::task_execution::shadow_executor::read_shadow_results(
-        &base,
-        &project_id,
-    )
-    .await
-    {
-        Ok(r) => r,
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": format!("{e}") })),
-            )
-                .into_response();
-        }
-    };
+    let results =
+        match crate::application::usecases::task_execution::shadow_executor::read_shadow_results(
+            &base,
+            &project_id,
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("{e}") })),
+                )
+                    .into_response();
+            }
+        };
 
     let store = ProjectStore::new(base.clone());
     let routing = match store.get_project(&project_id).await {
@@ -2367,11 +2397,13 @@ async fn get_shadow_recommendations(Path(project_id): Path<String>) -> impl Into
     );
 
     // Merge with existing (preserve Applied/Dismissed statuses)
-    let existing = crate::application::usecases::task_execution::routing_recommendation::read_recommendations(
-        &base, &project_id,
-    )
-    .await
-    .unwrap_or_default();
+    let existing =
+        crate::application::usecases::task_execution::routing_recommendation::read_recommendations(
+            &base,
+            &project_id,
+        )
+        .await
+        .unwrap_or_default();
 
     let mut merged = Vec::new();
     for rec in &new_recs {
@@ -2395,10 +2427,13 @@ async fn get_shadow_recommendations(Path(project_id): Path<String>) -> impl Into
         }
     }
 
-    let _ = crate::application::usecases::task_execution::routing_recommendation::save_recommendations(
-        &base, &project_id, &merged,
-    )
-    .await;
+    let _ =
+        crate::application::usecases::task_execution::routing_recommendation::save_recommendations(
+            &base,
+            &project_id,
+            &merged,
+        )
+        .await;
 
     (StatusCode::OK, Json(json!({ "recommendations": merged }))).into_response()
 }
@@ -2455,14 +2490,22 @@ async fn apply_shadow_recommendation(
                 &base, &project_id, &rec.id,
                 crate::application::usecases::task_execution::routing_recommendation::RecommendationStatus::Applied,
             ).await;
-            (StatusCode::OK, Json(json!({ "status": "applied", "recommendation": rec }))).into_response()
+            (
+                StatusCode::OK,
+                Json(json!({ "status": "applied", "recommendation": rec })),
+            )
+                .into_response()
         }
-        Ok(None) => {
-            (StatusCode::NOT_FOUND, Json(json!({ "error": "Project not found" }))).into_response()
-        }
-        Err(e) => {
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("{e}") }))).into_response()
-        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Project not found" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("{e}") })),
+        )
+            .into_response(),
     }
 }
 
@@ -2493,9 +2536,7 @@ async fn dismiss_shadow_recommendation(
     }
 }
 
-async fn promote_shadow(
-    Path((project_id, category)): Path<(String, String)>,
-) -> impl IntoResponse {
+async fn promote_shadow(Path((project_id, category)): Path<(String, String)>) -> impl IntoResponse {
     let base = default_base_dir();
     let store = ProjectStore::new(base);
     match store.get_project(&project_id).await {
@@ -2554,9 +2595,21 @@ async fn get_provider_health(
     State(state): State<AppState>,
 ) -> impl IntoResponse {
     let _ = project_id;
-    let statuses = state.project_service.health_checker().get_all_statuses().await;
-    let circuit_breaker = state.project_service.health_checker().get_circuit_statuses().await;
-    (StatusCode::OK, Json(json!({ "statuses": statuses, "circuit_breaker": circuit_breaker }))).into_response()
+    let statuses = state
+        .project_service
+        .health_checker()
+        .get_all_statuses()
+        .await;
+    let circuit_breaker = state
+        .project_service
+        .health_checker()
+        .get_circuit_statuses()
+        .await;
+    (
+        StatusCode::OK,
+        Json(json!({ "statuses": statuses, "circuit_breaker": circuit_breaker })),
+    )
+        .into_response()
 }
 
 async fn trigger_health_check(
@@ -2565,7 +2618,11 @@ async fn trigger_health_check(
 ) -> impl IntoResponse {
     let _ = project_id;
     state.project_service.health_checker().check_all().await;
-    let statuses = state.project_service.health_checker().get_all_statuses().await;
+    let statuses = state
+        .project_service
+        .health_checker()
+        .get_all_statuses()
+        .await;
     (StatusCode::OK, Json(json!({ "statuses": statuses }))).into_response()
 }
 
@@ -2574,14 +2631,20 @@ async fn reset_provider_circuit(
     State(state): State<AppState>,
 ) -> impl IntoResponse {
     let _ = project_id;
-    state.project_service.health_checker().reset_circuit(&provider_name).await;
-    let statuses = state.project_service.health_checker().get_circuit_statuses().await;
+    state
+        .project_service
+        .health_checker()
+        .reset_circuit(&provider_name)
+        .await;
+    let statuses = state
+        .project_service
+        .health_checker()
+        .get_circuit_statuses()
+        .await;
     (StatusCode::OK, Json(json!({ "message": format!("Circuit for '{}' reset to Closed", provider_name), "circuit_breaker": statuses }))).into_response()
 }
 
-async fn get_model_routing(
-    Path(project_id): Path<String>,
-) -> impl IntoResponse {
+async fn get_model_routing(Path(project_id): Path<String>) -> impl IntoResponse {
     let base = default_base_dir();
     let store = ProjectStore::new(base);
     match store.get_project(&project_id).await {
@@ -2676,21 +2739,26 @@ async fn delete_model_routing(
 // Integration Plugin API
 // ---------------------------------------------------------------------------
 
-async fn list_integration_catalog(
-    Path(_project_id): Path<String>,
-) -> impl IntoResponse {
+async fn list_integration_catalog(Path(_project_id): Path<String>) -> impl IntoResponse {
     let catalog = crate::domain::project::integration::integration_catalog();
     (StatusCode::OK, Json(json!({ "catalog": catalog }))).into_response()
 }
 
-async fn list_integrations(
-    Path(project_id): Path<String>,
-) -> impl IntoResponse {
+async fn list_integrations(Path(project_id): Path<String>) -> impl IntoResponse {
     let base = default_base_dir();
-    let store = crate::adapters::outbound::persistence::integration_store::IntegrationStore::new(base);
+    let store =
+        crate::adapters::outbound::persistence::integration_store::IntegrationStore::new(base);
     match store.list_integrations(&project_id).await {
-        Ok(integrations) => (StatusCode::OK, Json(json!({ "integrations": integrations }))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("{e}") }))).into_response(),
+        Ok(integrations) => (
+            StatusCode::OK,
+            Json(json!({ "integrations": integrations })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("{e}") })),
+        )
+            .into_response(),
     }
 }
 
@@ -2698,11 +2766,20 @@ async fn get_integration(
     Path((project_id, integration_id)): Path<(String, String)>,
 ) -> impl IntoResponse {
     let base = default_base_dir();
-    let store = crate::adapters::outbound::persistence::integration_store::IntegrationStore::new(base);
+    let store =
+        crate::adapters::outbound::persistence::integration_store::IntegrationStore::new(base);
     match store.get_integration(&project_id, &integration_id).await {
         Ok(Some(integration)) => (StatusCode::OK, Json(json!(integration))).into_response(),
-        Ok(None) => (StatusCode::NOT_FOUND, Json(json!({ "error": "Integration not found" }))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("{e}") }))).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Integration not found" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("{e}") })),
+        )
+            .into_response(),
     }
 }
 
@@ -2741,7 +2818,15 @@ async fn install_integration(
 
     let now = chrono::Utc::now();
     let integration = Integration {
-        id: format!("int-{}-{}", kind.as_str(), uuid::Uuid::new_v4().to_string().split('-').next().unwrap_or("x")),
+        id: format!(
+            "int-{}-{}",
+            kind.as_str(),
+            uuid::Uuid::new_v4()
+                .to_string()
+                .split('-')
+                .next()
+                .unwrap_or("x")
+        ),
         project_id: project_id.clone(),
         kind: kind.clone(),
         display_name,
@@ -2757,9 +2842,14 @@ async fn install_integration(
     };
 
     let base = default_base_dir();
-    let store = crate::adapters::outbound::persistence::integration_store::IntegrationStore::new(base);
+    let store =
+        crate::adapters::outbound::persistence::integration_store::IntegrationStore::new(base);
     if let Err(e) = store.save_integration(&integration).await {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("{e}") }))).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("{e}") })),
+        )
+            .into_response();
     }
 
     // Auto-start GitHub polling if GitHub integration with config
@@ -2784,12 +2874,25 @@ async fn update_integration(
     Json(req): Json<UpdateIntegrationRequest>,
 ) -> impl IntoResponse {
     let base = default_base_dir();
-    let store = crate::adapters::outbound::persistence::integration_store::IntegrationStore::new(base);
+    let store =
+        crate::adapters::outbound::persistence::integration_store::IntegrationStore::new(base);
 
     let mut integration = match store.get_integration(&project_id, &integration_id).await {
         Ok(Some(i)) => i,
-        Ok(None) => return (StatusCode::NOT_FOUND, Json(json!({ "error": "Integration not found" }))).into_response(),
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("{e}") }))).into_response(),
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "Integration not found" })),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("{e}") })),
+            )
+                .into_response();
+        }
     };
 
     if let Some(config) = req.config {
@@ -2801,7 +2904,11 @@ async fn update_integration(
     integration.updated_at = chrono::Utc::now();
 
     if let Err(e) = store.save_integration(&integration).await {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("{e}") }))).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("{e}") })),
+        )
+            .into_response();
     }
 
     // Re-start GitHub polling if config updated
@@ -2818,12 +2925,25 @@ async fn uninstall_integration(
     Path((project_id, integration_id)): Path<(String, String)>,
 ) -> impl IntoResponse {
     let base = default_base_dir();
-    let store = crate::adapters::outbound::persistence::integration_store::IntegrationStore::new(base);
+    let store =
+        crate::adapters::outbound::persistence::integration_store::IntegrationStore::new(base);
 
     match store.delete_integration(&project_id, &integration_id).await {
-        Ok(true) => (StatusCode::OK, Json(json!({ "status": "uninstalled", "integration_id": integration_id }))).into_response(),
-        Ok(false) => (StatusCode::NOT_FOUND, Json(json!({ "error": "Integration not found" }))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("{e}") }))).into_response(),
+        Ok(true) => (
+            StatusCode::OK,
+            Json(json!({ "status": "uninstalled", "integration_id": integration_id })),
+        )
+            .into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Integration not found" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("{e}") })),
+        )
+            .into_response(),
     }
 }
 
@@ -2832,12 +2952,25 @@ async fn activate_integration(
     Path((project_id, integration_id)): Path<(String, String)>,
 ) -> impl IntoResponse {
     let base = default_base_dir();
-    let store = crate::adapters::outbound::persistence::integration_store::IntegrationStore::new(base);
+    let store =
+        crate::adapters::outbound::persistence::integration_store::IntegrationStore::new(base);
 
     let mut integration = match store.get_integration(&project_id, &integration_id).await {
         Ok(Some(i)) => i,
-        Ok(None) => return (StatusCode::NOT_FOUND, Json(json!({ "error": "Integration not found" }))).into_response(),
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("{e}") }))).into_response(),
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "Integration not found" })),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("{e}") })),
+            )
+                .into_response();
+        }
     };
 
     integration.status = crate::domain::project::integration::IntegrationStatus::Active;
@@ -2845,7 +2978,11 @@ async fn activate_integration(
     integration.updated_at = chrono::Utc::now();
 
     if let Err(e) = store.save_integration(&integration).await {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("{e}") }))).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("{e}") })),
+        )
+            .into_response();
     }
 
     // Start side effects
@@ -2860,27 +2997,50 @@ async fn pause_integration(
     Path((project_id, integration_id)): Path<(String, String)>,
 ) -> impl IntoResponse {
     let base = default_base_dir();
-    let store = crate::adapters::outbound::persistence::integration_store::IntegrationStore::new(base);
+    let store =
+        crate::adapters::outbound::persistence::integration_store::IntegrationStore::new(base);
 
     let mut integration = match store.get_integration(&project_id, &integration_id).await {
         Ok(Some(i)) => i,
-        Ok(None) => return (StatusCode::NOT_FOUND, Json(json!({ "error": "Integration not found" }))).into_response(),
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("{e}") }))).into_response(),
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "Integration not found" })),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("{e}") })),
+            )
+                .into_response();
+        }
     };
 
     integration.status = crate::domain::project::integration::IntegrationStatus::Paused;
     integration.updated_at = chrono::Utc::now();
 
     if let Err(e) = store.save_integration(&integration).await {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("{e}") }))).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("{e}") })),
+        )
+            .into_response();
     }
 
     (StatusCode::OK, Json(json!(integration))).into_response()
 }
 
 /// Helper: convert integration config JSON into GitHubConfig and start polling.
-async fn start_github_from_integration(state: &AppState, project_id: &str, config: &serde_json::Value) {
-    if let Ok(gh_config) = serde_json::from_value::<crate::domain::project::entities::GitHubConfig>(config.clone()) {
+async fn start_github_from_integration(
+    state: &AppState,
+    project_id: &str,
+    config: &serde_json::Value,
+) {
+    if let Ok(gh_config) =
+        serde_json::from_value::<crate::domain::project::entities::GitHubConfig>(config.clone())
+    {
         // Also save into project settings for backward compatibility
         let base = default_base_dir();
         let pstore = ProjectStore::new(base);
@@ -3009,7 +3169,10 @@ async fn create_experiment(
     )
     .await
     {
-        Ok(()) => (StatusCode::CREATED, Json(json!({ "experiment": experiment }))),
+        Ok(()) => (
+            StatusCode::CREATED,
+            Json(json!({ "experiment": experiment })),
+        ),
         Err(e) => {
             error!("create experiment: {e}");
             (
@@ -3026,7 +3189,13 @@ async fn get_experiment_detail(
 ) -> impl IntoResponse {
     use crate::application::usecases::task_execution::ab_experiment;
 
-    match ab_experiment::get_experiment(state.project_service.base_dir(), &project_id, &experiment_id).await {
+    match ab_experiment::get_experiment(
+        state.project_service.base_dir(),
+        &project_id,
+        &experiment_id,
+    )
+    .await
+    {
         Ok(Some(mut exp)) => {
             // Recompute metrics on read
             let _ = ab_experiment::recompute_metrics(
@@ -3038,17 +3207,25 @@ async fn get_experiment_detail(
             {
                 let total_samples = exp.metrics.total_tasks;
                 let min_required: u64 = 60;
-                let progress_pct = ((total_samples as f64 / min_required as f64) * 100.0).min(100.0);
-                let estimated_remaining = if total_samples < min_required { min_required - total_samples } else { 0 };
-                (StatusCode::OK, Json(json!({
-                    "experiment": exp,
-                    "progress": {
-                        "total_samples": total_samples,
-                        "min_required": min_required,
-                        "progress_pct": progress_pct,
-                        "estimated_remaining": estimated_remaining,
-                    }
-                })))
+                let progress_pct =
+                    ((total_samples as f64 / min_required as f64) * 100.0).min(100.0);
+                let estimated_remaining = if total_samples < min_required {
+                    min_required - total_samples
+                } else {
+                    0
+                };
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "experiment": exp,
+                        "progress": {
+                            "total_samples": total_samples,
+                            "min_required": min_required,
+                            "progress_pct": progress_pct,
+                            "estimated_remaining": estimated_remaining,
+                        }
+                    })),
+                )
             }
         }
         Ok(None) => (
@@ -3071,11 +3248,23 @@ async fn start_experiment(
 ) -> impl IntoResponse {
     use crate::application::usecases::task_execution::ab_experiment;
 
-    match ab_experiment::get_experiment(state.project_service.base_dir(), &project_id, &experiment_id).await {
+    match ab_experiment::get_experiment(
+        state.project_service.base_dir(),
+        &project_id,
+        &experiment_id,
+    )
+    .await
+    {
         Ok(Some(mut exp)) => {
             exp.status = ab_experiment::ExperimentStatus::Running;
             exp.started_at = Some(Utc::now());
-            match ab_experiment::save_experiment(state.project_service.base_dir(), &project_id, &exp).await {
+            match ab_experiment::save_experiment(
+                state.project_service.base_dir(),
+                &project_id,
+                &exp,
+            )
+            .await
+            {
                 Ok(()) => (StatusCode::OK, Json(json!({ "experiment": exp }))),
                 Err(e) => (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -3100,7 +3289,13 @@ async fn stop_experiment(
 ) -> impl IntoResponse {
     use crate::application::usecases::task_execution::ab_experiment;
 
-    match ab_experiment::get_experiment(state.project_service.base_dir(), &project_id, &experiment_id).await {
+    match ab_experiment::get_experiment(
+        state.project_service.base_dir(),
+        &project_id,
+        &experiment_id,
+    )
+    .await
+    {
         Ok(Some(mut exp)) => {
             exp.status = ab_experiment::ExperimentStatus::Completed;
             exp.completed_at = Some(Utc::now());
@@ -3110,7 +3305,13 @@ async fn stop_experiment(
                 &mut exp,
             )
             .await;
-            match ab_experiment::save_experiment(state.project_service.base_dir(), &project_id, &exp).await {
+            match ab_experiment::save_experiment(
+                state.project_service.base_dir(),
+                &project_id,
+                &exp,
+            )
+            .await
+            {
                 Ok(()) => (StatusCode::OK, Json(json!({ "experiment": exp }))),
                 Err(e) => (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -3174,7 +3375,12 @@ async fn get_routing_analytics(
     Path(project_id): Path<String>,
 ) -> impl IntoResponse {
     // Use cost tracker's by_model breakdown for analytics
-    match state.project_service.cost_tracker().get_by_model(&project_id).await {
+    match state
+        .project_service
+        .cost_tracker()
+        .get_by_model(&project_id)
+        .await
+    {
         Ok(by_model) => {
             let analytics: Vec<serde_json::Value> = by_model
                 .into_iter()
@@ -3207,10 +3413,22 @@ async fn toggle_auto_promote(
 ) -> impl IntoResponse {
     use crate::application::usecases::task_execution::ab_experiment;
 
-    match ab_experiment::get_experiment(state.project_service.base_dir(), &project_id, &experiment_id).await {
+    match ab_experiment::get_experiment(
+        state.project_service.base_dir(),
+        &project_id,
+        &experiment_id,
+    )
+    .await
+    {
         Ok(Some(mut exp)) => {
             exp.auto_promote = !exp.auto_promote;
-            match ab_experiment::save_experiment(state.project_service.base_dir(), &project_id, &exp).await {
+            match ab_experiment::save_experiment(
+                state.project_service.base_dir(),
+                &project_id,
+                &exp,
+            )
+            .await
+            {
                 Ok(()) => (StatusCode::OK, Json(json!({ "experiment": exp }))),
                 Err(e) => (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -3237,7 +3455,12 @@ async fn get_budget(
     match store.get_project(&project_id).await {
         Ok(Some(project)) => {
             let budget_config = project.settings.budget_config.clone().unwrap_or_default();
-            match state.project_service.cost_tracker().check_budget(&project_id, &budget_config).await {
+            match state
+                .project_service
+                .cost_tracker()
+                .check_budget(&project_id, &budget_config)
+                .await
+            {
                 Ok(status) => (
                     StatusCode::OK,
                     Json(json!({
@@ -3275,7 +3498,12 @@ async fn update_budget(
             match store.save_project(&project).await {
                 Ok(()) => {
                     let budget_config = project.settings.budget_config.clone().unwrap_or_default();
-                    match state.project_service.cost_tracker().check_budget(&project_id, &budget_config).await {
+                    match state
+                        .project_service
+                        .cost_tracker()
+                        .check_budget(&project_id, &budget_config)
+                        .await
+                    {
                         Ok(status) => (
                             StatusCode::OK,
                             Json(json!({
@@ -3352,7 +3580,9 @@ async fn rollback_recommendation(
         }
     };
 
-    let record = records.iter().find(|r| r.recommendation_id == rec_id && r.reverted_at.is_none());
+    let record = records
+        .iter()
+        .find(|r| r.recommendation_id == rec_id && r.reverted_at.is_none());
     let Some(record) = record else {
         return (
             StatusCode::NOT_FOUND,
@@ -3371,7 +3601,13 @@ async fn rollback_recommendation(
                 );
             }
             let _ = rr::mark_reverted(base_dir, &project_id, &rec_id).await;
-            let _ = rr::update_recommendation_status(base_dir, &project_id, &rec_id, rr::RecommendationStatus::Pending).await;
+            let _ = rr::update_recommendation_status(
+                base_dir,
+                &project_id,
+                &rec_id,
+                rr::RecommendationStatus::Pending,
+            )
+            .await;
             (StatusCode::OK, Json(json!({ "status": "reverted" })))
         }
         Ok(None) => (
@@ -3423,11 +3659,16 @@ async fn get_routing_decisions(
     Query(query): Query<RoutingDecisionsQuery>,
 ) -> impl IntoResponse {
     use crate::infrastructure::routing_audit;
-    match routing_audit::read_decisions(state.project_service.base_dir(), &project_id, query.limit).await {
+    match routing_audit::read_decisions(state.project_service.base_dir(), &project_id, query.limit)
+        .await
+    {
         Ok(decisions) => (StatusCode::OK, Json(json!({ "decisions": decisions }))),
         Err(e) => {
             error!("get routing decisions: {e}");
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })))
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
         }
     }
 }
@@ -3455,11 +3696,22 @@ async fn get_cost_estimate(
     };
 
     let tracker = state.project_service.cost_tracker();
-    match tracker.estimate_task_cost(&project_id, &query.model, &query.description, budget.as_ref()).await {
+    match tracker
+        .estimate_task_cost(
+            &project_id,
+            &query.model,
+            &query.description,
+            budget.as_ref(),
+        )
+        .await
+    {
         Ok(estimate) => (StatusCode::OK, Json(json!({ "estimate": estimate }))),
         Err(e) => {
             error!("cost estimate: {e}");
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })))
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
         }
     }
 }
@@ -3483,7 +3735,9 @@ async fn get_operations_summary(
     let project = pstore.get_project(&project_id).await.ok().flatten();
     let budget_usage_pct = if let Some(ref p) = project {
         if let Some(ref b) = p.settings.budget_config {
-            tracker.check_budget(&project_id, b).await
+            tracker
+                .check_budget(&project_id, b)
+                .await
                 .map(|s| s.usage_pct)
                 .unwrap_or(0.0)
         } else {
@@ -3494,7 +3748,10 @@ async fn get_operations_summary(
     };
 
     // Average quality and cost from last 7 days
-    let profiles = tracker.get_model_profiles(&project_id, 7).await.unwrap_or_default();
+    let profiles = tracker
+        .get_model_profiles(&project_id, 7)
+        .await
+        .unwrap_or_default();
     let (avg_quality_7d, avg_cost_7d) = if profiles.is_empty() {
         (0.0, 0.0)
     } else {
@@ -3505,21 +3762,31 @@ async fn get_operations_summary(
     };
 
     // Active experiments
-    let active_experiments = ab_experiment::list_experiments(base_dir, &project_id).await
+    let active_experiments = ab_experiment::list_experiments(base_dir, &project_id)
+        .await
         .unwrap_or_default()
         .iter()
         .filter(|e| e.status == ab_experiment::ExperimentStatus::Running)
         .count() as u64;
 
     // Pending recommendations
-    let pending_recommendations = routing_recommendation::read_recommendations(base_dir, &project_id).await
-        .unwrap_or_default()
-        .iter()
-        .filter(|r| matches!(r.status, routing_recommendation::RecommendationStatus::Pending))
-        .count() as u64;
+    let pending_recommendations =
+        routing_recommendation::read_recommendations(base_dir, &project_id)
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.status,
+                    routing_recommendation::RecommendationStatus::Pending
+                )
+            })
+            .count() as u64;
 
     // Feature flags
-    let optimizer_enabled = project.as_ref().map_or(false, |p| p.settings.optimizer_enabled);
+    let optimizer_enabled = project
+        .as_ref()
+        .map_or(false, |p| p.settings.optimizer_enabled);
     let shadow_enabled = project.as_ref().map_or(false, |p| {
         p.settings.shadow_mode.as_ref().map_or(false, |s| s.enabled)
     });
@@ -3538,16 +3805,19 @@ async fn get_operations_summary(
         alerts.push(json!({ "severity": "info", "message": format!("{} pending routing recommendations", pending_recommendations) }));
     }
 
-    (StatusCode::OK, Json(json!({
-        "budget_usage_pct": budget_usage_pct,
-        "avg_quality_7d": avg_quality_7d,
-        "avg_cost_7d": avg_cost_7d,
-        "active_experiments": active_experiments,
-        "pending_recommendations": pending_recommendations,
-        "optimizer_enabled": optimizer_enabled,
-        "shadow_enabled": shadow_enabled,
-        "alerts": alerts,
-    })))
+    (
+        StatusCode::OK,
+        Json(json!({
+            "budget_usage_pct": budget_usage_pct,
+            "avg_quality_7d": avg_quality_7d,
+            "avg_cost_7d": avg_cost_7d,
+            "active_experiments": active_experiments,
+            "pending_recommendations": pending_recommendations,
+            "optimizer_enabled": optimizer_enabled,
+            "shadow_enabled": shadow_enabled,
+            "alerts": alerts,
+        })),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -3560,9 +3830,18 @@ async fn get_dept_model_routing(
     let base = default_base_dir();
     let dstore = DepartmentStore::new(base);
     match dstore.get_department(&project_id, &dept_id).await {
-        Ok(Some(dept)) => (StatusCode::OK, Json(json!({ "routing": dept.settings.model_routing }))),
-        Ok(None) => (StatusCode::NOT_FOUND, Json(json!({ "error": "Department not found" }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Ok(Some(dept)) => (
+            StatusCode::OK,
+            Json(json!({ "routing": dept.settings.model_routing })),
+        ),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Department not found" })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -3577,12 +3856,24 @@ async fn upsert_dept_model_routing(
             dept.settings.model_routing.insert(category.clone(), rule);
             dept.updated_at = Utc::now();
             match dstore.save_department(&dept).await {
-                Ok(_) => (StatusCode::OK, Json(json!({ "status": "updated", "category": category }))),
-                Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+                Ok(_) => (
+                    StatusCode::OK,
+                    Json(json!({ "status": "updated", "category": category })),
+                ),
+                Err(e) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                ),
             }
         }
-        Ok(None) => (StatusCode::NOT_FOUND, Json(json!({ "error": "Department not found" }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Department not found" })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -3596,12 +3887,24 @@ async fn delete_dept_model_routing(
             dept.settings.model_routing.remove(&category);
             dept.updated_at = Utc::now();
             match dstore.save_department(&dept).await {
-                Ok(_) => (StatusCode::OK, Json(json!({ "status": "deleted", "category": category }))),
-                Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+                Ok(_) => (
+                    StatusCode::OK,
+                    Json(json!({ "status": "deleted", "category": category })),
+                ),
+                Err(e) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                ),
             }
         }
-        Ok(None) => (StatusCode::NOT_FOUND, Json(json!({ "error": "Department not found" }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Department not found" })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -3614,7 +3917,11 @@ async fn get_task_timeline(
 ) -> impl IntoResponse {
     let base = default_base_dir();
     match crate::infrastructure::timeline_recorder::read_timeline(
-        &base, &project_id, &dept_id, &task_id, 100,
+        &base,
+        &project_id,
+        &dept_id,
+        &task_id,
+        100,
     )
     .await
     {
@@ -3707,8 +4014,13 @@ async fn list_alerts(
     let base = default_base_dir();
     let include_acked = query.include_acknowledged.unwrap_or(false);
     let limit = query.limit.unwrap_or(50);
-    match crate::infrastructure::anomaly_detector::read_alerts(&base, &project_id, include_acked, limit)
-        .await
+    match crate::infrastructure::anomaly_detector::read_alerts(
+        &base,
+        &project_id,
+        include_acked,
+        limit,
+    )
+    .await
     {
         Ok(alerts) => (StatusCode::OK, Json(json!(AlertListResponse { alerts }))).into_response(),
         Err(e) => (
@@ -3726,9 +4038,18 @@ async fn acknowledge_alert(
     match crate::infrastructure::anomaly_detector::acknowledge_alert(&base, &project_id, &alert_id)
         .await
     {
-        Ok(true) => (StatusCode::OK, Json(json!({ "status": "acknowledged", "alert_id": alert_id }))),
-        Ok(false) => (StatusCode::NOT_FOUND, Json(json!({ "error": "Alert not found or already acknowledged" }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Ok(true) => (
+            StatusCode::OK,
+            Json(json!({ "status": "acknowledged", "alert_id": alert_id })),
+        ),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Alert not found or already acknowledged" })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -3744,7 +4065,10 @@ async fn run_anomaly_detection(
     let dept_store = DepartmentStore::new(default_base_dir());
     let ep_store = EpisodeStore::new(default_base_dir());
     let proj_store = ProjectStore::new(default_base_dir());
-    let departments = dept_store.list_departments(&project_id).await.unwrap_or_default();
+    let departments = dept_store
+        .list_departments(&project_id)
+        .await
+        .unwrap_or_default();
     let episodes = ep_store
         .list_all_project_episodes(&project_id)
         .await
@@ -3752,17 +4076,31 @@ async fn run_anomaly_detection(
 
     // D-12: Fetch budget info for burn rate detection
     let (budget_limit, current_cost) = {
-        let monthly_total = state.project_service.cost_tracker()
-            .get_monthly_total(&project_id).await.unwrap_or(0.0);
-        let limit = proj_store.get_project(&project_id).await.ok().flatten()
+        let monthly_total = state
+            .project_service
+            .cost_tracker()
+            .get_monthly_total(&project_id)
+            .await
+            .unwrap_or(0.0);
+        let limit = proj_store
+            .get_project(&project_id)
+            .await
+            .ok()
+            .flatten()
             .and_then(|p| p.settings.budget_config)
             .and_then(|b| b.monthly_limit_usd);
         (limit, monthly_total)
     };
 
     let new_alerts = anomaly_detector::detect_anomalies(
-        &base, &project_id, &departments, &episodes, budget_limit, current_cost,
-    ).await;
+        &base,
+        &project_id,
+        &departments,
+        &episodes,
+        budget_limit,
+        current_cost,
+    )
+    .await;
     let mut recorded = 0;
     for alert in &new_alerts {
         if anomaly_detector::record_alert(&base, alert).await.is_ok() {
@@ -3794,9 +4132,7 @@ async fn run_anomaly_detection(
 // Workflow Templates
 // ---------------------------------------------------------------------------
 
-async fn list_workflow_templates(
-    Path(project_id): Path<String>,
-) -> impl IntoResponse {
+async fn list_workflow_templates(Path(project_id): Path<String>) -> impl IntoResponse {
     let base = default_base_dir();
     let store = WorkflowTemplateStore::new(base);
     match store.list_templates(&project_id).await {
@@ -3818,8 +4154,8 @@ async fn create_workflow_template(
     Path(project_id): Path<String>,
     Json(body): Json<CreateWorkflowTemplateRequest>,
 ) -> impl IntoResponse {
-    use crate::domain::project::workflow_template::TemplateStep;
     use crate::domain::project::task::TaskPriority;
+    use crate::domain::project::workflow_template::TemplateStep;
 
     let steps: Vec<TemplateStep> = body
         .steps
@@ -3873,7 +4209,10 @@ async fn delete_workflow_template(
     let store = WorkflowTemplateStore::new(default_base_dir());
     match store.delete_template(&project_id, &template_id).await {
         Ok(_) => (StatusCode::OK, Json(json!({ "status": "deleted" }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -3927,11 +4266,7 @@ async fn list_health_reports(
     let base = default_base_dir();
     let limit = query.limit.unwrap_or(20);
     match crate::infrastructure::health_reporter::list_reports(&base, &project_id, limit).await {
-        Ok(reports) => (
-            StatusCode::OK,
-            Json(json!({ "reports": reports })),
-        )
-            .into_response(),
+        Ok(reports) => (StatusCode::OK, Json(json!({ "reports": reports }))).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
@@ -3944,8 +4279,8 @@ async fn generate_health_report(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
 ) -> impl IntoResponse {
-    use crate::adapters::outbound::persistence::department_store::DepartmentStore;
     use crate::adapters::outbound::persistence::agent_store::AgentStore;
+    use crate::adapters::outbound::persistence::department_store::DepartmentStore;
     use crate::adapters::outbound::persistence::episode_store::EpisodeStore;
     use crate::infrastructure::anomaly_detector;
 
@@ -3953,7 +4288,10 @@ async fn generate_health_report(
     let dept_store = DepartmentStore::new(default_base_dir());
     let agent_store = AgentStore::new(default_base_dir());
     let ep_store = EpisodeStore::new(default_base_dir());
-    let departments = dept_store.list_departments(&project_id).await.unwrap_or_default();
+    let departments = dept_store
+        .list_departments(&project_id)
+        .await
+        .unwrap_or_default();
     let episodes = ep_store
         .list_all_project_episodes(&project_id)
         .await
@@ -4017,7 +4355,11 @@ async fn get_department_workload(
     let mut entries: Vec<AgentWorkloadEntry> = Vec::new();
 
     for agent in &agents {
-        let is_busy = state.project_service.scheduler().is_agent_busy(&agent.id).await;
+        let is_busy = state
+            .project_service
+            .scheduler()
+            .is_agent_busy(&agent.id)
+            .await;
         // Compute success rate from episodes
         let agent_eps: Vec<_> = episodes.iter().filter(|e| e.agent_id == agent.id).collect();
         let success_count = agent_eps.iter().filter(|e| e.outcome.is_success()).count();
@@ -4045,16 +4387,17 @@ async fn get_department_workload(
         .into_response()
 }
 
-async fn detect_deadlocks_handler(
-    Path(project_id): Path<String>,
-) -> impl IntoResponse {
+async fn detect_deadlocks_handler(Path(project_id): Path<String>) -> impl IntoResponse {
     use crate::adapters::outbound::persistence::department_store::DepartmentStore;
     use crate::application::usecases::task_execution::deadlock_detector;
 
     let base = default_base_dir();
     let dept_store = DepartmentStore::new(base.clone());
     let task_store = TaskStore::new(base);
-    let departments = dept_store.list_departments(&project_id).await.unwrap_or_default();
+    let departments = dept_store
+        .list_departments(&project_id)
+        .await
+        .unwrap_or_default();
 
     let mut all_tasks = Vec::new();
     for dept in &departments {

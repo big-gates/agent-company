@@ -13,6 +13,7 @@ use crate::adapters::outbound::persistence::{
     agent_store::AgentStore, department_store::DepartmentStore, project_store::ProjectStore,
     proposal_store::ProposalStore, shared_context_store::SharedContextStore, task_store::TaskStore,
 };
+use crate::application::ports::tool_provider_registry::ToolProviderRegistry;
 use crate::application::usecases::comms::{archiver, guide, router, scanner};
 use crate::application::usecases::cross_department::{
     event_bus::{ProjectEvent, ProjectEventBus},
@@ -20,9 +21,9 @@ use crate::application::usecases::cross_department::{
 };
 use crate::application::usecases::external_intake::discord_connector::DiscordConnector;
 use crate::application::usecases::external_intake::slack_connector::SlackConnector;
+use crate::application::usecases::task_execution::scheduler::TaskScheduler;
 use crate::application::usecases::task_execution::{
-    ab_experiment,
-    difficulty_scorer,
+    ab_experiment, difficulty_scorer,
     executor::{ExecutionOutcome, TaskExecutor},
     prompt_builder,
     shadow_executor::{self, ShadowExecutor},
@@ -36,8 +37,6 @@ use crate::infrastructure::health_checker::HealthChecker;
 use crate::infrastructure::http_provider::{self, HttpProvider};
 use crate::infrastructure::learning_service::LearningService;
 use crate::infrastructure::provider_factory;
-use crate::application::ports::tool_provider_registry::ToolProviderRegistry;
-use crate::application::usecases::task_execution::scheduler::TaskScheduler;
 
 use std::path::PathBuf;
 use tokio::sync::{Mutex, Notify, broadcast};
@@ -60,12 +59,24 @@ pub(crate) struct ExecCtx<'a> {
 }
 
 // Store helpers
-fn project_store(ctx: &ExecCtx<'_>) -> ProjectStore { ProjectStore::new(ctx.base_dir.clone()) }
-fn department_store(ctx: &ExecCtx<'_>) -> DepartmentStore { DepartmentStore::new(ctx.base_dir.clone()) }
-fn agent_store(ctx: &ExecCtx<'_>) -> AgentStore { AgentStore::new(ctx.base_dir.clone()) }
-fn task_store_new(ctx: &ExecCtx<'_>) -> TaskStore { TaskStore::new(ctx.base_dir.clone()) }
-fn context_store(ctx: &ExecCtx<'_>) -> SharedContextStore { SharedContextStore::new(ctx.base_dir.clone()) }
-fn proposal_store(ctx: &ExecCtx<'_>) -> ProposalStore { ProposalStore::new(ctx.base_dir.clone()) }
+fn project_store(ctx: &ExecCtx<'_>) -> ProjectStore {
+    ProjectStore::new(ctx.base_dir.clone())
+}
+fn department_store(ctx: &ExecCtx<'_>) -> DepartmentStore {
+    DepartmentStore::new(ctx.base_dir.clone())
+}
+fn agent_store(ctx: &ExecCtx<'_>) -> AgentStore {
+    AgentStore::new(ctx.base_dir.clone())
+}
+fn task_store_new(ctx: &ExecCtx<'_>) -> TaskStore {
+    TaskStore::new(ctx.base_dir.clone())
+}
+fn context_store(ctx: &ExecCtx<'_>) -> SharedContextStore {
+    SharedContextStore::new(ctx.base_dir.clone())
+}
+fn proposal_store(ctx: &ExecCtx<'_>) -> ProposalStore {
+    ProposalStore::new(ctx.base_dir.clone())
+}
 
 // ---------------------------------------------------------------------------
 // execute_next_task
@@ -97,7 +108,8 @@ pub(crate) async fn execute_next_task(
         .await
         .unwrap_or_default();
     let profiles = ctx.learning.get_agent_profiles(project_id, dept_id).await;
-    let agent_id = match ctx.scheduler
+    let agent_id = match ctx
+        .scheduler
         .select_best_agent(&agents, &profiles, task.category.as_deref())
         .await
     {
@@ -147,14 +159,18 @@ pub(crate) async fn execute_next_task(
 
     // Record timeline: TaskStarted
     let _ = crate::infrastructure::timeline_recorder::record_event(
-        ctx.base_dir, project_id, dept_id, &task_id,
+        ctx.base_dir,
+        project_id,
+        dept_id,
+        &task_id,
         &crate::infrastructure::timeline_recorder::TimelineEvent {
             event_type: crate::infrastructure::timeline_recorder::TimelineEventType::TaskStarted,
             timestamp: Utc::now(),
             detail: format!("Agent {} started execution", agent_id),
             metadata: Some(serde_json::json!({"agent_id": agent_id})),
         },
-    ).await;
+    )
+    .await;
 
     // 6. Load project name and autonomy level for prompts
     let project = project_store(ctx).get_project(project_id).await?;
@@ -168,14 +184,16 @@ pub(crate) async fn execute_next_task(
         .unwrap_or(0);
 
     // 6b. Load agent memory for learned context
-    let agent_memory = ctx.learning
+    let agent_memory = ctx
+        .learning
         .get_agent_memory(project_id, dept_id, &agent_id)
         .await
         .ok()
         .flatten();
 
     // 6c. Load project-level insights with relevance filtering
-    let all_insights = ctx.learning
+    let all_insights = ctx
+        .learning
         .list_insights(project_id)
         .await
         .unwrap_or_default();
@@ -225,7 +243,8 @@ pub(crate) async fn execute_next_task(
     };
 
     // F-1: Look up domain-specific tool provider
-    let tool_provider = ctx.tool_registry
+    let tool_provider = ctx
+        .tool_registry
         .get(&dept.settings.domain_config.domain_type)
         .cloned();
     if let Some(ref tp) = tool_provider {
@@ -278,12 +297,15 @@ pub(crate) async fn execute_next_task(
                         usage_pct = status.usage_pct,
                         "Budget alert threshold reached"
                     );
-                    let _ = ctx.ws_tx.send(serde_json::json!({
-                        "type": "budget:warning",
-                        "project_id": project_id,
-                        "usage_pct": status.usage_pct,
-                        "monthly_total": status.monthly_total,
-                    }).to_string());
+                    let _ = ctx.ws_tx.send(
+                        serde_json::json!({
+                            "type": "budget:warning",
+                            "project_id": project_id,
+                            "usage_pct": status.usage_pct,
+                            "monthly_total": status.monthly_total,
+                        })
+                        .to_string(),
+                    );
                 }
                 if status.exceeded {
                     match budget.enforcement_mode {
@@ -294,7 +316,8 @@ pub(crate) async fn execute_next_task(
                             );
                             task.status = TaskStatus::Failed;
                             task.result = Some(TaskResult {
-                                summary: "Budget exceeded — task blocked by hard enforcement".into(),
+                                summary: "Budget exceeded — task blocked by hard enforcement"
+                                    .into(),
                                 files_changed: vec![],
                                 stdout_excerpt: None,
                                 duration_sec: 0,
@@ -317,7 +340,11 @@ pub(crate) async fn execute_next_task(
 
     // Department-level budget check
     if let Some(ref dept_budget) = dept.settings.budget_config {
-        if let Ok(status) = ctx.cost_tracker.check_department_budget(project_id, dept_id, dept_budget).await {
+        if let Ok(status) = ctx
+            .cost_tracker
+            .check_department_budget(project_id, dept_id, dept_budget)
+            .await
+        {
             if status.alert {
                 tracing::warn!(
                     project_id = %project_id,
@@ -336,7 +363,9 @@ pub(crate) async fn execute_next_task(
                         );
                         task.status = TaskStatus::Failed;
                         task.result = Some(TaskResult {
-                            summary: "Department budget exceeded — task blocked by hard enforcement".into(),
+                            summary:
+                                "Department budget exceeded — task blocked by hard enforcement"
+                                    .into(),
                             files_changed: vec![],
                             stdout_excerpt: None,
                             duration_sec: 0,
@@ -359,12 +388,17 @@ pub(crate) async fn execute_next_task(
 
     // Pre-execution cost estimation check
     if let Some(ref proj) = project {
-        let budget = proj.settings.budget_config.as_ref()
+        let budget = proj
+            .settings
+            .budget_config
+            .as_ref()
             .or(dept.settings.budget_config.as_ref());
         let est_model = model_override.as_deref().unwrap_or("default");
-        if let Ok(estimate) = ctx.cost_tracker.estimate_task_cost(
-            project_id, est_model, &task.description, budget,
-        ).await {
+        if let Ok(estimate) = ctx
+            .cost_tracker
+            .estimate_task_cost(project_id, est_model, &task.description, budget)
+            .await
+        {
             if estimate.would_exceed_per_task {
                 if let Some(b) = budget {
                     if matches!(b.enforcement_mode, BudgetEnforcementMode::Hard) {
@@ -400,7 +434,11 @@ pub(crate) async fn execute_next_task(
                     match ctx.cost_tracker.get_model_profiles(project_id, 7).await {
                         Ok(profiles) if !profiles.is_empty() => {
                             use crate::application::usecases::task_execution::routing_optimizer::RoutingOptimizer;
-                            match RoutingOptimizer::optimize_route(rule, &profiles, &difficulty.level.to_string()) {
+                            match RoutingOptimizer::optimize_route(
+                                rule,
+                                &profiles,
+                                &difficulty.level.to_string(),
+                            ) {
                                 Some(optimized) => {
                                     tracing::info!(
                                         task_id = %task.id,
@@ -467,7 +505,9 @@ pub(crate) async fn execute_next_task(
                 variant: if is_b { "B".into() } else { "A".into() },
             }
         } else if routing_rule.as_ref().map_or(false, |r| r.cost_weight > 0.0)
-            && project.as_ref().map_or(false, |p| p.settings.optimizer_enabled)
+            && project
+                .as_ref()
+                .map_or(false, |p| p.settings.optimizer_enabled)
         {
             RoutingReason::Optimizer {
                 score: 0.0,
@@ -490,8 +530,12 @@ pub(crate) async fn execute_next_task(
             candidates: vec![],
         };
         if let Err(e) = crate::infrastructure::routing_audit::record_decision(
-            ctx.base_dir, project_id, &decision
-        ).await {
+            ctx.base_dir,
+            project_id,
+            &decision,
+        )
+        .await
+        {
             tracing::warn!(error = %e, "Failed to record routing decision");
         }
     }
@@ -614,8 +658,12 @@ pub(crate) async fn execute_next_task(
                     outcome: crate::infrastructure::autonomy_audit::AutonomyOutcome::Success,
                 };
                 if let Err(e) = crate::infrastructure::autonomy_audit::record_decision(
-                    ctx.base_dir, project_id, &audit_decision,
-                ).await {
+                    ctx.base_dir,
+                    project_id,
+                    &audit_decision,
+                )
+                .await
+                {
                     tracing::warn!(error = %e, "Failed to record autonomy audit for auto-resolve");
                 }
 
@@ -677,14 +725,19 @@ pub(crate) async fn execute_next_task(
 
             // Record timeline: TaskCompleted
             let _ = crate::infrastructure::timeline_recorder::record_event(
-                ctx.base_dir, project_id, dept_id, &task_id,
+                ctx.base_dir,
+                project_id,
+                dept_id,
+                &task_id,
                 &crate::infrastructure::timeline_recorder::TimelineEvent {
-                    event_type: crate::infrastructure::timeline_recorder::TimelineEventType::TaskCompleted,
+                    event_type:
+                        crate::infrastructure::timeline_recorder::TimelineEventType::TaskCompleted,
                     timestamp: Utc::now(),
                     detail: result.summary.clone(),
                     metadata: Some(serde_json::json!({"duration_sec": duration_sec})),
                 },
-            ).await;
+            )
+            .await;
 
             // Unblock dependent tasks across the project
             if let Ok(all_depts) = department_store(ctx).list_departments(project_id).await {
@@ -699,7 +752,9 @@ pub(crate) async fn execute_next_task(
                                 for dep_id_inner in &blocked_task.depends_on {
                                     if *dep_id_inner == task_id {
                                         completed_ids.insert(dep_id_inner.clone());
-                                    } else if let Ok(Some(dt)) = ts.get_task(project_id, &dep.id, dep_id_inner).await {
+                                    } else if let Ok(Some(dt)) =
+                                        ts.get_task(project_id, &dep.id, dep_id_inner).await
+                                    {
                                         if dt.status == TaskStatus::Completed {
                                             completed_ids.insert(dep_id_inner.clone());
                                         }
@@ -707,7 +762,10 @@ pub(crate) async fn execute_next_task(
                                     // Also search in other departments
                                     for other_dep in &all_depts {
                                         if other_dep.id != dep.id {
-                                            if let Ok(Some(dt)) = ts.get_task(project_id, &other_dep.id, dep_id_inner).await {
+                                            if let Ok(Some(dt)) = ts
+                                                .get_task(project_id, &other_dep.id, dep_id_inner)
+                                                .await
+                                            {
                                                 if dt.status == TaskStatus::Completed {
                                                     completed_ids.insert(dep_id_inner.clone());
                                                 }
@@ -721,7 +779,12 @@ pub(crate) async fn execute_next_task(
                                     blocked_task.blocked_at = None;
                                     let _ = ts.save_task(&blocked_task).await;
                                     ctx.scheduler
-                                        .enqueue(&dep.id, &blocked_task.id, blocked_task.priority.clone(), blocked_task.created_at)
+                                        .enqueue(
+                                            &dep.id,
+                                            &blocked_task.id,
+                                            blocked_task.priority.clone(),
+                                            blocked_task.created_at,
+                                        )
                                         .await;
 
                                     // Record timeline: TaskUnblocked
@@ -763,8 +826,11 @@ pub(crate) async fn execute_next_task(
             let output_text = result.stdout_excerpt.as_deref().unwrap_or("");
             let quality_score = Some(
                 crate::application::usecases::task_execution::quality_scorer::score_output(
-                    &task.description, output_text, difficulty.score,
-                ).0
+                    &task.description,
+                    output_text,
+                    difficulty.score,
+                )
+                .0,
             );
             let cost_record = CostRecord {
                 task_id: task_id.clone(),
@@ -797,20 +863,28 @@ pub(crate) async fn execute_next_task(
                     quality_score: {
                         let ab_output = result.stdout_excerpt.as_deref().unwrap_or("");
                         crate::application::usecases::task_execution::quality_scorer::score_output(
-                            &task.description, ab_output, difficulty.score,
-                        ).0
+                            &task.description,
+                            ab_output,
+                            difficulty.score,
+                        )
+                        .0
                     },
                     latency_ms: (duration_sec * 1000) as f64,
                     cost_usd,
                     timestamp: Utc::now(),
                 };
-                if let Err(e) = ab_experiment::save_observation(ctx.base_dir, project_id, &obs).await {
+                if let Err(e) =
+                    ab_experiment::save_observation(ctx.base_dir, project_id, &obs).await
+                {
                     tracing::warn!(error = %e, "Failed to record A/B experiment observation");
                 }
 
                 // Recompute metrics and check auto-promote
-                if let Ok(Some(mut exp)) = ab_experiment::get_experiment(ctx.base_dir, project_id, exp_id).await {
-                    let _ = ab_experiment::recompute_metrics(ctx.base_dir, project_id, &mut exp).await;
+                if let Ok(Some(mut exp)) =
+                    ab_experiment::get_experiment(ctx.base_dir, project_id, exp_id).await
+                {
+                    let _ =
+                        ab_experiment::recompute_metrics(ctx.base_dir, project_id, &mut exp).await;
                     if ab_experiment::auto_complete_if_significant(&mut exp) {
                         tracing::info!(
                             experiment_id = %exp.id,
@@ -840,13 +914,16 @@ pub(crate) async fn execute_next_task(
                                     );
                                 }
                                 let _ = store.save_project(&proj).await;
-                                let _ = ctx.ws_tx.send(serde_json::json!({
-                                    "type": "routing:experiment_winner",
-                                    "project_id": project_id,
-                                    "experiment_id": exp.id,
-                                    "category": exp.category,
-                                    "winner": winner_model,
-                                }).to_string());
+                                let _ = ctx.ws_tx.send(
+                                    serde_json::json!({
+                                        "type": "routing:experiment_winner",
+                                        "project_id": project_id,
+                                        "experiment_id": exp.id,
+                                        "category": exp.category,
+                                        "winner": winner_model,
+                                    })
+                                    .to_string(),
+                                );
                             }
                         }
                     }
@@ -873,77 +950,111 @@ pub(crate) async fn execute_next_task(
                                 "Shadow execution skipped (sampling)"
                             );
                         } else {
-                        let shadow_provider: Arc<dyn crate::application::ports::model_provider::ModelProvider> =
-                            if let Some(ref pcfg) = shadow_cfg.shadow_provider_config {
+                            let shadow_provider: Arc<
+                                dyn crate::application::ports::model_provider::ModelProvider,
+                            > = if let Some(ref pcfg) = shadow_cfg.shadow_provider_config {
                                 match HttpProvider::from_provider_config(pcfg) {
                                     Some(hp) => Arc::new(hp),
                                     None => {
-                                        tracing::warn!("Shadow provider config invalid, skipping shadow execution");
-                                        Arc::new(crate::infrastructure::cli_provider::CliProvider::new("claude", &workdir_str))
+                                        tracing::warn!(
+                                            "Shadow provider config invalid, skipping shadow execution"
+                                        );
+                                        Arc::new(
+                                            crate::infrastructure::cli_provider::CliProvider::new(
+                                                "claude",
+                                                &workdir_str,
+                                            ),
+                                        )
                                     }
                                 }
                             } else {
-                                Arc::new(crate::infrastructure::cli_provider::CliProvider::new("claude", &workdir_str))
+                                Arc::new(crate::infrastructure::cli_provider::CliProvider::new(
+                                    "claude",
+                                    &workdir_str,
+                                ))
                             };
 
-                        let primary_provider: Arc<dyn crate::application::ports::model_provider::ModelProvider> =
-                            Arc::new(crate::infrastructure::cli_provider::CliProvider::new(
+                            let primary_provider: Arc<
+                                dyn crate::application::ports::model_provider::ModelProvider,
+                            > = Arc::new(crate::infrastructure::cli_provider::CliProvider::new(
                                 prompt_builder::agent_type_to_binary(&agent.agent_type),
                                 &workdir_str,
                             ));
 
-                        let shadow_exec = ShadowExecutor::new(
-                            primary_provider,
-                            shadow_provider,
-                            shadow_cfg.shadow_model_id.clone(),
-                        );
+                            let shadow_exec = ShadowExecutor::new(
+                                primary_provider,
+                                shadow_provider,
+                                shadow_cfg.shadow_model_id.clone(),
+                            );
 
-                        let system_prompt = prompt_builder::build_system_prompt(
-                            agent, &dept, &project_name, None,
-                            agent_memory.as_ref(), autonomy_level, &dept_insights,
-                        );
-                        let shadow_prompt = format!("{}", task.description);
+                            let system_prompt = prompt_builder::build_system_prompt(
+                                agent,
+                                &dept,
+                                &project_name,
+                                None,
+                                agent_memory.as_ref(),
+                                autonomy_level,
+                                &dept_insights,
+                            );
+                            let shadow_prompt = format!("{}", task.description);
 
-                        tokio::spawn({
-                            let base_dir = ctx.base_dir.clone();
-                            let project_id = project_id.to_string();
-                            let task_id = task_id.clone();
-                            let model_override = model_override.clone();
-                            async move {
-                                match shadow_exec.execute_with_shadow(
-                                    &shadow_prompt,
-                                    &system_prompt,
-                                    model_override.as_deref(),
-                                    &task_id,
-                                ).await {
-                                    Ok((_primary, shadow_result)) => {
-                                        if let Err(e) = shadow_executor::save_shadow_result(
-                                            &base_dir, &project_id, &shadow_result,
-                                        ).await {
-                                            tracing::warn!(error = %e, "Failed to save shadow result");
-                                        }
-                                        tracing::info!(
-                                            task_id = %task_id,
-                                            quality = shadow_result.quality_score,
-                                            "Shadow execution completed"
-                                        );
+                            tokio::spawn({
+                                let base_dir = ctx.base_dir.clone();
+                                let project_id = project_id.to_string();
+                                let task_id = task_id.clone();
+                                let model_override = model_override.clone();
+                                async move {
+                                    match shadow_exec
+                                        .execute_with_shadow(
+                                            &shadow_prompt,
+                                            &system_prompt,
+                                            model_override.as_deref(),
+                                            &task_id,
+                                        )
+                                        .await
+                                    {
+                                        Ok((_primary, shadow_result)) => {
+                                            if let Err(e) = shadow_executor::save_shadow_result(
+                                                &base_dir,
+                                                &project_id,
+                                                &shadow_result,
+                                            )
+                                            .await
+                                            {
+                                                tracing::warn!(error = %e, "Failed to save shadow result");
+                                            }
+                                            tracing::info!(
+                                                task_id = %task_id,
+                                                quality = shadow_result.quality_score,
+                                                "Shadow execution completed"
+                                            );
 
-                                        // Auto-apply recommendations if enabled
-                                        let store = ProjectStore::new(base_dir.clone());
-                                        if let Ok(Some(mut proj)) = store.get_project(&project_id).await {
-                                            if proj.settings.auto_apply_recommendations {
-                                                if let Ok(results) = shadow_executor::read_shadow_results(&base_dir, &project_id).await {
-                                                    use crate::application::usecases::task_execution::routing_recommendation as rr;
-                                                    let recs = rr::generate_recommendations(
-                                                        &results,
-                                                        &proj.settings.model_routing,
-                                                    );
-                                                    let mut applied_any = false;
-                                                    for rec in &recs {
-                                                        if rec.status == rr::RecommendationStatus::Pending {
-                                                            rr::apply_recommendation_to_settings(&mut proj.settings, rec);
-                                                            // Save applied record for rollback
-                                                            let applied_record = rr::AppliedRecommendationRecord {
+                                            // Auto-apply recommendations if enabled
+                                            let store = ProjectStore::new(base_dir.clone());
+                                            if let Ok(Some(mut proj)) =
+                                                store.get_project(&project_id).await
+                                            {
+                                                if proj.settings.auto_apply_recommendations {
+                                                    if let Ok(results) =
+                                                        shadow_executor::read_shadow_results(
+                                                            &base_dir,
+                                                            &project_id,
+                                                        )
+                                                        .await
+                                                    {
+                                                        use crate::application::usecases::task_execution::routing_recommendation as rr;
+                                                        let recs = rr::generate_recommendations(
+                                                            &results,
+                                                            &proj.settings.model_routing,
+                                                        );
+                                                        let mut applied_any = false;
+                                                        for rec in &recs {
+                                                            if rec.status
+                                                                == rr::RecommendationStatus::Pending
+                                                            {
+                                                                rr::apply_recommendation_to_settings(&mut proj.settings, rec);
+                                                                // Save applied record for rollback
+                                                                let applied_record = rr::AppliedRecommendationRecord {
                                                                 recommendation_id: rec.id.clone(),
                                                                 category: rec.category.clone(),
                                                                 previous_model: rec.current_primary.clone(),
@@ -952,32 +1063,42 @@ pub(crate) async fn execute_next_task(
                                                                 reverted_at: None,
                                                                 quality_before: rec.evidence.primary_avg_quality,
                                                             };
-                                                            let _ = rr::save_applied_record(&base_dir, &project_id, &applied_record).await;
-                                                            let _ = rr::update_recommendation_status(
+                                                                let _ = rr::save_applied_record(
+                                                                    &base_dir,
+                                                                    &project_id,
+                                                                    &applied_record,
+                                                                )
+                                                                .await;
+                                                                let _ = rr::update_recommendation_status(
                                                                 &base_dir, &project_id, &rec.id, rr::RecommendationStatus::Applied,
                                                             ).await;
-                                                            applied_any = true;
-                                                            tracing::info!(
-                                                                rec_id = %rec.id,
-                                                                recommended_model = %rec.recommended_model,
-                                                                "Auto-applied shadow recommendation"
-                                                            );
+                                                                applied_any = true;
+                                                                tracing::info!(
+                                                                    rec_id = %rec.id,
+                                                                    recommended_model = %rec.recommended_model,
+                                                                    "Auto-applied shadow recommendation"
+                                                                );
+                                                            }
                                                         }
+                                                        if applied_any {
+                                                            let _ = store.save_project(&proj).await;
+                                                        }
+                                                        let _ = rr::save_recommendations(
+                                                            &base_dir,
+                                                            &project_id,
+                                                            &recs,
+                                                        )
+                                                        .await;
                                                     }
-                                                    if applied_any {
-                                                        let _ = store.save_project(&proj).await;
-                                                    }
-                                                    let _ = rr::save_recommendations(&base_dir, &project_id, &recs).await;
                                                 }
                                             }
                                         }
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(error = %e, "Shadow execution failed");
+                                        Err(e) => {
+                                            tracing::warn!(error = %e, "Shadow execution failed");
+                                        }
                                     }
                                 }
-                            }
-                        });
+                            });
                         } // end else should_shadow
                     }
                 }
@@ -988,14 +1109,19 @@ pub(crate) async fn execute_next_task(
                 use crate::adapters::outbound::persistence::integration_store::IntegrationStore;
                 use crate::domain::project::integration::IntegrationStatus;
                 let int_store = IntegrationStore::new(ctx.base_dir.clone());
-                let integrations = int_store.list_integrations(project_id).await.unwrap_or_default();
+                let integrations = int_store
+                    .list_integrations(project_id)
+                    .await
+                    .unwrap_or_default();
                 for integ in &integrations {
                     if integ.status != IntegrationStatus::Active {
                         continue;
                     }
                     match integ.kind.as_str() {
                         "slack" => {
-                            if let Some(url) = integ.config.get("webhook_url").and_then(|v| v.as_str()) {
+                            if let Some(url) =
+                                integ.config.get("webhook_url").and_then(|v| v.as_str())
+                            {
                                 let connector = SlackConnector::new(url);
                                 let pn = project_name.clone();
                                 let dn = dept.name.clone();
@@ -1003,14 +1129,19 @@ pub(crate) async fn execute_next_task(
                                 let tid = task_id.clone();
                                 let summary = result.summary.clone();
                                 tokio::spawn(async move {
-                                    if let Err(e) = connector.notify_task_completed(&pn, &dn, &tt, &tid, &summary).await {
+                                    if let Err(e) = connector
+                                        .notify_task_completed(&pn, &dn, &tt, &tid, &summary)
+                                        .await
+                                    {
                                         tracing::warn!(error = %e, "Slack notification failed");
                                     }
                                 });
                             }
                         }
                         "discord" => {
-                            if let Some(url) = integ.config.get("webhook_url").and_then(|v| v.as_str()) {
+                            if let Some(url) =
+                                integ.config.get("webhook_url").and_then(|v| v.as_str())
+                            {
                                 let connector = DiscordConnector::new(url);
                                 let pn = project_name.clone();
                                 let dn = dept.name.clone();
@@ -1018,7 +1149,10 @@ pub(crate) async fn execute_next_task(
                                 let tid = task_id.clone();
                                 let summary = result.summary.clone();
                                 tokio::spawn(async move {
-                                    if let Err(e) = connector.notify_task_completed(&pn, &dn, &tt, &tid, &summary).await {
+                                    if let Err(e) = connector
+                                        .notify_task_completed(&pn, &dn, &tt, &tid, &summary)
+                                        .await
+                                    {
                                         tracing::warn!(error = %e, "Discord notification failed");
                                     }
                                 });
@@ -1030,7 +1164,8 @@ pub(crate) async fn execute_next_task(
             }
 
             // 9. Record episode for learning
-            let episode_result = ctx.learning
+            let episode_result = ctx
+                .learning
                 .record_episode(
                     project_id,
                     dept_id,
@@ -1045,20 +1180,26 @@ pub(crate) async fn execute_next_task(
                 .await;
 
             // D-12: Auto anomaly detection after episode
-            auto_detect_and_alert(ctx, project_id).await;
+            auto_detect_and_alert(ctx, project_id, dept_id).await;
 
             // E-1: Auto-apply learning feedback to routing if enabled
             {
                 let store = ProjectStore::new(ctx.base_dir.clone());
                 if let Ok(Some(mut proj)) = store.get_project(project_id).await {
                     if proj.settings.auto_apply_learning_feedback {
-                        if let Ok(feedback) = ctx.learning.compute_routing_feedback(project_id).await {
+                        if let Ok(feedback) =
+                            ctx.learning.compute_routing_feedback(project_id).await
+                        {
                             if !feedback.suggestions.is_empty() && feedback.episode_count >= 10 {
                                 let mut applied_any = false;
                                 for suggestion in &feedback.suggestions {
-                                    if suggestion.confidence >= 0.10 && suggestion.evidence_tasks >= 5 {
+                                    if suggestion.confidence >= 0.10
+                                        && suggestion.evidence_tasks >= 5
+                                    {
                                         // Apply suggestion to model routing
-                                        let entry = proj.settings.model_routing
+                                        let entry = proj
+                                            .settings
+                                            .model_routing
                                             .entry(suggestion.category.clone())
                                             .or_insert_with(|| ModelRoutingRule {
                                                 preferred_model: suggestion.current_model.clone(),
@@ -1084,7 +1225,9 @@ pub(crate) async fn execute_next_task(
 
                                         // Record in routing audit log
                                         {
-                                            use crate::infrastructure::routing_audit::{RoutingDecision, RoutingReason};
+                                            use crate::infrastructure::routing_audit::{
+                                                RoutingDecision, RoutingReason,
+                                            };
                                             let decision = RoutingDecision {
                                                 task_id: task_id.clone(),
                                                 department_id: dept_id.to_string(),
@@ -1106,12 +1249,15 @@ pub(crate) async fn execute_next_task(
                                 }
                                 if applied_any {
                                     let _ = store.save_project(&proj).await;
-                                    let _ = ctx.ws_tx.send(serde_json::json!({
-                                        "type": "routing:learning_feedback_applied",
-                                        "project_id": project_id,
-                                        "suggestions_applied": feedback.suggestions.len(),
-                                        "episode_count": feedback.episode_count,
-                                    }).to_string());
+                                    let _ = ctx.ws_tx.send(
+                                        serde_json::json!({
+                                            "type": "routing:learning_feedback_applied",
+                                            "project_id": project_id,
+                                            "suggestions_applied": feedback.suggestions.len(),
+                                            "episode_count": feedback.episode_count,
+                                        })
+                                        .to_string(),
+                                    );
                                 }
                             }
                         }
@@ -1129,8 +1275,15 @@ pub(crate) async fn execute_next_task(
                             .map(|c| policy.allowed_categories.iter().any(|ac| ac == c))
                             .unwrap_or(false);
                         if is_allowed || result.files_changed.len() <= 3 {
-                            let _ = ctx.learning
-                                .update_episode_feedback(project_id, dept_id, &episode.id, true, None)
+                            let _ = ctx
+                                .learning
+                                .update_episode_feedback(
+                                    project_id,
+                                    dept_id,
+                                    &episode.id,
+                                    true,
+                                    None,
+                                )
                                 .await;
                             tracing::info!(
                                 task_id = %task_id,
@@ -1184,7 +1337,8 @@ pub(crate) async fn execute_next_task(
                 duration_sec,
                 trajectory: vec![],
             };
-            let _ = ctx.learning
+            let _ = ctx
+                .learning
                 .record_episode(
                     project_id,
                     dept_id,
@@ -1199,14 +1353,17 @@ pub(crate) async fn execute_next_task(
                 .await;
 
             // D-12: Auto anomaly detection after failed episode
-            auto_detect_and_alert(ctx, project_id).await;
+            auto_detect_and_alert(ctx, project_id, dept_id).await;
 
             // Notify Slack/Discord on failure
             {
                 use crate::adapters::outbound::persistence::integration_store::IntegrationStore;
                 use crate::domain::project::integration::IntegrationStatus;
                 let int_store = IntegrationStore::new(ctx.base_dir.clone());
-                let integrations = int_store.list_integrations(project_id).await.unwrap_or_default();
+                let integrations = int_store
+                    .list_integrations(project_id)
+                    .await
+                    .unwrap_or_default();
                 let error_msg = e.to_string();
                 for integ in &integrations {
                     if integ.status != IntegrationStatus::Active {
@@ -1214,7 +1371,9 @@ pub(crate) async fn execute_next_task(
                     }
                     match integ.kind.as_str() {
                         "slack" => {
-                            if let Some(url) = integ.config.get("webhook_url").and_then(|v| v.as_str()) {
+                            if let Some(url) =
+                                integ.config.get("webhook_url").and_then(|v| v.as_str())
+                            {
                                 let connector = SlackConnector::new(url);
                                 let pn = project_name.clone();
                                 let dn = dept.name.clone();
@@ -1222,14 +1381,18 @@ pub(crate) async fn execute_next_task(
                                 let tid = task_id.clone();
                                 let em = error_msg.clone();
                                 tokio::spawn(async move {
-                                    if let Err(e) = connector.notify_task_failed(&pn, &dn, &tt, &tid, &em).await {
+                                    if let Err(e) =
+                                        connector.notify_task_failed(&pn, &dn, &tt, &tid, &em).await
+                                    {
                                         tracing::warn!(error = %e, "Slack failure notification failed");
                                     }
                                 });
                             }
                         }
                         "discord" => {
-                            if let Some(url) = integ.config.get("webhook_url").and_then(|v| v.as_str()) {
+                            if let Some(url) =
+                                integ.config.get("webhook_url").and_then(|v| v.as_str())
+                            {
                                 let connector = DiscordConnector::new(url);
                                 let pn = project_name.clone();
                                 let dn = dept.name.clone();
@@ -1237,7 +1400,9 @@ pub(crate) async fn execute_next_task(
                                 let tid = task_id.clone();
                                 let em = error_msg.clone();
                                 tokio::spawn(async move {
-                                    if let Err(e) = connector.notify_task_failed(&pn, &dn, &tt, &tid, &em).await {
+                                    if let Err(e) =
+                                        connector.notify_task_failed(&pn, &dn, &tt, &tid, &em).await
+                                    {
                                         tracing::warn!(error = %e, "Discord failure notification failed");
                                     }
                                 });
@@ -1251,14 +1416,17 @@ pub(crate) async fn execute_next_task(
             // Smart auto-retry if configured
             if task.can_auto_retry() {
                 // Get learning-based retry strategy
-                let retry_strategy = ctx.learning.suggest_retry_strategy(
-                    project_id,
-                    dept_id,
-                    &agent_id,
-                    &task.description,
-                    &e.to_string(),
-                    &fail_result.files_changed,
-                ).await;
+                let retry_strategy = ctx
+                    .learning
+                    .suggest_retry_strategy(
+                        project_id,
+                        dept_id,
+                        &agent_id,
+                        &task.description,
+                        &e.to_string(),
+                        &fail_result.files_changed,
+                    )
+                    .await;
                 let retry_ctx = RetryContext {
                     previous_error: e.to_string(),
                     previous_files_changed: fail_result.files_changed.clone(),
@@ -1357,7 +1525,9 @@ pub(crate) async fn execute_next_task(
 
                         // Record routing audit
                         {
-                            use crate::infrastructure::routing_audit::{RoutingDecision, RoutingReason};
+                            use crate::infrastructure::routing_audit::{
+                                RoutingDecision, RoutingReason,
+                            };
                             let decision = RoutingDecision {
                                 task_id: esc_task_id.clone(),
                                 department_id: dept_id.to_string(),
@@ -1371,18 +1541,24 @@ pub(crate) async fn execute_next_task(
                                 candidates: vec![],
                             };
                             let _ = crate::infrastructure::routing_audit::record_decision(
-                                ctx.base_dir, project_id, &decision,
-                            ).await;
+                                ctx.base_dir,
+                                project_id,
+                                &decision,
+                            )
+                            .await;
                         }
 
-                        let _ = ctx.ws_tx.send(serde_json::json!({
-                            "type": "task:escalated",
-                            "projectId": project_id,
-                            "departmentId": dept_id,
-                            "originalTaskId": task_id,
-                            "escalatedTaskId": esc_task_id,
-                            "escalationModel": esc_model,
-                        }).to_string());
+                        let _ = ctx.ws_tx.send(
+                            serde_json::json!({
+                                "type": "task:escalated",
+                                "projectId": project_id,
+                                "departmentId": dept_id,
+                                "originalTaskId": task_id,
+                                "escalatedTaskId": esc_task_id,
+                                "escalationModel": esc_model,
+                            })
+                            .to_string(),
+                        );
 
                         tracing::info!(
                             original_task = %task_id,
@@ -1432,17 +1608,25 @@ pub(crate) async fn execute_next_task(
                             };
                             let _ = ts.save_task(&cross_task).await;
                             ctx.scheduler
-                                .enqueue(target_dept, &cross_task_id, TaskPriority::High, Utc::now())
+                                .enqueue(
+                                    target_dept,
+                                    &cross_task_id,
+                                    TaskPriority::High,
+                                    Utc::now(),
+                                )
                                 .await;
 
-                            let _ = ctx.ws_tx.send(serde_json::json!({
-                                "type": "task:cross_dept_escalated",
-                                "projectId": project_id,
-                                "sourceDepartmentId": dept_id,
-                                "targetDepartmentId": target_dept,
-                                "originalTaskId": task_id,
-                                "escalatedTaskId": cross_task_id,
-                            }).to_string());
+                            let _ = ctx.ws_tx.send(
+                                serde_json::json!({
+                                    "type": "task:cross_dept_escalated",
+                                    "projectId": project_id,
+                                    "sourceDepartmentId": dept_id,
+                                    "targetDepartmentId": target_dept,
+                                    "originalTaskId": task_id,
+                                    "escalatedTaskId": cross_task_id,
+                                })
+                                .to_string(),
+                            );
 
                             tracing::info!(
                                 original_task = %task_id,
@@ -1462,14 +1646,19 @@ pub(crate) async fn execute_next_task(
 
             // Record timeline: TaskFailed
             let _ = crate::infrastructure::timeline_recorder::record_event(
-                ctx.base_dir, project_id, dept_id, &task_id,
+                ctx.base_dir,
+                project_id,
+                dept_id,
+                &task_id,
                 &crate::infrastructure::timeline_recorder::TimelineEvent {
-                    event_type: crate::infrastructure::timeline_recorder::TimelineEventType::TaskFailed,
+                    event_type:
+                        crate::infrastructure::timeline_recorder::TimelineEventType::TaskFailed,
                     timestamp: Utc::now(),
                     detail: e.to_string(),
                     metadata: None,
                 },
-            ).await;
+            )
+            .await;
 
             // Record cost for failed task
             let model_used = model_override.as_deref().unwrap_or("default");
@@ -1488,11 +1677,19 @@ pub(crate) async fn execute_next_task(
                 difficulty_level: Some(difficulty.level.to_string()),
                 quality_score: Some(
                     crate::application::usecases::task_execution::quality_scorer::score_output(
-                        &task.description, &e.to_string(), difficulty.score,
-                    ).0.min(0.3)
+                        &task.description,
+                        &e.to_string(),
+                        difficulty.score,
+                    )
+                    .0
+                    .min(0.3),
                 ),
             };
-            if let Err(ce) = ctx.cost_tracker.record(project_id, &failed_cost_record).await {
+            if let Err(ce) = ctx
+                .cost_tracker
+                .record(project_id, &failed_cost_record)
+                .await
+            {
                 tracing::warn!(error = %ce, "Failed to record cost for failed task");
             }
 
@@ -1536,27 +1733,50 @@ pub(crate) async fn execute_next_task(
 // Helper: auto anomaly detection
 // ---------------------------------------------------------------------------
 
-async fn auto_detect_and_alert(ctx: &ExecCtx<'_>, project_id: &str) {
-    use crate::infrastructure::anomaly_detector;
+async fn auto_detect_and_alert(ctx: &ExecCtx<'_>, project_id: &str, dept_id: &str) {
     use crate::adapters::outbound::persistence::episode_store::EpisodeStore;
+    use crate::infrastructure::anomaly_detector;
+    use crate::infrastructure::monitoring_service::MonitoringService;
 
-    let departments = department_store(ctx).list_departments(project_id).await.unwrap_or_default();
+    let departments = department_store(ctx)
+        .list_departments(project_id)
+        .await
+        .unwrap_or_default();
     let ep_store = EpisodeStore::new(ctx.base_dir.clone());
-    let episodes = ep_store.list_all_project_episodes(project_id).await.unwrap_or_default();
+    let episodes = ep_store
+        .list_all_project_episodes(project_id)
+        .await
+        .unwrap_or_default();
 
     // Get budget info
-    let budget_limit = project_store(ctx).get_project(project_id).await
-        .ok().flatten()
+    let budget_limit = project_store(ctx)
+        .get_project(project_id)
+        .await
+        .ok()
+        .flatten()
         .and_then(|p| p.settings.budget_config)
         .and_then(|b| b.monthly_limit_usd);
-    let current_cost = ctx.cost_tracker.get_monthly_total(project_id).await.unwrap_or(0.0);
+    let current_cost = ctx
+        .cost_tracker
+        .get_monthly_total(project_id)
+        .await
+        .unwrap_or(0.0);
 
     let new_alerts = anomaly_detector::detect_anomalies(
-        ctx.base_dir, project_id, &departments, &episodes, budget_limit, current_cost,
-    ).await;
+        ctx.base_dir,
+        project_id,
+        &departments,
+        &episodes,
+        budget_limit,
+        current_cost,
+    )
+    .await;
 
     for alert in &new_alerts {
-        if anomaly_detector::record_alert(ctx.base_dir, alert).await.is_ok() {
+        if anomaly_detector::record_alert(ctx.base_dir, alert)
+            .await
+            .is_ok()
+        {
             let ws_event = serde_json::json!({
                 "type": "alert:new",
                 "projectId": project_id,
@@ -1567,6 +1787,16 @@ async fn auto_detect_and_alert(ctx: &ExecCtx<'_>, project_id: &str) {
             });
             let _ = ctx.ws_tx.send(ws_event.to_string());
         }
+    }
+
+    let monitoring = MonitoringService::new(
+        ctx.base_dir.clone(),
+        ctx.ws_tx.clone(),
+        Arc::clone(ctx.health_checker),
+        CostTracker::new(ctx.base_dir.clone()),
+    );
+    if let Err(error) = monitoring.scan_opportunities(project_id, Some(dept_id)).await {
+        tracing::warn!(error = %error, project_id = %project_id, dept_id = %dept_id, "opportunity scan failed");
     }
 }
 
@@ -1644,10 +1874,7 @@ async fn process_cross_department_impacts(
 // ---------------------------------------------------------------------------
 
 pub(crate) fn comms_root(base_dir: &PathBuf, project_id: &str) -> PathBuf {
-    base_dir
-        .join("projects")
-        .join(project_id)
-        .join("comms")
+    base_dir.join("projects").join(project_id).join("comms")
 }
 
 pub(crate) async fn ensure_comms_dirs(base_dir: &PathBuf, project_id: &str, dept_slugs: &[String]) {
@@ -1667,7 +1894,12 @@ pub(crate) async fn ensure_comms_dirs(base_dir: &PathBuf, project_id: &str, dept
     let _ = tokio::fs::write(root.join("GUIDE.md"), guide_content).await;
 }
 
-async fn process_comms_messages(ctx: &ExecCtx<'_>, project_id: &str, dept_id: &str, dept: &Department) {
+async fn process_comms_messages(
+    ctx: &ExecCtx<'_>,
+    project_id: &str,
+    dept_id: &str,
+    dept: &Department,
+) {
     let root = comms_root(ctx.base_dir, project_id);
     let dept_slug = router::slugify(&dept.name);
     let node_dir = root.join("nodes").join(&dept_slug);
@@ -1739,8 +1971,9 @@ async fn process_comms_messages(ctx: &ExecCtx<'_>, project_id: &str, dept_id: &s
                     scanner::CommsImpact::Medium => Impact::Medium,
                     scanner::CommsImpact::High => Impact::High,
                 };
+                let category = infer_proposal_category(&msg.title, &msg.content);
 
-                let proposal = Proposal {
+                let mut proposal = Proposal {
                     id: Uuid::new_v4().to_string(),
                     project_id: project_id.to_string(),
                     source_department_id: dept_id.to_string(),
@@ -1750,11 +1983,43 @@ async fn process_comms_messages(ctx: &ExecCtx<'_>, project_id: &str, dept_id: &s
                     description: msg.content.clone(),
                     reason: format!("Auto-generated from comms by {}", dept.name),
                     estimated_impact: impact.clone(),
+                    proposal_kind: ProposalKind::Task,
+                    category: category.clone(),
+                    origin: ProposalOrigin::TaskCompletion,
+                    confidence_score: 0.7,
+                    risk_score: 0.0,
+                    estimated_effort: EstimatedEffort::Small,
+                    source_signals: vec![OpportunitySignal {
+                        signal_type: "department_comms".to_string(),
+                        severity: impact.clone(),
+                        summary: msg.content.clone(),
+                        origin: ProposalOrigin::TaskCompletion,
+                        suggested_category: category,
+                        metric_value: None,
+                        threshold: None,
+                        related_department_id: Some(dept_id.to_string()),
+                        related_task_id: None,
+                        related_proposal_id: None,
+                    }],
+                    execution_plan_summary: Some(
+                        "Translate the department message into executable follow-up work."
+                            .to_string(),
+                    ),
+                    suggested_task_count: 1,
+                    requires_user_review: matches!(impact, Impact::High | Impact::Critical),
+                    cli_enriched: false,
+                    fingerprint: format!(
+                        "comms:{}:{}:{}",
+                        project_id,
+                        dept_id,
+                        msg.title.to_ascii_lowercase()
+                    ),
                     status: ProposalStatus::Pending,
                     user_comment: None,
                     created_at: Utc::now(),
                     reviewed_at: None,
                 };
+                proposal.risk_score = calculate_risk_score(&proposal);
                 if let Err(e) = ps.save_proposal(&proposal).await {
                     tracing::error!(error = %e, "failed to save comms Proposal");
                 } else {
@@ -1791,9 +2056,18 @@ async fn process_comms_messages(ctx: &ExecCtx<'_>, project_id: &str, dept_id: &s
                                 format!("Auto-approved by autonomy policy (level {})", autonomy)
                             };
                             // Use ProposalService directly for auto-approval
-                            let prop_svc = crate::infrastructure::proposal_service::ProposalService::new(ctx.base_dir.clone());
+                            let prop_svc =
+                                crate::infrastructure::proposal_service::ProposalService::new(
+                                    ctx.base_dir.clone(),
+                                );
                             let approve_outcome = match prop_svc
-                                .approve_proposal(project_id, &proposal.id, Some(comment), ctx.scheduler, ctx.learning)
+                                .approve_proposal(
+                                    project_id,
+                                    &proposal.id,
+                                    Some(comment),
+                                    ctx.scheduler,
+                                    ctx.learning,
+                                )
                                 .await
                             {
                                 Ok(tasks) => {
@@ -1827,8 +2101,12 @@ async fn process_comms_messages(ctx: &ExecCtx<'_>, project_id: &str, dept_id: &s
                                 outcome: approve_outcome,
                             };
                             if let Err(e) = crate::infrastructure::autonomy_audit::record_decision(
-                                ctx.base_dir, project_id, &audit_decision,
-                            ).await {
+                                ctx.base_dir,
+                                project_id,
+                                &audit_decision,
+                            )
+                            .await
+                            {
                                 tracing::warn!(error = %e, "Failed to record autonomy audit for auto-approval");
                             }
                         }

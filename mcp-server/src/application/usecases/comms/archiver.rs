@@ -71,7 +71,6 @@ pub(crate) async fn archive_messages(
 mod tests {
     use super::*;
     use crate::application::usecases::comms::scanner::{CommsImpact, CommsType};
-    use std::path::PathBuf;
 
     #[tokio::test]
     async fn archive_moves_file() {

@@ -31,6 +31,8 @@ import type {
   WorkflowTemplate,
   DepartmentWorkloadResponse,
   DeadlockReport,
+  OpportunityScanResponse,
+  OpportunitySignal,
 } from "@/shared/types/project-types";
 
 // --- Backend wrapper types (not exported — unwrapped before returning) ---
@@ -289,6 +291,36 @@ export async function rejectProposal(
     `/api/v1/projects/${encodedProject}/proposals/${encodedProposal}/reject`,
     { method: "POST" },
   );
+}
+
+// --- Opportunities ---
+
+export async function listOpportunities(projectId: string) {
+  const encodedProject = encodeURIComponent(projectId);
+  const res = await requestRuntimeJson<{ opportunities: Proposal[] }>(
+    `/api/v1/projects/${encodedProject}/opportunities`,
+  );
+  return res.opportunities;
+}
+
+export async function scanOpportunities(
+  projectId: string,
+): Promise<OpportunityScanResponse> {
+  const encodedProject = encodeURIComponent(projectId);
+  return await requestRuntimeJson<OpportunityScanResponse>(
+    `/api/v1/projects/${encodedProject}/opportunities/scan`,
+    { method: "POST" },
+  );
+}
+
+export async function listOpportunitySignals(
+  projectId: string,
+): Promise<OpportunitySignal[]> {
+  const encodedProject = encodeURIComponent(projectId);
+  const res = await requestRuntimeJson<{ signals: OpportunitySignal[] }>(
+    `/api/v1/projects/${encodedProject}/opportunities/signals`,
+  );
+  return res.signals;
 }
 
 // --- Tasks ---

@@ -42,6 +42,13 @@ function getEventDisplay(event: WsEvent): EventDisplay | null {
     }
     case "proposal:created":
       return { color: "#9c27b0", icon: "\u25CF", label: `Proposal: ${event.proposal.title}` };
+    case "opportunity:detected":
+      return {
+        color: "#60a5fa",
+        icon: "\u{1F4A1}",
+        label: `Opportunity: ${event.proposal.title}`,
+        subText: `${event.signals.length} signal(s) triggered`,
+      };
     default:
       return null;
   }

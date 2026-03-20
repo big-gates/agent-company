@@ -16,20 +16,21 @@ use crate::adapters::outbound::persistence::{
 use crate::application::ports::tool_provider_registry::ToolProviderRegistry;
 use crate::application::usecases::comms::router;
 use crate::application::usecases::cross_department::{
-    event_bus::ProjectEventBus,
-    patrol_analyzer::PatrolResult,
+    event_bus::ProjectEventBus, patrol_analyzer::PatrolResult,
 };
+use crate::application::usecases::development_opportunity::OpportunityScanReport;
 use crate::application::usecases::task_execution::scheduler::TaskScheduler;
 use crate::domain::project::entities::*;
+use crate::domain::project::proposal::{OpportunitySignal, Proposal};
 use crate::domain::project::shared_context::*;
 use crate::domain::project::task::*;
 use crate::infrastructure::cost_tracker::CostTracker;
 use crate::infrastructure::health_checker::HealthChecker;
+use crate::infrastructure::integration_service::IntegrationService;
 use crate::infrastructure::learning_service::LearningService;
 use crate::infrastructure::migration;
 use crate::infrastructure::monitoring_service::MonitoringService;
 use crate::infrastructure::orchestrator_service::OrchestratorService;
-use crate::infrastructure::integration_service::IntegrationService;
 use crate::infrastructure::proposal_service::ProposalService;
 use crate::infrastructure::task_execution_service::TaskExecutionService;
 
@@ -201,8 +202,30 @@ pub fn infer_task_category(title: &str, description: &str) -> Option<String> {
         ),
         ("api", &["api", "endpoint", "rest", "graphql", "webhook"]),
         // E-4: Finance domain categories
-        ("finance", &["budget", "accounting", "invoice", "revenue", "expense", "audit", "financial", "balance sheet"]),
-        ("legal", &["contract", "compliance", "regulation", "legal", "policy", "terms"]),
+        (
+            "finance",
+            &[
+                "budget",
+                "accounting",
+                "invoice",
+                "revenue",
+                "expense",
+                "audit",
+                "financial",
+                "balance sheet",
+            ],
+        ),
+        (
+            "legal",
+            &[
+                "contract",
+                "compliance",
+                "regulation",
+                "legal",
+                "policy",
+                "terms",
+            ],
+        ),
     ];
     for (cat, keywords) in &categories {
         if keywords.iter().any(|kw| text.contains(kw)) {
@@ -223,8 +246,12 @@ impl ProjectService {
         let orchestrator = OrchestratorService::new(base_dir.clone());
         let task_exec = TaskExecutionService::new(base_dir.clone());
         let proposal_svc = ProposalService::new(base_dir.clone());
-        let github_processed: Arc<Mutex<HashMap<String, HashSet<u64>>>> = Arc::new(Mutex::new(HashMap::new()));
-        let integration_svc = Arc::new(IntegrationService::new(base_dir.clone(), Arc::clone(&github_processed)));
+        let github_processed: Arc<Mutex<HashMap<String, HashSet<u64>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let integration_svc = Arc::new(IntegrationService::new(
+            base_dir.clone(),
+            Arc::clone(&github_processed),
+        ));
         let monitoring = MonitoringService::new(
             base_dir.clone(),
             ws_tx.clone(),
@@ -423,7 +450,11 @@ impl ProjectService {
         }
 
         // Record user response on the last interaction
-        let question_text = task.interactions.last().map(|i| i.question.clone()).unwrap_or_default();
+        let question_text = task
+            .interactions
+            .last()
+            .map(|i| i.question.clone())
+            .unwrap_or_default();
         if let Some(last) = task.interactions.last_mut() {
             last.response = Some(response.to_string());
             last.responded_at = Some(Utc::now());
@@ -431,8 +462,16 @@ impl ProjectService {
 
         // Record autonomy audit for manual answer
         {
-            let project = self.project_store().get_project(project_id).await.ok().flatten();
-            let autonomy = project.as_ref().map(|p| p.settings.autonomy_level).unwrap_or(0);
+            let project = self
+                .project_store()
+                .get_project(project_id)
+                .await
+                .ok()
+                .flatten();
+            let autonomy = project
+                .as_ref()
+                .map(|p| p.settings.autonomy_level)
+                .unwrap_or(0);
             let audit_decision = crate::infrastructure::autonomy_audit::AutonomyDecision {
                 id: Uuid::new_v4().to_string(),
                 project_id: project_id.to_string(),
@@ -447,8 +486,12 @@ impl ProjectService {
                 outcome: crate::infrastructure::autonomy_audit::AutonomyOutcome::Success,
             };
             if let Err(e) = crate::infrastructure::autonomy_audit::record_decision(
-                &self.base_dir, project_id, &audit_decision,
-            ).await {
+                &self.base_dir,
+                project_id,
+                &audit_decision,
+            )
+            .await
+            {
                 tracing::warn!(error = %e, "Failed to record autonomy audit for manual answer");
             }
         }
@@ -529,7 +572,9 @@ impl ProjectService {
         project_id: &str,
         dept_id: &str,
     ) -> Result<Vec<crate::application::dto::project::CommsMessageDto>> {
-        self.monitoring.list_department_comms(project_id, dept_id).await
+        self.monitoring
+            .list_department_comms(project_id, dept_id)
+            .await
     }
 
     /// List recent completed/failed/cancelled tasks across all departments.
@@ -538,7 +583,9 @@ impl ProjectService {
         project_id: &str,
         limit: usize,
     ) -> Result<Vec<crate::application::dto::project::EnrichedTaskDto>> {
-        self.monitoring.list_project_execution_history(project_id, limit).await
+        self.monitoring
+            .list_project_execution_history(project_id, limit)
+            .await
     }
 
     // -- Migration ----------------------------------------------------------
@@ -687,7 +734,12 @@ impl ProjectService {
 
         // Initialize comms directories for all departments
         let dept_slugs: Vec<String> = depts.iter().map(|d| router::slugify(&d.name)).collect();
-        crate::infrastructure::execute_task_runner::ensure_comms_dirs(&self.base_dir, project_id, &dept_slugs).await;
+        crate::infrastructure::execute_task_runner::ensure_comms_dirs(
+            &self.base_dir,
+            project_id,
+            &dept_slugs,
+        )
+        .await;
 
         for dept in depts {
             self.start_department_loop(project_id.to_string(), dept.id.clone(), interval)
@@ -913,7 +965,11 @@ impl ProjectService {
             let completed_ids: std::collections::HashSet<String> = {
                 let mut ids = std::collections::HashSet::new();
                 for dep_id in &depends_on {
-                    if let Ok(Some(dep_task)) = self.task_store().get_task(project_id, dept_id, dep_id).await {
+                    if let Ok(Some(dep_task)) = self
+                        .task_store()
+                        .get_task(project_id, dept_id, dep_id)
+                        .await
+                    {
                         if dep_task.status == TaskStatus::Completed {
                             ids.insert(dep_id.clone());
                         }
@@ -970,26 +1026,36 @@ impl ProjectService {
 
         // Record timeline: TaskCreated
         let _ = crate::infrastructure::timeline_recorder::record_event(
-            &self.base_dir, project_id, dept_id, &task.id,
+            &self.base_dir,
+            project_id,
+            dept_id,
+            &task.id,
             &crate::infrastructure::timeline_recorder::TimelineEvent {
-                event_type: crate::infrastructure::timeline_recorder::TimelineEventType::TaskCreated,
+                event_type:
+                    crate::infrastructure::timeline_recorder::TimelineEventType::TaskCreated,
                 timestamp: Utc::now(),
                 detail: format!("Task created: {}", task.title),
                 metadata: None,
             },
-        ).await;
+        )
+        .await;
 
         if initial_status == TaskStatus::Blocked {
             // Record timeline: TaskBlocked
             let _ = crate::infrastructure::timeline_recorder::record_event(
-                &self.base_dir, project_id, dept_id, &task.id,
+                &self.base_dir,
+                project_id,
+                dept_id,
+                &task.id,
                 &crate::infrastructure::timeline_recorder::TimelineEvent {
-                    event_type: crate::infrastructure::timeline_recorder::TimelineEventType::TaskBlocked,
+                    event_type:
+                        crate::infrastructure::timeline_recorder::TimelineEventType::TaskBlocked,
                     timestamp: Utc::now(),
                     detail: task.blocked_reason.clone().unwrap_or_default(),
                     metadata: None,
                 },
-            ).await;
+            )
+            .await;
 
             // Broadcast WS event
             let ws_blocked = serde_json::json!({
@@ -1007,14 +1073,19 @@ impl ProjectService {
 
             // Record timeline: TaskQueued
             let _ = crate::infrastructure::timeline_recorder::record_event(
-                &self.base_dir, project_id, dept_id, &task.id,
+                &self.base_dir,
+                project_id,
+                dept_id,
+                &task.id,
                 &crate::infrastructure::timeline_recorder::TimelineEvent {
-                    event_type: crate::infrastructure::timeline_recorder::TimelineEventType::TaskQueued,
+                    event_type:
+                        crate::infrastructure::timeline_recorder::TimelineEventType::TaskQueued,
                     timestamp: Utc::now(),
                     detail: format!("Enqueued with priority {:?}", task.priority),
                     metadata: None,
                 },
-            ).await;
+            )
+            .await;
         }
 
         tracing::info!(
@@ -1068,8 +1139,11 @@ impl ProjectService {
         dept_id: &str,
     ) -> Result<Option<TaskResult>> {
         crate::infrastructure::execute_task_runner::execute_next_task(
-            &self.exec_ctx(), project_id, dept_id,
-        ).await
+            &self.exec_ctx(),
+            project_id,
+            dept_id,
+        )
+        .await
     }
 
     /// Approve a proposal and create tasks for each target department.
@@ -1080,13 +1154,21 @@ impl ProjectService {
         comment: Option<String>,
     ) -> Result<Vec<Task>> {
         self.proposal_svc
-            .approve_proposal(project_id, proposal_id, comment, &self.scheduler, &self.learning)
+            .approve_proposal(
+                project_id,
+                proposal_id,
+                comment,
+                &self.scheduler,
+                &self.learning,
+            )
             .await
     }
 
     /// Reject a proposal.
     pub async fn reject_proposal(&self, project_id: &str, proposal_id: &str) -> Result<()> {
-        self.proposal_svc.reject_proposal(project_id, proposal_id).await
+        self.proposal_svc
+            .reject_proposal(project_id, proposal_id)
+            .await
     }
 
     /// Analyze a natural language message and route it as tasks to the
@@ -1220,7 +1302,10 @@ impl ProjectService {
             } else {
                 // D-12: Smart agent selection
                 let profiles = self.learning.get_agent_profiles(project_id, &dept.id).await;
-                let selected_id = self.scheduler.select_best_agent(&agents, &profiles, None).await;
+                let selected_id = self
+                    .scheduler
+                    .select_best_agent(&agents, &profiles, None)
+                    .await;
                 match selected_id {
                     Some(ref id) => agents.iter().find(|a| a.id == *id),
                     None => agents.iter().find(|a| a.is_active),
@@ -1238,8 +1323,10 @@ impl ProjectService {
             // Use AI-generated task title/description if available
             let (task_title, task_desc, plan_index, depends_on_index) =
                 if let Some(ref plans) = ai_task_plan {
-                    if let Some((idx, plan)) =
-                        plans.iter().enumerate().find(|(_, p)| p.department_id == dept.id)
+                    if let Some((idx, plan)) = plans
+                        .iter()
+                        .enumerate()
+                        .find(|(_, p)| p.department_id == dept.id)
                     {
                         (
                             plan.title.clone(),
@@ -1279,10 +1366,7 @@ impl ProjectService {
                         task.mark_blocked(format!("Waiting for task {dep_task_id} to complete"));
 
                         // Persist updated task
-                        let _ = self
-                            .task_store()
-                            .save_task(task)
-                            .await;
+                        let _ = self.task_store().save_task(task).await;
 
                         // Broadcast blocked event
                         let ws_blocked = serde_json::json!({
@@ -1399,6 +1483,30 @@ impl ProjectService {
     /// Run patrol analysis on a department.
     pub async fn run_patrol(&self, project_id: &str, dept_id: &str) -> Result<PatrolResult> {
         self.monitoring.run_patrol(project_id, dept_id).await
+    }
+
+    pub async fn scan_opportunities(
+        &self,
+        project_id: &str,
+        dept_filter: Option<&str>,
+    ) -> Result<OpportunityScanReport> {
+        self.monitoring
+            .scan_opportunities(project_id, dept_filter)
+            .await
+    }
+
+    pub async fn list_opportunities(&self, project_id: &str) -> Result<Vec<Proposal>> {
+        self.monitoring.list_opportunities(project_id).await
+    }
+
+    pub async fn list_opportunity_signals(
+        &self,
+        project_id: &str,
+        dept_filter: Option<&str>,
+    ) -> Result<Vec<OpportunitySignal>> {
+        self.monitoring
+            .list_opportunity_signals(project_id, dept_filter)
+            .await
     }
 
     /// List all shared contexts for a project.
@@ -1583,7 +1691,12 @@ mod tests {
     #[tokio::test]
     async fn create_project_and_retrieve_dashboard() {
         let tmp = tempfile::tempdir().unwrap();
-        let service = ProjectService::new(tmp.path().to_path_buf(), Arc::new(crate::application::ports::tool_provider_registry::ToolProviderRegistry::new()));
+        let service = ProjectService::new(
+            tmp.path().to_path_buf(),
+            Arc::new(
+                crate::application::ports::tool_provider_registry::ToolProviderRegistry::new(),
+            ),
+        );
 
         let project = service
             .create_project("Test".into(), Some("desc".into()), None)
@@ -1601,7 +1714,12 @@ mod tests {
     #[tokio::test]
     async fn create_department_validates_workdir() {
         let tmp = tempfile::tempdir().unwrap();
-        let service = ProjectService::new(tmp.path().to_path_buf(), Arc::new(crate::application::ports::tool_provider_registry::ToolProviderRegistry::new()));
+        let service = ProjectService::new(
+            tmp.path().to_path_buf(),
+            Arc::new(
+                crate::application::ports::tool_provider_registry::ToolProviderRegistry::new(),
+            ),
+        );
 
         let project = service
             .create_project("P".into(), None, None)
@@ -1638,7 +1756,12 @@ mod tests {
     #[tokio::test]
     async fn submit_task_enqueues() {
         let tmp = tempfile::tempdir().unwrap();
-        let service = ProjectService::new(tmp.path().to_path_buf(), Arc::new(crate::application::ports::tool_provider_registry::ToolProviderRegistry::new()));
+        let service = ProjectService::new(
+            tmp.path().to_path_buf(),
+            Arc::new(
+                crate::application::ports::tool_provider_registry::ToolProviderRegistry::new(),
+            ),
+        );
 
         let project = service
             .create_project("P".into(), None, None)
@@ -1694,7 +1817,12 @@ mod tests {
     #[tokio::test]
     async fn create_agent_rejects_multiple_agents_in_same_department() {
         let tmp = tempfile::tempdir().unwrap();
-        let service = ProjectService::new(tmp.path().to_path_buf(), Arc::new(crate::application::ports::tool_provider_registry::ToolProviderRegistry::new()));
+        let service = ProjectService::new(
+            tmp.path().to_path_buf(),
+            Arc::new(
+                crate::application::ports::tool_provider_registry::ToolProviderRegistry::new(),
+            ),
+        );
 
         let project = service
             .create_project("P".into(), None, None)
@@ -1751,7 +1879,12 @@ mod tests {
     #[tokio::test]
     async fn route_chat_message_starts_execution_loops_when_tasks_are_created() {
         let tmp = tempfile::tempdir().unwrap();
-        let service = Arc::new(ProjectService::new(tmp.path().to_path_buf(), Arc::new(crate::application::ports::tool_provider_registry::ToolProviderRegistry::new())));
+        let service = Arc::new(ProjectService::new(
+            tmp.path().to_path_buf(),
+            Arc::new(
+                crate::application::ports::tool_provider_registry::ToolProviderRegistry::new(),
+            ),
+        ));
 
         let project = service
             .create_project("P".into(), None, None)
@@ -1805,7 +1938,12 @@ mod tests {
     #[tokio::test]
     async fn reject_proposal_sets_status() {
         let tmp = tempfile::tempdir().unwrap();
-        let service = ProjectService::new(tmp.path().to_path_buf(), Arc::new(crate::application::ports::tool_provider_registry::ToolProviderRegistry::new()));
+        let service = ProjectService::new(
+            tmp.path().to_path_buf(),
+            Arc::new(
+                crate::application::ports::tool_provider_registry::ToolProviderRegistry::new(),
+            ),
+        );
 
         // Create a proposal directly via store
         let proposal = Proposal {
@@ -1818,6 +1956,18 @@ mod tests {
             description: "desc".into(),
             reason: "reason".into(),
             estimated_impact: Impact::Medium,
+            proposal_kind: ProposalKind::Task,
+            category: ProposalCategory::General,
+            origin: ProposalOrigin::Manual,
+            confidence_score: 0.5,
+            risk_score: 0.0,
+            estimated_effort: EstimatedEffort::Small,
+            source_signals: vec![],
+            execution_plan_summary: None,
+            suggested_task_count: 1,
+            requires_user_review: false,
+            cli_enriched: false,
+            fingerprint: String::new(),
             status: ProposalStatus::Pending,
             user_comment: None,
             created_at: Utc::now(),
@@ -1844,7 +1994,12 @@ mod tests {
     #[tokio::test]
     async fn approve_proposal_creates_tasks() {
         let tmp = tempfile::tempdir().unwrap();
-        let service = ProjectService::new(tmp.path().to_path_buf(), Arc::new(crate::application::ports::tool_provider_registry::ToolProviderRegistry::new()));
+        let service = ProjectService::new(
+            tmp.path().to_path_buf(),
+            Arc::new(
+                crate::application::ports::tool_provider_registry::ToolProviderRegistry::new(),
+            ),
+        );
 
         // Setup: project + department + agent
         let project = service
@@ -1890,6 +2045,18 @@ mod tests {
             description: "Update frontend for new API".into(),
             reason: "Backend API changed".into(),
             estimated_impact: Impact::High,
+            proposal_kind: ProposalKind::Task,
+            category: ProposalCategory::CrossDeptFollowUp,
+            origin: ProposalOrigin::Manual,
+            confidence_score: 0.7,
+            risk_score: 0.0,
+            estimated_effort: EstimatedEffort::Medium,
+            source_signals: vec![],
+            execution_plan_summary: Some("Update frontend consumers".into()),
+            suggested_task_count: 1,
+            requires_user_review: true,
+            cli_enriched: false,
+            fingerprint: String::new(),
             status: ProposalStatus::Pending,
             user_comment: None,
             created_at: Utc::now(),
@@ -1925,7 +2092,12 @@ mod tests {
     #[tokio::test]
     async fn dashboard_includes_departments_and_agents() {
         let tmp = tempfile::tempdir().unwrap();
-        let service = ProjectService::new(tmp.path().to_path_buf(), Arc::new(crate::application::ports::tool_provider_registry::ToolProviderRegistry::new()));
+        let service = ProjectService::new(
+            tmp.path().to_path_buf(),
+            Arc::new(
+                crate::application::ports::tool_provider_registry::ToolProviderRegistry::new(),
+            ),
+        );
 
         let project = service
             .create_project("Dashboard Test".into(), None, None)
@@ -1968,7 +2140,12 @@ mod tests {
     }
 
     fn test_service() -> ProjectService {
-        ProjectService::new(PathBuf::from("/tmp/test-agent-company"), Arc::new(crate::application::ports::tool_provider_registry::ToolProviderRegistry::new()))
+        ProjectService::new(
+            PathBuf::from("/tmp/test-agent-company"),
+            Arc::new(
+                crate::application::ports::tool_provider_registry::ToolProviderRegistry::new(),
+            ),
+        )
     }
 
     #[tokio::test]

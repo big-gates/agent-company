@@ -151,7 +151,9 @@ async fn read_json_dir<T: serde::de::DeserializeOwned>(dir: &std::path::Path) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::project::proposal::Impact;
+    use crate::domain::project::proposal::{
+        EstimatedEffort, Impact, ProposalCategory, ProposalKind, ProposalOrigin,
+    };
     use chrono::Utc;
 
     fn sample_proposal(project_id: &str, proposal_id: &str, status: ProposalStatus) -> Proposal {
@@ -165,6 +167,18 @@ mod tests {
             description: "A test proposal".into(),
             reason: "Testing".into(),
             estimated_impact: Impact::Medium,
+            proposal_kind: ProposalKind::Task,
+            category: ProposalCategory::General,
+            origin: ProposalOrigin::Manual,
+            confidence_score: 0.5,
+            risk_score: 0.0,
+            estimated_effort: EstimatedEffort::Small,
+            source_signals: vec![],
+            execution_plan_summary: None,
+            suggested_task_count: 1,
+            requires_user_review: false,
+            cli_enriched: false,
+            fingerprint: String::new(),
             status,
             user_comment: None,
             created_at: Utc::now(),

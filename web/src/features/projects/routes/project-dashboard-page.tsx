@@ -59,6 +59,7 @@ import { ExperimentPanel } from "../ui/experiment-panel";
 import { BudgetPanel } from "../ui/budget-panel";
 import { OperationsSummary } from "../ui/operations-summary";
 import { AgentWorkloadPanel } from "../ui/agent-workload-panel";
+import { DevelopmentOpportunitiesPanel } from "../ui/development-opportunities-panel";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -1438,6 +1439,17 @@ export function ProjectDashboardPage() {
           queryKey: projectQueryKeys.dashboard.summary(safeProjectId),
         });
       }
+      if (event.type === "proposal:created" || event.type === "opportunity:detected") {
+        void queryClient.invalidateQueries({
+          queryKey: projectQueryKeys.proposals.all(safeProjectId),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: projectQueryKeys.opportunities.all(safeProjectId),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: projectQueryKeys.opportunities.signals(safeProjectId),
+        });
+      }
       // D-12: Auto-invalidate alerts on new alert
       if (event.type === "alert:new") {
         void queryClient.invalidateQueries({
@@ -1699,6 +1711,11 @@ export function ProjectDashboardPage() {
         projectId={safeProjectId}
         proposals={pendingProposals}
         autonomyLevel={autonomyLevel}
+      />
+
+      <DevelopmentOpportunitiesPanel
+        projectId={safeProjectId}
+        departments={summary.departments}
       />
 
       {/* Shared Contexts */}

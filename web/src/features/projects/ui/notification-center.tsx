@@ -42,6 +42,16 @@ function eventToNotification(
         read: false,
         linkTo: `/projects/${encodeURIComponent(projectId)}/proposals/${encodeURIComponent(event.proposal.id)}`,
       };
+    case "opportunity:detected":
+      return {
+        id: `opportunity-${event.proposal.id}`,
+        type: "opportunity",
+        title: "Development Opportunity",
+        detail: event.proposal.title,
+        timestamp: ts,
+        read: false,
+        linkTo: `/projects/${encodeURIComponent(projectId)}/proposals/${encodeURIComponent(event.proposal.id)}`,
+      };
     case "task:failed":
       return {
         id: `failed-${event.taskId}`,
@@ -79,6 +89,7 @@ function eventToNotification(
 const TYPE_STYLES: Record<string, { color: string; icon: string }> = {
   impact: { color: "#ff9800", icon: "\u26A0" },
   proposal: { color: "#9c27b0", icon: "\u{1F4E5}" },
+  opportunity: { color: "#60a5fa", icon: "\u{1F4A1}" },
   failure: { color: "#f44336", icon: "\u2717" },
   success: { color: "#4caf50", icon: "\u2713" },
   waiting: { color: "#f59e0b", icon: "\u2753" },

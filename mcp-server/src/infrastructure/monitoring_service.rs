@@ -1,26 +1,34 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use chrono::Utc;
 use serde::Serialize;
 use tokio::sync::broadcast;
+use tokio::time::timeout;
 
 use crate::adapters::outbound::persistence::{
     agent_store::AgentStore, department_store::DepartmentStore, episode_store::EpisodeStore,
     project_store::ProjectStore, proposal_store::ProposalStore,
     shared_context_store::SharedContextStore, task_store::TaskStore,
 };
+use crate::application::ports::model_provider::ModelProvider;
 use crate::application::usecases::comms::scanner;
-use crate::application::usecases::cross_department::{
-    patrol_analyzer::{self, PatrolResult},
-    proposal_generator,
+use crate::application::usecases::cross_department::patrol_analyzer::PatrolResult;
+use crate::application::usecases::development_opportunity::{
+    CliEnrichmentResult, DepartmentOpportunityInput, OpportunityCandidate,
+    OpportunityProjectSnapshot, OpportunityScanReport, build_cli_enrichment_prompt,
+    candidate_to_proposal, collect_signal_feed, detect_opportunities, is_duplicate_candidate,
+    parse_cli_enrichment_response, should_enrich_with_cli,
 };
 use crate::domain::project::entities::*;
 use crate::domain::project::episode::EpisodeOutcome;
+use crate::domain::project::proposal::{OpportunitySignal, Proposal, ProposalKind, ProposalOrigin};
 use crate::domain::project::shared_context::*;
 use crate::domain::project::task::*;
+use crate::infrastructure::cli_provider::CliProvider;
 use crate::infrastructure::cost_tracker::CostTracker;
 use crate::infrastructure::health_checker::HealthChecker;
 
@@ -335,10 +343,7 @@ impl MonitoringService {
             .await?
             .with_context(|| "project not found")?;
 
-        let departments = self
-            .department_store()
-            .list_departments(project_id)
-            .await?;
+        let departments = self.department_store().list_departments(project_id).await?;
         let mut total_tasks: u64 = 0;
         let mut completed_tasks: u64 = 0;
         let mut failed_tasks: u64 = 0;
@@ -376,13 +381,10 @@ impl MonitoringService {
             0.0
         };
 
-        let decisions = crate::infrastructure::autonomy_audit::read_decisions(
-            &self.base_dir,
-            project_id,
-            1000,
-        )
-        .await
-        .unwrap_or_default();
+        let decisions =
+            crate::infrastructure::autonomy_audit::read_decisions(&self.base_dir, project_id, 1000)
+                .await
+                .unwrap_or_default();
 
         let auto_approved_proposals = decisions
             .iter()
@@ -427,10 +429,7 @@ impl MonitoringService {
 
     /// E-5: Auto-analyze performance patterns from episodes.
     /// Returns failure patterns grouped by (category, model).
-    pub async fn auto_analyze_performance(
-        &self,
-        project_id: &str,
-    ) -> Result<PerformanceAnalysis> {
+    pub async fn auto_analyze_performance(&self, project_id: &str) -> Result<PerformanceAnalysis> {
         let ep_store = EpisodeStore::new(self.base_dir.clone());
         let episodes = ep_store
             .list_all_project_episodes(project_id)
@@ -555,9 +554,17 @@ impl MonitoringService {
         }
 
         // Sort weak spots by success rate ascending (worst first)
-        weak_spots.sort_by(|a, b| a.success_rate.partial_cmp(&b.success_rate).unwrap_or(std::cmp::Ordering::Equal));
+        weak_spots.sort_by(|a, b| {
+            a.success_rate
+                .partial_cmp(&b.success_rate)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         // Sort strong spots by success rate descending (best first)
-        strong_spots.sort_by(|a, b| b.success_rate.partial_cmp(&a.success_rate).unwrap_or(std::cmp::Ordering::Equal));
+        strong_spots.sort_by(|a, b| {
+            b.success_rate
+                .partial_cmp(&a.success_rate)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
 
         Ok(PerformanceAnalysis {
             project_id: project_id.to_string(),
@@ -572,60 +579,89 @@ impl MonitoringService {
     /// Run patrol analysis on a department, generate improvement proposals,
     /// save them, and broadcast results via WebSocket.
     pub async fn run_patrol(&self, project_id: &str, dept_id: &str) -> Result<PatrolResult> {
-        let dept_store = self.department_store();
-        let dept = dept_store
-            .get_department(project_id, dept_id)
-            .await?
-            .context("department not found")?;
-
-        let task_store = self.task_store();
-        let tasks = task_store.list_tasks(project_id, dept_id).await?;
-
-        let agent_store = self.agent_store();
-        let agents = agent_store.list_agents(project_id, dept_id).await?;
-        let agent_id = agents.first().map(|a| a.id.as_str()).unwrap_or("system");
-
-        let total_completed = tasks
-            .iter()
-            .filter(|t| t.status == TaskStatus::Completed)
-            .count() as u32;
-        let total_failed = tasks
-            .iter()
-            .filter(|t| t.status == TaskStatus::Failed)
-            .count() as u32;
-
-        let suggestions = patrol_analyzer::analyze_department(
-            &dept.category,
-            &tasks,
-            total_completed,
-            total_failed,
-        );
-
-        let proposal_store = self.proposal_store();
-        let existing_proposals = proposal_store.list_proposals(project_id).await?;
-
-        let new_proposals = proposal_generator::generate_proposals_from_patrol(
-            project_id,
-            dept_id,
-            agent_id,
-            &suggestions,
-            &existing_proposals,
-        );
-
-        for proposal in &new_proposals {
-            proposal_store.save_proposal(proposal).await?;
-
-            let ws_msg = serde_json::json!({
-                "type": "proposal:created",
-                "proposal": proposal,
-            });
-            let _ = self.ws_tx.send(ws_msg.to_string());
-        }
+        let report = self.scan_opportunities(project_id, Some(dept_id)).await?;
 
         Ok(PatrolResult {
-            suggestions_count: suggestions.len(),
-            proposals_created: new_proposals.len(),
+            suggestions_count: report.candidates_detected,
+            proposals_created: report.proposals_created,
         })
+    }
+
+    pub async fn scan_opportunities(
+        &self,
+        project_id: &str,
+        dept_filter: Option<&str>,
+    ) -> Result<OpportunityScanReport> {
+        let project = self
+            .project_store()
+            .get_project(project_id)
+            .await?
+            .with_context(|| format!("project not found: {project_id}"))?;
+        let snapshot = self
+            .build_opportunity_snapshot(project_id, dept_filter)
+            .await?;
+        let candidates = detect_opportunities(&snapshot);
+        let signals = collect_signal_feed(&candidates);
+
+        let dept_lookup: HashMap<String, DepartmentOpportunityInput> = snapshot
+            .departments
+            .iter()
+            .cloned()
+            .map(|dept| (dept.department.id.clone(), dept))
+            .collect();
+
+        let mut existing_proposals = snapshot.existing_proposals.clone();
+        let proposal_store = self.proposal_store();
+        let mut created = Vec::new();
+
+        for candidate in &candidates {
+            if is_duplicate_candidate(candidate, &existing_proposals) {
+                continue;
+            }
+
+            let source_agent_id = self
+                .resolve_opportunity_agent(project_id, candidate, &dept_lookup)
+                .await;
+            let cli_result = self
+                .maybe_enrich_candidate(&project, candidate, &dept_lookup)
+                .await;
+            let proposal = candidate_to_proposal(candidate, &source_agent_id, cli_result.as_ref());
+
+            proposal_store.save_proposal(&proposal).await?;
+            existing_proposals.push(proposal.clone());
+            self.broadcast_opportunity(&proposal, candidate).await;
+            created.push(proposal);
+        }
+
+        Ok(OpportunityScanReport {
+            candidates_detected: candidates.len(),
+            proposals_created: created.len(),
+            opportunities: created,
+            signals,
+        })
+    }
+
+    pub async fn list_opportunities(&self, project_id: &str) -> Result<Vec<Proposal>> {
+        let mut proposals = self.proposal_store().list_proposals(project_id).await?;
+        proposals.retain(|proposal| {
+            !proposal.source_signals.is_empty()
+                || proposal.proposal_kind == ProposalKind::Epic
+                || proposal.origin != ProposalOrigin::Manual
+        });
+        proposals.sort_by(|left, right| right.created_at.cmp(&left.created_at));
+        Ok(proposals)
+    }
+
+    pub async fn list_opportunity_signals(
+        &self,
+        project_id: &str,
+        dept_filter: Option<&str>,
+    ) -> Result<Vec<OpportunitySignal>> {
+        let snapshot = self
+            .build_opportunity_snapshot(project_id, dept_filter)
+            .await?;
+        let candidates = detect_opportunities(&snapshot);
+        Ok(collect_signal_feed(&candidates))
     }
 
     /// List all shared contexts for a project.
@@ -719,6 +755,143 @@ impl MonitoringService {
         }
 
         Ok(messages)
+    }
+
+    async fn build_opportunity_snapshot(
+        &self,
+        project_id: &str,
+        dept_filter: Option<&str>,
+    ) -> Result<OpportunityProjectSnapshot> {
+        let all_contexts = self.context_store().list_contexts(project_id).await?;
+        let existing_proposals = self.proposal_store().list_proposals(project_id).await?;
+        let departments = self
+            .department_store()
+            .list_departments(project_id)
+            .await?
+            .into_iter()
+            .filter(|dept| dept_filter.is_none_or(|filter| filter == dept.id))
+            .collect::<Vec<_>>();
+
+        let mut dept_inputs = Vec::new();
+        for dept in departments {
+            let tasks = self.task_store().list_tasks(project_id, &dept.id).await?;
+            let agents = self.agent_store().list_agents(project_id, &dept.id).await?;
+            let pending_contexts = all_contexts
+                .iter()
+                .filter(|context| {
+                    context.source_department_id != dept.id
+                        && !context.consumed_by.contains(&dept.id)
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+
+            dept_inputs.push(DepartmentOpportunityInput {
+                department: dept,
+                tasks,
+                pending_contexts,
+                active_agents: agents.iter().filter(|agent| agent.is_active).count(),
+            });
+        }
+
+        Ok(OpportunityProjectSnapshot {
+            project_id: project_id.to_string(),
+            departments: dept_inputs,
+            existing_proposals,
+        })
+    }
+
+    async fn resolve_opportunity_agent(
+        &self,
+        project_id: &str,
+        candidate: &OpportunityCandidate,
+        dept_lookup: &HashMap<String, DepartmentOpportunityInput>,
+    ) -> String {
+        let preferred_dept_id = if candidate.source_department_id == "system" {
+            candidate.target_department_ids.first().cloned()
+        } else {
+            Some(candidate.source_department_id.clone())
+        };
+
+        let dept_id = preferred_dept_id
+            .filter(|dept_id| dept_lookup.contains_key(dept_id))
+            .unwrap_or_else(|| {
+                candidate
+                    .target_department_ids
+                    .first()
+                    .cloned()
+                    .unwrap_or_default()
+            });
+
+        if dept_id.is_empty() {
+            return "system".to_string();
+        }
+
+        self.agent_store()
+            .list_agents(project_id, &dept_id)
+            .await
+            .ok()
+            .and_then(|agents| agents.into_iter().find(|agent| agent.is_active))
+            .map(|agent| agent.id)
+            .unwrap_or_else(|| "system".to_string())
+    }
+
+    async fn maybe_enrich_candidate(
+        &self,
+        project: &Project,
+        candidate: &OpportunityCandidate,
+        dept_lookup: &HashMap<String, DepartmentOpportunityInput>,
+    ) -> Option<CliEnrichmentResult> {
+        if !project.settings.orchestrator.enabled || !should_enrich_with_cli(candidate) {
+            return None;
+        }
+
+        let binary = project.settings.orchestrator.agent_type.to_string();
+        let workdir = self.resolve_candidate_workdir(candidate, dept_lookup);
+        let provider = CliProvider::new(binary, workdir);
+        let (system_prompt, prompt) = build_cli_enrichment_prompt(candidate);
+        let model_id = project.settings.orchestrator.model_override.as_deref();
+
+        let result = timeout(
+            Duration::from_secs(20),
+            provider.execute(&prompt, &system_prompt, model_id),
+        )
+        .await
+        .ok()?
+        .ok()?;
+
+        parse_cli_enrichment_response(&result)
+    }
+
+    fn resolve_candidate_workdir(
+        &self,
+        candidate: &OpportunityCandidate,
+        dept_lookup: &HashMap<String, DepartmentOpportunityInput>,
+    ) -> String {
+        candidate
+            .target_department_ids
+            .iter()
+            .chain(std::iter::once(&candidate.source_department_id))
+            .find_map(|dept_id| {
+                dept_lookup
+                    .get(dept_id)
+                    .map(|dept| dept.department.workdir.to_string_lossy().to_string())
+            })
+            .unwrap_or_else(|| ".".to_string())
+    }
+
+    async fn broadcast_opportunity(&self, proposal: &Proposal, candidate: &OpportunityCandidate) {
+        let detected_msg = serde_json::json!({
+            "type": "opportunity:detected",
+            "proposal": proposal,
+            "signals": candidate.source_signals,
+        });
+        let _ = self.ws_tx.send(detected_msg.to_string());
+
+        let proposal_msg = serde_json::json!({
+            "type": "proposal:created",
+            "proposal": proposal,
+        });
+        let _ = self.ws_tx.send(proposal_msg.to_string());
     }
 
     /// List recent completed/failed/cancelled tasks across all departments.

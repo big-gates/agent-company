@@ -193,10 +193,62 @@ export interface Proposal {
   description: string;
   reason: string;
   estimated_impact: Impact;
+  proposal_kind?: ProposalKind;
+  category?: ProposalCategory;
+  origin?: ProposalOrigin;
+  confidence_score?: number;
+  risk_score?: number;
+  estimated_effort?: EstimatedEffort;
+  source_signals?: OpportunitySignal[];
+  execution_plan_summary?: string | null;
+  suggested_task_count?: number;
+  requires_user_review?: boolean;
+  cli_enriched?: boolean;
+  fingerprint?: string;
   status: ProposalStatus;
   user_comment: string | null;
   created_at: string;
   reviewed_at: string | null;
+}
+
+export type ProposalKind = "task" | "epic";
+
+export type ProposalCategory =
+  | "general"
+  | "bugfix"
+  | "test_gap"
+  | "refactor"
+  | "docs"
+  | "dependency"
+  | "performance"
+  | "reliability"
+  | "cross_dept_follow_up"
+  | "product_improvement"
+  | "ops_optimization";
+
+export type ProposalOrigin =
+  | "manual"
+  | "patrol"
+  | "task_failure"
+  | "task_completion"
+  | "shared_context"
+  | "runtime_monitoring"
+  | "learning_insight"
+  | "user_exploration";
+
+export type EstimatedEffort = "small" | "medium" | "large";
+
+export interface OpportunitySignal {
+  signal_type: string;
+  severity: Impact;
+  summary: string;
+  origin: ProposalOrigin;
+  suggested_category: ProposalCategory;
+  metric_value?: number | null;
+  threshold?: number | null;
+  related_department_id?: string | null;
+  related_task_id?: string | null;
+  related_proposal_id?: string | null;
 }
 
 export type ProposalStatus =
@@ -591,6 +643,13 @@ export interface PatrolResult {
   proposals_created: number;
 }
 
+export interface OpportunityScanResponse {
+  candidates_detected: number;
+  proposals_created: number;
+  opportunities: Proposal[];
+  signals: OpportunitySignal[];
+}
+
 // === Integration (Plugin System) ===
 
 export type IntegrationKind =
@@ -664,6 +723,7 @@ export type WsEvent =
       previousError: string;
     }
   | { type: "proposal:created"; proposal: Proposal }
+  | { type: "opportunity:detected"; proposal: Proposal; signals: OpportunitySignal[] }
   | { type: "context:shared"; context: SharedContext }
   | {
       type: "execution:started";

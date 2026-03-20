@@ -3,9 +3,10 @@ use serde::{Deserialize, Serialize};
 
 use std::collections::HashMap;
 
+use crate::application::usecases::development_opportunity::OpportunityScanReport;
 use crate::domain::project::alert::ProjectAlert;
 use crate::domain::project::entities::*;
-use crate::domain::project::proposal::Proposal;
+use crate::domain::project::proposal::{OpportunitySignal, Proposal};
 use crate::domain::project::task::{Task, TaskPriority};
 use crate::domain::project::workflow_template::WorkflowTemplate;
 
@@ -168,6 +169,35 @@ pub struct ApproveProposalRequest {
 pub struct ApproveProposalResponse {
     pub proposal_id: String,
     pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpportunityListResponse {
+    pub opportunities: Vec<Proposal>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpportunitySignalListResponse {
+    pub signals: Vec<OpportunitySignal>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpportunityScanResponse {
+    pub candidates_detected: usize,
+    pub proposals_created: usize,
+    pub opportunities: Vec<Proposal>,
+    pub signals: Vec<OpportunitySignal>,
+}
+
+impl From<OpportunityScanReport> for OpportunityScanResponse {
+    fn from(report: OpportunityScanReport) -> Self {
+        Self {
+            candidates_detected: report.candidates_detected,
+            proposals_created: report.proposals_created,
+            opportunities: report.opportunities,
+            signals: report.signals,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

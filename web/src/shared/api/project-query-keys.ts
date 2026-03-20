@@ -28,6 +28,12 @@ export const projectQueryKeys = {
     pending: (projectId: string) =>
       ["projects", projectId, "proposals", "pending"] as const,
   },
+  opportunities: {
+    all: (projectId: string) =>
+      ["projects", projectId, "opportunities"] as const,
+    signals: (projectId: string) =>
+      ["projects", projectId, "opportunities", "signals"] as const,
+  },
   tasks: {
     all: (projectId: string, deptId: string) =>
       ["projects", projectId, "departments", deptId, "tasks"] as const,

@@ -2,7 +2,10 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use crate::domain::project::entities::{Agent, Department};
-use crate::domain::project::proposal::{Impact, Proposal, ProposalStatus};
+use crate::domain::project::proposal::{
+    EstimatedEffort, Impact, OpportunitySignal, Proposal, ProposalKind, ProposalOrigin,
+    ProposalStatus, calculate_risk_score, infer_proposal_category,
+};
 use crate::domain::project::shared_context::{ContextType, SharedContext};
 
 // ---------------------------------------------------------------------------
@@ -36,9 +39,18 @@ impl ProposalGenerator {
         let reason = format!("Triggered by {} in source department", ct_display,);
 
         let estimated_impact = context_type_to_impact(&context.context_type);
+        let category = infer_proposal_category(&title, &description);
+        let fingerprint = format!(
+            "ctx:{}:{}:{}",
+            context.project_id, context.source_department_id, target_dept.id
+        );
+        let signal_summary = format!(
+            "{} received shared context '{}'.",
+            target_dept.name, context.title
+        );
 
         let now = Utc::now();
-        Proposal {
+        let mut proposal = Proposal {
             id: Uuid::new_v4().to_string(),
             project_id: context.project_id.clone(),
             source_department_id: context.source_department_id.clone(),
@@ -48,11 +60,39 @@ impl ProposalGenerator {
             description,
             reason,
             estimated_impact,
+            proposal_kind: ProposalKind::Task,
+            category: category.clone(),
+            origin: ProposalOrigin::SharedContext,
+            confidence_score: 0.82,
+            risk_score: 0.0,
+            estimated_effort: EstimatedEffort::Medium,
+            source_signals: vec![OpportunitySignal {
+                signal_type: "shared_context".to_string(),
+                severity: context_type_to_impact(&context.context_type),
+                summary: signal_summary,
+                origin: ProposalOrigin::SharedContext,
+                suggested_category: category.clone(),
+                metric_value: None,
+                threshold: None,
+                related_department_id: Some(target_dept.id.clone()),
+                related_task_id: None,
+                related_proposal_id: None,
+            }],
+            execution_plan_summary: Some(
+                "Review the incoming change, identify affected flows, and queue the local follow-up work."
+                    .to_string(),
+            ),
+            suggested_task_count: 1,
+            requires_user_review: true,
+            cli_enriched: false,
+            fingerprint,
             status: ProposalStatus::Pending,
             user_comment: None,
             created_at: now,
             reviewed_at: None,
-        }
+        };
+        proposal.risk_score = calculate_risk_score(&proposal);
+        proposal
     }
 
     /// Create a [`Proposal`] from a patrol finding.
@@ -66,21 +106,50 @@ impl ProposalGenerator {
         agent: &Agent,
     ) -> Proposal {
         let now = Utc::now();
-        Proposal {
+        let category = infer_proposal_category(&title, &description);
+        let fingerprint = format!("patrol:{}:{}", dept.project_id, title.to_ascii_lowercase());
+        let mut proposal = Proposal {
             id: Uuid::new_v4().to_string(),
             project_id: dept.project_id.clone(),
             source_department_id: dept.id.clone(),
             source_agent_id: agent.id.clone(),
             target_department_ids: vec![dept.id.clone()],
+            category: category.clone(),
             title,
             description,
             reason: "Identified during periodic patrol analysis".to_string(),
             estimated_impact: impact,
+            proposal_kind: ProposalKind::Task,
+            origin: ProposalOrigin::Patrol,
+            confidence_score: 0.72,
+            risk_score: 0.0,
+            estimated_effort: EstimatedEffort::Small,
+            source_signals: vec![OpportunitySignal {
+                signal_type: "patrol_suggestion".to_string(),
+                severity: Impact::Medium,
+                summary: format!("{} generated a patrol suggestion.", dept.name),
+                origin: ProposalOrigin::Patrol,
+                suggested_category: category,
+                metric_value: None,
+                threshold: None,
+                related_department_id: Some(dept.id.clone()),
+                related_task_id: None,
+                related_proposal_id: None,
+            }],
+            execution_plan_summary: Some(
+                "Turn the patrol finding into a focused implementation or review task.".to_string(),
+            ),
+            suggested_task_count: 1,
+            requires_user_review: false,
+            cli_enriched: false,
+            fingerprint,
             status: ProposalStatus::Pending,
             user_comment: None,
             created_at: now,
             reviewed_at: None,
-        }
+        };
+        proposal.risk_score = calculate_risk_score(&proposal);
+        proposal
     }
 
     /// Check whether a proposal with a similar title already exists among
@@ -345,6 +414,18 @@ mod tests {
             description: "test".into(),
             reason: "test".into(),
             estimated_impact: Impact::Medium,
+            proposal_kind: ProposalKind::Task,
+            category: infer_proposal_category(title, "test"),
+            origin: ProposalOrigin::Manual,
+            confidence_score: 0.5,
+            risk_score: 0.0,
+            estimated_effort: EstimatedEffort::Small,
+            source_signals: vec![],
+            execution_plan_summary: None,
+            suggested_task_count: 1,
+            requires_user_review: false,
+            cli_enriched: false,
+            fingerprint: title.to_ascii_lowercase(),
             status,
             user_comment: None,
             created_at: Utc::now(),

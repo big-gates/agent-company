@@ -17,6 +17,30 @@ pub struct Proposal {
     pub description: String,
     pub reason: String,
     pub estimated_impact: Impact,
+    #[serde(default)]
+    pub proposal_kind: ProposalKind,
+    #[serde(default)]
+    pub category: ProposalCategory,
+    #[serde(default)]
+    pub origin: ProposalOrigin,
+    #[serde(default = "default_confidence_score")]
+    pub confidence_score: f64,
+    #[serde(default)]
+    pub risk_score: f64,
+    #[serde(default)]
+    pub estimated_effort: EstimatedEffort,
+    #[serde(default)]
+    pub source_signals: Vec<OpportunitySignal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_plan_summary: Option<String>,
+    #[serde(default)]
+    pub suggested_task_count: u32,
+    #[serde(default)]
+    pub requires_user_review: bool,
+    #[serde(default)]
+    pub cli_enriched: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fingerprint: String,
     pub status: ProposalStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_comment: Option<String>,
@@ -44,9 +68,10 @@ pub enum ProposalStatus {
 // Impact
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Impact {
+    #[default]
     Low,
     Medium,
     High,
@@ -66,8 +91,136 @@ impl Impact {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Opportunity metadata
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalKind {
+    #[default]
+    Task,
+    Epic,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalCategory {
+    #[default]
+    General,
+    Bugfix,
+    TestGap,
+    Refactor,
+    Docs,
+    Dependency,
+    Performance,
+    Reliability,
+    CrossDeptFollowUp,
+    ProductImprovement,
+    OpsOptimization,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalOrigin {
+    #[default]
+    Manual,
+    Patrol,
+    TaskFailure,
+    TaskCompletion,
+    SharedContext,
+    RuntimeMonitoring,
+    LearningInsight,
+    UserExploration,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EstimatedEffort {
+    #[default]
+    Small,
+    Medium,
+    Large,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OpportunitySignal {
+    pub signal_type: String,
+    pub severity: Impact,
+    pub summary: String,
+    #[serde(default)]
+    pub origin: ProposalOrigin,
+    #[serde(default)]
+    pub suggested_category: ProposalCategory,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metric_value: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threshold: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub related_department_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub related_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub related_proposal_id: Option<String>,
+}
+
+impl Default for OpportunitySignal {
+    fn default() -> Self {
+        Self {
+            signal_type: String::new(),
+            severity: Impact::Low,
+            summary: String::new(),
+            origin: ProposalOrigin::Manual,
+            suggested_category: ProposalCategory::General,
+            metric_value: None,
+            threshold: None,
+            related_department_id: None,
+            related_task_id: None,
+            related_proposal_id: None,
+        }
+    }
+}
+
+fn default_confidence_score() -> f64 {
+    0.5
+}
+
+pub fn infer_proposal_category(title: &str, description: &str) -> ProposalCategory {
+    let text = format!("{} {}", title, description).to_ascii_lowercase();
+
+    let matches_any = |words: &[&str]| words.iter().any(|word| text.contains(word));
+
+    if matches_any(&["bug", "fix", "failure", "retry", "crash", "error", "broken"]) {
+        ProposalCategory::Bugfix
+    } else if matches_any(&["test", "coverage", "assert", "spec", "qa", "flaky"]) {
+        ProposalCategory::TestGap
+    } else if matches_any(&["refactor", "cleanup", "restructure", "debt"]) {
+        ProposalCategory::Refactor
+    } else if matches_any(&["docs", "documentation", "readme", "guide"]) {
+        ProposalCategory::Docs
+    } else if matches_any(&["dependency", "upgrade", "package", "cargo", "pyproject"]) {
+        ProposalCategory::Dependency
+    } else if matches_any(&["performance", "latency", "slow", "bundle", "optimiz"]) {
+        ProposalCategory::Performance
+    } else if matches_any(&["reliability", "incident", "stability", "blocked", "queue"]) {
+        ProposalCategory::Reliability
+    } else if matches_any(&["context", "shared", "follow-up", "api", "schema", "cross"]) {
+        ProposalCategory::CrossDeptFollowUp
+    } else if matches_any(&["product", "ux", "improvement", "enhancement"]) {
+        ProposalCategory::ProductImprovement
+    } else if matches_any(&["approval", "workflow", "ops", "backlog", "stale"]) {
+        ProposalCategory::OpsOptimization
+    } else {
+        ProposalCategory::General
+    }
+}
+
 /// Calculate a risk score (0.0-1.0) based on proposal attributes.
 pub fn calculate_risk_score(proposal: &Proposal) -> f64 {
+    if proposal.risk_score > 0.0 {
+        return proposal.risk_score.min(1.0);
+    }
+
     let impact_score: f64 = match proposal.estimated_impact {
         Impact::Low => 0.1,
         Impact::Medium => 0.4,
@@ -122,6 +275,29 @@ mod tests {
             description: "Update user endpoint response shape".into(),
             reason: "Frontend needs additional fields".into(),
             estimated_impact: Impact::Medium,
+            proposal_kind: ProposalKind::Task,
+            category: ProposalCategory::CrossDeptFollowUp,
+            origin: ProposalOrigin::SharedContext,
+            confidence_score: 0.82,
+            risk_score: 0.44,
+            estimated_effort: EstimatedEffort::Medium,
+            source_signals: vec![OpportunitySignal {
+                signal_type: "schema_change".into(),
+                severity: Impact::High,
+                summary: "Schema updated".into(),
+                origin: ProposalOrigin::SharedContext,
+                suggested_category: ProposalCategory::CrossDeptFollowUp,
+                metric_value: None,
+                threshold: None,
+                related_department_id: Some("dept-frontend".into()),
+                related_task_id: None,
+                related_proposal_id: None,
+            }],
+            execution_plan_summary: Some("Update frontend consumers and regression tests".into()),
+            suggested_task_count: 2,
+            requires_user_review: true,
+            cli_enriched: false,
+            fingerprint: "cross-dept-followup".into(),
             status: ProposalStatus::Pending,
             user_comment: None,
             created_at: Utc::now(),
@@ -133,6 +309,9 @@ mod tests {
         assert_eq!(parsed.status, ProposalStatus::Pending);
         assert_eq!(parsed.estimated_impact, Impact::Medium);
         assert_eq!(parsed.target_department_ids.len(), 2);
+        assert_eq!(parsed.proposal_kind, ProposalKind::Task);
+        assert_eq!(parsed.category, ProposalCategory::CrossDeptFollowUp);
+        assert_eq!(parsed.suggested_task_count, 2);
     }
 
     #[test]
@@ -156,5 +335,47 @@ mod tests {
 
         // Level 4: everything
         assert!(Impact::Critical.should_auto_approve(4));
+    }
+
+    #[test]
+    fn infer_category_detects_test_gap_keywords() {
+        let category = infer_proposal_category(
+            "Audit flaky tests",
+            "Coverage is dropping and several flaky tests need investigation",
+        );
+        assert_eq!(category, ProposalCategory::TestGap);
+    }
+
+    #[test]
+    fn explicit_risk_score_takes_precedence() {
+        let proposal = Proposal {
+            id: "p1".into(),
+            project_id: "proj-1".into(),
+            source_department_id: "dept-1".into(),
+            source_agent_id: "agent-1".into(),
+            target_department_ids: vec!["dept-2".into()],
+            title: "Runtime reliability improvement".into(),
+            description: "Investigate blocked tasks".into(),
+            reason: "Queue pressure is increasing".into(),
+            estimated_impact: Impact::High,
+            proposal_kind: ProposalKind::Task,
+            category: ProposalCategory::Reliability,
+            origin: ProposalOrigin::RuntimeMonitoring,
+            confidence_score: 0.76,
+            risk_score: 0.33,
+            estimated_effort: EstimatedEffort::Medium,
+            source_signals: vec![],
+            execution_plan_summary: None,
+            suggested_task_count: 1,
+            requires_user_review: true,
+            cli_enriched: false,
+            fingerprint: String::new(),
+            status: ProposalStatus::Pending,
+            user_comment: None,
+            created_at: Utc::now(),
+            reviewed_at: None,
+        };
+
+        assert_eq!(calculate_risk_score(&proposal), 0.33);
     }
 }
