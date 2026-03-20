@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use chrono::{Duration, Utc};
@@ -7,25 +8,32 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::adapters::outbound::persistence::{
-    agent_store::AgentStore, suggestion_store::SuggestionStore, task_store::TaskStore,
+    agent_store::AgentStore, department_store::DepartmentStore, suggestion_store::SuggestionStore,
+    task_store::TaskStore,
 };
 use crate::domain::project::alert::{AlertSeverity, AlertType, ProjectAlert};
 use crate::domain::project::episode::{InsightType, LearningInsight};
 use crate::domain::project::suggestion::*;
 use crate::domain::project::task::{Task, TaskPriority, TaskStatus};
 use crate::infrastructure::autonomy_audit::{self, AutonomyDecision, AutonomyDecisionType, AutonomyOutcome};
-use crate::infrastructure::monitoring_service::PerformanceAnalysis;
+use crate::infrastructure::monitoring_service::{MonitoringService, PerformanceAnalysis};
 
 pub struct SuggestionService {
     store: SuggestionStore,
     ws_tx: broadcast::Sender<String>,
+    monitoring: Option<Arc<MonitoringService>>,
 }
 
 impl SuggestionService {
-    pub fn new(base_dir: PathBuf, ws_tx: broadcast::Sender<String>) -> Self {
+    pub fn new(
+        base_dir: PathBuf,
+        ws_tx: broadcast::Sender<String>,
+        monitoring: Option<Arc<MonitoringService>>,
+    ) -> Self {
         Self {
             store: SuggestionStore::new(base_dir),
             ws_tx,
+            monitoring,
         }
     }
 
@@ -367,13 +375,7 @@ impl SuggestionService {
         let result = match suggestion.suggested_action {
             SuggestedAction::CreateTask => self.execute_create_task(suggestion).await?,
             SuggestedAction::InvestigateAgent => self.execute_investigate_agent(suggestion).await?,
-            SuggestedAction::RunPatrol => {
-                format!(
-                    "patrol_requested:{}:{}",
-                    suggestion.project_id,
-                    suggestion.department_id.as_deref().unwrap_or("all")
-                )
-            }
+            SuggestedAction::RunPatrol => self.execute_run_patrol(suggestion).await?,
             SuggestedAction::ChangeRouting => {
                 "routing_change_logged: manual review required".into()
             }
@@ -527,6 +529,54 @@ impl SuggestionService {
         let _ = self.ws_tx.send(ws_msg.to_string());
 
         Ok(format!("investigation_task_created:{task_id}"))
+    }
+
+    async fn execute_run_patrol(&self, suggestion: &Suggestion) -> Result<String> {
+        let Some(ref monitoring) = self.monitoring else {
+            return Ok("patrol_skipped:no_monitoring_service".into());
+        };
+
+        let project_id = &suggestion.project_id;
+
+        if let Some(dept_id) = &suggestion.department_id {
+            let result = monitoring.run_patrol(project_id, dept_id).await?;
+            return Ok(format!(
+                "patrol_completed:department={}:suggestions={}:proposals_created={}",
+                dept_id, result.suggestions_count, result.proposals_created
+            ));
+        }
+
+        // No specific department — patrol all departments
+        let base_dir = self.store.base_dir().clone();
+        let dept_store = DepartmentStore::new(base_dir);
+        let departments = dept_store.list_departments(project_id).await?;
+
+        let mut total_suggestions = 0usize;
+        let mut total_proposals = 0usize;
+
+        for dept in &departments {
+            match monitoring.run_patrol(project_id, &dept.id).await {
+                Ok(result) => {
+                    total_suggestions += result.suggestions_count;
+                    total_proposals += result.proposals_created;
+                }
+                Err(e) => {
+                    warn!(
+                        project_id,
+                        department_id = %dept.id,
+                        error = %e,
+                        "patrol failed for department"
+                    );
+                }
+            }
+        }
+
+        Ok(format!(
+            "patrol_completed:departments={}:suggestions={}:proposals_created={}",
+            departments.len(),
+            total_suggestions,
+            total_proposals
+        ))
     }
 
     // -----------------------------------------------------------------------

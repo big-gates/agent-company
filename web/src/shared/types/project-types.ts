@@ -868,6 +868,12 @@ export type WsEvent =
       type: "suggestion:new";
       projectId: string;
       suggestion: Suggestion;
+    }
+  | {
+      type: "suggestion:auto_executed";
+      projectId: string;
+      suggestionId: string;
+      action: string;
     };
 
 // === Suggestion ===

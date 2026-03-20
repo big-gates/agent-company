@@ -390,19 +390,7 @@ function SuggestionCard({
       </p>
 
       {suggestion.execution_result && (
-        <p
-          style={{
-            margin: "0 0 8px",
-            fontSize: "0.75rem",
-            color: "#22c55e",
-            fontFamily: "monospace",
-            padding: "4px 8px",
-            borderRadius: "4px",
-            background: "rgba(34,197,94,0.08)",
-          }}
-        >
-          {suggestion.execution_result}
-        </p>
+        <ExecutionResultBadge raw={suggestion.execution_result} />
       )}
 
       {showActions && (
@@ -441,6 +429,108 @@ function SuggestionCard({
           </button>
         </div>
       )}
+    </div>
+  );
+}
+
+interface ParsedResult {
+  label: string;
+  detail: string;
+  color: string;
+}
+
+function parseExecutionResult(raw: string): ParsedResult {
+  if (raw.startsWith("task_created:")) {
+    return {
+      label: "Task Created",
+      detail: raw.slice("task_created:".length),
+      color: "#22c55e",
+    };
+  }
+  if (raw.startsWith("investigation_task_created:")) {
+    return {
+      label: "Investigation Started",
+      detail: raw.slice("investigation_task_created:".length),
+      color: "#22c55e",
+    };
+  }
+  if (raw.startsWith("patrol_completed:")) {
+    const params = raw.slice("patrol_completed:".length);
+    const parts: Record<string, string> = {};
+    for (const segment of params.split(":")) {
+      const [k, v] = segment.split("=");
+      if (k && v) parts[k] = v;
+    }
+    const suggestions = parts["suggestions"] ?? "0";
+    const proposals = parts["proposals_created"] ?? "0";
+    return {
+      label: "Patrol Completed",
+      detail: `${suggestions} findings, ${proposals} proposals`,
+      color: "#22c55e",
+    };
+  }
+  if (raw.startsWith("patrol_skipped:")) {
+    return {
+      label: "Patrol Skipped",
+      detail: raw.slice("patrol_skipped:".length).replace(/_/g, " "),
+      color: "#eab308",
+    };
+  }
+  if (raw.startsWith("routing_change_logged")) {
+    return {
+      label: "Routing Change",
+      detail: "Manual review required",
+      color: "#3b82f6",
+    };
+  }
+  if (raw === "config_review_advisory_logged") {
+    return {
+      label: "Config Review",
+      detail: "Advisory logged",
+      color: "#3b82f6",
+    };
+  }
+  if (raw.startsWith("execution_failed")) {
+    return {
+      label: "Failed",
+      detail: raw.slice("execution_failed:".length).trim(),
+      color: "#ef4444",
+    };
+  }
+  return { label: "Result", detail: raw, color: "#9ca3af" };
+}
+
+function ExecutionResultBadge({ raw }: { raw: string }) {
+  const { label, detail, color } = parseExecutionResult(raw);
+  return (
+    <div
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: "6px",
+        margin: "0 0 8px",
+        fontSize: "0.75rem",
+        padding: "4px 8px",
+        borderRadius: "4px",
+        background: `${color}14`,
+      }}
+    >
+      <span
+        style={{
+          padding: "1px 6px",
+          borderRadius: "4px",
+          fontWeight: 600,
+          fontSize: "0.65rem",
+          background: `${color}22`,
+          color,
+          whiteSpace: "nowrap",
+        }}
+      >
+        {label}
+      </span>
+      <span style={{ color: "#9ca3af", fontFamily: "monospace" }}>
+        {detail}
+      </span>
     </div>
   );
 }

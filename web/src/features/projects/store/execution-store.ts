@@ -249,6 +249,36 @@ export const useExecutionStore = create<ExecutionState>()(
               delete waitingTasks[event.taskId];
               return { waitingTasks, recentEvents };
             }
+            case "suggestion:new": {
+              const notif: Notification = {
+                id: `suggestion-${event.suggestion.id}`,
+                type: "suggestion",
+                title: event.suggestion.auto_executed
+                  ? "Auto-Executed"
+                  : "New Suggestion",
+                detail: event.suggestion.title,
+                timestamp: Date.now(),
+              };
+              const notifications = [notif, ...state.notifications].slice(
+                0,
+                30,
+              );
+              return { recentEvents, notifications };
+            }
+            case "suggestion:auto_executed": {
+              const notif: Notification = {
+                id: `auto-exec-${event.suggestionId}`,
+                type: "auto_execution",
+                title: "Suggestion Auto-Executed",
+                detail: event.action,
+                timestamp: Date.now(),
+              };
+              const notifications = [notif, ...state.notifications].slice(
+                0,
+                30,
+              );
+              return { recentEvents, notifications };
+            }
             default:
               return { recentEvents };
           }

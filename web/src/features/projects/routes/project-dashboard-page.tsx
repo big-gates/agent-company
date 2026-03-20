@@ -1457,6 +1457,18 @@ export function ProjectDashboardPage() {
           queryKey: projectQueryKeys.alerts.all(safeProjectId),
         });
       }
+      // I: Invalidate suggestion queries on suggestion WS events
+      if (
+        event.type === "suggestion:new" ||
+        event.type === "suggestion:auto_executed"
+      ) {
+        void queryClient.invalidateQueries({
+          queryKey: projectQueryKeys.suggestions.all(safeProjectId),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: projectQueryKeys.suggestions.history(safeProjectId),
+        });
+      }
     },
     [executionStore, queryClient, safeProjectId],
   );

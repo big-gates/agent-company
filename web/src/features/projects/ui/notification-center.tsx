@@ -87,6 +87,28 @@ function eventToNotification(
         read: false,
         linkTo: `/projects/${encodeURIComponent(projectId)}`,
       };
+    case "suggestion:new":
+      return {
+        id: `suggestion-${event.suggestion.id}`,
+        type: "suggestion",
+        title: event.suggestion.auto_executed
+          ? "Auto-Executed Suggestion"
+          : "New Suggestion",
+        detail: event.suggestion.title,
+        timestamp: ts,
+        read: false,
+        linkTo: `/projects/${encodeURIComponent(projectId)}`,
+      };
+    case "suggestion:auto_executed":
+      return {
+        id: `auto-exec-${event.suggestionId}`,
+        type: "auto_execution",
+        title: "Auto-Executed",
+        detail: event.action,
+        timestamp: ts,
+        read: false,
+        linkTo: `/projects/${encodeURIComponent(projectId)}`,
+      };
     default:
       return null;
   }
@@ -99,6 +121,8 @@ const TYPE_STYLES: Record<string, { color: string; icon: string }> = {
   failure: { color: "#f44336", icon: "\u2717" },
   success: { color: "#4caf50", icon: "\u2713" },
   waiting: { color: "#f59e0b", icon: "\u2753" },
+  suggestion: { color: "#3b82f6", icon: "\u{1F4AC}" },
+  auto_execution: { color: "#8b5cf6", icon: "\u26A1" },
 };
 
 function formatAge(ts: number): string {

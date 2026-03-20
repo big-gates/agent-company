@@ -159,7 +159,7 @@ pub struct ProjectService {
     /// Sub-service: task execution (retry, workflows)
     task_exec: TaskExecutionService,
     /// Sub-service: monitoring (anomaly detection, dashboard, metrics)
-    monitoring: MonitoringService,
+    monitoring: Arc<MonitoringService>,
     /// Sub-service: proposal approval/rejection
     proposal_svc: ProposalService,
     /// Sub-service: external integrations (GitHub, etc.)
@@ -259,19 +259,23 @@ impl ProjectService {
             base_dir.clone(),
             Arc::clone(&github_processed),
         ));
-        let monitoring = MonitoringService::new(
+        let monitoring = Arc::new(MonitoringService::new(
             base_dir.clone(),
             ws_tx.clone(),
             Arc::clone(&health_checker),
             CostTracker::new(base_dir.clone()),
-        );
+        ));
 
-        let suggestion_svc = SuggestionService::new(base_dir.clone(), ws_tx.clone());
+        let suggestion_svc = SuggestionService::new(
+            base_dir.clone(),
+            ws_tx.clone(),
+            Some(Arc::clone(&monitoring)),
+        );
 
         // G-2: Start background analyzer loop
         let bg_analyzer = Arc::new(BackgroundAnalyzer::new(
             base_dir.clone(),
-            SuggestionService::new(base_dir.clone(), ws_tx.clone()),
+            SuggestionService::new(base_dir.clone(), ws_tx.clone(), None),
         ));
         bg_analyzer.start_background_loop();
 
@@ -334,7 +338,7 @@ impl ProjectService {
         &self.task_exec
     }
 
-    pub fn monitoring(&self) -> &MonitoringService {
+    pub fn monitoring(&self) -> &Arc<MonitoringService> {
         &self.monitoring
     }
 
