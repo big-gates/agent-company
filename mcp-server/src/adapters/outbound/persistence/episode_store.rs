@@ -164,6 +164,7 @@ impl EpisodeStore {
         dept_id: &str,
         episode_id: &str,
         patch_accepted: bool,
+        reason: Option<String>,
     ) -> Result<Episode> {
         let path = self
             .episodes_dir(project_id, dept_id)
@@ -174,6 +175,9 @@ impl EpisodeStore {
         let raw = fs::read_to_string(&path).await?;
         let mut episode: Episode = serde_json::from_str(&raw)?;
         episode.patch_accepted = Some(patch_accepted);
+        if let Some(r) = reason {
+            episode.feedback_reason = Some(r);
+        }
         let json = serde_json::to_string_pretty(&episode)?;
         fs::write(&path, json).await?;
         Ok(episode)
@@ -274,6 +278,7 @@ mod tests {
             insights: vec![],
             trajectory: vec![],
             patch_accepted: None,
+            feedback_reason: None,
             reviewer_decision: None,
             task_category: None,
         }

@@ -1652,6 +1652,8 @@ async fn agent_memory(
 #[derive(Debug, Deserialize)]
 struct EpisodeFeedbackRequest {
     patch_accepted: bool,
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 async fn update_episode_feedback(
@@ -1662,7 +1664,7 @@ async fn update_episode_feedback(
     let episode = state
         .project_service
         .learning()
-        .update_episode_feedback(&project_id, &dept_id, &episode_id, body.patch_accepted)
+        .update_episode_feedback(&project_id, &dept_id, &episode_id, body.patch_accepted, body.reason)
         .await?;
     Ok(Json(json!({ "episode": episode })))
 }
@@ -1730,7 +1732,8 @@ async fn run_patrol(
     Path((project_id, dept_id)): Path<(String, String)>,
 ) -> Result<impl IntoResponse, AppError> {
     let base = default_base_dir();
-    let service = crate::infrastructure::project_service::ProjectService::new(base);
+    let registry = std::sync::Arc::new(crate::application::ports::tool_provider_registry::ToolProviderRegistry::new());
+    let service = crate::infrastructure::project_service::ProjectService::new(base, registry);
     let result = service.run_patrol(&project_id, &dept_id).await?;
     Ok(Json(result))
 }
@@ -1739,7 +1742,8 @@ async fn list_shared_contexts(
     Path(project_id): Path<String>,
 ) -> Result<impl IntoResponse, AppError> {
     let base = default_base_dir();
-    let service = crate::infrastructure::project_service::ProjectService::new(base);
+    let registry = std::sync::Arc::new(crate::application::ports::tool_provider_registry::ToolProviderRegistry::new());
+    let service = crate::infrastructure::project_service::ProjectService::new(base, registry);
     let contexts = service.list_shared_contexts(&project_id).await?;
     Ok(Json(json!({ "contexts": contexts })))
 }

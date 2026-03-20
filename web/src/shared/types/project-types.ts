@@ -458,6 +458,7 @@ export interface Episode {
   insights: string[];
   trajectory?: TrajectoryEvent[];
   patch_accepted?: boolean;
+  feedback_reason?: string;
   reviewer_decision?: "approved" | "rejected" | "needs_revision";
   task_category?: string;
 }

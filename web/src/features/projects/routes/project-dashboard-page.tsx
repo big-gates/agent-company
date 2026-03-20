@@ -82,6 +82,15 @@ const PRESET_CATEGORIES: readonly {
   { value: "hr", label: "HR" },
 ] as const;
 
+const DOMAIN_TYPE_OPTIONS = [
+  { value: "development", label: "Development (default)" },
+  { value: "finance", label: "Finance" },
+  { value: "legal", label: "Legal" },
+  { value: "business", label: "Business" },
+  { value: "marketing", label: "Marketing" },
+  { value: "custom", label: "Custom" },
+] as const;
+
 const AGENT_TYPE_OPTIONS: readonly AgentType[] = [
   "claude",
   "codex",
@@ -985,6 +994,7 @@ function AddDepartmentForm({ projectId, onClose }: AddDepartmentFormProps) {
   const [customCategory, setCustomCategory] = useState("");
   const [workdir, setWorkdir] = useState("");
   const [description, setDescription] = useState("");
+  const [domainType, setDomainType] = useState("development");
 
   const isCustom = selectedCategory === "__custom__";
 
@@ -1021,6 +1031,20 @@ function AddDepartmentForm({ projectId, onClose }: AddDepartmentFormProps) {
       category,
       workdir: trimmedWorkdir,
       description: description.trim() || undefined,
+      settings: domainType !== "development" ? {
+        domain_config: {
+          domain_type: domainType,
+          tool_definitions: [],
+          persona_templates: [],
+          safety_policy: {
+            max_auto_risk: 0.5,
+            allow_network_access: false,
+            allow_external_writes: false,
+            review_required_categories: [],
+          },
+          knowledge_domains: [],
+        },
+      } : undefined,
     });
   }
 
@@ -1056,6 +1080,21 @@ function AddDepartmentForm({ projectId, onClose }: AddDepartmentFormProps) {
               </option>
             ))}
             <option value="__custom__">Custom...</option>
+          </select>
+        </div>
+
+        <div className="form-field">
+          <label htmlFor="dept-domain">Domain Type</label>
+          <select
+            id="dept-domain"
+            value={domainType}
+            onChange={(e) => setDomainType(e.target.value)}
+          >
+            {DOMAIN_TYPE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
           </select>
         </div>
 
@@ -1612,6 +1651,13 @@ export function ProjectDashboardPage() {
             data-tooltip="Integrations"
           >
             {"\uD83D\uDD0C"}
+          </Link>
+          <Link
+            to={`/projects/${encodeURIComponent(safeProjectId)}/evolution`}
+            className="nav-pill"
+            title="Self-Evolution"
+          >
+            Evolution
           </Link>
           <Link
             to={`/projects/${encodeURIComponent(safeProjectId)}/settings`}

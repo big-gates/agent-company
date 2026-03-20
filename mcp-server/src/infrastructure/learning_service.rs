@@ -70,6 +70,7 @@ impl LearningService {
             insights: vec![],
             trajectory: result.trajectory.clone(),
             patch_accepted: None,
+            feedback_reason: None,
             reviewer_decision: None,
             task_category: task_category.map(|s| s.to_string()),
         };
@@ -609,10 +610,110 @@ impl LearningService {
         dept_id: &str,
         episode_id: &str,
         patch_accepted: bool,
+        reason: Option<String>,
     ) -> Result<Episode> {
-        self.store
-            .update_episode_feedback(project_id, dept_id, episode_id, patch_accepted)
-            .await
+        let episode = self
+            .store
+            .update_episode_feedback(project_id, dept_id, episode_id, patch_accepted, reason)
+            .await?;
+
+        // F-4: Auto-generate insights from rejection patterns
+        if !patch_accepted {
+            let _ = self
+                .generate_feedback_insights(project_id, dept_id)
+                .await;
+        }
+
+        Ok(episode)
+    }
+
+    /// Analyze rejected episodes and auto-generate FailurePattern insights
+    /// when 3+ rejections share a common category.
+    async fn generate_feedback_insights(
+        &self,
+        project_id: &str,
+        dept_id: &str,
+    ) -> Result<()> {
+        let episodes = self.store.list_episodes(project_id, dept_id).await?;
+        let rejected: Vec<_> = episodes
+            .iter()
+            .filter(|e| e.patch_accepted == Some(false))
+            .collect();
+
+        if rejected.len() < 3 {
+            return Ok(());
+        }
+
+        // Group by category
+        let mut by_category: std::collections::HashMap<String, Vec<&Episode>> =
+            std::collections::HashMap::new();
+        for ep in &rejected {
+            let cat = ep
+                .task_category
+                .as_deref()
+                .unwrap_or("uncategorized")
+                .to_string();
+            by_category.entry(cat).or_default().push(ep);
+        }
+
+        // For categories with 3+ rejections, generate FailurePattern insight
+        for (category, eps) in &by_category {
+            if eps.len() < 3 {
+                continue;
+            }
+
+            // Check if we already have a recent FailurePattern insight for this category
+            let existing = self
+                .store
+                .list_insights(project_id)
+                .await
+                .unwrap_or_default();
+            let already_exists = existing.iter().any(|i| {
+                i.insight_type == InsightType::FailurePattern
+                    && i.description.contains(category.as_str())
+                    && i.department_id == dept_id
+            });
+            if already_exists {
+                continue;
+            }
+
+            // Collect rejection reasons
+            let reasons: Vec<String> = eps
+                .iter()
+                .filter_map(|e| e.feedback_reason.as_ref().cloned())
+                .collect();
+            let reason_summary = if reasons.is_empty() {
+                "No specific reasons provided".to_string()
+            } else {
+                reasons.join("; ")
+            };
+
+            let insight = LearningInsight {
+                id: uuid::Uuid::new_v4().to_string(),
+                project_id: project_id.to_string(),
+                department_id: dept_id.to_string(),
+                insight_type: InsightType::FailurePattern,
+                description: format!(
+                    "Repeated rejections in '{}' category ({} rejected). Reasons: {}",
+                    category,
+                    eps.len(),
+                    reason_summary
+                ),
+                evidence_count: eps.len() as u32,
+                created_at: chrono::Utc::now(),
+            };
+
+            let _ = self.store.save_insight(&insight).await;
+            tracing::info!(
+                project_id = %project_id,
+                dept_id = %dept_id,
+                category = %category,
+                rejections = eps.len(),
+                "auto-generated FailurePattern insight from rejections"
+            );
+        }
+
+        Ok(())
     }
 
     /// Suggest a retry strategy based on learning data for a failed task.

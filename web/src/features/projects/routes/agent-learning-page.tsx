@@ -108,10 +108,11 @@ function EpisodeDetailPanel({
   const [feedback, setFeedback] = useState<"good" | "bad" | null>(
     episode.patch_accepted === true ? "good" : episode.patch_accepted === false ? "bad" : null,
   );
+  const [rejectReason, setRejectReason] = useState("");
   const queryClient = useQueryClient();
   const feedbackMutation = useMutation({
-    mutationFn: (patchAccepted: boolean) =>
-      submitEpisodeFeedback(projectId, deptId, episode.id, patchAccepted),
+    mutationFn: ({ accepted, reason }: { accepted: boolean; reason?: string }) =>
+      submitEpisodeFeedback(projectId, deptId, episode.id, accepted, reason),
     onSuccess: () => {
       queryClient.invalidateQueries({
         queryKey: projectQueryKeys.learning.episodes(projectId, deptId),
@@ -272,40 +273,85 @@ function EpisodeDetailPanel({
         ) : null}
 
         {/* User feedback buttons */}
-        <div style={{ display: "flex", gap: "8px", borderTop: "1px solid rgba(255,255,255,0.06)", paddingTop: "12px" }}>
-          <span style={{ fontSize: "12px", color: "#94a3b8", alignSelf: "center" }}>Was this result helpful?</span>
-          <button
-            type="button"
-            onClick={() => { setFeedback("good"); feedbackMutation.mutate(true); }}
-            disabled={feedbackMutation.isPending}
-            style={{
-              padding: "4px 14px",
-              borderRadius: "6px",
-              border: `1px solid ${feedback === "good" ? "#4caf50" : "rgba(255,255,255,0.1)"}`,
-              background: feedback === "good" ? "rgba(76,175,80,0.15)" : "transparent",
-              color: feedback === "good" ? "#4caf50" : "#cbd5e1",
-              cursor: feedbackMutation.isPending ? "wait" : "pointer",
-              fontSize: "13px",
-            }}
-          >
-            Good
-          </button>
-          <button
-            type="button"
-            onClick={() => { setFeedback("bad"); feedbackMutation.mutate(false); }}
-            disabled={feedbackMutation.isPending}
-            style={{
-              padding: "4px 14px",
-              borderRadius: "6px",
-              border: `1px solid ${feedback === "bad" ? "#f44336" : "rgba(255,255,255,0.1)"}`,
-              background: feedback === "bad" ? "rgba(244,67,54,0.15)" : "transparent",
-              color: feedback === "bad" ? "#f44336" : "#cbd5e1",
-              cursor: feedbackMutation.isPending ? "wait" : "pointer",
-              fontSize: "13px",
-            }}
-          >
-            Bad
-          </button>
+        <div style={{ borderTop: "1px solid rgba(255,255,255,0.06)", paddingTop: "12px" }}>
+          <div style={{ display: "flex", gap: "8px" }}>
+            <span style={{ fontSize: "12px", color: "#94a3b8", alignSelf: "center" }}>Was this result helpful?</span>
+            <button
+              type="button"
+              onClick={() => { setFeedback("good"); feedbackMutation.mutate({ accepted: true }); }}
+              disabled={feedbackMutation.isPending}
+              style={{
+                padding: "4px 14px",
+                borderRadius: "6px",
+                border: `1px solid ${feedback === "good" ? "#4caf50" : "rgba(255,255,255,0.1)"}`,
+                background: feedback === "good" ? "rgba(76,175,80,0.15)" : "transparent",
+                color: feedback === "good" ? "#4caf50" : "#cbd5e1",
+                cursor: feedbackMutation.isPending ? "wait" : "pointer",
+                fontSize: "13px",
+              }}
+            >
+              Good
+            </button>
+            <button
+              type="button"
+              onClick={() => setFeedback("bad")}
+              disabled={feedbackMutation.isPending}
+              style={{
+                padding: "4px 14px",
+                borderRadius: "6px",
+                border: `1px solid ${feedback === "bad" ? "#f44336" : "rgba(255,255,255,0.1)"}`,
+                background: feedback === "bad" ? "rgba(244,67,54,0.15)" : "transparent",
+                color: feedback === "bad" ? "#f44336" : "#cbd5e1",
+                cursor: feedbackMutation.isPending ? "wait" : "pointer",
+                fontSize: "13px",
+              }}
+            >
+              Bad
+            </button>
+          </div>
+          {feedback === "bad" && (
+            <div style={{ marginTop: "8px" }}>
+              <textarea
+                placeholder="Why was this rejected? (optional)"
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+                style={{
+                  width: "100%",
+                  minHeight: "60px",
+                  padding: "8px",
+                  borderRadius: "6px",
+                  border: "1px solid var(--ac-ref-color-slate600, #475569)",
+                  background: "var(--ac-ref-color-slate800, #1e293b)",
+                  color: "#e2e8f0",
+                  resize: "vertical",
+                  boxSizing: "border-box",
+                  fontSize: "13px",
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  feedbackMutation.mutate({
+                    accepted: false,
+                    reason: rejectReason.trim() || undefined,
+                  });
+                }}
+                disabled={feedbackMutation.isPending}
+                style={{
+                  marginTop: "4px",
+                  padding: "4px 14px",
+                  borderRadius: "6px",
+                  border: "1px solid #f44336",
+                  background: "rgba(244,67,54,0.15)",
+                  color: "#f44336",
+                  cursor: feedbackMutation.isPending ? "wait" : "pointer",
+                  fontSize: "13px",
+                }}
+              >
+                Submit Rejection
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

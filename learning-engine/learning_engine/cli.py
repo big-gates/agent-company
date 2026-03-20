@@ -888,5 +888,43 @@ def meta_status(
         console.print(test_table)
 
 
+@app.command(name="auto-improve")
+def auto_improve(
+    workdir: str = typer.Option(".", help="Project working directory"),
+    min_rejections: int = typer.Option(
+        3, help="Minimum rejections before generating suggestions"
+    ),
+) -> None:
+    """Analyze rejected episodes and generate improvement suggestions."""
+    from learning_engine.improvement_analyzer import analyze_rejections
+
+    console.print("[bold blue]Analyzing rejected episodes...[/]")
+    result = analyze_rejections(workdir, min_rejections)
+
+    console.print(f"[green]Analyzed {result['total_rejected']} rejected episodes[/]")
+    console.print(
+        f"[green]Generated {len(result['suggestions'])} improvement suggestions[/]"
+    )
+
+    if result["suggestions"]:
+        table = Table(title="Improvement Suggestions")
+        table.add_column("Category", style="cyan")
+        table.add_column("Rejections", justify="right", style="red")
+        table.add_column("Actions", style="yellow")
+        for s in result["suggestions"]:
+            table.add_row(
+                s["category"],
+                str(s["rejection_count"]),
+                "; ".join(s["recommended_actions"][:2]),
+            )
+        console.print(table)
+
+    output_path = (
+        Path(workdir) / ".agentCompany" / "learning-data" / "improvements.json"
+    )
+    console.print(f"[dim]Output: {output_path}[/]")
+    console.print("[bold green]Auto-improve analysis complete.[/]")
+
+
 if __name__ == "__main__":
     app()

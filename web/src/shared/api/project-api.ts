@@ -442,6 +442,7 @@ export async function submitEpisodeFeedback(
   deptId: string,
   episodeId: string,
   patchAccepted: boolean,
+  reason?: string,
 ) {
   const encodedProject = encodeURIComponent(projectId);
   const encodedDept = encodeURIComponent(deptId);
@@ -450,7 +451,7 @@ export async function submitEpisodeFeedback(
     `/api/v1/projects/${encodedProject}/learning/departments/${encodedDept}/episodes/${encodedEpisode}/feedback`,
     {
       method: "PATCH",
-      body: JSON.stringify({ patch_accepted: patchAccepted }),
+      body: JSON.stringify({ patch_accepted: patchAccepted, reason }),
     },
   );
 }

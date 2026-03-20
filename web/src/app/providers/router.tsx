@@ -108,6 +108,15 @@ const router = createBrowserRouter([
               return { Component: m.ProjectIntegrationsPage };
             },
           },
+          {
+            path: ":projectId/evolution",
+            lazy: async () => {
+              const m = await import(
+                "@/features/projects/routes/self-evolution-page"
+              );
+              return { Component: m.SelfEvolutionPage };
+            },
+          },
         ],
       },
     ],

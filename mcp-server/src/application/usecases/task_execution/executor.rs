@@ -8,6 +8,7 @@ use tokio::process::Command;
 use tokio::sync::{Notify, broadcast};
 
 use crate::application::ports::model_provider::ModelProvider;
+use crate::application::ports::tool_provider::ToolProvider;
 use crate::domain::project::entities::{Agent, Department};
 use crate::domain::project::episode::{
     AgentMemory, LearningInsight, TrajectoryEvent, TrajectoryEventType,
@@ -84,7 +85,10 @@ impl TaskExecutor {
         task_prompt_override: Option<&str>,
         model_override: Option<String>,
         provider: Option<Arc<dyn ModelProvider>>,
+        tool_provider: Option<Arc<dyn ToolProvider>>,
     ) -> Result<ExecutionOutcome> {
+        // F-1: tool_provider wired for future direct tool execution
+        let _ = tool_provider;
         let start = Instant::now();
 
         // 1. Build prompts

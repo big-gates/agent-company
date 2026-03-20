@@ -233,6 +233,13 @@ impl DomainConfig {
                     requires_confirmation: false,
                     risk_level: 0.3,
                 },
+                ToolDefinition {
+                    name: "generate_legal_memo".to_string(),
+                    description: "Generate legal memorandum (advisory, litigation, compliance)".to_string(),
+                    parameters: serde_json::json!({"type": "object", "properties": {"topic": {"type": "string"}, "memo_type": {"type": "string"}}}),
+                    requires_confirmation: false,
+                    risk_level: 0.3,
+                },
             ],
             persona_templates: vec![PersonaTemplate {
                 name: "legal-reviewer".to_string(),

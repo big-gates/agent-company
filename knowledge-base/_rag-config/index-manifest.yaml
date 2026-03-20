@@ -102,6 +102,36 @@ index_entries:
     path: "knowledge-base/agents/roles/strategy-chief.md"
     tags: ["role", "chief", "strategy", "leadership"]
 
+  # ── legal 도메인 ──────────────────────────────────
+  - id: "persona-legal-analyst"
+    domain: "agents"
+    subdomain: "personas"
+    path: "knowledge-base/agents/personas/legal-analyst.md"
+    agent_type: "claude"
+    tags: ["persona", "legal", "analyst", "contract", "compliance"]
+
+  - id: "role-legal-reviewer"
+    domain: "agents"
+    subdomain: "roles"
+    path: "knowledge-base/agents/roles/legal-reviewer.md"
+    tags: ["role", "legal", "reviewer", "contract", "compliance"]
+
+  # ── finance 도메인 ──────────────────────────────────
+  - id: "finance-accounting-principles"
+    domain: "finance"
+    path: "knowledge-base/domains/finance/accounting-principles.md"
+    tags: ["finance", "accounting", "principles", "gaap"]
+
+  - id: "finance-financial-analysis"
+    domain: "finance"
+    path: "knowledge-base/domains/finance/financial-analysis.md"
+    tags: ["finance", "analysis", "ratios", "metrics"]
+
+  - id: "finance-report-templates"
+    domain: "finance"
+    path: "knowledge-base/domains/finance/report-templates.md"
+    tags: ["finance", "report", "template", "pnl", "balance-sheet"]
+
   # ── governance 도메인 ──────────────────────────────
   - id: "governance-raci"
     domain: "governance"
@@ -426,9 +456,10 @@ index_entries:
 # 통계 요약
 # ──────────────────────────────────────────────────────
 stats:
-  total_documents: 57
+  total_documents: 62
   by_domain:
-    agents: 13
+    agents: 15
+    finance: 3
     governance: 13
     operations: 8
     technical: 19

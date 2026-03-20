@@ -32,6 +32,9 @@ pub struct Episode {
     /// Whether the user accepted the patch/result
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patch_accepted: Option<bool>,
+    /// Reason for rejecting the patch (when patch_accepted = false)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feedback_reason: Option<String>,
     /// Auto-reviewer's decision if applicable
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewer_decision: Option<ReviewerDecision>,
@@ -214,6 +217,7 @@ mod tests {
             insights: vec![],
             trajectory: vec![],
             patch_accepted: None,
+            feedback_reason: None,
             reviewer_decision: None,
             task_category: None,
         };
@@ -226,6 +230,7 @@ mod tests {
         assert!(!json.contains("reviewer_decision"));
         assert!(!json.contains("patch_accepted"));
         assert!(!json.contains("task_category"));
+        assert!(!json.contains("feedback_reason"));
     }
 
     #[test]
@@ -299,6 +304,7 @@ mod tests {
         let ep: Episode = serde_json::from_str(json).unwrap();
         assert!(ep.trajectory.is_empty());
         assert!(ep.patch_accepted.is_none());
+        assert!(ep.feedback_reason.is_none());
         assert!(ep.reviewer_decision.is_none());
     }
 
@@ -331,16 +337,19 @@ mod tests {
                 },
             ],
             patch_accepted: Some(true),
+            feedback_reason: Some("Bad approach".into()),
             reviewer_decision: Some(ReviewerDecision::Approved),
             task_category: Some("backend".into()),
         };
         let json = serde_json::to_string(&ep).unwrap();
         assert!(json.contains("\"trajectory\""));
         assert!(json.contains("\"patch_accepted\":true"));
+        assert!(json.contains("\"feedback_reason\":\"Bad approach\""));
         assert!(json.contains("\"reviewer_decision\":\"approved\""));
         let parsed: Episode = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.trajectory.len(), 2);
         assert_eq!(parsed.patch_accepted, Some(true));
+        assert_eq!(parsed.feedback_reason, Some("Bad approach".into()));
         assert_eq!(parsed.reviewer_decision, Some(ReviewerDecision::Approved));
     }
 

@@ -14,12 +14,15 @@ use tower_http::cors::{Any, CorsLayer};
 
 use crate::{
     adapters::inbound::{http, websocket},
+    adapters::outbound::tools,
+    application::ports::tool_provider_registry::ToolProviderRegistry,
     infrastructure::{config::AppConfig, project_service::ProjectService},
 };
 
 #[derive(Clone)]
 pub struct AppState {
     pub project_service: Arc<ProjectService>,
+    pub tool_registry: Arc<ToolProviderRegistry>,
     pub web_dist_dir: Option<PathBuf>,
 }
 
@@ -37,10 +40,12 @@ fn dirs_or_home() -> PathBuf {
 pub fn build_app(config: &AppConfig) -> BootstrapResult {
     let base_dir = dirs_or_home().join(".agentCompany");
     let _ = std::fs::create_dir_all(&base_dir);
-    let project_service = Arc::new(ProjectService::new(base_dir));
+    let tool_registry = Arc::new(tools::register_default_providers());
+    let project_service = Arc::new(ProjectService::new(base_dir, Arc::clone(&tool_registry)));
 
     let state = AppState {
         project_service,
+        tool_registry,
         web_dist_dir: config.web_dist_dir.clone(),
     };
 

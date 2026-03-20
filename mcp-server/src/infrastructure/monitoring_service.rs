@@ -9,10 +9,17 @@ use tokio::sync::broadcast;
 
 use crate::adapters::outbound::persistence::{
     agent_store::AgentStore, department_store::DepartmentStore, episode_store::EpisodeStore,
-    project_store::ProjectStore, proposal_store::ProposalStore, task_store::TaskStore,
+    project_store::ProjectStore, proposal_store::ProposalStore,
+    shared_context_store::SharedContextStore, task_store::TaskStore,
+};
+use crate::application::usecases::comms::scanner;
+use crate::application::usecases::cross_department::{
+    patrol_analyzer::{self, PatrolResult},
+    proposal_generator,
 };
 use crate::domain::project::entities::*;
 use crate::domain::project::episode::EpisodeOutcome;
+use crate::domain::project::shared_context::*;
 use crate::domain::project::task::*;
 use crate::infrastructure::cost_tracker::CostTracker;
 use crate::infrastructure::health_checker::HealthChecker;
@@ -137,6 +144,10 @@ impl MonitoringService {
 
     fn task_store(&self) -> TaskStore {
         TaskStore::new(self.base_dir.clone())
+    }
+
+    fn context_store(&self) -> SharedContextStore {
+        SharedContextStore::new(self.base_dir.clone())
     }
 
     pub fn health_checker(&self) -> &Arc<HealthChecker> {
@@ -556,5 +567,227 @@ impl MonitoringService {
             strong_spots,
             recommendations,
         })
+    }
+
+    /// Run patrol analysis on a department, generate improvement proposals,
+    /// save them, and broadcast results via WebSocket.
+    pub async fn run_patrol(&self, project_id: &str, dept_id: &str) -> Result<PatrolResult> {
+        let dept_store = self.department_store();
+        let dept = dept_store
+            .get_department(project_id, dept_id)
+            .await?
+            .context("department not found")?;
+
+        let task_store = self.task_store();
+        let tasks = task_store.list_tasks(project_id, dept_id).await?;
+
+        let agent_store = self.agent_store();
+        let agents = agent_store.list_agents(project_id, dept_id).await?;
+        let agent_id = agents.first().map(|a| a.id.as_str()).unwrap_or("system");
+
+        let total_completed = tasks
+            .iter()
+            .filter(|t| t.status == TaskStatus::Completed)
+            .count() as u32;
+        let total_failed = tasks
+            .iter()
+            .filter(|t| t.status == TaskStatus::Failed)
+            .count() as u32;
+
+        let suggestions = patrol_analyzer::analyze_department(
+            &dept.category,
+            &tasks,
+            total_completed,
+            total_failed,
+        );
+
+        let proposal_store = self.proposal_store();
+        let existing_proposals = proposal_store.list_proposals(project_id).await?;
+
+        let new_proposals = proposal_generator::generate_proposals_from_patrol(
+            project_id,
+            dept_id,
+            agent_id,
+            &suggestions,
+            &existing_proposals,
+        );
+
+        for proposal in &new_proposals {
+            proposal_store.save_proposal(proposal).await?;
+
+            let ws_msg = serde_json::json!({
+                "type": "proposal:created",
+                "proposal": proposal,
+            });
+            let _ = self.ws_tx.send(ws_msg.to_string());
+        }
+
+        Ok(PatrolResult {
+            suggestions_count: suggestions.len(),
+            proposals_created: new_proposals.len(),
+        })
+    }
+
+    /// List all shared contexts for a project.
+    pub async fn list_shared_contexts(&self, project_id: &str) -> Result<Vec<SharedContext>> {
+        self.context_store().list_contexts(project_id).await
+    }
+
+    /// List communication messages for a department (outgoing from outbox + incoming from received/).
+    pub async fn list_department_comms(
+        &self,
+        project_id: &str,
+        dept_id: &str,
+    ) -> Result<Vec<crate::application::dto::project::CommsMessageDto>> {
+        use crate::application::dto::project::CommsMessageDto;
+
+        let dept_store = self.department_store();
+        let dept = dept_store
+            .get_department(project_id, dept_id)
+            .await?
+            .with_context(|| format!("department not found: {dept_id}"))?;
+
+        let mut messages = Vec::new();
+
+        // Outgoing messages
+        let outgoing = scanner::scan_department_outbox(&std::path::PathBuf::from(&dept.workdir))
+            .await
+            .unwrap_or_default();
+        for msg in outgoing {
+            messages.push(CommsMessageDto {
+                id: msg
+                    .file_path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string(),
+                message_type: match msg.message_type {
+                    scanner::CommsType::Share => "share".to_string(),
+                    scanner::CommsType::Propose => "propose".to_string(),
+                    scanner::CommsType::Suggest => "suggest".to_string(),
+                },
+                direction: "outgoing".to_string(),
+                targets: msg.targets,
+                impact: match msg.impact {
+                    scanner::CommsImpact::Low => "low".to_string(),
+                    scanner::CommsImpact::Medium => "medium".to_string(),
+                    scanner::CommsImpact::High => "high".to_string(),
+                },
+                title: msg.title,
+                content: msg.content,
+                source_department: dept.name.clone(),
+            });
+        }
+
+        // Incoming messages (received/ directory)
+        let received_dir = std::path::PathBuf::from(&dept.workdir).join("received");
+        if received_dir.is_dir() {
+            if let Ok(mut entries) = tokio::fs::read_dir(&received_dir).await {
+                while let Ok(Some(entry)) = entries.next_entry().await {
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) != Some("md") {
+                        continue;
+                    }
+                    // Try to parse as comms message
+                    let raw = match tokio::fs::read_to_string(&path).await {
+                        Ok(r) => r,
+                        Err(_) => continue,
+                    };
+                    let filename = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
+                    // Simple parse: use filename as id, content as-is
+                    messages.push(CommsMessageDto {
+                        id: filename,
+                        message_type: "share".to_string(),
+                        direction: "incoming".to_string(),
+                        targets: vec![],
+                        impact: "medium".to_string(),
+                        title: raw
+                            .lines()
+                            .find(|l| !l.trim().is_empty())
+                            .unwrap_or("(untitled)")
+                            .trim()
+                            .to_string(),
+                        content: raw,
+                        source_department: "unknown".to_string(),
+                    });
+                }
+            }
+        }
+
+        Ok(messages)
+    }
+
+    /// List recent completed/failed/cancelled tasks across all departments.
+    pub async fn list_project_execution_history(
+        &self,
+        project_id: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::application::dto::project::EnrichedTaskDto>> {
+        use crate::application::dto::project::EnrichedTaskDto;
+
+        let dept_store = self.department_store();
+        let agent_store = self.agent_store();
+        let task_store = self.task_store();
+
+        let departments = dept_store.list_departments(project_id).await?;
+
+        // Build name lookups
+        let mut dept_map: HashMap<String, String> = HashMap::new();
+        let mut agent_map: HashMap<String, String> = HashMap::new();
+        for dept in &departments {
+            dept_map.insert(dept.id.clone(), dept.name.clone());
+            let agents = agent_store
+                .list_agents(project_id, &dept.id)
+                .await
+                .unwrap_or_default();
+            for agent in agents {
+                agent_map.insert(agent.id.clone(), agent.name.clone());
+            }
+        }
+
+        // Collect terminal-state tasks
+        let mut history: Vec<EnrichedTaskDto> = Vec::new();
+        for dept in &departments {
+            let tasks = task_store
+                .list_tasks(project_id, &dept.id)
+                .await
+                .unwrap_or_default();
+            for task in tasks {
+                if matches!(
+                    task.status,
+                    TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled
+                ) {
+                    let department_name = dept_map
+                        .get(&task.department_id)
+                        .cloned()
+                        .unwrap_or_else(|| "Unknown".to_string());
+                    let agent_name = agent_map
+                        .get(&task.assigned_agent_id)
+                        .cloned()
+                        .unwrap_or_else(|| "Unknown".to_string());
+                    history.push(EnrichedTaskDto {
+                        task,
+                        department_name,
+                        agent_name,
+                    });
+                }
+            }
+        }
+
+        // Sort by completed_at descending (most recent first)
+        history.sort_by(|a, b| {
+            let a_time = a.task.completed_at.as_ref();
+            let b_time = b.task.completed_at.as_ref();
+            b_time.cmp(&a_time)
+        });
+
+        // Limit
+        history.truncate(limit);
+
+        Ok(history)
     }
 }

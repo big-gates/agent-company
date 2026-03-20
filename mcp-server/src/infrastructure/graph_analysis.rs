@@ -564,6 +564,7 @@ mod tests {
             insights: vec![],
             trajectory: vec![],
             patch_accepted: None,
+            feedback_reason: None,
             reviewer_decision: None,
             task_category: None,
         }
