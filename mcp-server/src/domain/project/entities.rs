@@ -4,6 +4,8 @@ use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
 
+use super::domain_config::DomainConfig;
+
 // ---------------------------------------------------------------------------
 // Project
 // ---------------------------------------------------------------------------
@@ -60,6 +62,9 @@ pub struct ProjectSettings {
     /// Automatically apply routing suggestions from learning feedback loop
     #[serde(default)]
     pub auto_apply_learning_feedback: bool,
+    /// Escalation policy for retry-exhausted tasks
+    #[serde(default)]
+    pub escalation_policy: EscalationPolicy,
 }
 
 fn default_risk_threshold() -> f64 {
@@ -83,6 +88,7 @@ impl Default for ProjectSettings {
             auto_apply_recommendations: false,
             optimizer_enabled: false,
             auto_apply_learning_feedback: false,
+            escalation_policy: EscalationPolicy::default(),
         }
     }
 }
@@ -209,6 +215,40 @@ impl Default for BudgetConfig {
 pub enum BudgetEnforcementMode {
     Soft,
     Hard,
+}
+
+// ---------------------------------------------------------------------------
+// EscalationPolicy
+// ---------------------------------------------------------------------------
+
+/// Policy for escalating tasks when retries are exhausted.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EscalationPolicy {
+    /// Whether escalation is enabled (default: false).
+    pub enabled: bool,
+    /// Maximum retries before escalation kicks in (default: 3, same as max_retries).
+    pub max_retries_before_escalation: u32,
+    /// Model tier to escalate to (e.g., "claude-opus-4-0-20250514" for harder tasks).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escalation_model_tier: Option<String>,
+    /// Whether to create a cross-department escalation task.
+    pub cross_department_escalation: bool,
+    /// Target department for cross-department escalation (if None, auto-detect).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_department_id: Option<String>,
+}
+
+impl Default for EscalationPolicy {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_retries_before_escalation: 3,
+            escalation_model_tier: None,
+            cross_department_escalation: false,
+            target_department_id: None,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -373,6 +413,9 @@ pub struct DepartmentSettings {
     /// Department-level model routing overrides (category → rule)
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub model_routing: std::collections::HashMap<String, ModelRoutingRule>,
+    /// Domain configuration (development, finance, legal, etc.)
+    #[serde(default)]
+    pub domain_config: DomainConfig,
 }
 
 impl Default for DepartmentSettings {
@@ -385,6 +428,7 @@ impl Default for DepartmentSettings {
             enable_code_search: false,
             budget_config: None,
             model_routing: std::collections::HashMap::new(),
+            domain_config: DomainConfig::default(),
         }
     }
 }

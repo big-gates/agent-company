@@ -1614,6 +1614,36 @@ export async function getRoutingFeedback(projectId: string) {
   );
 }
 
+// --- Self-Evolution Analysis (E-5) ---
+
+export async function getEvolutionAnalysis(projectId: string) {
+  const p = encodeURIComponent(projectId);
+  return await requestRuntimeJson<{
+    project_id: string;
+    analyzed_at: string;
+    total_episodes: number;
+    weak_spots: {
+      category: string;
+      model: string;
+      success_rate: number;
+      failure_count: number;
+      common_errors: string[];
+    }[];
+    strong_spots: {
+      category: string;
+      model: string;
+      success_rate: number;
+      task_count: number;
+    }[];
+    recommendations: {
+      recommendation_type: "model_switch" | "prompt_improvement" | "escalation_needed";
+      category: string;
+      description: string;
+      confidence: number;
+    }[];
+  }>(`/api/v1/projects/${p}/learning/evolution/analysis`);
+}
+
 // --- Alerts ---
 
 export async function listAlerts(

@@ -165,6 +165,10 @@ fn project_routes() -> Router<AppState> {
             post(trigger_health_check),
         )
         .route(
+            "/{project_id}/providers/{provider_name}/reset-circuit",
+            post(reset_provider_circuit),
+        )
+        .route(
             "/{project_id}/model-routing",
             get(get_model_routing),
         )
@@ -303,6 +307,7 @@ fn learning_routes() -> Router<AppState> {
             axum::routing::patch(update_episode_feedback),
         )
         .route("/routing-feedback", get(get_routing_feedback))
+        .route("/evolution/analysis", get(get_evolution_analysis))
 }
 
 fn department_routes() -> Router<AppState> {
@@ -2560,6 +2565,16 @@ async fn trigger_health_check(
     (StatusCode::OK, Json(json!({ "statuses": statuses }))).into_response()
 }
 
+async fn reset_provider_circuit(
+    Path((project_id, provider_name)): Path<(String, String)>,
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    let _ = project_id;
+    state.project_service.health_checker().reset_circuit(&provider_name).await;
+    let statuses = state.project_service.health_checker().get_circuit_statuses().await;
+    (StatusCode::OK, Json(json!({ "message": format!("Circuit for '{}' reset to Closed", provider_name), "circuit_breaker": statuses }))).into_response()
+}
+
 async fn get_model_routing(
     Path(project_id): Path<String>,
 ) -> impl IntoResponse {
@@ -3646,6 +3661,29 @@ async fn get_routing_feedback(
         .await
     {
         Ok(feedback) => (StatusCode::OK, Json(json!(feedback))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// E-5: Self-evolution analysis
+// ---------------------------------------------------------------------------
+
+async fn get_evolution_analysis(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> impl IntoResponse {
+    match state
+        .project_service
+        .monitoring()
+        .auto_analyze_performance(&project_id)
+        .await
+    {
+        Ok(analysis) => (StatusCode::OK, Json(json!(analysis))).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),

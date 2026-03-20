@@ -27,6 +27,8 @@ pub enum RoutingReason {
     Optimizer { score: f64, cost_weight: f64 },
     Experiment { experiment_id: String, variant: String },
     CategoryRule { category: String },
+    LearningFeedback { old_model: String, confidence: f64, evidence_tasks: u32 },
+    Escalation { original_task_id: String, escalation_tier: String },
     Default,
 }
 

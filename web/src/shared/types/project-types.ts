@@ -37,6 +37,7 @@ export interface ProjectSettings {
   optimizer_enabled?: boolean;
   shadow_mode?: ShadowModeConfig;
   auto_apply_learning_feedback?: boolean;
+  escalation_policy?: EscalationPolicy;
 }
 
 export interface AutoExecutionPolicy {
@@ -90,6 +91,64 @@ export interface DepartmentSettings {
   max_agents: number;
   execution_timeout_sec: number;
   enable_code_search?: boolean;
+  domain_config?: DomainConfig;
+}
+
+// === Domain Configuration (E-3) ===
+
+export interface DomainConfig {
+  domain_type: string;
+  tool_definitions: ToolDefinition[];
+  persona_templates: PersonaTemplate[];
+  safety_policy: SafetyPolicy;
+  knowledge_domains: string[];
+  system_prompt_addendum?: string;
+}
+
+export interface ToolDefinition {
+  name: string;
+  description: string;
+  parameters?: Record<string, unknown>;
+  requires_confirmation: boolean;
+  risk_level: number;
+}
+
+export interface PersonaTemplate {
+  name: string;
+  role_description: string;
+  capabilities: string[];
+  default_system_prompt?: string;
+}
+
+export interface SafetyPolicy {
+  max_auto_risk: number;
+  allow_network_access: boolean;
+  allow_external_writes: boolean;
+  review_required_categories: string[];
+  max_cost_per_task_usd?: number;
+}
+
+// === Escalation Policy (E-1) ===
+
+export interface EscalationPolicy {
+  enabled: boolean;
+  max_retries_before_escalation: number;
+  escalation_model_tier?: string;
+  cross_department_escalation: boolean;
+  target_department_id?: string;
+}
+
+// === Circuit Breaker (E-1) ===
+
+export type CircuitState = 'closed' | 'open' | 'half_open';
+
+export interface CircuitBreakerStatus {
+  provider_name: string;
+  consecutive_failures: number;
+  is_circuit_open: boolean;
+  state: CircuitState;
+  disabled_until?: string;
+  reopen_count: number;
 }
 
 // === Agent ===
@@ -927,11 +986,5 @@ export interface DeadlockReport {
   timed_out: string[];
 }
 
-// === Circuit Breaker (D-12) ===
-
-export interface CircuitBreakerStatus {
-  provider_name: string;
-  consecutive_failures: number;
-  is_circuit_open: boolean;
-  disabled_until: string | null;
-}
+// === Circuit Breaker (D-12) — updated with Half-Open state in E-1 ===
+// (Consolidated into the CircuitBreakerStatus at the top of this file)

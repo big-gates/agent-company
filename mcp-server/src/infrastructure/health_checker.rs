@@ -17,12 +17,27 @@ pub struct ProviderHealthStatus {
     pub error: Option<String>,
 }
 
+/// Circuit breaker state for a provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CircuitState {
+    /// Normal operation — requests are allowed.
+    Closed,
+    /// Provider is disabled — all requests are blocked until `disabled_until`.
+    Open,
+    /// Provider is being probed — one request is allowed to test recovery.
+    HalfOpen,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct CircuitBreakerStatus {
     pub provider_name: String,
     pub consecutive_failures: u32,
     pub is_circuit_open: bool,
+    pub state: CircuitState,
     pub disabled_until: Option<DateTime<Utc>>,
+    /// Number of times the circuit has re-opened after a half-open probe failure.
+    pub reopen_count: u32,
 }
 
 pub struct HealthChecker {
@@ -30,6 +45,10 @@ pub struct HealthChecker {
     client: reqwest::Client,
     consecutive_failures: Arc<RwLock<HashMap<String, u32>>>,
     disabled_until: Arc<RwLock<HashMap<String, DateTime<Utc>>>>,
+    /// Tracks the circuit state (Closed, Open, HalfOpen) per provider.
+    circuit_states: Arc<RwLock<HashMap<String, CircuitState>>>,
+    /// Tracks the number of times a circuit has re-opened (for exponential backoff).
+    reopen_counts: Arc<RwLock<HashMap<String, u32>>>,
 }
 
 impl HealthChecker {
@@ -43,6 +62,8 @@ impl HealthChecker {
             client,
             consecutive_failures: Arc::new(RwLock::new(HashMap::new())),
             disabled_until: Arc::new(RwLock::new(HashMap::new())),
+            circuit_states: Arc::new(RwLock::new(HashMap::new())),
+            reopen_counts: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -153,25 +174,43 @@ impl HealthChecker {
     }
 
     /// Check if the circuit is open (provider is disabled) for the given provider.
-    /// Returns true if the provider has >= 3 consecutive failures or is in the disabled window.
+    /// Returns true if fully open; false if closed or half-open (probe allowed).
     pub async fn is_circuit_open(&self, name: &str) -> bool {
-        // Check disabled_until first
+        // Check if the disabled window has expired → transition to HalfOpen
         {
             let disabled = self.disabled_until.read().await;
             if let Some(&until) = disabled.get(name) {
                 if Utc::now() < until {
-                    return true;
+                    return true; // Still in disabled window
+                }
+                // Window expired — check if we should transition to HalfOpen
+                drop(disabled);
+                let states = self.circuit_states.read().await;
+                if states.get(name) == Some(&CircuitState::Open) {
+                    drop(states);
+                    // Transition to HalfOpen (probe allowed)
+                    let mut states = self.circuit_states.write().await;
+                    states.insert(name.to_string(), CircuitState::HalfOpen);
+                    return false; // Allow one probe
                 }
             }
         }
         // Check consecutive failures
         let failures = self.consecutive_failures.read().await;
-        failures.get(name).copied().unwrap_or(0) >= 3
+        let fail_count = failures.get(name).copied().unwrap_or(0);
+        if fail_count >= 3 {
+            let states = self.circuit_states.read().await;
+            // If HalfOpen, allow probe
+            if states.get(name) == Some(&CircuitState::HalfOpen) {
+                return false;
+            }
+            return true;
+        }
+        false
     }
 
     /// Non-blocking version of is_circuit_open.
     pub fn is_circuit_open_sync(&self, name: &str) -> bool {
-        // Check disabled_until first
         if let Ok(disabled) = self.disabled_until.try_read() {
             if let Some(&until) = disabled.get(name) {
                 if Utc::now() < until {
@@ -180,26 +219,68 @@ impl HealthChecker {
             }
         }
         if let Ok(failures) = self.consecutive_failures.try_read() {
-            return failures.get(name).copied().unwrap_or(0) >= 3;
+            let count = failures.get(name).copied().unwrap_or(0);
+            if count >= 3 {
+                if let Ok(states) = self.circuit_states.try_read() {
+                    if states.get(name) == Some(&CircuitState::HalfOpen) {
+                        return false; // Allow probe
+                    }
+                }
+                return true;
+            }
         }
         false // Lock contended — assume closed
     }
 
     /// Record a successful call to a provider, resetting its failure counter.
+    /// If in HalfOpen state, transitions to Closed.
     pub async fn record_success(&self, name: &str) {
         let mut failures = self.consecutive_failures.write().await;
         failures.remove(name);
         let mut disabled = self.disabled_until.write().await;
         disabled.remove(name);
+        let mut states = self.circuit_states.write().await;
+        let was_half_open = states.get(name) == Some(&CircuitState::HalfOpen);
+        states.insert(name.to_string(), CircuitState::Closed);
+        if was_half_open {
+            // Reset reopen count on successful recovery
+            let mut reopens = self.reopen_counts.write().await;
+            reopens.remove(name);
+            tracing::info!(provider = %name, "Circuit breaker recovered: HalfOpen → Closed");
+        }
     }
 
     /// Record a failed call to a provider. After 3 consecutive failures,
-    /// the circuit opens and the provider is disabled for 5 minutes.
+    /// the circuit opens. If in HalfOpen state, re-opens with exponential backoff.
     pub async fn record_failure(&self, name: &str) {
         let mut failures = self.consecutive_failures.write().await;
         let count = failures.entry(name.to_string()).or_insert(0);
         *count += 1;
-        if *count >= 3 {
+
+        let mut states = self.circuit_states.write().await;
+        let is_half_open = states.get(name) == Some(&CircuitState::HalfOpen);
+
+        if is_half_open {
+            // HalfOpen probe failed → re-Open with exponential backoff
+            states.insert(name.to_string(), CircuitState::Open);
+            let mut reopens = self.reopen_counts.write().await;
+            let reopen_count = reopens.entry(name.to_string()).or_insert(0);
+            *reopen_count += 1;
+            // Exponential backoff: 5 min * 2^(reopen_count - 1), max 60 min
+            let backoff_minutes = (5i64 * (1i64 << (*reopen_count - 1).min(3))).min(60);
+            let mut disabled = self.disabled_until.write().await;
+            disabled.insert(
+                name.to_string(),
+                Utc::now() + chrono::Duration::minutes(backoff_minutes),
+            );
+            tracing::warn!(
+                provider = %name,
+                reopen_count = *reopen_count,
+                backoff_minutes = backoff_minutes,
+                "Circuit breaker half-open probe failed → re-Open with backoff"
+            );
+        } else if *count >= 3 {
+            states.insert(name.to_string(), CircuitState::Open);
             let mut disabled = self.disabled_until.write().await;
             disabled.insert(
                 name.to_string(),
@@ -208,24 +289,43 @@ impl HealthChecker {
         }
     }
 
+    /// Manually reset the circuit breaker for a provider to Closed state.
+    pub async fn reset_circuit(&self, name: &str) {
+        let mut failures = self.consecutive_failures.write().await;
+        failures.remove(name);
+        let mut disabled = self.disabled_until.write().await;
+        disabled.remove(name);
+        let mut states = self.circuit_states.write().await;
+        states.insert(name.to_string(), CircuitState::Closed);
+        let mut reopens = self.reopen_counts.write().await;
+        reopens.remove(name);
+        tracing::info!(provider = %name, "Circuit breaker manually reset to Closed");
+    }
+
     /// Get circuit breaker statuses for all known providers.
     pub async fn get_circuit_statuses(&self) -> Vec<CircuitBreakerStatus> {
         let statuses = self.statuses.read().await;
         let failures = self.consecutive_failures.read().await;
         let disabled = self.disabled_until.read().await;
+        let states = self.circuit_states.read().await;
+        let reopens = self.reopen_counts.read().await;
 
         statuses
             .keys()
             .map(|name| {
                 let fail_count = failures.get(name).copied().unwrap_or(0);
                 let until = disabled.get(name).copied();
-                let is_open = fail_count >= 3
-                    || until.map(|u| Utc::now() < u).unwrap_or(false);
+                let state = states.get(name).cloned().unwrap_or(CircuitState::Closed);
+                let is_open = state == CircuitState::Open
+                    || (fail_count >= 3 && state != CircuitState::HalfOpen);
+                let reopen_count = reopens.get(name).copied().unwrap_or(0);
                 CircuitBreakerStatus {
                     provider_name: name.clone(),
                     consecutive_failures: fail_count,
                     is_circuit_open: is_open,
+                    state,
                     disabled_until: until,
+                    reopen_count,
                 }
             })
             .collect()
@@ -237,8 +337,34 @@ impl HealthChecker {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                 checker.check_all().await;
+                // Auto-transition expired Open circuits to HalfOpen
+                checker.auto_transition_half_open().await;
             }
         });
+    }
+
+    /// Check all Open circuits and transition to HalfOpen if their disabled window expired.
+    async fn auto_transition_half_open(&self) {
+        let disabled = self.disabled_until.read().await;
+        let now = Utc::now();
+        let expired: Vec<String> = disabled
+            .iter()
+            .filter(|(_, until)| now >= **until)
+            .map(|(name, _)| name.clone())
+            .collect();
+        drop(disabled);
+
+        if expired.is_empty() {
+            return;
+        }
+
+        let mut states = self.circuit_states.write().await;
+        for name in expired {
+            if states.get(&name) == Some(&CircuitState::Open) {
+                states.insert(name.clone(), CircuitState::HalfOpen);
+                tracing::info!(provider = %name, "Circuit breaker auto-transitioned: Open → HalfOpen");
+            }
+        }
     }
 }
 
@@ -308,6 +434,85 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn circuit_breaker_half_open_recovery() {
+        let checker = HealthChecker::new();
+        checker.register_endpoint("test", "http://localhost:9999").await;
+
+        // Open the circuit
+        for _ in 0..3 {
+            checker.record_failure("test").await;
+        }
+        assert!(checker.is_circuit_open("test").await);
+
+        // Simulate disabled window expiry by clearing it
+        {
+            let mut disabled = checker.disabled_until.write().await;
+            disabled.insert("test".to_string(), Utc::now() - chrono::Duration::seconds(1));
+        }
+
+        // Circuit should transition to HalfOpen and allow probe
+        assert!(!checker.is_circuit_open("test").await);
+        {
+            let states = checker.circuit_states.read().await;
+            assert_eq!(states.get("test"), Some(&CircuitState::HalfOpen));
+        }
+
+        // Success during HalfOpen → Closed
+        checker.record_success("test").await;
+        {
+            let states = checker.circuit_states.read().await;
+            assert_eq!(states.get("test"), Some(&CircuitState::Closed));
+        }
+        assert!(!checker.is_circuit_open("test").await);
+    }
+
+    #[tokio::test]
+    async fn circuit_breaker_half_open_failure_backoff() {
+        let checker = HealthChecker::new();
+        checker.register_endpoint("test", "http://localhost:9999").await;
+
+        // Open the circuit
+        for _ in 0..3 {
+            checker.record_failure("test").await;
+        }
+
+        // Transition to HalfOpen
+        {
+            let mut states = checker.circuit_states.write().await;
+            states.insert("test".to_string(), CircuitState::HalfOpen);
+        }
+
+        // Fail during HalfOpen → re-Open with backoff
+        checker.record_failure("test").await;
+        {
+            let states = checker.circuit_states.read().await;
+            assert_eq!(states.get("test"), Some(&CircuitState::Open));
+        }
+        {
+            let reopens = checker.reopen_counts.read().await;
+            assert_eq!(reopens.get("test").copied(), Some(1));
+        }
+    }
+
+    #[tokio::test]
+    async fn manual_reset_circuit() {
+        let checker = HealthChecker::new();
+        checker.register_endpoint("test", "http://localhost:9999").await;
+
+        for _ in 0..3 {
+            checker.record_failure("test").await;
+        }
+        assert!(checker.is_circuit_open("test").await);
+
+        checker.reset_circuit("test").await;
+        assert!(!checker.is_circuit_open("test").await);
+        {
+            let states = checker.circuit_states.read().await;
+            assert_eq!(states.get("test"), Some(&CircuitState::Closed));
+        }
+    }
+
+    #[tokio::test]
     async fn get_circuit_statuses_returns_all() {
         let checker = HealthChecker::new();
         checker.register_endpoint("provider-a", "http://a:1234").await;
@@ -323,9 +528,11 @@ mod tests {
         let a = statuses.iter().find(|s| s.provider_name == "provider-a").unwrap();
         assert!(a.is_circuit_open);
         assert_eq!(a.consecutive_failures, 3);
+        assert_eq!(a.state, CircuitState::Open);
 
         let b = statuses.iter().find(|s| s.provider_name == "provider-b").unwrap();
         assert!(!b.is_circuit_open);
         assert_eq!(b.consecutive_failures, 0);
+        assert_eq!(b.state, CircuitState::Closed);
     }
 }

@@ -39,7 +39,10 @@ use crate::infrastructure::health_checker::HealthChecker;
 use crate::infrastructure::http_provider::{self, HttpProvider};
 use crate::infrastructure::learning_service::LearningService;
 use crate::infrastructure::migration;
+use crate::infrastructure::monitoring_service::MonitoringService;
+use crate::infrastructure::orchestrator_service::OrchestratorService;
 use crate::infrastructure::provider_factory;
+use crate::infrastructure::task_execution_service::TaskExecutionService;
 
 // ---------------------------------------------------------------------------
 // Orchestrator types
@@ -197,6 +200,12 @@ pub struct ProjectService {
     github_processed: Arc<Mutex<HashMap<String, HashSet<u64>>>>,
     /// Provider health checker for endpoint monitoring and failover.
     health_checker: Arc<HealthChecker>,
+    /// Sub-service: orchestration (chat→task decomposition, AI routing)
+    orchestrator: OrchestratorService,
+    /// Sub-service: task execution (retry, workflows)
+    task_exec: TaskExecutionService,
+    /// Sub-service: monitoring (anomaly detection, dashboard, metrics)
+    monitoring: MonitoringService,
 }
 
 fn infer_task_category(title: &str, description: &str) -> Option<String> {
@@ -253,6 +262,16 @@ impl ProjectService {
         let cost_tracker = CostTracker::new(base_dir.clone());
         let health_checker = Arc::new(HealthChecker::new());
         health_checker.start_background_loop();
+
+        let orchestrator = OrchestratorService::new(base_dir.clone());
+        let task_exec = TaskExecutionService::new(base_dir.clone());
+        let monitoring = MonitoringService::new(
+            base_dir.clone(),
+            ws_tx.clone(),
+            Arc::clone(&health_checker),
+            CostTracker::new(base_dir.clone()),
+        );
+
         Self {
             base_dir,
             event_bus: ProjectEventBus::new(),
@@ -265,6 +284,9 @@ impl ProjectService {
             cancel_signals: Arc::new(Mutex::new(HashMap::new())),
             github_processed: Arc::new(Mutex::new(HashMap::new())),
             health_checker,
+            orchestrator,
+            task_exec,
+            monitoring,
         }
     }
 
@@ -290,6 +312,18 @@ impl ProjectService {
 
     pub fn health_checker(&self) -> &Arc<HealthChecker> {
         &self.health_checker
+    }
+
+    pub fn orchestrator(&self) -> &OrchestratorService {
+        &self.orchestrator
+    }
+
+    pub fn task_exec(&self) -> &TaskExecutionService {
+        &self.task_exec
+    }
+
+    pub fn monitoring(&self) -> &MonitoringService {
+        &self.monitoring
     }
 
     /// Check whether any department execution loop is running for a project.
@@ -2195,6 +2229,78 @@ impl ProjectService {
                 // D-12: Auto anomaly detection after episode
                 self.auto_detect_and_alert(project_id).await;
 
+                // E-1: Auto-apply learning feedback to routing if enabled
+                {
+                    let store = ProjectStore::new(self.base_dir.clone());
+                    if let Ok(Some(mut proj)) = store.get_project(project_id).await {
+                        if proj.settings.auto_apply_learning_feedback {
+                            if let Ok(feedback) = self.learning.compute_routing_feedback(project_id).await {
+                                if !feedback.suggestions.is_empty() && feedback.episode_count >= 10 {
+                                    let mut applied_any = false;
+                                    for suggestion in &feedback.suggestions {
+                                        if suggestion.confidence >= 0.10 && suggestion.evidence_tasks >= 5 {
+                                            // Apply suggestion to model routing
+                                            let entry = proj.settings.model_routing
+                                                .entry(suggestion.category.clone())
+                                                .or_insert_with(|| ModelRoutingRule {
+                                                    preferred_model: suggestion.current_model.clone(),
+                                                    fallback_model: None,
+                                                    provider_type: None,
+                                                    provider_config: None,
+                                                    cost_weight: 0.0,
+                                                    max_cost_per_task: None,
+                                                });
+                                            let old_model = entry.preferred_model.clone();
+                                            entry.preferred_model = suggestion.suggested_model.clone();
+                                            entry.fallback_model = Some(old_model.clone());
+                                            applied_any = true;
+
+                                            tracing::info!(
+                                                category = %suggestion.category,
+                                                old_model = %old_model,
+                                                new_model = %suggestion.suggested_model,
+                                                confidence = suggestion.confidence,
+                                                evidence = suggestion.evidence_tasks,
+                                                "Auto-applied learning feedback to routing"
+                                            );
+
+                                            // Record in routing audit log
+                                            {
+                                                use crate::infrastructure::routing_audit::{RoutingDecision, RoutingReason};
+                                                let decision = RoutingDecision {
+                                                    task_id: task_id.clone(),
+                                                    department_id: dept_id.to_string(),
+                                                    timestamp: Utc::now(),
+                                                    difficulty_level: "n/a".to_string(),
+                                                    selected_model: suggestion.suggested_model.clone(),
+                                                    selection_reason: RoutingReason::LearningFeedback {
+                                                        old_model: old_model.clone(),
+                                                        confidence: suggestion.confidence,
+                                                        evidence_tasks: suggestion.evidence_tasks,
+                                                    },
+                                                    candidates: vec![],
+                                                };
+                                                let _ = crate::infrastructure::routing_audit::record_decision(
+                                                    &self.base_dir, project_id, &decision,
+                                                ).await;
+                                            }
+                                        }
+                                    }
+                                    if applied_any {
+                                        let _ = store.save_project(&proj).await;
+                                        let _ = self.ws_tx.send(serde_json::json!({
+                                            "type": "routing:learning_feedback_applied",
+                                            "project_id": project_id,
+                                            "suggestions_applied": feedback.suggestions.len(),
+                                            "episode_count": feedback.episode_count,
+                                        }).to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // 9b. Auto-review for low-risk completed tasks (autonomy level 3+)
                 if let Ok(episode) = &episode_result {
                     if let Ok(Some(project)) = self.project_store().get_project(project_id).await {
@@ -2392,6 +2498,147 @@ impl ProjectService {
 
                     // Return Ok(None) since we're retrying, not a terminal failure
                     return Ok(None);
+                }
+
+                // E-1: Escalation check before terminal failure
+                if let Ok(Some(proj)) = self.project_store().get_project(project_id).await {
+                    let esc = &proj.settings.escalation_policy;
+                    if esc.enabled {
+                        // Escalation option 1: retry with higher-tier model
+                        if let Some(ref esc_model) = esc.escalation_model_tier {
+                            let esc_task_id = Uuid::new_v4().to_string();
+                            let esc_task = Task {
+                                id: esc_task_id.clone(),
+                                project_id: project_id.to_string(),
+                                department_id: dept_id.to_string(),
+                                proposal_id: None,
+                                assigned_agent_id: agent_id.clone(),
+                                title: format!("[Escalated] {}", task.title),
+                                description: format!(
+                                    "ESCALATED TASK (original: {}, retries exhausted, error: {})\n\n{}",
+                                    task_id, e, task.description
+                                ),
+                                status: TaskStatus::Queued,
+                                priority: TaskPriority::Critical,
+                                result: None,
+                                created_at: Utc::now(),
+                                started_at: None,
+                                completed_at: None,
+                                retry_count: 0,
+                                max_retries: 1,
+                                retry_context: None,
+                                interactions: vec![],
+                                continuation_count: 0,
+                                tags: vec!["escalated".to_string(), format!("original:{}", task_id)],
+                                category: task.category.clone(),
+                                depends_on: vec![],
+                                blocked_reason: None,
+                                blocked_at: None,
+                                block_timeout_minutes: 60,
+                            };
+                            let _ = task_store.save_task(&esc_task).await;
+                            self.scheduler
+                                .enqueue(dept_id, &esc_task_id, TaskPriority::Critical, Utc::now())
+                                .await;
+
+                            // Record routing audit
+                            {
+                                use crate::infrastructure::routing_audit::{RoutingDecision, RoutingReason};
+                                let decision = RoutingDecision {
+                                    task_id: esc_task_id.clone(),
+                                    department_id: dept_id.to_string(),
+                                    timestamp: Utc::now(),
+                                    difficulty_level: difficulty.level.to_string(),
+                                    selected_model: esc_model.clone(),
+                                    selection_reason: RoutingReason::Escalation {
+                                        original_task_id: task_id.clone(),
+                                        escalation_tier: esc_model.clone(),
+                                    },
+                                    candidates: vec![],
+                                };
+                                let _ = crate::infrastructure::routing_audit::record_decision(
+                                    &self.base_dir, project_id, &decision,
+                                ).await;
+                            }
+
+                            let _ = self.ws_tx.send(serde_json::json!({
+                                "type": "task:escalated",
+                                "projectId": project_id,
+                                "departmentId": dept_id,
+                                "originalTaskId": task_id,
+                                "escalatedTaskId": esc_task_id,
+                                "escalationModel": esc_model,
+                            }).to_string());
+
+                            tracing::info!(
+                                original_task = %task_id,
+                                escalated_task = %esc_task_id,
+                                model = %esc_model,
+                                "Task escalated to higher-tier model"
+                            );
+                        }
+
+                        // Escalation option 2: cross-department escalation
+                        if esc.cross_department_escalation {
+                            if let Some(ref target_dept) = esc.target_department_id {
+                                // Create a task in the target department
+                                let cross_task_id = Uuid::new_v4().to_string();
+                                let cross_task = Task {
+                                    id: cross_task_id.clone(),
+                                    project_id: project_id.to_string(),
+                                    department_id: target_dept.clone(),
+                                    proposal_id: None,
+                                    assigned_agent_id: String::new(), // Will be assigned by scheduler
+                                    title: format!("[Cross-Dept Escalation] {}", task.title),
+                                    description: format!(
+                                        "Cross-department escalation from dept {} (original: {}, error: {})\n\n{}",
+                                        dept_id, task_id, e, task.description
+                                    ),
+                                    status: TaskStatus::Queued,
+                                    priority: TaskPriority::High,
+                                    result: None,
+                                    created_at: Utc::now(),
+                                    started_at: None,
+                                    completed_at: None,
+                                    retry_count: 0,
+                                    max_retries: 2,
+                                    retry_context: None,
+                                    interactions: vec![],
+                                    continuation_count: 0,
+                                    tags: vec![
+                                        "cross-dept-escalation".to_string(),
+                                        format!("original:{}", task_id),
+                                        format!("source-dept:{}", dept_id),
+                                    ],
+                                    category: task.category.clone(),
+                                    depends_on: vec![],
+                                    blocked_reason: None,
+                                    blocked_at: None,
+                                    block_timeout_minutes: 120,
+                                };
+                                let _ = task_store.save_task(&cross_task).await;
+                                self.scheduler
+                                    .enqueue(target_dept, &cross_task_id, TaskPriority::High, Utc::now())
+                                    .await;
+
+                                let _ = self.ws_tx.send(serde_json::json!({
+                                    "type": "task:cross_dept_escalated",
+                                    "projectId": project_id,
+                                    "sourceDepartmentId": dept_id,
+                                    "targetDepartmentId": target_dept,
+                                    "originalTaskId": task_id,
+                                    "escalatedTaskId": cross_task_id,
+                                }).to_string());
+
+                                tracing::info!(
+                                    original_task = %task_id,
+                                    escalated_task = %cross_task_id,
+                                    target_dept = %target_dept,
+                                    "Task escalated to cross-department"
+                                );
+                            }
+                        }
+                    }
                 }
 
                 // Terminal failure — no more retries

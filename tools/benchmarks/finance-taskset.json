@@ -1,0 +1,37 @@
+[
+  {
+    "title": "Budget Variance Analysis",
+    "description": "Analyze Q1 2026 budget vs actual figures for all departments. Identify material variances exceeding 5% threshold, classify each as favorable or unfavorable, and provide root-cause explanations for significant deviations. Output a variance report with remediation recommendations.",
+    "category": "finance-analysis",
+    "expected_output_contains": ["variance", "favorable", "unfavorable", "budget", "actual"],
+    "domain": "finance"
+  },
+  {
+    "title": "Monthly P&L Review",
+    "description": "Generate and review the March 2026 Profit & Loss statement. Validate revenue recognition, COGS allocation, and operating expense classifications. Perform vertical analysis (common-size) and horizontal analysis against February 2026. Flag any line items with month-over-month changes exceeding 15%.",
+    "category": "finance-reporting",
+    "expected_output_contains": ["revenue", "gross_profit", "operating_income", "net_income", "margin"],
+    "domain": "finance"
+  },
+  {
+    "title": "Expense Categorization Audit",
+    "description": "Audit 200 recent expense transactions for correct account categorization per the chart of accounts. Verify that each transaction is mapped to the appropriate expense category (6000-6999 range). Identify misclassified entries, calculate the misclassification rate, and produce a reclassification journal entry batch for corrections.",
+    "category": "finance-audit",
+    "expected_output_contains": ["misclassified", "reclassification", "journal_entry", "account_code", "category"],
+    "domain": "finance"
+  },
+  {
+    "title": "Revenue Forecast Validation",
+    "description": "Validate the Q2 2026 revenue forecast by comparing projected figures against historical trends (Q2 2024, Q2 2025), current pipeline data, and seasonal adjustment factors. Compute forecast accuracy metrics for prior quarters. Flag any product line forecast that deviates more than 20% from the trend-based projection.",
+    "category": "finance-analysis",
+    "expected_output_contains": ["forecast", "trend", "accuracy", "deviation", "projection"],
+    "domain": "finance"
+  },
+  {
+    "title": "Compliance Checklist Verification",
+    "description": "Execute the end-of-quarter financial compliance checklist: verify (1) all accrual adjustments are posted, (2) intercompany balances reconcile to zero, (3) depreciation schedules are current, (4) deferred revenue is properly recognized, and (5) the balance sheet equation holds (Assets = Liabilities + Equity). Produce a pass/fail report for each item with supporting evidence.",
+    "category": "finance-compliance",
+    "expected_output_contains": ["accrual", "reconciliation", "depreciation", "deferred_revenue", "balance_sheet_equation"],
+    "domain": "finance"
+  }
+]

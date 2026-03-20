@@ -79,6 +79,45 @@ pub(crate) fn build_system_prompt(
         prompt.push_str(custom);
     }
 
+    // E-3: Domain-aware prompt additions
+    {
+        let domain = &dept.settings.domain_config;
+        if domain.domain_type != "development" {
+            prompt.push_str(&format!("\n\nDomain: {}\n", domain.domain_type));
+        }
+        if let Some(ref addendum) = domain.system_prompt_addendum {
+            prompt.push_str(addendum);
+            prompt.push('\n');
+        }
+        if !domain.tool_definitions.is_empty() {
+            prompt.push_str("\nAvailable domain tools:\n");
+            for tool in &domain.tool_definitions {
+                prompt.push_str(&format!("- {}: {}\n", tool.name, tool.description));
+            }
+        }
+        if !domain.knowledge_domains.is_empty() {
+            prompt.push_str(&format!(
+                "\nKnowledge domains: {}\n",
+                domain.knowledge_domains.join(", ")
+            ));
+        }
+    }
+
+    // E-5: Prompt evolution — inject targeted guidance from failure pattern insights
+    {
+        let failure_insights: Vec<_> = insights
+            .iter()
+            .filter(|i| matches!(i.insight_type, InsightType::FailurePattern))
+            .take(3)
+            .collect();
+        if !failure_insights.is_empty() {
+            prompt.push_str("\n\n## Known failure patterns (learn from these)\n");
+            for insight in &failure_insights {
+                prompt.push_str(&format!("- {}\n", insight.description));
+            }
+        }
+    }
+
     // Learned context from agent memory
     if let Some(mem) = memory {
         prompt.push_str("\n\n## Your learned context\n");
@@ -608,6 +647,7 @@ mod tests {
                 enable_code_search: false,
                 budget_config: None,
                 model_routing: std::collections::HashMap::new(),
+                domain_config: Default::default(),
             },
         }
     }

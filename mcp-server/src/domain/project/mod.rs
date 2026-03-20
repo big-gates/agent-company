@@ -1,6 +1,7 @@
 pub(crate) mod agent_profile;
 pub(crate) mod alert;
 pub(crate) mod direction_graph;
+pub(crate) mod domain_config;
 pub(crate) mod entities;
 pub(crate) mod episode;
 pub(crate) mod integration;
