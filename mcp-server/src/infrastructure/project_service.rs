@@ -13,6 +13,9 @@ use crate::adapters::outbound::persistence::{
     agent_store::AgentStore, department_store::DepartmentStore, project_store::ProjectStore,
     proposal_store::ProposalStore, shared_context_store::SharedContextStore, task_store::TaskStore,
 };
+use crate::domain::project::suggestion::Suggestion;
+use crate::infrastructure::background_analyzer::BackgroundAnalyzer;
+use crate::infrastructure::suggestion_service::SuggestionService;
 use crate::application::ports::tool_provider_registry::ToolProviderRegistry;
 use crate::application::usecases::comms::router;
 use crate::application::usecases::cross_department::{
@@ -163,6 +166,8 @@ pub struct ProjectService {
     integration_svc: Arc<IntegrationService>,
     /// F-1: Central tool provider registry for domain-specific tool execution.
     tool_registry: Arc<ToolProviderRegistry>,
+    /// G-2: Autonomous suggestion service.
+    suggestion_svc: SuggestionService,
 }
 
 pub fn infer_task_category(title: &str, description: &str) -> Option<String> {
@@ -261,6 +266,15 @@ impl ProjectService {
             CostTracker::new(base_dir.clone()),
         );
 
+        let suggestion_svc = SuggestionService::new(base_dir.clone(), ws_tx.clone());
+
+        // G-2: Start background analyzer loop
+        let bg_analyzer = Arc::new(BackgroundAnalyzer::new(
+            base_dir.clone(),
+            SuggestionService::new(base_dir.clone(), ws_tx.clone()),
+        ));
+        bg_analyzer.start_background_loop();
+
         Self {
             base_dir,
             event_bus: ProjectEventBus::new(),
@@ -280,6 +294,7 @@ impl ProjectService {
             proposal_svc,
             integration_svc,
             tool_registry,
+            suggestion_svc,
         }
     }
 
@@ -321,6 +336,32 @@ impl ProjectService {
 
     pub fn monitoring(&self) -> &MonitoringService {
         &self.monitoring
+    }
+
+    // -- G-2: Suggestion delegation methods --
+
+    pub async fn list_pending_suggestions(&self, project_id: &str) -> Result<Vec<Suggestion>> {
+        self.suggestion_svc.list_pending(project_id).await
+    }
+
+    pub async fn accept_suggestion(
+        &self,
+        project_id: &str,
+        suggestion_id: &str,
+    ) -> Result<Suggestion> {
+        self.suggestion_svc
+            .accept_suggestion(project_id, suggestion_id)
+            .await
+    }
+
+    pub async fn dismiss_suggestion(
+        &self,
+        project_id: &str,
+        suggestion_id: &str,
+    ) -> Result<Suggestion> {
+        self.suggestion_svc
+            .dismiss_suggestion(project_id, suggestion_id)
+            .await
     }
 
     /// Check whether any department execution loop is running for a project.

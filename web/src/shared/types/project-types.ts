@@ -863,7 +863,37 @@ export type WsEvent =
       type: "provider:circuit_closed";
       projectId: string;
       providerName: string;
+    }
+  | {
+      type: "suggestion:new";
+      projectId: string;
+      suggestion: Suggestion;
     };
+
+// === Suggestion ===
+
+export type SuggestionSource = 'anomaly_detection' | 'performance_analysis' | 'learning_insight' | 'stale_task' | 'health_check' | 'patrol_scan';
+export type SuggestionPriority = 'critical' | 'high' | 'medium' | 'low';
+export type SuggestionStatus = 'pending' | 'accepted' | 'dismissed' | 'expired';
+export type SuggestedAction = 'create_task' | 'change_routing' | 'run_patrol' | 'review_config' | 'investigate_agent';
+
+export interface Suggestion {
+  id: string;
+  project_id: string;
+  source: SuggestionSource;
+  category: string;
+  title: string;
+  description: string;
+  priority: SuggestionPriority;
+  suggested_action: SuggestedAction;
+  action_payload: Record<string, unknown>;
+  status: SuggestionStatus;
+  dedup_key: string;
+  department_id?: string;
+  agent_id?: string;
+  created_at: string;
+  resolved_at?: string;
+}
 
 // === Timeline ===
 

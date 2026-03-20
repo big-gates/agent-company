@@ -67,6 +67,7 @@ fn project_routes() -> Router<AppState> {
         .nest("/{project_id}/departments", department_routes())
         .route("/{project_id}/tasks", get(list_project_tasks))
         .nest("/{project_id}/proposals", proposal_routes())
+        .nest("/{project_id}/suggestions", suggestion_routes())
         .nest("/{project_id}/opportunities", opportunity_routes())
         .nest("/{project_id}/dashboard", dashboard_routes())
         .nest("/{project_id}/learning", learning_routes())
@@ -334,6 +335,13 @@ fn proposal_routes() -> Router<AppState> {
         .route("/{proposal_id}", get(get_proposal))
         .route("/{proposal_id}/approve", post(approve_proposal))
         .route("/{proposal_id}/reject", post(reject_proposal))
+}
+
+fn suggestion_routes() -> Router<AppState> {
+    Router::new()
+        .route("/", get(list_suggestions))
+        .route("/{suggestion_id}/accept", post(accept_suggestion))
+        .route("/{suggestion_id}/dismiss", post(dismiss_suggestion))
 }
 
 fn opportunity_routes() -> Router<AppState> {
@@ -1255,6 +1263,73 @@ async fn reject_proposal(
                 proposal_id,
                 status: "rejected".to_string(),
             }),
+        )
+            .into_response()),
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains("not found") {
+                Ok((StatusCode::NOT_FOUND, Json(json!({ "error": msg }))).into_response())
+            } else {
+                Err(AppError(e))
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Suggestion handlers
+// ---------------------------------------------------------------------------
+
+async fn list_suggestions(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let suggestions = state
+        .project_service
+        .list_pending_suggestions(&project_id)
+        .await?;
+    Ok(Json(
+        json!({ "suggestions": suggestions }),
+    ))
+}
+
+async fn accept_suggestion(
+    State(state): State<AppState>,
+    Path((project_id, suggestion_id)): Path<(String, String)>,
+) -> Result<impl IntoResponse, AppError> {
+    match state
+        .project_service
+        .accept_suggestion(&project_id, &suggestion_id)
+        .await
+    {
+        Ok(s) => Ok((
+            StatusCode::OK,
+            Json(json!({ "suggestion_id": s.id, "status": "accepted" })),
+        )
+            .into_response()),
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains("not found") {
+                Ok((StatusCode::NOT_FOUND, Json(json!({ "error": msg }))).into_response())
+            } else {
+                Err(AppError(e))
+            }
+        }
+    }
+}
+
+async fn dismiss_suggestion(
+    State(state): State<AppState>,
+    Path((project_id, suggestion_id)): Path<(String, String)>,
+) -> Result<impl IntoResponse, AppError> {
+    match state
+        .project_service
+        .dismiss_suggestion(&project_id, &suggestion_id)
+        .await
+    {
+        Ok(s) => Ok((
+            StatusCode::OK,
+            Json(json!({ "suggestion_id": s.id, "status": "dismissed" })),
         )
             .into_response()),
         Err(e) => {

@@ -60,6 +60,7 @@ import { BudgetPanel } from "../ui/budget-panel";
 import { OperationsSummary } from "../ui/operations-summary";
 import { AgentWorkloadPanel } from "../ui/agent-workload-panel";
 import { DevelopmentOpportunitiesPanel } from "../ui/development-opportunities-panel";
+import { SuggestionInbox } from "../ui/suggestion-inbox";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -1712,6 +1713,8 @@ export function ProjectDashboardPage() {
         proposals={pendingProposals}
         autonomyLevel={autonomyLevel}
       />
+
+      <SuggestionInbox projectId={safeProjectId} />
 
       <DevelopmentOpportunitiesPanel
         projectId={safeProjectId}

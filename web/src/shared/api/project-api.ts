@@ -1825,3 +1825,39 @@ export async function forceTimeoutTask(
     { method: "POST" },
   );
 }
+
+// --- Suggestions ---
+
+export async function listSuggestions(
+  projectId: string,
+): Promise<import("@/shared/types/project-types").Suggestion[]> {
+  const p = encodeURIComponent(projectId);
+  const res = await requestRuntimeJson<{
+    suggestions: import("@/shared/types/project-types").Suggestion[];
+  }>(`/api/v1/projects/${p}/suggestions`);
+  return res.suggestions;
+}
+
+export async function acceptSuggestion(
+  projectId: string,
+  suggestionId: string,
+): Promise<void> {
+  const p = encodeURIComponent(projectId);
+  const s = encodeURIComponent(suggestionId);
+  await requestRuntimeVoid(
+    `/api/v1/projects/${p}/suggestions/${s}/accept`,
+    { method: "POST" },
+  );
+}
+
+export async function dismissSuggestion(
+  projectId: string,
+  suggestionId: string,
+): Promise<void> {
+  const p = encodeURIComponent(projectId);
+  const s = encodeURIComponent(suggestionId);
+  await requestRuntimeVoid(
+    `/api/v1/projects/${p}/suggestions/${s}/dismiss`,
+    { method: "POST" },
+  );
+}

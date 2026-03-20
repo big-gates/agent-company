@@ -7,5 +7,6 @@ pub(crate) mod episode;
 pub(crate) mod integration;
 pub(crate) mod proposal;
 pub(crate) mod shared_context;
+pub(crate) mod suggestion;
 pub(crate) mod task;
 pub(crate) mod workflow_template;

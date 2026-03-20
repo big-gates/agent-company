@@ -186,6 +186,10 @@ export const projectQueryKeys = {
     routing: (projectId: string) =>
       ["projects", projectId, "learning", "routing-feedback"] as const,
   },
+  suggestions: {
+    all: (projectId: string) =>
+      ["projects", projectId, "suggestions"] as const,
+  },
   alerts: {
     all: (projectId: string) =>
       ["projects", projectId, "alerts"] as const,
