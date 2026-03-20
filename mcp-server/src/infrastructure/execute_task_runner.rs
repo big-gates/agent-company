@@ -1752,10 +1752,10 @@ async fn auto_detect_and_alert(ctx: &ExecCtx<'_>, project_id: &str, dept_id: &st
 
 async fn trigger_opportunity_scan(ctx: &ExecCtx<'_>, project_id: &str, reason: &str) {
     match monitoring_service(ctx)
-        .scan_opportunities(project_id, None)
+        .scan_opportunities_if_enabled(project_id, None)
         .await
     {
-        Ok(report) => {
+        Ok(Some(report)) => {
             if report.proposals_created > 0 || report.candidates_detected > 0 {
                 tracing::info!(
                     project_id = %project_id,
@@ -1766,6 +1766,7 @@ async fn trigger_opportunity_scan(ctx: &ExecCtx<'_>, project_id: &str, reason: &
                 );
             }
         }
+        Ok(None) => {}
         Err(error) => {
             tracing::warn!(
                 error = %error,

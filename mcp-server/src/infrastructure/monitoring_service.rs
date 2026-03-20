@@ -11,8 +11,8 @@ use tokio::time::timeout;
 
 use crate::adapters::outbound::persistence::{
     agent_store::AgentStore, department_store::DepartmentStore, episode_store::EpisodeStore,
-    project_store::ProjectStore, proposal_store::ProposalStore,
-    shared_context_store::SharedContextStore, task_store::TaskStore,
+    opportunity_scan_store::OpportunityScanStore, project_store::ProjectStore,
+    proposal_store::ProposalStore, shared_context_store::SharedContextStore, task_store::TaskStore,
 };
 use crate::application::ports::model_provider::ModelProvider;
 use crate::application::usecases::comms::scanner;
@@ -50,6 +50,7 @@ pub struct DashboardData {
     pub working_agents: u32,
     pub success_rate: f64,
     pub department_analytics: Vec<crate::application::dto::project::DepartmentAnalytics>,
+    pub opportunity_scan_status: OpportunityScanStatus,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -150,6 +151,10 @@ impl MonitoringService {
         ProposalStore::new(self.base_dir.clone())
     }
 
+    fn opportunity_scan_store(&self) -> OpportunityScanStore {
+        OpportunityScanStore::new(self.base_dir.clone())
+    }
+
     fn task_store(&self) -> TaskStore {
         TaskStore::new(self.base_dir.clone())
     }
@@ -218,13 +223,19 @@ impl MonitoringService {
             }
         }
 
-        if let Err(error) = self.scan_opportunities(project_id, dept_filter).await {
-            tracing::warn!(
-                error = %error,
-                project_id = %project_id,
-                dept_filter = dept_filter.unwrap_or("all"),
-                "opportunity scan failed after anomaly detection"
-            );
+        match self
+            .scan_opportunities_if_enabled(project_id, dept_filter)
+            .await
+        {
+            Ok(Some(_)) | Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    project_id = %project_id,
+                    dept_filter = dept_filter.unwrap_or("all"),
+                    "opportunity scan failed after anomaly detection"
+                );
+            }
         }
     }
 
@@ -327,6 +338,11 @@ impl MonitoringService {
         } else {
             0.0
         };
+        let opportunity_scan_status = self
+            .opportunity_scan_store()
+            .get_status(project_id)
+            .await?
+            .unwrap_or_else(|| OpportunityScanStatus::empty(project_id));
 
         Ok(DashboardData {
             project_id: project_id.to_string(),
@@ -341,6 +357,7 @@ impl MonitoringService {
             working_agents: active_tasks.min(total_agents),
             success_rate,
             department_analytics,
+            opportunity_scan_status,
         })
     }
 
@@ -607,7 +624,7 @@ impl MonitoringService {
             .await?
             .with_context(|| format!("project not found: {project_id}"))?;
         let snapshot = self
-            .build_opportunity_snapshot(project_id, dept_filter)
+            .build_opportunity_snapshot(project_id, dept_filter, &project.settings.opportunity_scan)
             .await?;
         let candidates = detect_opportunities(&snapshot);
         let signals = collect_signal_feed(&candidates);
@@ -642,12 +659,43 @@ impl MonitoringService {
             created.push(proposal);
         }
 
+        let scan_status = OpportunityScanStatus {
+            project_id: project_id.to_string(),
+            last_scanned_at: Some(Utc::now()),
+            last_scan_candidates: candidates.len(),
+            last_scan_created: created.len(),
+        };
+        self.opportunity_scan_store()
+            .save_status(&scan_status)
+            .await?;
+
         Ok(OpportunityScanReport {
             candidates_detected: candidates.len(),
             proposals_created: created.len(),
             opportunities: created,
             signals,
+            scan_status,
         })
+    }
+
+    pub async fn scan_opportunities_if_enabled(
+        &self,
+        project_id: &str,
+        dept_filter: Option<&str>,
+    ) -> Result<Option<OpportunityScanReport>> {
+        let project = self
+            .project_store()
+            .get_project(project_id)
+            .await?
+            .with_context(|| format!("project not found: {project_id}"))?;
+
+        if !project.settings.opportunity_scan.enabled {
+            return Ok(None);
+        }
+
+        self.scan_opportunities(project_id, dept_filter)
+            .await
+            .map(Some)
     }
 
     pub async fn list_opportunities(&self, project_id: &str) -> Result<Vec<Proposal>> {
@@ -666,8 +714,13 @@ impl MonitoringService {
         project_id: &str,
         dept_filter: Option<&str>,
     ) -> Result<Vec<OpportunitySignal>> {
+        let project = self
+            .project_store()
+            .get_project(project_id)
+            .await?
+            .with_context(|| format!("project not found: {project_id}"))?;
         let snapshot = self
-            .build_opportunity_snapshot(project_id, dept_filter)
+            .build_opportunity_snapshot(project_id, dept_filter, &project.settings.opportunity_scan)
             .await?;
         let candidates = detect_opportunities(&snapshot);
         Ok(collect_signal_feed(&candidates))
@@ -770,6 +823,7 @@ impl MonitoringService {
         &self,
         project_id: &str,
         dept_filter: Option<&str>,
+        scan_config: &OpportunityScanConfig,
     ) -> Result<OpportunityProjectSnapshot> {
         let all_contexts = self.context_store().list_contexts(project_id).await?;
         let all_insights = EpisodeStore::new(self.base_dir.clone())
@@ -787,22 +841,34 @@ impl MonitoringService {
 
         let mut dept_inputs = Vec::new();
         for dept in departments {
-            let tasks = self.task_store().list_tasks(project_id, &dept.id).await?;
+            let tasks = if scan_config.include_runtime_events {
+                self.task_store().list_tasks(project_id, &dept.id).await?
+            } else {
+                Vec::new()
+            };
             let agents = self.agent_store().list_agents(project_id, &dept.id).await?;
-            let pending_contexts = all_contexts
-                .iter()
-                .filter(|context| {
-                    context.source_department_id != dept.id
-                        && !context.consumed_by.contains(&dept.id)
-                })
-                .cloned()
-                .collect::<Vec<_>>();
-            let learning_insights = all_insights
-                .iter()
-                .filter(|insight| insight.department_id == dept.id)
-                .take(5)
-                .cloned()
-                .collect::<Vec<_>>();
+            let pending_contexts = if scan_config.include_shared_contexts {
+                all_contexts
+                    .iter()
+                    .filter(|context| {
+                        context.source_department_id != dept.id
+                            && !context.consumed_by.contains(&dept.id)
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            let learning_insights = if scan_config.include_learning_insights {
+                all_insights
+                    .iter()
+                    .filter(|insight| insight.department_id == dept.id)
+                    .take(5)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
 
             dept_inputs.push(DepartmentOpportunityInput {
                 department: dept,

@@ -143,6 +143,8 @@ pub struct ProjectService {
     active_loops: Arc<Mutex<HashSet<String>>>,
     /// Tracks which department loops are paused.
     paused_loops: Arc<Mutex<HashSet<String>>>,
+    /// Tracks which projects have active opportunity scan loops.
+    active_opportunity_scan_loops: Arc<Mutex<HashSet<String>>>,
     /// Tracks cancel signals for running tasks.
     cancel_signals: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
     /// Tracks processed GitHub issue numbers per project (to avoid duplicates).
@@ -268,6 +270,7 @@ impl ProjectService {
             ws_tx,
             active_loops: Arc::new(Mutex::new(HashSet::new())),
             paused_loops: Arc::new(Mutex::new(HashSet::new())),
+            active_opportunity_scan_loops: Arc::new(Mutex::new(HashSet::new())),
             cancel_signals: Arc::new(Mutex::new(HashMap::new())),
             github_processed,
             health_checker,
@@ -747,6 +750,97 @@ impl ProjectService {
         }
     }
 
+    /// Start a background opportunity scan loop for a project.
+    /// The loop re-reads project settings on every cycle so changes apply
+    /// without restarting the process.
+    pub async fn start_project_opportunity_scan_loop(self: &Arc<Self>, project_id: String) {
+        {
+            let mut active = self.active_opportunity_scan_loops.lock().await;
+            if active.contains(&project_id) {
+                tracing::debug!(project_id = %project_id, "opportunity scan loop already running");
+                return;
+            }
+            active.insert(project_id.clone());
+        }
+
+        let service = Arc::clone(self);
+        let active_loops = Arc::clone(&self.active_opportunity_scan_loops);
+
+        tokio::spawn(async move {
+            tracing::info!(project_id = %project_id, "opportunity scan loop started");
+
+            let mut first_tick = true;
+            loop {
+                let project = match service.project_store().get_project(&project_id).await {
+                    Ok(Some(project)) => project,
+                    Ok(None) => {
+                        tracing::info!(
+                            project_id = %project_id,
+                            "project removed, stopping opportunity scan loop"
+                        );
+                        break;
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            error = %error,
+                            project_id = %project_id,
+                            "failed to load project for opportunity scan loop"
+                        );
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                        continue;
+                    }
+                };
+
+                let interval = Duration::from_secs(
+                    project.settings.opportunity_scan.normalized_interval_sec(),
+                );
+                if first_tick {
+                    first_tick = false;
+                } else {
+                    tokio::time::sleep(interval).await;
+                }
+
+                match service
+                    .monitoring
+                    .scan_opportunities_if_enabled(&project_id, None)
+                    .await
+                {
+                    Ok(Some(report)) => {
+                        tracing::info!(
+                            project_id = %project_id,
+                            candidates = report.candidates_detected,
+                            created = report.proposals_created,
+                            "opportunity scan loop completed"
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            error = %error,
+                            project_id = %project_id,
+                            "opportunity scan loop failed"
+                        );
+                    }
+                }
+            }
+
+            active_loops.lock().await.remove(&project_id);
+            tracing::info!(project_id = %project_id, "opportunity scan loop stopped");
+        });
+    }
+
+    /// Start background opportunity scan loops for all projects.
+    pub async fn start_all_opportunity_scan_loops(self: &Arc<Self>) {
+        let projects = self
+            .project_store()
+            .list_projects()
+            .await
+            .unwrap_or_default();
+        for project in projects {
+            self.start_project_opportunity_scan_loop(project.id).await;
+        }
+    }
+
     // -- Store helpers (private) -------------------------------------------
 
     fn project_store(&self) -> ProjectStore {
@@ -1164,13 +1258,20 @@ impl ProjectService {
             )
             .await?;
 
-        if let Err(error) = self.monitoring.scan_opportunities(project_id, None).await {
-            tracing::warn!(
-                error = %error,
-                project_id = %project_id,
-                proposal_id = %proposal_id,
-                "opportunity scan failed after proposal approval"
-            );
+        match self
+            .monitoring
+            .scan_opportunities_if_enabled(project_id, None)
+            .await
+        {
+            Ok(Some(_)) | Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    project_id = %project_id,
+                    proposal_id = %proposal_id,
+                    "opportunity scan failed after proposal approval"
+                );
+            }
         }
 
         Ok(tasks)

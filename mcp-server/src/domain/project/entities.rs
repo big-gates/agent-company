@@ -65,6 +65,9 @@ pub struct ProjectSettings {
     /// Escalation policy for retry-exhausted tasks
     #[serde(default)]
     pub escalation_policy: EscalationPolicy,
+    /// Background development opportunity detection settings
+    #[serde(default)]
+    pub opportunity_scan: OpportunityScanConfig,
 }
 
 fn default_risk_threshold() -> f64 {
@@ -89,7 +92,78 @@ impl Default for ProjectSettings {
             optimizer_enabled: false,
             auto_apply_learning_feedback: false,
             escalation_policy: EscalationPolicy::default(),
+            opportunity_scan: OpportunityScanConfig::default(),
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// OpportunityScan
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OpportunityScanConfig {
+    pub enabled: bool,
+    #[serde(default = "default_opportunity_scan_interval")]
+    pub interval_sec: u64,
+    #[serde(default = "default_true")]
+    pub include_runtime_events: bool,
+    #[serde(default = "default_true")]
+    pub include_shared_contexts: bool,
+    #[serde(default = "default_true")]
+    pub include_learning_insights: bool,
+}
+
+impl OpportunityScanConfig {
+    pub fn normalized_interval_sec(&self) -> u64 {
+        self.interval_sec.max(30)
+    }
+}
+
+impl Default for OpportunityScanConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval_sec: default_opportunity_scan_interval(),
+            include_runtime_events: true,
+            include_shared_contexts: true,
+            include_learning_insights: true,
+        }
+    }
+}
+
+fn default_opportunity_scan_interval() -> u64 {
+    300
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OpportunityScanStatus {
+    pub project_id: String,
+    pub last_scanned_at: Option<DateTime<Utc>>,
+    pub last_scan_candidates: usize,
+    pub last_scan_created: usize,
+}
+
+impl OpportunityScanStatus {
+    pub fn empty(project_id: impl Into<String>) -> Self {
+        Self {
+            project_id: project_id.into(),
+            last_scanned_at: None,
+            last_scan_candidates: 0,
+            last_scan_created: 0,
+        }
+    }
+}
+
+impl Default for OpportunityScanStatus {
+    fn default() -> Self {
+        Self::empty(String::new())
     }
 }
 

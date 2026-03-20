@@ -12,7 +12,6 @@ import { projectQueryKeys } from "@/shared/api/project-query-keys";
 import type {
   AgentType,
   AutonomyLevel,
-  ModelRoutingRule,
   NotificationLevel,
   Project,
 } from "@/shared/types/project-types";
@@ -35,6 +34,14 @@ const NOTIFICATION_LEVELS: readonly { value: NotificationLevel; label: string }[
 ] as const;
 
 const AGENT_TYPE_OPTIONS: readonly AgentType[] = ["claude", "codex", "gemini"] as const;
+const DEFAULT_ALLOWED_CATEGORIES = ["bug", "test", "docs"];
+const DEFAULT_OPPORTUNITY_SCAN = {
+  enabled: true,
+  interval_sec: 300,
+  include_runtime_events: true,
+  include_shared_contexts: true,
+  include_learning_insights: true,
+} as const;
 
 function AddRoutingRule({ onAdd }: { onAdd: (cat: string, model: string) => void }) {
   const [cat, setCat] = useState("");
@@ -115,6 +122,11 @@ export function ProjectSettingsPage() {
   const [allowedCategories, setAllowedCategories] = useState("bug,test,docs");
   const [orchEnabled, setOrchEnabled] = useState(true);
   const [modelRouting, setModelRouting] = useState<Record<string, { preferred_model: string; fallback_model?: string }>>({});
+  const [scanEnabled, setScanEnabled] = useState(true);
+  const [scanIntervalSec, setScanIntervalSec] = useState(300);
+  const [includeRuntimeEvents, setIncludeRuntimeEvents] = useState(true);
+  const [includeSharedContexts, setIncludeSharedContexts] = useState(true);
+  const [includeLearningInsights, setIncludeLearningInsights] = useState(true);
 
   useEffect(() => {
     if (project) {
@@ -126,8 +138,16 @@ export function ProjectSettingsPage() {
       setNotificationLevel(project.settings.notification_level);
       setRiskThreshold(project.settings.risk_score_threshold ?? 0.6);
       setMaxAutoRisk(project.settings.auto_execution_policy?.max_auto_risk ?? 0.3);
-      setAllowedCategories((project.settings.auto_execution_policy?.allowed_categories ?? ["bug", "test", "docs"]).join(","));
+      setAllowedCategories((project.settings.auto_execution_policy?.allowed_categories ?? DEFAULT_ALLOWED_CATEGORIES).join(","));
       setModelRouting(project.settings.model_routing ?? {});
+      setOrchEnabled(project.settings.orchestrator?.enabled ?? true);
+      setOrchAgentType((project.settings.orchestrator?.agent_type ?? "claude") as AgentType);
+      setOrchModelOverride(project.settings.orchestrator?.model_override ?? "");
+      setScanEnabled(project.settings.opportunity_scan?.enabled ?? DEFAULT_OPPORTUNITY_SCAN.enabled);
+      setScanIntervalSec(project.settings.opportunity_scan?.interval_sec ?? DEFAULT_OPPORTUNITY_SCAN.interval_sec);
+      setIncludeRuntimeEvents(project.settings.opportunity_scan?.include_runtime_events ?? DEFAULT_OPPORTUNITY_SCAN.include_runtime_events);
+      setIncludeSharedContexts(project.settings.opportunity_scan?.include_shared_contexts ?? DEFAULT_OPPORTUNITY_SCAN.include_shared_contexts);
+      setIncludeLearningInsights(project.settings.opportunity_scan?.include_learning_insights ?? DEFAULT_OPPORTUNITY_SCAN.include_learning_insights);
     }
   }, [project]);
 
@@ -140,23 +160,47 @@ export function ProjectSettingsPage() {
   }, [orchestratorQuery.data]);
 
   const updateProjectMutation = useMutation({
-    mutationFn: () =>
-      updateProject(safeProjectId, {
+    mutationFn: () => {
+      const allowedCategoryList = allowedCategories
+        .split(",")
+        .map((value) => value.trim())
+        .filter(Boolean);
+      const settings = {
+        ...(project?.settings ?? {}),
+        orchestrator: {
+          ...(project?.settings.orchestrator ?? {}),
+          enabled: orchEnabled,
+          agent_type: orchAgentType,
+          model_override: orchModelOverride.trim() || null,
+        },
+        autonomy_level: autonomyLevel,
+        auto_approve_proposals: autoApprove,
+        cross_department_sharing: crossDeptSharing,
+        notification_level: notificationLevel,
+        risk_score_threshold: riskThreshold,
+        model_routing: modelRouting,
+        auto_execution_policy: {
+          ...(project?.settings.auto_execution_policy ?? {}),
+          max_auto_risk: maxAutoRisk,
+          allowed_categories:
+            allowedCategoryList.length > 0 ? allowedCategoryList : DEFAULT_ALLOWED_CATEGORIES,
+        },
+        opportunity_scan: {
+          ...(project?.settings.opportunity_scan ?? DEFAULT_OPPORTUNITY_SCAN),
+          enabled: scanEnabled,
+          interval_sec: Math.max(30, Math.round(scanIntervalSec)),
+          include_runtime_events: includeRuntimeEvents,
+          include_shared_contexts: includeSharedContexts,
+          include_learning_insights: includeLearningInsights,
+        },
+      };
+
+      return updateProject(safeProjectId, {
         name: name.trim(),
         description: description.trim() || undefined,
-        settings: {
-          autonomy_level: autonomyLevel,
-          auto_approve_proposals: autoApprove,
-          cross_department_sharing: crossDeptSharing,
-          notification_level: notificationLevel,
-          risk_score_threshold: riskThreshold,
-          model_routing: modelRouting,
-          auto_execution_policy: {
-            max_auto_risk: maxAutoRisk,
-            allowed_categories: allowedCategories.split(",").map(s => s.trim()).filter(Boolean),
-          },
-        } as never,
-      }),
+        settings,
+      });
+    },
     onSuccess: () => {
       void queryClient.invalidateQueries({
         queryKey: projectQueryKeys.projects.detail(safeProjectId),
@@ -441,6 +485,115 @@ export function ProjectSettingsPage() {
           <p style={{ margin: "4px 0 0 0", fontSize: "0.8125rem", color: "var(--ac-ref-color-slate400, #94a3b8)" }}>
             Comma-separated list of task categories that can auto-execute
           </p>
+        </div>
+      </section>
+
+      <section className="section-card" style={{ marginBottom: "16px" }}>
+        <h3 style={{ margin: "0 0 16px 0" }}>Development Opportunity Scan</h3>
+        <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+          <label style={{ display: "flex", alignItems: "center", gap: "10px", cursor: "pointer" }}>
+            <input
+              type="checkbox"
+              checked={scanEnabled}
+              onChange={(e) => setScanEnabled(e.target.checked)}
+            />
+            <div>
+              <strong style={{ fontSize: "0.875rem" }}>Enable background scans</strong>
+              <p
+                style={{
+                  margin: "2px 0 0 0",
+                  fontSize: "0.8125rem",
+                  color: "var(--ac-ref-color-slate400, #94a3b8)",
+                }}
+              >
+                Periodically detect development opportunities and surface them for review
+              </p>
+            </div>
+          </label>
+
+          <div className="form-field" style={{ marginTop: "4px" }}>
+            <label htmlFor="opportunity-scan-interval">Scan Interval (seconds)</label>
+            <input
+              id="opportunity-scan-interval"
+              type="number"
+              min={30}
+              step={30}
+              value={scanIntervalSec}
+              onChange={(e) => setScanIntervalSec(Number(e.target.value) || DEFAULT_OPPORTUNITY_SCAN.interval_sec)}
+              style={{
+                background: "var(--ac-ref-color-slate900, #0f172a)",
+                color: "inherit",
+                border: "1px solid var(--ac-ref-color-slate700, #334155)",
+                borderRadius: "6px",
+                padding: "8px 12px",
+                fontSize: "14px",
+                maxWidth: "180px",
+              }}
+            />
+            <p style={{ margin: "4px 0 0 0", fontSize: "0.8125rem", color: "var(--ac-ref-color-slate400, #94a3b8)" }}>
+              Minimum 30 seconds. Recommended: 300 seconds for steady monitoring.
+            </p>
+          </div>
+
+          <label style={{ display: "flex", alignItems: "center", gap: "10px", cursor: "pointer" }}>
+            <input
+              type="checkbox"
+              checked={includeRuntimeEvents}
+              onChange={(e) => setIncludeRuntimeEvents(e.target.checked)}
+            />
+            <div>
+              <strong style={{ fontSize: "0.875rem" }}>Include runtime events</strong>
+              <p
+                style={{
+                  margin: "2px 0 0 0",
+                  fontSize: "0.8125rem",
+                  color: "var(--ac-ref-color-slate400, #94a3b8)",
+                }}
+              >
+                Use task failures, retries, stale queues, and workload pressure as scan signals
+              </p>
+            </div>
+          </label>
+
+          <label style={{ display: "flex", alignItems: "center", gap: "10px", cursor: "pointer" }}>
+            <input
+              type="checkbox"
+              checked={includeSharedContexts}
+              onChange={(e) => setIncludeSharedContexts(e.target.checked)}
+            />
+            <div>
+              <strong style={{ fontSize: "0.875rem" }}>Include shared contexts</strong>
+              <p
+                style={{
+                  margin: "2px 0 0 0",
+                  fontSize: "0.8125rem",
+                  color: "var(--ac-ref-color-slate400, #94a3b8)",
+                }}
+              >
+                Detect cross-department follow-up work from unconsumed context handoffs
+              </p>
+            </div>
+          </label>
+
+          <label style={{ display: "flex", alignItems: "center", gap: "10px", cursor: "pointer" }}>
+            <input
+              type="checkbox"
+              checked={includeLearningInsights}
+              onChange={(e) => setIncludeLearningInsights(e.target.checked)}
+            />
+            <div>
+              <strong style={{ fontSize: "0.875rem" }}>Include learning insights</strong>
+              <p
+                style={{
+                  margin: "2px 0 0 0",
+                  fontSize: "0.8125rem",
+                  color: "var(--ac-ref-color-slate400, #94a3b8)",
+                }}
+              >
+                Feed recent failure patterns and hotspots into proposal detection
+              </p>
+            </div>
+          </label>
         </div>
       </section>
 

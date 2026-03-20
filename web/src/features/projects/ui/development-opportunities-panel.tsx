@@ -2,8 +2,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 
 import {
+  approveProposal,
   listOpportunities,
   listOpportunitySignals,
+  rejectProposal,
   scanOpportunities,
 } from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
@@ -22,6 +24,8 @@ import {
 } from "../model/opportunity-metadata";
 import type {
   DepartmentOverview,
+  OpportunityScanConfig,
+  OpportunityScanStatus,
   OpportunitySignal,
   Proposal,
 } from "@/shared/types/project-types";
@@ -29,6 +33,21 @@ import type {
 interface DevelopmentOpportunitiesPanelProps {
   projectId: string;
   departments: DepartmentOverview[];
+  scanConfig?: OpportunityScanConfig;
+  scanStatus?: OpportunityScanStatus;
+}
+
+function formatScanTimestamp(value?: string | null): string {
+  if (!value) {
+    return "not run yet";
+  }
+
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return "not run yet";
+  }
+
+  return date.toLocaleString();
 }
 
 function SignalPill({ signal }: { signal: OpportunitySignal }) {
@@ -63,10 +82,18 @@ function OpportunityCard({
   projectId,
   proposal,
   departmentMap,
+  onApprove,
+  onReject,
+  isApproving,
+  isRejecting,
 }: {
   projectId: string;
   proposal: Proposal;
   departmentMap: Map<string, string>;
+  onApprove: (proposalId: string) => void;
+  onReject: (proposalId: string) => void;
+  isApproving: boolean;
+  isRejecting: boolean;
 }) {
   const category = getProposalCategory(proposal);
   const effort = getProposalEffort(proposal);
@@ -138,6 +165,27 @@ function OpportunityCard({
           />
         ))}
       </div>
+
+      {proposal.status === "pending" ? (
+        <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end", flexWrap: "wrap" }}>
+          <button
+            className="button secondary"
+            type="button"
+            onClick={() => onReject(proposal.id)}
+            disabled={isApproving || isRejecting}
+          >
+            {isRejecting ? "Rejecting..." : "Reject"}
+          </button>
+          <button
+            className="button"
+            type="button"
+            onClick={() => onApprove(proposal.id)}
+            disabled={isApproving || isRejecting}
+          >
+            {isApproving ? "Approving..." : "Approve"}
+          </button>
+        </div>
+      ) : null}
     </article>
   );
 }
@@ -186,9 +234,25 @@ function SignalRow({
 export function DevelopmentOpportunitiesPanel({
   projectId,
   departments,
+  scanConfig,
+  scanStatus,
 }: DevelopmentOpportunitiesPanelProps) {
   const queryClient = useQueryClient();
   const departmentMap = new Map(departments.map((dept) => [dept.id, dept.name]));
+  const invalidateRelatedQueries = () => {
+    void queryClient.invalidateQueries({
+      queryKey: projectQueryKeys.opportunities.all(projectId),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: projectQueryKeys.opportunities.signals(projectId),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: projectQueryKeys.proposals.all(projectId),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: projectQueryKeys.dashboard.summary(projectId),
+    });
+  };
 
   const opportunitiesQuery = useQuery({
     queryKey: projectQueryKeys.opportunities.all(projectId),
@@ -208,20 +272,17 @@ export function DevelopmentOpportunitiesPanel({
 
   const scanMutation = useMutation({
     mutationFn: () => scanOpportunities(projectId),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({
-        queryKey: projectQueryKeys.opportunities.all(projectId),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: projectQueryKeys.opportunities.signals(projectId),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: projectQueryKeys.proposals.all(projectId),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: projectQueryKeys.dashboard.summary(projectId),
-      });
-    },
+    onSuccess: invalidateRelatedQueries,
+  });
+
+  const approveMutation = useMutation({
+    mutationFn: (proposalId: string) => approveProposal(projectId, proposalId, {}),
+    onSuccess: invalidateRelatedQueries,
+  });
+
+  const rejectMutation = useMutation({
+    mutationFn: (proposalId: string) => rejectProposal(projectId, proposalId),
+    onSuccess: invalidateRelatedQueries,
   });
 
   const opportunities = opportunitiesQuery.data ?? [];
@@ -245,6 +306,14 @@ export function DevelopmentOpportunitiesPanel({
           <h3 style={{ margin: 0 }}>Development Opportunities</h3>
           <div style={{ fontSize: "12px", color: "#94a3b8", marginTop: "4px" }}>
             Rule-based detection with optional CLI enrichment for proposal wording and epic shaping.
+          </div>
+          <div style={{ fontSize: "12px", color: "#64748b", marginTop: "6px" }}>
+            Auto scan {scanConfig?.enabled === false ? "off" : "on"}
+            {scanConfig?.interval_sec ? ` · every ${String(scanConfig.interval_sec)}s` : ""}
+            {` · last scan ${formatScanTimestamp(scanStatus?.last_scanned_at)}`}
+            {scanStatus?.last_scanned_at
+              ? ` · ${String(scanStatus.last_scan_candidates)} candidates / ${String(scanStatus.last_scan_created)} proposals`
+              : ""}
           </div>
         </div>
         <button
@@ -284,6 +353,16 @@ export function DevelopmentOpportunitiesPanel({
                 projectId={projectId}
                 proposal={proposal}
                 departmentMap={departmentMap}
+                onApprove={(proposalId) => approveMutation.mutate(proposalId)}
+                onReject={(proposalId) => rejectMutation.mutate(proposalId)}
+                isApproving={
+                  approveMutation.isPending &&
+                  approveMutation.variables === proposal.id
+                }
+                isRejecting={
+                  rejectMutation.isPending &&
+                  rejectMutation.variables === proposal.id
+                }
               />
             ))
           )}
@@ -300,6 +379,16 @@ export function DevelopmentOpportunitiesPanel({
                 projectId={projectId}
                 proposal={proposal}
                 departmentMap={departmentMap}
+                onApprove={(proposalId) => approveMutation.mutate(proposalId)}
+                onReject={(proposalId) => rejectMutation.mutate(proposalId)}
+                isApproving={
+                  approveMutation.isPending &&
+                  approveMutation.variables === proposal.id
+                }
+                isRejecting={
+                  rejectMutation.isPending &&
+                  rejectMutation.variables === proposal.id
+                }
               />
             ))
           )}

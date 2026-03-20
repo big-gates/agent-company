@@ -451,6 +451,10 @@ async fn create_project(
         .project_service
         .create_project(req.name, req.description, req.settings)
         .await?;
+    state
+        .project_service
+        .start_project_opportunity_scan_loop(project.id.clone())
+        .await;
     Ok((
         StatusCode::CREATED,
         Json(ProjectResponse {
@@ -1376,6 +1380,7 @@ async fn dashboard_summary(
             working_agents: dashboard.working_agents,
             success_rate: dashboard.success_rate,
             department_analytics: dashboard.department_analytics,
+            opportunity_scan_status: dashboard.opportunity_scan_status,
         }),
     )
         .into_response())

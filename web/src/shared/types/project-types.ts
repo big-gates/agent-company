@@ -24,6 +24,14 @@ export interface ShadowModeConfig {
   sample_rate?: number;
 }
 
+export interface OpportunityScanConfig {
+  enabled: boolean;
+  interval_sec: number;
+  include_runtime_events: boolean;
+  include_shared_contexts: boolean;
+  include_learning_insights: boolean;
+}
+
 export interface ProjectSettings {
   auto_approve_proposals: boolean;
   cross_department_sharing: boolean;
@@ -38,6 +46,7 @@ export interface ProjectSettings {
   shadow_mode?: ShadowModeConfig;
   auto_apply_learning_feedback?: boolean;
   escalation_policy?: EscalationPolicy;
+  opportunity_scan?: OpportunityScanConfig;
 }
 
 export interface AutoExecutionPolicy {
@@ -452,6 +461,14 @@ export interface DashboardSummary {
   working_agents?: number;
   success_rate?: number;
   department_analytics?: DepartmentAnalytics[];
+  opportunity_scan_status?: OpportunityScanStatus;
+}
+
+export interface OpportunityScanStatus {
+  project_id: string;
+  last_scanned_at?: string | null;
+  last_scan_candidates: number;
+  last_scan_created: number;
 }
 
 export interface DepartmentAnalytics {
@@ -648,6 +665,7 @@ export interface OpportunityScanResponse {
   proposals_created: number;
   opportunities: Proposal[];
   signals: OpportunitySignal[];
+  scan_status: OpportunityScanStatus;
 }
 
 // === Integration (Plugin System) ===

@@ -187,6 +187,7 @@ pub struct OpportunityScanResponse {
     pub proposals_created: usize,
     pub opportunities: Vec<Proposal>,
     pub signals: Vec<OpportunitySignal>,
+    pub scan_status: OpportunityScanStatus,
 }
 
 impl From<OpportunityScanReport> for OpportunityScanResponse {
@@ -196,6 +197,7 @@ impl From<OpportunityScanReport> for OpportunityScanResponse {
             proposals_created: report.proposals_created,
             opportunities: report.opportunities,
             signals: report.signals,
+            scan_status: report.scan_status,
         }
     }
 }
@@ -286,6 +288,8 @@ pub struct DashboardSummaryResponse {
     /// Per-department analytics.
     #[serde(default)]
     pub department_analytics: Vec<DepartmentAnalytics>,
+    #[serde(default)]
+    pub opportunity_scan_status: OpportunityScanStatus,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

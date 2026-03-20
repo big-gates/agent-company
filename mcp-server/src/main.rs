@@ -88,6 +88,8 @@ async fn main() -> anyhow::Result<()> {
         Err(e) => warn!("[agent-company-api] migration failed (non-fatal): {e}"),
     }
 
+    project_service.start_all_opportunity_scan_loops().await;
+
     let serve_result = axum::serve(listener, bootstrap.app)
         .with_graceful_shutdown(shutdown_signal())
         .await

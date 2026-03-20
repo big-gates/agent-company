@@ -4,7 +4,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::project::{
-    entities::Department,
+    entities::{Department, OpportunityScanStatus},
     episode::{InsightType, LearningInsight},
     proposal::{
         EstimatedEffort, Impact, OpportunitySignal, Proposal, ProposalCategory, ProposalKind,
@@ -66,6 +66,7 @@ pub struct OpportunityScanReport {
     pub proposals_created: usize,
     pub opportunities: Vec<Proposal>,
     pub signals: Vec<OpportunitySignal>,
+    pub scan_status: OpportunityScanStatus,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -1716,6 +1716,8 @@ export function ProjectDashboardPage() {
       <DevelopmentOpportunitiesPanel
         projectId={safeProjectId}
         departments={summary.departments}
+        scanConfig={summary.project.settings?.opportunity_scan}
+        scanStatus={summary.opportunity_scan_status}
       />
 
       {/* Shared Contexts */}
