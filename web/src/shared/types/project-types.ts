@@ -904,6 +904,19 @@ export interface Suggestion {
   auto_executed: boolean;
 }
 
+export interface SuggestionStats {
+  total: number;
+  pending: number;
+  accepted: number;
+  dismissed: number;
+  auto_executed: number;
+  expired: number;
+  acceptance_rate: number;
+  auto_execution_rate: number;
+  by_source: Record<string, number>;
+  by_priority: Record<string, number>;
+}
+
 // === Timeline ===
 
 export type TimelineEventType =

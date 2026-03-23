@@ -29,6 +29,7 @@ pub enum RoutingReason {
     CategoryRule { category: String },
     LearningFeedback { old_model: String, confidence: f64, evidence_tasks: u32 },
     Escalation { original_task_id: String, escalation_tier: String },
+    SuggestionDriven { suggestion_id: String, source: String },
     Default,
 }
 

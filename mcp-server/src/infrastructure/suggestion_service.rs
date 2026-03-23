@@ -3,12 +3,14 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use chrono::{Duration, Utc};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::broadcast;
 use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::adapters::outbound::persistence::{
-    agent_store::AgentStore, department_store::DepartmentStore, suggestion_store::SuggestionStore,
+    agent_store::AgentStore, department_store::DepartmentStore,
+    project_store::ProjectStore, suggestion_store::SuggestionStore,
     task_store::TaskStore,
 };
 use crate::domain::project::alert::{AlertSeverity, AlertType, ProjectAlert};
@@ -17,6 +19,7 @@ use crate::domain::project::suggestion::*;
 use crate::domain::project::task::{Task, TaskPriority, TaskStatus};
 use crate::infrastructure::autonomy_audit::{self, AutonomyDecision, AutonomyDecisionType, AutonomyOutcome};
 use crate::infrastructure::monitoring_service::{MonitoringService, PerformanceAnalysis};
+use crate::infrastructure::routing_audit::{self, CandidateScore, RoutingDecision, RoutingReason};
 
 pub struct SuggestionService {
     store: SuggestionStore,
@@ -67,18 +70,22 @@ impl SuggestionService {
         suggestion.status = SuggestionStatus::Accepted;
         suggestion.resolved_at = Some(Utc::now());
 
-        match self.execute_suggestion_action(&mut suggestion).await {
+        let exec_result = match self.execute_suggestion_action(&mut suggestion).await {
             Ok(result) => {
                 info!(suggestion_id, %result, "suggestion executed");
+                result
             }
             Err(e) => {
                 warn!(suggestion_id, error = %e, "suggestion execution failed");
-                suggestion.execution_result = Some(format!("execution_failed: {e}"));
+                let fail_msg = format!("execution_failed: {e}");
+                suggestion.execution_result = Some(fail_msg.clone());
                 suggestion.executed_at = Some(Utc::now());
+                fail_msg
             }
-        }
+        };
 
         self.store.save_suggestion(&suggestion).await?;
+        let _ = self.record_suggestion_outcome(&suggestion, &exec_result).await;
         info!(suggestion_id, "suggestion accepted");
         Ok(suggestion)
     }
@@ -376,10 +383,8 @@ impl SuggestionService {
             SuggestedAction::CreateTask => self.execute_create_task(suggestion).await?,
             SuggestedAction::InvestigateAgent => self.execute_investigate_agent(suggestion).await?,
             SuggestedAction::RunPatrol => self.execute_run_patrol(suggestion).await?,
-            SuggestedAction::ChangeRouting => {
-                "routing_change_logged: manual review required".into()
-            }
-            SuggestedAction::ReviewConfig => "config_review_advisory_logged".into(),
+            SuggestedAction::ChangeRouting => self.execute_change_routing(suggestion).await?,
+            SuggestedAction::ReviewConfig => self.execute_review_config(suggestion).await?,
         };
 
         suggestion.executed_at = Some(Utc::now());
@@ -585,8 +590,10 @@ impl SuggestionService {
 
     /// Determine if a suggestion should be auto-executed at the given autonomy level.
     pub fn should_auto_execute(autonomy_level: u8, suggestion: &Suggestion) -> bool {
+        // ChangeRouting requires autonomy_level >= 3 and non-Critical priority
         if suggestion.suggested_action == SuggestedAction::ChangeRouting {
-            return false;
+            return autonomy_level >= 3
+                && !matches!(suggestion.priority, SuggestionPriority::Critical);
         }
         match autonomy_level {
             0 | 1 => false,
@@ -646,6 +653,7 @@ impl SuggestionService {
             };
 
             self.store.save_suggestion(&s).await?;
+            let _ = self.record_suggestion_outcome(&s, &exec_result).await;
 
             // Record autonomy audit
             let decision = AutonomyDecision {
@@ -683,6 +691,250 @@ impl SuggestionService {
             info!(project_id, count, "auto-executed suggestions");
         }
         Ok(count)
+    }
+
+    async fn execute_change_routing(&self, suggestion: &Suggestion) -> Result<String> {
+        let category = suggestion
+            .action_payload
+            .get("category")
+            .and_then(|v| v.as_str())
+            .unwrap_or("default")
+            .to_string();
+        let new_model = suggestion
+            .action_payload
+            .get("model")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown")
+            .to_string();
+
+        let base_dir = self.store.base_dir().clone();
+        let project_store = ProjectStore::new(base_dir.clone());
+
+        let Some(mut project) = project_store.get_project(&suggestion.project_id).await? else {
+            bail!("project not found: {}", suggestion.project_id);
+        };
+
+        let old_model = project
+            .settings
+            .model_routing
+            .get(&category)
+            .map(|r| r.preferred_model.clone())
+            .unwrap_or_else(|| "none".to_string());
+
+        // Demote current preferred to fallback, set new model as preferred
+        let rule = project
+            .settings
+            .model_routing
+            .entry(category.clone())
+            .or_insert_with(|| crate::domain::project::entities::ModelRoutingRule {
+                preferred_model: new_model.clone(),
+                fallback_model: None,
+                provider_type: None,
+                provider_config: None,
+                cost_weight: 0.0,
+                max_cost_per_task: None,
+            });
+        rule.fallback_model = Some(old_model.clone());
+        rule.preferred_model = new_model.clone();
+
+        project.updated_at = Utc::now();
+        project_store.save_project(&project).await?;
+
+        // Record audit log
+        let decision = RoutingDecision {
+            task_id: format!("suggestion:{}", suggestion.id),
+            department_id: suggestion
+                .department_id
+                .clone()
+                .unwrap_or_else(|| "project-level".into()),
+            timestamp: Utc::now(),
+            difficulty_level: "suggestion-driven".into(),
+            selected_model: new_model.clone(),
+            selection_reason: RoutingReason::SuggestionDriven {
+                suggestion_id: suggestion.id.clone(),
+                source: format!("{}", suggestion.source),
+            },
+            candidates: vec![CandidateScore {
+                model_id: new_model.clone(),
+                score: 1.0,
+                rejected: false,
+            }],
+        };
+        let _ = routing_audit::record_decision(&base_dir, &suggestion.project_id, &decision).await;
+
+        let ws_msg = serde_json::json!({
+            "type": "suggestion:routing_changed",
+            "projectId": suggestion.project_id,
+            "category": category,
+            "oldModel": old_model,
+            "newModel": new_model,
+        });
+        let _ = self.ws_tx.send(ws_msg.to_string());
+
+        Ok(format!(
+            "routing_changed:category={category}:old={old_model}:new={new_model}"
+        ))
+    }
+
+    async fn execute_review_config(&self, suggestion: &Suggestion) -> Result<String> {
+        let dept_id = suggestion
+            .department_id
+            .clone()
+            .or_else(|| {
+                suggestion
+                    .action_payload
+                    .get("department_id")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+            })
+            .unwrap_or_else(|| "unknown".into());
+
+        let base_dir = self.store.base_dir().clone();
+        let agent_store = AgentStore::new(base_dir.clone());
+        let task_store = TaskStore::new(base_dir);
+
+        let agents = agent_store
+            .list_agents(&suggestion.project_id, &dept_id)
+            .await
+            .unwrap_or_default();
+        let agent_id = agents
+            .first()
+            .map(|a| a.id.clone())
+            .unwrap_or_else(|| "unassigned".into());
+
+        let task_id = Uuid::new_v4().to_string();
+        let task = Task {
+            id: task_id.clone(),
+            project_id: suggestion.project_id.clone(),
+            department_id: dept_id.clone(),
+            proposal_id: None,
+            assigned_agent_id: agent_id,
+            title: format!("[Config Review] {}", suggestion.title),
+            description: suggestion.description.clone(),
+            status: TaskStatus::Queued,
+            priority: map_suggestion_priority(&suggestion.priority),
+            result: None,
+            created_at: Utc::now(),
+            started_at: None,
+            completed_at: None,
+            retry_count: 0,
+            max_retries: 1,
+            retry_context: None,
+            interactions: Vec::new(),
+            continuation_count: 0,
+            tags: vec![
+                "auto-suggestion".into(),
+                "config-review".into(),
+                format!("suggestion:{}", suggestion.id),
+            ],
+            category: Some("config_review".into()),
+            depends_on: Vec::new(),
+            blocked_reason: None,
+            blocked_at: None,
+            block_timeout_minutes: 60,
+        };
+
+        task_store.save_task(&task).await?;
+
+        let ws_msg = serde_json::json!({
+            "type": "task:started",
+            "projectId": suggestion.project_id,
+            "departmentId": dept_id,
+            "taskId": task_id,
+            "agentId": task.assigned_agent_id,
+            "title": task.title,
+        });
+        let _ = self.ws_tx.send(ws_msg.to_string());
+
+        Ok(format!("config_review_task_created:{task_id}"))
+    }
+
+    /// Record outcome of a suggestion execution to JSONL for learning feedback.
+    async fn record_suggestion_outcome(
+        &self,
+        suggestion: &Suggestion,
+        execution_result: &str,
+    ) -> Result<()> {
+        let outcome = SuggestionOutcome {
+            suggestion_id: suggestion.id.clone(),
+            project_id: suggestion.project_id.clone(),
+            source: suggestion.source.clone(),
+            action: suggestion.suggested_action.clone(),
+            priority: suggestion.priority.clone(),
+            execution_result: execution_result.to_string(),
+            auto_executed: suggestion.auto_executed,
+            resolved_at: suggestion.resolved_at.unwrap_or_else(Utc::now),
+        };
+
+        let base_dir = self.store.base_dir();
+        let dir = base_dir
+            .join("projects")
+            .join(&suggestion.project_id)
+            .join("suggestion-outcomes");
+        tokio::fs::create_dir_all(&dir).await?;
+
+        let path = dir.join("outcomes.jsonl");
+        let line = serde_json::to_string(&outcome)? + "\n";
+        let mut file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .await?;
+        file.write_all(line.as_bytes()).await?;
+
+        Ok(())
+    }
+
+    /// Compute aggregate stats over all suggestions for a project.
+    pub async fn compute_stats(&self, project_id: &str) -> Result<SuggestionStats> {
+        let all = self.store.list_suggestions(project_id).await?;
+
+        let mut pending = 0u32;
+        let mut accepted = 0u32;
+        let mut dismissed = 0u32;
+        let mut auto_executed = 0u32;
+        let mut expired = 0u32;
+        let mut by_source = std::collections::HashMap::<String, u32>::new();
+        let mut by_priority = std::collections::HashMap::<String, u32>::new();
+
+        for s in &all {
+            match s.status {
+                SuggestionStatus::Pending => pending += 1,
+                SuggestionStatus::Accepted => accepted += 1,
+                SuggestionStatus::Dismissed => dismissed += 1,
+                SuggestionStatus::AutoExecuted => auto_executed += 1,
+                SuggestionStatus::Expired => expired += 1,
+            }
+            *by_source.entry(format!("{}", s.source)).or_default() += 1;
+            *by_priority.entry(format!("{}", s.priority)).or_default() += 1;
+        }
+
+        let total = all.len() as u32;
+        let resolved = accepted + dismissed;
+        let acceptance_rate = if resolved > 0 {
+            accepted as f64 / resolved as f64
+        } else {
+            0.0
+        };
+        let total_executed = accepted + auto_executed;
+        let auto_execution_rate = if total_executed > 0 {
+            auto_executed as f64 / total_executed as f64
+        } else {
+            0.0
+        };
+
+        Ok(SuggestionStats {
+            total,
+            pending,
+            accepted,
+            dismissed,
+            auto_executed,
+            expired,
+            acceptance_rate,
+            auto_execution_rate,
+            by_source,
+            by_priority,
+        })
     }
 
     /// Create a suggestion only if no pending duplicate (by dedup_key) exists.

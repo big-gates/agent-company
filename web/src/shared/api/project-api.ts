@@ -1871,3 +1871,12 @@ export async function listSuggestionHistory(
   }>(`/api/v1/projects/${p}/suggestions/history`);
   return res.suggestions;
 }
+
+export async function fetchSuggestionStats(
+  projectId: string,
+): Promise<import("@/shared/types/project-types").SuggestionStats> {
+  const p = encodeURIComponent(projectId);
+  return requestRuntimeJson<import("@/shared/types/project-types").SuggestionStats>(
+    `/api/v1/projects/${p}/suggestions/stats`,
+  );
+}

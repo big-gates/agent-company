@@ -341,6 +341,7 @@ fn suggestion_routes() -> Router<AppState> {
     Router::new()
         .route("/", get(list_suggestions))
         .route("/history", get(list_suggestion_history))
+        .route("/stats", get(suggestion_stats))
         .route("/{suggestion_id}/accept", post(accept_suggestion))
         .route("/{suggestion_id}/dismiss", post(dismiss_suggestion))
 }
@@ -1358,6 +1359,17 @@ async fn dismiss_suggestion(
             }
         }
     }
+}
+
+async fn suggestion_stats(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let stats = state
+        .project_service
+        .suggestion_stats(&project_id)
+        .await?;
+    Ok(Json(serde_json::to_value(stats).unwrap_or_default()))
 }
 
 // ---------------------------------------------------------------------------

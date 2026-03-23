@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -67,6 +69,32 @@ pub struct Suggestion {
     pub execution_result: Option<String>,
     #[serde(default)]
     pub auto_executed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SuggestionOutcome {
+    pub suggestion_id: String,
+    pub project_id: String,
+    pub source: SuggestionSource,
+    pub action: SuggestedAction,
+    pub priority: SuggestionPriority,
+    pub execution_result: String,
+    pub auto_executed: bool,
+    pub resolved_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SuggestionStats {
+    pub total: u32,
+    pub pending: u32,
+    pub accepted: u32,
+    pub dismissed: u32,
+    pub auto_executed: u32,
+    pub expired: u32,
+    pub acceptance_rate: f64,
+    pub auto_execution_rate: f64,
+    pub by_source: HashMap<String, u32>,
+    pub by_priority: HashMap<String, u32>,
 }
 
 impl std::fmt::Display for SuggestionSource {

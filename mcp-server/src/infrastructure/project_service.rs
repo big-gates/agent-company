@@ -13,7 +13,7 @@ use crate::adapters::outbound::persistence::{
     agent_store::AgentStore, department_store::DepartmentStore, project_store::ProjectStore,
     proposal_store::ProposalStore, shared_context_store::SharedContextStore, task_store::TaskStore,
 };
-use crate::domain::project::suggestion::Suggestion;
+use crate::domain::project::suggestion::{Suggestion, SuggestionStats};
 use crate::infrastructure::background_analyzer::BackgroundAnalyzer;
 use crate::infrastructure::suggestion_service::SuggestionService;
 use crate::application::ports::tool_provider_registry::ToolProviderRegistry;
@@ -370,6 +370,10 @@ impl ProjectService {
         self.suggestion_svc
             .dismiss_suggestion(project_id, suggestion_id)
             .await
+    }
+
+    pub async fn suggestion_stats(&self, project_id: &str) -> Result<SuggestionStats> {
+        self.suggestion_svc.compute_stats(project_id).await
     }
 
     /// Check whether any department execution loop is running for a project.

@@ -5,6 +5,7 @@ import {
   listSuggestionHistory,
   acceptSuggestion,
   dismissSuggestion,
+  fetchSuggestionStats,
 } from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
 import type {
@@ -58,12 +59,37 @@ const statusColor: Record<SuggestionStatus, string> = {
 };
 
 const PRIORITY_ORDER: SuggestionPriority[] = ["critical", "high", "medium", "low"];
+const ALL_SOURCES: SuggestionSource[] = [
+  "anomaly_detection",
+  "performance_analysis",
+  "learning_insight",
+  "stale_task",
+  "health_check",
+  "patrol_scan",
+];
 
 type TabValue = "pending" | "history";
+
+function applyFilters(
+  items: Suggestion[],
+  filterSource: string,
+  filterPriority: string,
+): Suggestion[] {
+  let result = items;
+  if (filterSource !== "all") {
+    result = result.filter((s) => s.source === filterSource);
+  }
+  if (filterPriority !== "all") {
+    result = result.filter((s) => s.priority === filterPriority);
+  }
+  return result;
+}
 
 export function SuggestionInbox({ projectId }: SuggestionInboxProps) {
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<TabValue>("pending");
+  const [filterSource, setFilterSource] = useState("all");
+  const [filterPriority, setFilterPriority] = useState("all");
 
   const suggestionsQuery = useQuery({
     queryKey: projectQueryKeys.suggestions.all(projectId),
@@ -78,6 +104,12 @@ export function SuggestionInbox({ projectId }: SuggestionInboxProps) {
     enabled: activeTab === "history",
   });
 
+  const statsQuery = useQuery({
+    queryKey: projectQueryKeys.suggestions.stats(projectId),
+    queryFn: () => fetchSuggestionStats(projectId),
+    refetchInterval: 60_000,
+  });
+
   const acceptMutation = useMutation({
     mutationFn: (suggestionId: string) =>
       acceptSuggestion(projectId, suggestionId),
@@ -87,6 +119,9 @@ export function SuggestionInbox({ projectId }: SuggestionInboxProps) {
       });
       queryClient.invalidateQueries({
         queryKey: projectQueryKeys.suggestions.history(projectId),
+      });
+      queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.suggestions.stats(projectId),
       });
     },
   });
@@ -101,11 +136,17 @@ export function SuggestionInbox({ projectId }: SuggestionInboxProps) {
       queryClient.invalidateQueries({
         queryKey: projectQueryKeys.suggestions.history(projectId),
       });
+      queryClient.invalidateQueries({
+        queryKey: projectQueryKeys.suggestions.stats(projectId),
+      });
     },
   });
 
-  const suggestions = suggestionsQuery.data ?? [];
-  const history = historyQuery.data ?? [];
+  const rawSuggestions = suggestionsQuery.data ?? [];
+  const rawHistory = historyQuery.data ?? [];
+  const suggestions = applyFilters(rawSuggestions, filterSource, filterPriority);
+  const history = applyFilters(rawHistory, filterSource, filterPriority);
+  const stats = statsQuery.data;
 
   // Group pending by priority
   const grouped: Record<SuggestionPriority, Suggestion[]> = {
@@ -118,7 +159,7 @@ export function SuggestionInbox({ projectId }: SuggestionInboxProps) {
     grouped[s.priority]?.push(s);
   }
 
-  const totalCount = suggestions.length;
+  const totalCount = rawSuggestions.length;
 
   return (
     <section
@@ -177,13 +218,78 @@ export function SuggestionInbox({ projectId }: SuggestionInboxProps) {
         </div>
       </div>
 
+      {/* Stats bar */}
+      {stats && (
+        <div
+          style={{
+            display: "flex",
+            gap: "12px",
+            marginBottom: "12px",
+            padding: "8px 10px",
+            borderRadius: "8px",
+            background: "rgba(255,255,255,0.04)",
+            fontSize: "0.75rem",
+            color: "#9ca3af",
+            flexWrap: "wrap",
+          }}
+        >
+          <span>
+            Accept: <strong style={{ color: "#22c55e" }}>{(stats.acceptance_rate * 100).toFixed(0)}%</strong>
+          </span>
+          <span>
+            Auto-exec: <strong style={{ color: "#8b5cf6" }}>{(stats.auto_execution_rate * 100).toFixed(0)}%</strong>
+          </span>
+          <span>
+            Pending: <strong style={{ color: "#eab308" }}>{stats.pending}</strong>
+          </span>
+          <span>
+            Total: <strong>{stats.total}</strong>
+          </span>
+        </div>
+      )}
+
+      {/* Filters */}
+      <div
+        style={{
+          display: "flex",
+          gap: "8px",
+          marginBottom: "12px",
+          flexWrap: "wrap",
+        }}
+      >
+        <select
+          value={filterSource}
+          onChange={(e) => setFilterSource(e.target.value)}
+          style={filterSelectStyle}
+        >
+          <option value="all">All Sources</option>
+          {ALL_SOURCES.map((src) => (
+            <option key={src} value={src}>
+              {sourceLabel[src]}
+            </option>
+          ))}
+        </select>
+        <select
+          value={filterPriority}
+          onChange={(e) => setFilterPriority(e.target.value)}
+          style={filterSelectStyle}
+        >
+          <option value="all">All Priorities</option>
+          {PRIORITY_ORDER.map((p) => (
+            <option key={p} value={p}>
+              {priorityLabel[p]}
+            </option>
+          ))}
+        </select>
+      </div>
+
       {activeTab === "pending" && (
         <>
           {suggestionsQuery.isLoading && (
             <p style={{ color: "#9ca3af", fontSize: "0.85rem" }}>Loading...</p>
           )}
 
-          {!suggestionsQuery.isLoading && totalCount === 0 && (
+          {!suggestionsQuery.isLoading && suggestions.length === 0 && (
             <p style={{ color: "#6b7280", fontSize: "0.85rem", margin: 0 }}>
               No pending suggestions
             </p>
@@ -266,6 +372,16 @@ export function SuggestionInbox({ projectId }: SuggestionInboxProps) {
   );
 }
 
+const filterSelectStyle: React.CSSProperties = {
+  padding: "4px 8px",
+  borderRadius: "6px",
+  border: "1px solid rgba(255,255,255,0.12)",
+  background: "rgba(255,255,255,0.06)",
+  color: "var(--md-sys-color-on-surface, #e6e0e9)",
+  fontSize: "0.75rem",
+  cursor: "pointer",
+};
+
 interface TabButtonProps {
   active: boolean;
   onClick: () => void;
@@ -325,6 +441,7 @@ function SuggestionCard({
           alignItems: "center",
           gap: "8px",
           marginBottom: "4px",
+          flexWrap: "wrap",
         }}
       >
         <span
@@ -365,6 +482,32 @@ function SuggestionCard({
             }}
           >
             {statusLabel[suggestion.status]}
+          </span>
+        )}
+        {suggestion.department_id && (
+          <span
+            style={{
+              padding: "1px 6px",
+              borderRadius: "4px",
+              fontSize: "0.6rem",
+              background: "rgba(255,255,255,0.06)",
+              color: "#6b7280",
+            }}
+          >
+            dept:{suggestion.department_id.slice(0, 8)}
+          </span>
+        )}
+        {suggestion.agent_id && (
+          <span
+            style={{
+              padding: "1px 6px",
+              borderRadius: "4px",
+              fontSize: "0.6rem",
+              background: "rgba(255,255,255,0.06)",
+              color: "#6b7280",
+            }}
+          >
+            agent:{suggestion.agent_id.slice(0, 8)}
           </span>
         )}
         <span
@@ -452,6 +595,26 @@ function parseExecutionResult(raw: string): ParsedResult {
       label: "Investigation Started",
       detail: raw.slice("investigation_task_created:".length),
       color: "#22c55e",
+    };
+  }
+  if (raw.startsWith("config_review_task_created:")) {
+    return {
+      label: "Review Task Created",
+      detail: raw.slice("config_review_task_created:".length),
+      color: "#22c55e",
+    };
+  }
+  if (raw.startsWith("routing_changed:")) {
+    const params = raw.slice("routing_changed:".length);
+    const parts: Record<string, string> = {};
+    for (const segment of params.split(":")) {
+      const [k, v] = segment.split("=");
+      if (k && v) parts[k] = v;
+    }
+    return {
+      label: "Routing Changed",
+      detail: `${parts["category"] ?? "?"}: ${parts["old"] ?? "?"} → ${parts["new"] ?? "?"}`,
+      color: "#3b82f6",
     };
   }
   if (raw.startsWith("patrol_completed:")) {
