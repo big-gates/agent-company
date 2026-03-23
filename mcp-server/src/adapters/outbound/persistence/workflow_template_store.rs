@@ -53,14 +53,12 @@ impl WorkflowTemplateStore {
 
     pub async fn save_template(&self, template: &WorkflowTemplate) -> Result<()> {
         let dir = self.templates_dir(&template.project_id);
-        fs::create_dir_all(&dir)
-            .await
-            .with_context(|| {
-                format!(
-                    "failed to create workflow-templates directory: {}",
-                    dir.display()
-                )
-            })?;
+        fs::create_dir_all(&dir).await.with_context(|| {
+            format!(
+                "failed to create workflow-templates directory: {}",
+                dir.display()
+            )
+        })?;
         let json_path = dir.join(format!("{}.json", template.id));
         write_json(&json_path, template)
             .await

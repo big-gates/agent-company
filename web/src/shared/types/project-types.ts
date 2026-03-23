@@ -902,6 +902,8 @@ export interface Suggestion {
   executed_at?: string;
   execution_result?: string;
   auto_executed: boolean;
+  confidence?: number;
+  dismiss_reason?: string;
 }
 
 export interface SuggestionStats {
@@ -915,6 +917,19 @@ export interface SuggestionStats {
   auto_execution_rate: number;
   by_source: Record<string, number>;
   by_priority: Record<string, number>;
+  avg_confidence: number;
+  avg_improvement_pct: number;
+  impact_measured_count: number;
+}
+
+export interface SuggestionImpact {
+  suggestion_id: string;
+  project_id: string;
+  action: SuggestedAction;
+  before_metrics: Record<string, unknown>;
+  after_metrics: Record<string, unknown>;
+  measured_at: string;
+  improvement_pct: number;
 }
 
 // === Timeline ===

@@ -24,12 +24,30 @@ pub struct RoutingDecision {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum RoutingReason {
-    Optimizer { score: f64, cost_weight: f64 },
-    Experiment { experiment_id: String, variant: String },
-    CategoryRule { category: String },
-    LearningFeedback { old_model: String, confidence: f64, evidence_tasks: u32 },
-    Escalation { original_task_id: String, escalation_tier: String },
-    SuggestionDriven { suggestion_id: String, source: String },
+    Optimizer {
+        score: f64,
+        cost_weight: f64,
+    },
+    Experiment {
+        experiment_id: String,
+        variant: String,
+    },
+    CategoryRule {
+        category: String,
+    },
+    LearningFeedback {
+        old_model: String,
+        confidence: f64,
+        evidence_tasks: u32,
+    },
+    Escalation {
+        original_task_id: String,
+        escalation_tier: String,
+    },
+    SuggestionDriven {
+        suggestion_id: String,
+        source: String,
+    },
     Default,
 }
 
@@ -127,17 +145,17 @@ mod tests {
             difficulty_level: "medium".into(),
             selected_model: "claude-sonnet".into(),
             selection_reason: RoutingReason::Default,
-            candidates: vec![
-                CandidateScore {
-                    model_id: "claude-sonnet".into(),
-                    score: 0.85,
-                    rejected: false,
-                },
-            ],
+            candidates: vec![CandidateScore {
+                model_id: "claude-sonnet".into(),
+                score: 0.85,
+                rejected: false,
+            }],
         };
 
         record_decision(dir.path(), "proj-1", &decision).await.ok();
-        let decisions = read_decisions(dir.path(), "proj-1", 50).await.unwrap_or_default();
+        let decisions = read_decisions(dir.path(), "proj-1", 50)
+            .await
+            .unwrap_or_default();
         assert_eq!(decisions.len(), 1);
         assert_eq!(decisions[0].task_id, "task-1");
         assert_eq!(decisions[0].selected_model, "claude-sonnet");
@@ -161,7 +179,9 @@ mod tests {
             record_decision(dir.path(), "proj-1", &decision).await.ok();
         }
 
-        let decisions = read_decisions(dir.path(), "proj-1", 5).await.unwrap_or_default();
+        let decisions = read_decisions(dir.path(), "proj-1", 5)
+            .await
+            .unwrap_or_default();
         assert_eq!(decisions.len(), 5);
         assert_eq!(decisions[0].task_id, "task-5");
     }
@@ -170,7 +190,9 @@ mod tests {
     async fn empty_project_returns_empty() {
         let dir = tempfile::tempdir().ok();
         let Some(dir) = dir else { return };
-        let decisions = read_decisions(dir.path(), "nonexistent", 50).await.unwrap_or_default();
+        let decisions = read_decisions(dir.path(), "nonexistent", 50)
+            .await
+            .unwrap_or_default();
         assert!(decisions.is_empty());
     }
 
@@ -185,16 +207,32 @@ mod tests {
             timestamp: Utc::now(),
             difficulty_level: "hard".into(),
             selected_model: "claude-opus".into(),
-            selection_reason: RoutingReason::Optimizer { score: 0.92, cost_weight: 0.3 },
+            selection_reason: RoutingReason::Optimizer {
+                score: 0.92,
+                cost_weight: 0.3,
+            },
             candidates: vec![
-                CandidateScore { model_id: "claude-opus".into(), score: 0.92, rejected: false },
-                CandidateScore { model_id: "claude-haiku".into(), score: 0.71, rejected: true },
+                CandidateScore {
+                    model_id: "claude-opus".into(),
+                    score: 0.92,
+                    rejected: false,
+                },
+                CandidateScore {
+                    model_id: "claude-haiku".into(),
+                    score: 0.71,
+                    rejected: true,
+                },
             ],
         };
 
         record_decision(dir.path(), "proj-1", &decision).await.ok();
-        let decisions = read_decisions(dir.path(), "proj-1", 50).await.unwrap_or_default();
+        let decisions = read_decisions(dir.path(), "proj-1", 50)
+            .await
+            .unwrap_or_default();
         assert_eq!(decisions.len(), 1);
-        assert!(matches!(decisions[0].selection_reason, RoutingReason::Optimizer { .. }));
+        assert!(matches!(
+            decisions[0].selection_reason,
+            RoutingReason::Optimizer { .. }
+        ));
     }
 }

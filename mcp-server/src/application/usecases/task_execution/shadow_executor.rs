@@ -216,14 +216,10 @@ fn compute_code_block_similarity(primary: &str, shadow: &str) -> f64 {
     };
 
     // Content overlap of concatenated blocks
-    let p_content: std::collections::HashSet<&str> = p_blocks
-        .iter()
-        .flat_map(|b| b.split_whitespace())
-        .collect();
-    let s_content: std::collections::HashSet<&str> = s_blocks
-        .iter()
-        .flat_map(|b| b.split_whitespace())
-        .collect();
+    let p_content: std::collections::HashSet<&str> =
+        p_blocks.iter().flat_map(|b| b.split_whitespace()).collect();
+    let s_content: std::collections::HashSet<&str> =
+        s_blocks.iter().flat_map(|b| b.split_whitespace()).collect();
     let inter = p_content.intersection(&s_content).count();
     let uni = p_content.union(&s_content).count();
     let content_overlap = if uni > 0 {
@@ -241,7 +237,9 @@ fn compute_structural_similarity(primary: &str, shadow: &str) -> f64 {
         text.lines()
             .filter_map(|line| {
                 let trimmed = line.trim();
-                if trimmed.starts_with('#') || trimmed.starts_with("- ") || trimmed.starts_with("* ")
+                if trimmed.starts_with('#')
+                    || trimmed.starts_with("- ")
+                    || trimmed.starts_with("* ")
                 {
                     Some(trimmed.to_string())
                 } else {

@@ -8,7 +8,7 @@ use crate::adapters::outbound::persistence::{
     task_store::TaskStore, workflow_template_store::WorkflowTemplateStore,
 };
 use crate::domain::project::task::*;
-use crate::domain::project::workflow_template::{WorkflowTemplate, TemplateStep};
+use crate::domain::project::workflow_template::{TemplateStep, WorkflowTemplate};
 
 use crate::application::usecases::task_execution::scheduler::TaskScheduler;
 
@@ -50,7 +50,10 @@ impl TaskExecutionService {
             .with_context(|| format!("task not found: {task_id}"))?;
 
         if task.status != TaskStatus::Failed {
-            anyhow::bail!("Can only retry tasks with Failed status (current: {:?})", task.status);
+            anyhow::bail!(
+                "Can only retry tasks with Failed status (current: {:?})",
+                task.status
+            );
         }
 
         task.status = TaskStatus::Queued;
@@ -76,8 +79,14 @@ impl TaskExecutionService {
     ) -> Result<WorkflowTemplate> {
         let mut all_vars = Vec::new();
         for step in &steps {
-            all_vars.extend(crate::domain::project::workflow_template::extract_variables(&step.title_pattern));
-            all_vars.extend(crate::domain::project::workflow_template::extract_variables(&step.description_pattern));
+            all_vars.extend(
+                crate::domain::project::workflow_template::extract_variables(&step.title_pattern),
+            );
+            all_vars.extend(
+                crate::domain::project::workflow_template::extract_variables(
+                    &step.description_pattern,
+                ),
+            );
         }
         all_vars.sort();
         all_vars.dedup();
@@ -162,10 +171,7 @@ impl TaskExecutionService {
                 retry_context: None,
                 interactions: vec![],
                 continuation_count: 0,
-                tags: vec![
-                    format!("workflow:{}", template.id),
-                    format!("step:{}", idx),
-                ],
+                tags: vec![format!("workflow:{}", template.id), format!("step:{}", idx)],
                 category: step.category.clone(),
                 depends_on,
                 blocked_reason: if is_blocked {
@@ -173,11 +179,7 @@ impl TaskExecutionService {
                 } else {
                     None
                 },
-                blocked_at: if is_blocked {
-                    Some(Utc::now())
-                } else {
-                    None
-                },
+                blocked_at: if is_blocked { Some(Utc::now()) } else { None },
                 block_timeout_minutes: 120,
             };
 

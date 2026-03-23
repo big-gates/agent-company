@@ -141,10 +141,13 @@ impl FinanceToolProvider {
             }
             _ => Ok(ToolResult {
                 success: false,
-                output: "Missing required parameters: expected_result and actual_result must be numeric".to_string(),
+                output:
+                    "Missing required parameters: expected_result and actual_result must be numeric"
+                        .to_string(),
                 data: None,
                 error: Some(
-                    "Both expected_result and actual_result must be provided as numbers".to_string(),
+                    "Both expected_result and actual_result must be provided as numbers"
+                        .to_string(),
                 ),
             }),
         }

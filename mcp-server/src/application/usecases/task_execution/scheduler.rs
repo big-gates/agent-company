@@ -370,10 +370,7 @@ mod tests {
     #[tokio::test]
     async fn select_best_agent_by_category() {
         let scheduler = TaskScheduler::new();
-        let agents = vec![
-            make_agent("a1", true),
-            make_agent("a2", true),
-        ];
+        let agents = vec![make_agent("a1", true), make_agent("a2", true)];
 
         let mut profiles = HashMap::new();
         let mut p1 = AgentProfile::default();
@@ -405,10 +402,7 @@ mod tests {
     #[tokio::test]
     async fn select_best_agent_load_balancing() {
         let scheduler = TaskScheduler::new();
-        let agents = vec![
-            make_agent("a1", true),
-            make_agent("a2", true),
-        ];
+        let agents = vec![make_agent("a1", true), make_agent("a2", true)];
 
         // a1 has better success rate but is busy
         scheduler.mark_running("a1", "task-1").await;

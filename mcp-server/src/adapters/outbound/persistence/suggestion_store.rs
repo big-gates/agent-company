@@ -65,9 +65,9 @@ impl SuggestionStore {
 
     pub async fn save_suggestion(&self, suggestion: &Suggestion) -> Result<()> {
         let dir = self.suggestions_dir(&suggestion.project_id);
-        fs::create_dir_all(&dir)
-            .await
-            .with_context(|| format!("failed to create suggestions directory: {}", dir.display()))?;
+        fs::create_dir_all(&dir).await.with_context(|| {
+            format!("failed to create suggestions directory: {}", dir.display())
+        })?;
         let json_path = dir.join(format!("{}.json", suggestion.id));
         write_json(&json_path, suggestion)
             .await
@@ -170,6 +170,8 @@ mod tests {
             executed_at: None,
             execution_result: None,
             auto_executed: false,
+            confidence: None,
+            dismiss_reason: None,
         }
     }
 
@@ -203,7 +205,11 @@ mod tests {
             .await
             .unwrap();
         store
-            .save_suggestion(&sample_suggestion("p1", "sug-2", SuggestionStatus::Accepted))
+            .save_suggestion(&sample_suggestion(
+                "p1",
+                "sug-2",
+                SuggestionStatus::Accepted,
+            ))
             .await
             .unwrap();
         store

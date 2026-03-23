@@ -159,7 +159,9 @@ impl Task {
 
     /// Whether all dependencies have been completed.
     pub fn dependencies_satisfied(&self, completed_ids: &HashSet<String>) -> bool {
-        self.depends_on.iter().all(|dep| completed_ids.contains(dep))
+        self.depends_on
+            .iter()
+            .all(|dep| completed_ids.contains(dep))
     }
 
     /// Whether this blocked task has exceeded its timeout.
@@ -567,14 +569,30 @@ mod tests {
     #[test]
     fn mark_blocked_sets_fields() {
         let mut task = Task {
-            id: "t".into(), project_id: "p".into(), department_id: "d".into(),
-            proposal_id: None, assigned_agent_id: "a".into(), title: "T".into(),
-            description: "D".into(), status: TaskStatus::Queued,
-            priority: TaskPriority::Normal, result: None, created_at: Utc::now(),
-            started_at: None, completed_at: None, retry_count: 0, max_retries: 0,
-            retry_context: None, interactions: vec![], continuation_count: 0,
-            tags: vec![], category: None, depends_on: vec![], blocked_reason: None,
-            blocked_at: None, block_timeout_minutes: 60,
+            id: "t".into(),
+            project_id: "p".into(),
+            department_id: "d".into(),
+            proposal_id: None,
+            assigned_agent_id: "a".into(),
+            title: "T".into(),
+            description: "D".into(),
+            status: TaskStatus::Queued,
+            priority: TaskPriority::Normal,
+            result: None,
+            created_at: Utc::now(),
+            started_at: None,
+            completed_at: None,
+            retry_count: 0,
+            max_retries: 0,
+            retry_context: None,
+            interactions: vec![],
+            continuation_count: 0,
+            tags: vec![],
+            category: None,
+            depends_on: vec![],
+            blocked_reason: None,
+            blocked_at: None,
+            block_timeout_minutes: 60,
         };
         task.mark_blocked("waiting for dep".into());
         assert_eq!(task.status, TaskStatus::Blocked);
@@ -585,13 +603,27 @@ mod tests {
     #[test]
     fn is_block_timed_out_works() {
         let mut task = Task {
-            id: "t".into(), project_id: "p".into(), department_id: "d".into(),
-            proposal_id: None, assigned_agent_id: "a".into(), title: "T".into(),
-            description: "D".into(), status: TaskStatus::Blocked,
-            priority: TaskPriority::Normal, result: None, created_at: Utc::now(),
-            started_at: None, completed_at: None, retry_count: 0, max_retries: 0,
-            retry_context: None, interactions: vec![], continuation_count: 0,
-            tags: vec![], category: None, depends_on: vec!["dep-1".into()],
+            id: "t".into(),
+            project_id: "p".into(),
+            department_id: "d".into(),
+            proposal_id: None,
+            assigned_agent_id: "a".into(),
+            title: "T".into(),
+            description: "D".into(),
+            status: TaskStatus::Blocked,
+            priority: TaskPriority::Normal,
+            result: None,
+            created_at: Utc::now(),
+            started_at: None,
+            completed_at: None,
+            retry_count: 0,
+            max_retries: 0,
+            retry_context: None,
+            interactions: vec![],
+            continuation_count: 0,
+            tags: vec![],
+            category: None,
+            depends_on: vec!["dep-1".into()],
             blocked_reason: Some("waiting".into()),
             blocked_at: Some(Utc::now() - chrono::Duration::minutes(120)),
             block_timeout_minutes: 60,

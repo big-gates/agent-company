@@ -221,7 +221,13 @@ pub async fn recompute_metrics(
         }
     }
 
-    let avg = |v: &[f64]| if v.is_empty() { 0.0 } else { v.iter().sum::<f64>() / v.len() as f64 };
+    let avg = |v: &[f64]| {
+        if v.is_empty() {
+            0.0
+        } else {
+            v.iter().sum::<f64>() / v.len() as f64
+        }
+    };
 
     experiment.metrics.total_tasks = obs.len() as u64;
     experiment.metrics.model_a_tasks = a_quality.len() as u64;
@@ -236,8 +242,10 @@ pub async fn recompute_metrics(
     // Simple t-test approximation for p-value if enough samples
     if a_quality.len() >= 30 && b_quality.len() >= 30 {
         let (mean_a, mean_b) = (avg(&a_quality), avg(&b_quality));
-        let var_a = a_quality.iter().map(|x| (x - mean_a).powi(2)).sum::<f64>() / (a_quality.len() - 1) as f64;
-        let var_b = b_quality.iter().map(|x| (x - mean_b).powi(2)).sum::<f64>() / (b_quality.len() - 1) as f64;
+        let var_a = a_quality.iter().map(|x| (x - mean_a).powi(2)).sum::<f64>()
+            / (a_quality.len() - 1) as f64;
+        let var_b = b_quality.iter().map(|x| (x - mean_b).powi(2)).sum::<f64>()
+            / (b_quality.len() - 1) as f64;
         let se = (var_a / a_quality.len() as f64 + var_b / b_quality.len() as f64).sqrt();
         if se > 0.0 {
             let t = (mean_a - mean_b).abs() / se;
@@ -245,13 +253,11 @@ pub async fn recompute_metrics(
             let p = (-0.7171 * t * t).exp(); // crude approximation
             experiment.metrics.p_value = Some(p);
             if p < 0.05 {
-                experiment.metrics.winner = Some(
-                    if mean_b > mean_a {
-                        experiment.model_b.clone()
-                    } else {
-                        experiment.model_a.clone()
-                    }
-                );
+                experiment.metrics.winner = Some(if mean_b > mean_a {
+                    experiment.model_b.clone()
+                } else {
+                    experiment.model_a.clone()
+                });
             }
         }
     }
@@ -365,7 +371,9 @@ mod tests {
             timestamp: Utc::now(),
         };
         save_observation(&tmp, project_id, &obs).await.unwrap();
-        let observations = read_observations(&tmp, project_id, "exp-001").await.unwrap();
+        let observations = read_observations(&tmp, project_id, "exp-001")
+            .await
+            .unwrap();
         assert_eq!(observations.len(), 1);
 
         let _ = tokio::fs::remove_dir_all(&tmp).await;

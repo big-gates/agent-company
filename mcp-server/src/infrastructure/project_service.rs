@@ -13,9 +13,6 @@ use crate::adapters::outbound::persistence::{
     agent_store::AgentStore, department_store::DepartmentStore, project_store::ProjectStore,
     proposal_store::ProposalStore, shared_context_store::SharedContextStore, task_store::TaskStore,
 };
-use crate::domain::project::suggestion::{Suggestion, SuggestionStats};
-use crate::infrastructure::background_analyzer::BackgroundAnalyzer;
-use crate::infrastructure::suggestion_service::SuggestionService;
 use crate::application::ports::tool_provider_registry::ToolProviderRegistry;
 use crate::application::usecases::comms::router;
 use crate::application::usecases::cross_department::{
@@ -26,7 +23,9 @@ use crate::application::usecases::task_execution::scheduler::TaskScheduler;
 use crate::domain::project::entities::*;
 use crate::domain::project::proposal::{OpportunitySignal, Proposal};
 use crate::domain::project::shared_context::*;
+use crate::domain::project::suggestion::{Suggestion, SuggestionImpact, SuggestionStats};
 use crate::domain::project::task::*;
+use crate::infrastructure::background_analyzer::BackgroundAnalyzer;
 use crate::infrastructure::cost_tracker::CostTracker;
 use crate::infrastructure::health_checker::HealthChecker;
 use crate::infrastructure::integration_service::IntegrationService;
@@ -35,6 +34,7 @@ use crate::infrastructure::migration;
 use crate::infrastructure::monitoring_service::MonitoringService;
 use crate::infrastructure::orchestrator_service::OrchestratorService;
 use crate::infrastructure::proposal_service::ProposalService;
+use crate::infrastructure::suggestion_service::SuggestionService;
 use crate::infrastructure::task_execution_service::TaskExecutionService;
 
 // Re-export orchestrator types from orchestrator_service
@@ -366,10 +366,15 @@ impl ProjectService {
         &self,
         project_id: &str,
         suggestion_id: &str,
+        reason: Option<String>,
     ) -> Result<Suggestion> {
         self.suggestion_svc
-            .dismiss_suggestion(project_id, suggestion_id)
+            .dismiss_suggestion(project_id, suggestion_id, reason)
             .await
+    }
+
+    pub async fn list_suggestion_impacts(&self, project_id: &str) -> Vec<SuggestionImpact> {
+        self.suggestion_svc.list_impacts(project_id).await
     }
 
     pub async fn suggestion_stats(&self, project_id: &str) -> Result<SuggestionStats> {

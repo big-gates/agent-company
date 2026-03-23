@@ -1853,12 +1853,18 @@ export async function acceptSuggestion(
 export async function dismissSuggestion(
   projectId: string,
   suggestionId: string,
+  reason?: string,
 ): Promise<void> {
   const p = encodeURIComponent(projectId);
   const s = encodeURIComponent(suggestionId);
+  const opts: RequestInit = { method: "POST" };
+  if (reason) {
+    opts.headers = { "Content-Type": "application/json" };
+    opts.body = JSON.stringify({ reason });
+  }
   await requestRuntimeVoid(
     `/api/v1/projects/${p}/suggestions/${s}/dismiss`,
-    { method: "POST" },
+    opts,
   );
 }
 
@@ -1879,4 +1885,14 @@ export async function fetchSuggestionStats(
   return requestRuntimeJson<import("@/shared/types/project-types").SuggestionStats>(
     `/api/v1/projects/${p}/suggestions/stats`,
   );
+}
+
+export async function fetchSuggestionImpacts(
+  projectId: string,
+): Promise<import("@/shared/types/project-types").SuggestionImpact[]> {
+  const p = encodeURIComponent(projectId);
+  const res = await requestRuntimeJson<{
+    impacts: import("@/shared/types/project-types").SuggestionImpact[];
+  }>(`/api/v1/projects/${p}/suggestions/impacts`);
+  return res.impacts;
 }

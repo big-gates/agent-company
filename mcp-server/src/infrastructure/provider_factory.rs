@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use crate::application::ports::model_provider::ModelProvider;
-use crate::application::usecases::task_execution::difficulty_scorer::{DifficultyLevel, DifficultyScore};
+use crate::application::usecases::task_execution::difficulty_scorer::{
+    DifficultyLevel, DifficultyScore,
+};
 use crate::application::usecases::task_execution::prompt_builder;
 use crate::domain::project::entities::{Agent, ModelRoutingRule, ProviderType};
 use crate::infrastructure::cli_provider::CliProvider;
@@ -196,9 +198,7 @@ mod tests {
         let agent = test_agent();
         let checker = Arc::new(HealthChecker::new());
         // Register and check an unreachable endpoint so it's marked unhealthy
-        checker
-            .check_endpoint("test", "http://127.0.0.1:1")
-            .await;
+        checker.check_endpoint("test", "http://127.0.0.1:1").await;
 
         let rule = ModelRoutingRule {
             preferred_model: "llama".to_string(),

@@ -30,7 +30,11 @@ pub struct QualityFactors {
 /// - relevance: 0.30
 /// - code_quality: 0.15
 /// - length_adequacy: 0.10
-pub fn score_output(task_description: &str, output: &str, difficulty_score: f64) -> (f64, QualityFactors) {
+pub fn score_output(
+    task_description: &str,
+    output: &str,
+    difficulty_score: f64,
+) -> (f64, QualityFactors) {
     let completeness = compute_completeness(output, difficulty_score);
     let structural_quality = compute_structural_quality(output);
     let relevance = compute_relevance(task_description, output);
@@ -129,11 +133,13 @@ fn compute_relevance(task_description: &str, output: &str) -> f64 {
     let output_words: Vec<String> = output_lower.split_whitespace().map(String::from).collect();
 
     // Filter short words for better signal
-    let desc_filtered: HashSet<&str> = desc_words.iter()
+    let desc_filtered: HashSet<&str> = desc_words
+        .iter()
         .filter(|w| w.len() > 2)
         .map(|w| w.as_str())
         .collect();
-    let output_filtered: HashSet<&str> = output_words.iter()
+    let output_filtered: HashSet<&str> = output_words
+        .iter()
         .filter(|w| w.len() > 2)
         .map(|w| w.as_str())
         .collect();
@@ -167,7 +173,16 @@ fn compute_code_quality(task_description: &str, output: &str) -> f64 {
         return 0.0;
     }
     let desc_lower = task_description.to_lowercase();
-    let code_keywords = ["code", "implement", "fix", "test", "function", "class", "bug", "refactor"];
+    let code_keywords = [
+        "code",
+        "implement",
+        "fix",
+        "test",
+        "function",
+        "class",
+        "bug",
+        "refactor",
+    ];
     let needs_code = code_keywords.iter().any(|kw| desc_lower.contains(kw));
 
     if !needs_code {
@@ -180,7 +195,11 @@ fn compute_code_quality(task_description: &str, output: &str) -> f64 {
 
     if code_block_count >= 1 {
         1.0
-    } else if output.contains("fn ") || output.contains("function ") || output.contains("def ") || output.contains("class ") {
+    } else if output.contains("fn ")
+        || output.contains("function ")
+        || output.contains("def ")
+        || output.contains("class ")
+    {
         0.6 // Has code-like content but not in fenced blocks
     } else {
         0.2 // Code task but no code in output
@@ -231,7 +250,10 @@ mod tests {
     #[test]
     fn empty_output_scores_zero() {
         let (score, factors) = score_output("implement a function", "", 0.5);
-        assert!(score < 0.05, "Empty output should score near 0, got {score}");
+        assert!(
+            score < 0.05,
+            "Empty output should score near 0, got {score}"
+        );
         assert!(factors.completeness < 0.01);
     }
 
@@ -278,7 +300,11 @@ and swaps them if they are in the wrong order.
                       The frontend uses React 19 with Vite, and the backend uses Axum. \
                       We have implemented department-based task routing and quality scoring.";
         let (score, factors) = score_output(task, output, 0.3);
-        assert!(factors.code_quality > 0.9, "Non-code task should not penalize missing code blocks, got {}", factors.code_quality);
+        assert!(
+            factors.code_quality > 0.9,
+            "Non-code task should not penalize missing code blocks, got {}",
+            factors.code_quality
+        );
         assert!(score > 0.3);
     }
 
@@ -291,7 +317,10 @@ and swaps them if they are in the wrong order.
 
         let (score_relevant, _) = score_output(task, relevant_output, 0.5);
         let (score_irrelevant, _) = score_output(task, irrelevant_output, 0.5);
-        assert!(score_relevant > score_irrelevant, "Relevant output should score higher");
+        assert!(
+            score_relevant > score_irrelevant,
+            "Relevant output should score higher"
+        );
     }
 
     #[test]

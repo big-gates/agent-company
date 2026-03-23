@@ -92,8 +92,8 @@ impl IntegrationStore {
             .with_context(|| format!("failed to create integrations dir: {}", dir.display()))?;
 
         let path = self.integration_path(&integration.project_id, &integration.id);
-        let json = serde_json::to_string_pretty(integration)
-            .context("failed to serialize integration")?;
+        let json =
+            serde_json::to_string_pretty(integration).context("failed to serialize integration")?;
         fs::write(&path, json)
             .await
             .with_context(|| format!("failed to write integration: {}", path.display()))?;
@@ -101,11 +101,7 @@ impl IntegrationStore {
     }
 
     /// Delete an integration.
-    pub async fn delete_integration(
-        &self,
-        project_id: &str,
-        integration_id: &str,
-    ) -> Result<bool> {
+    pub async fn delete_integration(&self, project_id: &str, integration_id: &str) -> Result<bool> {
         let path = self.integration_path(project_id, integration_id);
         if path.exists() {
             fs::remove_file(&path)
@@ -162,7 +158,10 @@ mod tests {
         let got = store.get_integration("proj-1", "int-gh-1").await.unwrap();
         assert!(got.is_some());
 
-        let deleted = store.delete_integration("proj-1", "int-gh-1").await.unwrap();
+        let deleted = store
+            .delete_integration("proj-1", "int-gh-1")
+            .await
+            .unwrap();
         assert!(deleted);
 
         let got = store.get_integration("proj-1", "int-gh-1").await.unwrap();

@@ -6,6 +6,7 @@ import {
   acceptSuggestion,
   dismissSuggestion,
   fetchSuggestionStats,
+  fetchSuggestionImpacts,
 } from "@/shared/api/project-api";
 import { projectQueryKeys } from "@/shared/api/project-query-keys";
 import type {
@@ -13,6 +14,7 @@ import type {
   SuggestionPriority,
   SuggestionSource,
   SuggestionStatus,
+  SuggestionImpact,
 } from "@/shared/types/project-types";
 
 interface SuggestionInboxProps {
@@ -69,6 +71,7 @@ const ALL_SOURCES: SuggestionSource[] = [
 ];
 
 type TabValue = "pending" | "history";
+type SortMode = "default" | "confidence";
 
 function applyFilters(
   items: Suggestion[],
@@ -85,11 +88,56 @@ function applyFilters(
   return result;
 }
 
+function sortByConfidence(items: Suggestion[]): Suggestion[] {
+  return [...items].sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0));
+}
+
+function ConfidenceBadge({ value }: { value: number }) {
+  const pct = Math.round(value * 100);
+  const color = pct >= 70 ? "#22c55e" : pct >= 40 ? "#eab308" : "#ef4444";
+  return (
+    <span
+      style={{
+        padding: "1px 6px",
+        borderRadius: "4px",
+        fontSize: "0.65rem",
+        fontWeight: 600,
+        background: `${color}22`,
+        color,
+        whiteSpace: "nowrap",
+      }}
+    >
+      {pct}%
+    </span>
+  );
+}
+
+function ImpactBadge({ impact }: { impact: SuggestionImpact }) {
+  const pct = Math.round(impact.improvement_pct);
+  const color = pct > 0 ? "#22c55e" : "#6b7280";
+  return (
+    <span
+      style={{
+        padding: "1px 6px",
+        borderRadius: "4px",
+        fontSize: "0.65rem",
+        fontWeight: 600,
+        background: `${color}22`,
+        color,
+        whiteSpace: "nowrap",
+      }}
+    >
+      Impact: {pct > 0 ? "+" : ""}{pct}%
+    </span>
+  );
+}
+
 export function SuggestionInbox({ projectId }: SuggestionInboxProps) {
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<TabValue>("pending");
   const [filterSource, setFilterSource] = useState("all");
   const [filterPriority, setFilterPriority] = useState("all");
+  const [sortMode, setSortMode] = useState<SortMode>("default");
 
   const suggestionsQuery = useQuery({
     queryKey: projectQueryKeys.suggestions.all(projectId),
@@ -110,53 +158,65 @@ export function SuggestionInbox({ projectId }: SuggestionInboxProps) {
     refetchInterval: 60_000,
   });
 
+  const impactsQuery = useQuery({
+    queryKey: projectQueryKeys.suggestions.impacts(projectId),
+    queryFn: () => fetchSuggestionImpacts(projectId),
+    refetchInterval: 60_000,
+    enabled: activeTab === "history",
+  });
+
+  const invalidateSuggestions = () => {
+    queryClient.invalidateQueries({
+      queryKey: projectQueryKeys.suggestions.all(projectId),
+    });
+    queryClient.invalidateQueries({
+      queryKey: projectQueryKeys.suggestions.history(projectId),
+    });
+    queryClient.invalidateQueries({
+      queryKey: projectQueryKeys.suggestions.stats(projectId),
+    });
+  };
+
   const acceptMutation = useMutation({
     mutationFn: (suggestionId: string) =>
       acceptSuggestion(projectId, suggestionId),
-    onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: projectQueryKeys.suggestions.all(projectId),
-      });
-      queryClient.invalidateQueries({
-        queryKey: projectQueryKeys.suggestions.history(projectId),
-      });
-      queryClient.invalidateQueries({
-        queryKey: projectQueryKeys.suggestions.stats(projectId),
-      });
-    },
+    onSuccess: invalidateSuggestions,
   });
 
   const dismissMutation = useMutation({
-    mutationFn: (suggestionId: string) =>
-      dismissSuggestion(projectId, suggestionId),
-    onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: projectQueryKeys.suggestions.all(projectId),
-      });
-      queryClient.invalidateQueries({
-        queryKey: projectQueryKeys.suggestions.history(projectId),
-      });
-      queryClient.invalidateQueries({
-        queryKey: projectQueryKeys.suggestions.stats(projectId),
-      });
-    },
+    mutationFn: ({ id, reason }: { id: string; reason?: string }) =>
+      dismissSuggestion(projectId, id, reason),
+    onSuccess: invalidateSuggestions,
   });
 
   const rawSuggestions = suggestionsQuery.data ?? [];
   const rawHistory = historyQuery.data ?? [];
-  const suggestions = applyFilters(rawSuggestions, filterSource, filterPriority);
+  const filteredSuggestions = applyFilters(rawSuggestions, filterSource, filterPriority);
+  const suggestions =
+    sortMode === "confidence"
+      ? sortByConfidence(filteredSuggestions)
+      : filteredSuggestions;
   const history = applyFilters(rawHistory, filterSource, filterPriority);
   const stats = statsQuery.data;
+  const impacts = impactsQuery.data ?? [];
 
-  // Group pending by priority
+  // Build impact lookup for history tab
+  const impactMap = new Map<string, SuggestionImpact>();
+  for (const imp of impacts) {
+    impactMap.set(imp.suggestion_id, imp);
+  }
+
+  // Group pending by priority (only in default sort)
   const grouped: Record<SuggestionPriority, Suggestion[]> = {
     critical: [],
     high: [],
     medium: [],
     low: [],
   };
-  for (const s of suggestions) {
-    grouped[s.priority]?.push(s);
+  if (sortMode === "default") {
+    for (const s of suggestions) {
+      grouped[s.priority]?.push(s);
+    }
   }
 
   const totalCount = rawSuggestions.length;
@@ -240,6 +300,15 @@ export function SuggestionInbox({ projectId }: SuggestionInboxProps) {
             Auto-exec: <strong style={{ color: "#8b5cf6" }}>{(stats.auto_execution_rate * 100).toFixed(0)}%</strong>
           </span>
           <span>
+            Confidence: <strong style={{ color: "#3b82f6" }}>{(stats.avg_confidence * 100).toFixed(0)}%</strong>
+          </span>
+          {stats.impact_measured_count > 0 && (
+            <span>
+              Avg Impact: <strong style={{ color: "#22c55e" }}>+{stats.avg_improvement_pct.toFixed(0)}%</strong>
+              <span style={{ marginLeft: "2px", fontSize: "0.65rem" }}>({stats.impact_measured_count})</span>
+            </span>
+          )}
+          <span>
             Pending: <strong style={{ color: "#eab308" }}>{stats.pending}</strong>
           </span>
           <span>
@@ -281,6 +350,16 @@ export function SuggestionInbox({ projectId }: SuggestionInboxProps) {
             </option>
           ))}
         </select>
+        {activeTab === "pending" && (
+          <select
+            value={sortMode}
+            onChange={(e) => setSortMode(e.target.value as SortMode)}
+            style={filterSelectStyle}
+          >
+            <option value="default">Sort: Priority</option>
+            <option value="confidence">Sort: Confidence</option>
+          </select>
+        )}
       </div>
 
       {activeTab === "pending" && (
@@ -295,55 +374,74 @@ export function SuggestionInbox({ projectId }: SuggestionInboxProps) {
             </p>
           )}
 
-          {PRIORITY_ORDER.map((priority) => {
-            const items = grouped[priority];
-            if (items.length === 0) return null;
-            return (
-              <div key={priority} style={{ marginBottom: "12px" }}>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    marginBottom: "8px",
-                  }}
-                >
-                  <span
+          {sortMode === "confidence" ? (
+            suggestions.map((suggestion) => (
+              <SuggestionCard
+                key={suggestion.id}
+                suggestion={suggestion}
+                onAccept={() => acceptMutation.mutate(suggestion.id)}
+                onDismiss={(reason) =>
+                  dismissMutation.mutate({ id: suggestion.id, reason })
+                }
+                isActing={
+                  acceptMutation.isPending || dismissMutation.isPending
+                }
+                showActions
+              />
+            ))
+          ) : (
+            PRIORITY_ORDER.map((priority) => {
+              const items = grouped[priority];
+              if (items.length === 0) return null;
+              return (
+                <div key={priority} style={{ marginBottom: "12px" }}>
+                  <div
                     style={{
-                      width: "8px",
-                      height: "8px",
-                      borderRadius: "50%",
-                      background: priorityColor[priority],
-                      display: "inline-block",
-                    }}
-                  />
-                  <span
-                    style={{
-                      fontSize: "0.75rem",
-                      fontWeight: 600,
-                      color: priorityColor[priority],
-                      textTransform: "uppercase",
-                      letterSpacing: "0.05em",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      marginBottom: "8px",
                     }}
                   >
-                    {priorityLabel[priority]} ({items.length})
-                  </span>
+                    <span
+                      style={{
+                        width: "8px",
+                        height: "8px",
+                        borderRadius: "50%",
+                        background: priorityColor[priority],
+                        display: "inline-block",
+                      }}
+                    />
+                    <span
+                      style={{
+                        fontSize: "0.75rem",
+                        fontWeight: 600,
+                        color: priorityColor[priority],
+                        textTransform: "uppercase",
+                        letterSpacing: "0.05em",
+                      }}
+                    >
+                      {priorityLabel[priority]} ({items.length})
+                    </span>
+                  </div>
+                  {items.map((suggestion) => (
+                    <SuggestionCard
+                      key={suggestion.id}
+                      suggestion={suggestion}
+                      onAccept={() => acceptMutation.mutate(suggestion.id)}
+                      onDismiss={(reason) =>
+                        dismissMutation.mutate({ id: suggestion.id, reason })
+                      }
+                      isActing={
+                        acceptMutation.isPending || dismissMutation.isPending
+                      }
+                      showActions
+                    />
+                  ))}
                 </div>
-                {items.map((suggestion) => (
-                  <SuggestionCard
-                    key={suggestion.id}
-                    suggestion={suggestion}
-                    onAccept={() => acceptMutation.mutate(suggestion.id)}
-                    onDismiss={() => dismissMutation.mutate(suggestion.id)}
-                    isActing={
-                      acceptMutation.isPending || dismissMutation.isPending
-                    }
-                    showActions
-                  />
-                ))}
-              </div>
-            );
-          })}
+              );
+            })
+          )}
         </>
       )}
 
@@ -364,6 +462,7 @@ export function SuggestionInbox({ projectId }: SuggestionInboxProps) {
               key={suggestion.id}
               suggestion={suggestion}
               showActions={false}
+              impact={impactMap.get(suggestion.id)}
             />
           ))}
         </>
@@ -413,9 +512,10 @@ function TabButton({ active, onClick, children }: TabButtonProps) {
 interface SuggestionCardProps {
   suggestion: Suggestion;
   onAccept?: () => void;
-  onDismiss?: () => void;
+  onDismiss?: (reason?: string) => void;
   isActing?: boolean;
   showActions: boolean;
+  impact?: SuggestionImpact;
 }
 
 function SuggestionCard({
@@ -424,7 +524,11 @@ function SuggestionCard({
   onDismiss,
   isActing,
   showActions,
+  impact,
 }: SuggestionCardProps) {
+  const [showDismissInput, setShowDismissInput] = useState(false);
+  const [dismissReason, setDismissReason] = useState("");
+
   return (
     <div
       style={{
@@ -456,6 +560,9 @@ function SuggestionCard({
         >
           {sourceLabel[suggestion.source] ?? suggestion.source}
         </span>
+        {suggestion.confidence != null && (
+          <ConfidenceBadge value={suggestion.confidence} />
+        )}
         {suggestion.auto_executed && (
           <span
             style={{
@@ -484,6 +591,7 @@ function SuggestionCard({
             {statusLabel[suggestion.status]}
           </span>
         )}
+        {impact && <ImpactBadge impact={impact} />}
         {suggestion.department_id && (
           <span
             style={{
@@ -536,41 +644,120 @@ function SuggestionCard({
         <ExecutionResultBadge raw={suggestion.execution_result} />
       )}
 
-      {showActions && (
-        <div style={{ display: "flex", gap: "6px", justifyContent: "flex-end" }}>
-          <button
-            onClick={onDismiss}
-            disabled={isActing}
-            style={{
-              padding: "4px 10px",
-              borderRadius: "6px",
-              border: "1px solid rgba(255,255,255,0.12)",
-              background: "transparent",
-              color: "#9ca3af",
-              fontSize: "0.75rem",
-              cursor: isActing ? "not-allowed" : "pointer",
-              opacity: isActing ? 0.5 : 1,
-            }}
-          >
-            Dismiss
-          </button>
-          <button
-            onClick={onAccept}
-            disabled={isActing}
-            style={{
-              padding: "4px 10px",
-              borderRadius: "6px",
-              border: "none",
-              background: "#3b82f6",
-              color: "#fff",
-              fontSize: "0.75rem",
-              cursor: isActing ? "not-allowed" : "pointer",
-              opacity: isActing ? 0.5 : 1,
-            }}
-          >
-            Accept
-          </button>
+      {suggestion.dismiss_reason && (
+        <div
+          style={{
+            fontSize: "0.75rem",
+            color: "#6b7280",
+            marginBottom: "8px",
+            fontStyle: "italic",
+          }}
+        >
+          Dismiss reason: {suggestion.dismiss_reason}
         </div>
+      )}
+
+      {showActions && (
+        <>
+          {showDismissInput && (
+            <div
+              style={{
+                display: "flex",
+                gap: "4px",
+                marginBottom: "6px",
+                alignItems: "center",
+              }}
+            >
+              <input
+                type="text"
+                placeholder="Reason (optional)"
+                value={dismissReason}
+                onChange={(e) => setDismissReason(e.target.value)}
+                style={{
+                  flex: 1,
+                  padding: "4px 8px",
+                  borderRadius: "6px",
+                  border: "1px solid rgba(255,255,255,0.12)",
+                  background: "rgba(255,255,255,0.06)",
+                  color: "var(--md-sys-color-on-surface, #e6e0e9)",
+                  fontSize: "0.75rem",
+                }}
+              />
+              <button
+                onClick={() => {
+                  onDismiss?.(dismissReason || undefined);
+                  setShowDismissInput(false);
+                  setDismissReason("");
+                }}
+                disabled={isActing}
+                style={{
+                  padding: "4px 10px",
+                  borderRadius: "6px",
+                  border: "none",
+                  background: "#6b7280",
+                  color: "#fff",
+                  fontSize: "0.75rem",
+                  cursor: isActing ? "not-allowed" : "pointer",
+                }}
+              >
+                Confirm
+              </button>
+              <button
+                onClick={() => {
+                  setShowDismissInput(false);
+                  setDismissReason("");
+                }}
+                style={{
+                  padding: "4px 8px",
+                  borderRadius: "6px",
+                  border: "1px solid rgba(255,255,255,0.12)",
+                  background: "transparent",
+                  color: "#9ca3af",
+                  fontSize: "0.75rem",
+                  cursor: "pointer",
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+          <div style={{ display: "flex", gap: "6px", justifyContent: "flex-end" }}>
+            {!showDismissInput && (
+              <button
+                onClick={() => setShowDismissInput(true)}
+                disabled={isActing}
+                style={{
+                  padding: "4px 10px",
+                  borderRadius: "6px",
+                  border: "1px solid rgba(255,255,255,0.12)",
+                  background: "transparent",
+                  color: "#9ca3af",
+                  fontSize: "0.75rem",
+                  cursor: isActing ? "not-allowed" : "pointer",
+                  opacity: isActing ? 0.5 : 1,
+                }}
+              >
+                Dismiss
+              </button>
+            )}
+            <button
+              onClick={onAccept}
+              disabled={isActing}
+              style={{
+                padding: "4px 10px",
+                borderRadius: "6px",
+                border: "none",
+                background: "#3b82f6",
+                color: "#fff",
+                fontSize: "0.75rem",
+                cursor: isActing ? "not-allowed" : "pointer",
+                opacity: isActing ? 0.5 : 1,
+              }}
+            >
+              Accept
+            </button>
+          </div>
+        </>
       )}
     </div>
   );

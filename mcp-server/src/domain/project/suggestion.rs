@@ -69,6 +69,10 @@ pub struct Suggestion {
     pub execution_result: Option<String>,
     #[serde(default)]
     pub auto_executed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismiss_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,6 +85,10 @@ pub struct SuggestionOutcome {
     pub execution_result: String,
     pub auto_executed: bool,
     pub resolved_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_snapshot: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -95,6 +103,20 @@ pub struct SuggestionStats {
     pub auto_execution_rate: f64,
     pub by_source: HashMap<String, u32>,
     pub by_priority: HashMap<String, u32>,
+    pub avg_confidence: f64,
+    pub avg_improvement_pct: f64,
+    pub impact_measured_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SuggestionImpact {
+    pub suggestion_id: String,
+    pub project_id: String,
+    pub action: SuggestedAction,
+    pub before_metrics: serde_json::Value,
+    pub after_metrics: serde_json::Value,
+    pub measured_at: DateTime<Utc>,
+    pub improvement_pct: f64,
 }
 
 impl std::fmt::Display for SuggestionSource {
@@ -146,6 +168,8 @@ mod tests {
             executed_at: None,
             execution_result: None,
             auto_executed: false,
+            confidence: Some(0.75),
+            dismiss_reason: None,
         };
 
         let json = serde_json::to_string(&suggestion).unwrap();

@@ -69,15 +69,17 @@ impl HealthChecker {
 
     pub async fn register_endpoint(&self, name: &str, endpoint: &str) {
         let mut statuses = self.statuses.write().await;
-        statuses.entry(name.to_string()).or_insert(ProviderHealthStatus {
-            name: name.to_string(),
-            endpoint: endpoint.to_string(),
-            is_healthy: false,
-            latency_ms: None,
-            available_models: vec![],
-            last_checked: Utc::now(),
-            error: Some("Not yet checked".to_string()),
-        });
+        statuses
+            .entry(name.to_string())
+            .or_insert(ProviderHealthStatus {
+                name: name.to_string(),
+                endpoint: endpoint.to_string(),
+                is_healthy: false,
+                latency_ms: None,
+                available_models: vec![],
+                last_checked: Utc::now(),
+                error: Some("Not yet checked".to_string()),
+            });
     }
 
     pub async fn check_endpoint(&self, name: &str, endpoint: &str) -> ProviderHealthStatus {
@@ -282,10 +284,7 @@ impl HealthChecker {
         } else if *count >= 3 {
             states.insert(name.to_string(), CircuitState::Open);
             let mut disabled = self.disabled_until.write().await;
-            disabled.insert(
-                name.to_string(),
-                Utc::now() + chrono::Duration::minutes(5),
-            );
+            disabled.insert(name.to_string(), Utc::now() + chrono::Duration::minutes(5));
         }
     }
 
@@ -387,9 +386,7 @@ mod tests {
     #[tokio::test]
     async fn check_unreachable_endpoint() {
         let checker = HealthChecker::new();
-        let status = checker
-            .check_endpoint("bad", "http://127.0.0.1:1")
-            .await;
+        let status = checker.check_endpoint("bad", "http://127.0.0.1:1").await;
         assert!(!status.is_healthy);
         assert!(status.error.is_some());
     }
@@ -403,7 +400,9 @@ mod tests {
     #[tokio::test]
     async fn circuit_breaker_opens_after_3_failures() {
         let checker = HealthChecker::new();
-        checker.register_endpoint("test", "http://localhost:9999").await;
+        checker
+            .register_endpoint("test", "http://localhost:9999")
+            .await;
 
         assert!(!checker.is_circuit_open("test").await);
 
@@ -420,7 +419,9 @@ mod tests {
     #[tokio::test]
     async fn circuit_breaker_resets_on_success() {
         let checker = HealthChecker::new();
-        checker.register_endpoint("test", "http://localhost:9999").await;
+        checker
+            .register_endpoint("test", "http://localhost:9999")
+            .await;
 
         // Open the circuit
         for _ in 0..3 {
@@ -436,7 +437,9 @@ mod tests {
     #[tokio::test]
     async fn circuit_breaker_half_open_recovery() {
         let checker = HealthChecker::new();
-        checker.register_endpoint("test", "http://localhost:9999").await;
+        checker
+            .register_endpoint("test", "http://localhost:9999")
+            .await;
 
         // Open the circuit
         for _ in 0..3 {
@@ -447,7 +450,10 @@ mod tests {
         // Simulate disabled window expiry by clearing it
         {
             let mut disabled = checker.disabled_until.write().await;
-            disabled.insert("test".to_string(), Utc::now() - chrono::Duration::seconds(1));
+            disabled.insert(
+                "test".to_string(),
+                Utc::now() - chrono::Duration::seconds(1),
+            );
         }
 
         // Circuit should transition to HalfOpen and allow probe
@@ -469,7 +475,9 @@ mod tests {
     #[tokio::test]
     async fn circuit_breaker_half_open_failure_backoff() {
         let checker = HealthChecker::new();
-        checker.register_endpoint("test", "http://localhost:9999").await;
+        checker
+            .register_endpoint("test", "http://localhost:9999")
+            .await;
 
         // Open the circuit
         for _ in 0..3 {
@@ -497,7 +505,9 @@ mod tests {
     #[tokio::test]
     async fn manual_reset_circuit() {
         let checker = HealthChecker::new();
-        checker.register_endpoint("test", "http://localhost:9999").await;
+        checker
+            .register_endpoint("test", "http://localhost:9999")
+            .await;
 
         for _ in 0..3 {
             checker.record_failure("test").await;
@@ -515,8 +525,12 @@ mod tests {
     #[tokio::test]
     async fn get_circuit_statuses_returns_all() {
         let checker = HealthChecker::new();
-        checker.register_endpoint("provider-a", "http://a:1234").await;
-        checker.register_endpoint("provider-b", "http://b:1234").await;
+        checker
+            .register_endpoint("provider-a", "http://a:1234")
+            .await;
+        checker
+            .register_endpoint("provider-b", "http://b:1234")
+            .await;
 
         checker.record_failure("provider-a").await;
         checker.record_failure("provider-a").await;
@@ -525,12 +539,18 @@ mod tests {
         let statuses = checker.get_circuit_statuses().await;
         assert_eq!(statuses.len(), 2);
 
-        let a = statuses.iter().find(|s| s.provider_name == "provider-a").unwrap();
+        let a = statuses
+            .iter()
+            .find(|s| s.provider_name == "provider-a")
+            .unwrap();
         assert!(a.is_circuit_open);
         assert_eq!(a.consecutive_failures, 3);
         assert_eq!(a.state, CircuitState::Open);
 
-        let b = statuses.iter().find(|s| s.provider_name == "provider-b").unwrap();
+        let b = statuses
+            .iter()
+            .find(|s| s.provider_name == "provider-b")
+            .unwrap();
         assert!(!b.is_circuit_open);
         assert_eq!(b.consecutive_failures, 0);
         assert_eq!(b.state, CircuitState::Closed);

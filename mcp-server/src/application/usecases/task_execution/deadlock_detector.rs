@@ -79,10 +79,8 @@ fn dfs_cycle<'a>(
             } else if on_stack.contains(neighbor) {
                 // Found a cycle: extract it from the stack
                 let cycle_start = stack.iter().position(|&n| n == neighbor).unwrap_or(0);
-                let cycle: Vec<String> = stack[cycle_start..]
-                    .iter()
-                    .map(|s| s.to_string())
-                    .collect();
+                let cycle: Vec<String> =
+                    stack[cycle_start..].iter().map(|s| s.to_string()).collect();
                 if cycle.len() >= 2 {
                     cycles.push(cycle);
                 }
@@ -128,7 +126,11 @@ mod tests {
             category: None,
             depends_on: deps.iter().map(|s| s.to_string()).collect(),
             blocked_reason: None,
-            blocked_at: if deps.is_empty() { None } else { Some(Utc::now()) },
+            blocked_at: if deps.is_empty() {
+                None
+            } else {
+                Some(Utc::now())
+            },
             block_timeout_minutes: 60,
         }
     }
@@ -147,10 +149,7 @@ mod tests {
 
     #[test]
     fn detects_simple_cycle() {
-        let tasks = vec![
-            make_task("t1", vec!["t2"]),
-            make_task("t2", vec!["t1"]),
-        ];
+        let tasks = vec![make_task("t1", vec!["t2"]), make_task("t2", vec!["t1"])];
         let report = detect_deadlocks(&tasks);
         assert!(!report.cycles.is_empty(), "should detect t1<->t2 cycle");
     }

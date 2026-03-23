@@ -149,9 +149,12 @@ impl TaskExecutor {
 
             // Shared state for the streaming callback
             let collected_lines = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
-            let collected_trajectory = Arc::new(tokio::sync::Mutex::new(Vec::<TrajectoryEvent>::new()));
+            let collected_trajectory =
+                Arc::new(tokio::sync::Mutex::new(Vec::<TrajectoryEvent>::new()));
             let total_bytes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let last_activity = Arc::new(tokio::sync::Mutex::new(Instant::now() - Duration::from_secs(ACTIVITY_INTERVAL_SECS)));
+            let last_activity = Arc::new(tokio::sync::Mutex::new(
+                Instant::now() - Duration::from_secs(ACTIVITY_INTERVAL_SECS),
+            ));
 
             let cl = collected_lines.clone();
             let ct = collected_trajectory.clone();
@@ -220,7 +223,11 @@ impl TaskExecutor {
 
             let workdir_str = dept.workdir.to_string_lossy().to_string();
             let timeout_sec = dept.settings.execution_timeout_sec;
-            let timeout_secs = if timeout_sec > 0 { timeout_sec } else { DEFAULT_TIMEOUT_SEC };
+            let timeout_secs = if timeout_sec > 0 {
+                timeout_sec
+            } else {
+                DEFAULT_TIMEOUT_SEC
+            };
 
             let exec_future = prov.execute_streaming(
                 &task_prompt,
@@ -292,7 +299,8 @@ impl TaskExecutor {
                 let mut lines: Vec<String> = Vec::new();
                 let mut trajectory: Vec<TrajectoryEvent> = Vec::new();
                 let mut total_bytes: usize = 0;
-                let mut last_activity = Instant::now() - Duration::from_secs(ACTIVITY_INTERVAL_SECS);
+                let mut last_activity =
+                    Instant::now() - Duration::from_secs(ACTIVITY_INTERVAL_SECS);
                 loop {
                     match reader.next_line().await {
                         Ok(Some(line)) => {

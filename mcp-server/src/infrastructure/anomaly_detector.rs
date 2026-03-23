@@ -15,10 +15,7 @@ use crate::domain::project::episode::Episode;
 // ---------------------------------------------------------------------------
 
 fn alerts_dir(base_dir: &std::path::Path, project_id: &str) -> PathBuf {
-    base_dir
-        .join("projects")
-        .join(project_id)
-        .join("alerts")
+    base_dir.join("projects").join(project_id).join("alerts")
 }
 
 fn alerts_file(base_dir: &std::path::Path, project_id: &str) -> PathBuf {
@@ -195,11 +192,7 @@ fn detect_failure_rate_spike(
     }
 }
 
-fn detect_duration_anomaly(
-    project_id: &str,
-    episodes: &[Episode],
-    alerts: &mut Vec<ProjectAlert>,
-) {
+fn detect_duration_anomaly(project_id: &str, episodes: &[Episode], alerts: &mut Vec<ProjectAlert>) {
     use std::collections::HashMap;
 
     let mut category_durations: HashMap<String, Vec<u64>> = HashMap::new();
@@ -425,7 +418,8 @@ mod tests {
         episodes.extend((0..3).map(|_| make_episode("d1", "a1", true, 10, None)));
         episodes.extend((0..10).map(|_| make_episode("d2", "a2", true, 10, None)));
 
-        let alerts = detect_anomalies(&PathBuf::from("/tmp"), "p1", &depts, &episodes, None, 0.0).await;
+        let alerts =
+            detect_anomalies(&PathBuf::from("/tmp"), "p1", &depts, &episodes, None, 0.0).await;
         assert!(
             alerts
                 .iter()
@@ -441,7 +435,8 @@ mod tests {
             .collect();
         episodes.extend((0..5).map(|_| make_episode("d1", "bad", false, 10, None)));
 
-        let alerts = detect_anomalies(&PathBuf::from("/tmp"), "p1", &depts, &episodes, None, 0.0).await;
+        let alerts =
+            detect_anomalies(&PathBuf::from("/tmp"), "p1", &depts, &episodes, None, 0.0).await;
         assert!(
             alerts
                 .iter()
@@ -456,7 +451,8 @@ mod tests {
             .map(|_| make_episode("d1", "a1", true, 10, Some("build")))
             .collect();
 
-        let alerts = detect_anomalies(&PathBuf::from("/tmp"), "p1", &depts, &episodes, None, 0.0).await;
+        let alerts =
+            detect_anomalies(&PathBuf::from("/tmp"), "p1", &depts, &episodes, None, 0.0).await;
         assert!(alerts.is_empty());
     }
 

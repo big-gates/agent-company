@@ -9,17 +9,22 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::adapters::outbound::persistence::{
-    agent_store::AgentStore, department_store::DepartmentStore,
-    project_store::ProjectStore, suggestion_store::SuggestionStore,
-    task_store::TaskStore,
+    agent_store::AgentStore, department_store::DepartmentStore, project_store::ProjectStore,
+    suggestion_store::SuggestionStore, task_store::TaskStore,
 };
 use crate::domain::project::alert::{AlertSeverity, AlertType, ProjectAlert};
 use crate::domain::project::episode::{InsightType, LearningInsight};
 use crate::domain::project::suggestion::*;
 use crate::domain::project::task::{Task, TaskPriority, TaskStatus};
-use crate::infrastructure::autonomy_audit::{self, AutonomyDecision, AutonomyDecisionType, AutonomyOutcome};
+use crate::infrastructure::autonomy_audit::{
+    self, AutonomyDecision, AutonomyDecisionType, AutonomyOutcome,
+};
 use crate::infrastructure::monitoring_service::{MonitoringService, PerformanceAnalysis};
 use crate::infrastructure::routing_audit::{self, CandidateScore, RoutingDecision, RoutingReason};
+
+fn clamp_confidence(v: f64) -> f64 {
+    v.clamp(0.0, 1.0)
+}
 
 pub struct SuggestionService {
     store: SuggestionStore,
@@ -38,6 +43,10 @@ impl SuggestionService {
             ws_tx,
             monitoring,
         }
+    }
+
+    pub fn base_dir(&self) -> &PathBuf {
+        self.store.base_dir()
     }
 
     pub async fn list_pending(&self, project_id: &str) -> Result<Vec<Suggestion>> {
@@ -70,22 +79,25 @@ impl SuggestionService {
         suggestion.status = SuggestionStatus::Accepted;
         suggestion.resolved_at = Some(Utc::now());
 
-        let exec_result = match self.execute_suggestion_action(&mut suggestion).await {
-            Ok(result) => {
-                info!(suggestion_id, %result, "suggestion executed");
-                result
-            }
-            Err(e) => {
-                warn!(suggestion_id, error = %e, "suggestion execution failed");
-                let fail_msg = format!("execution_failed: {e}");
-                suggestion.execution_result = Some(fail_msg.clone());
-                suggestion.executed_at = Some(Utc::now());
-                fail_msg
-            }
-        };
+        let (exec_result, before_snapshot) =
+            match self.execute_suggestion_action(&mut suggestion).await {
+                Ok((result, snapshot)) => {
+                    info!(suggestion_id, %result, "suggestion executed");
+                    (result, Some(snapshot))
+                }
+                Err(e) => {
+                    warn!(suggestion_id, error = %e, "suggestion execution failed");
+                    let fail_msg = format!("execution_failed: {e}");
+                    suggestion.execution_result = Some(fail_msg.clone());
+                    suggestion.executed_at = Some(Utc::now());
+                    (fail_msg, None)
+                }
+            };
 
         self.store.save_suggestion(&suggestion).await?;
-        let _ = self.record_suggestion_outcome(&suggestion, &exec_result).await;
+        let _ = self
+            .record_suggestion_outcome(&suggestion, &exec_result, before_snapshot)
+            .await;
         info!(suggestion_id, "suggestion accepted");
         Ok(suggestion)
     }
@@ -94,6 +106,7 @@ impl SuggestionService {
         &self,
         project_id: &str,
         suggestion_id: &str,
+        reason: Option<String>,
     ) -> Result<Suggestion> {
         let Some(mut suggestion) = self.store.get_suggestion(project_id, suggestion_id).await?
         else {
@@ -107,7 +120,11 @@ impl SuggestionService {
         }
         suggestion.status = SuggestionStatus::Dismissed;
         suggestion.resolved_at = Some(Utc::now());
+        suggestion.dismiss_reason = reason;
         self.store.save_suggestion(&suggestion).await?;
+        let _ = self
+            .record_suggestion_outcome(&suggestion, "dismissed", None)
+            .await;
         info!(suggestion_id, "suggestion dismissed");
         Ok(suggestion)
     }
@@ -121,9 +138,7 @@ impl SuggestionService {
         let mut count = 0u32;
         for alert in alerts {
             let (category, action) = match alert.alert_type {
-                AlertType::FailureRateSpike => {
-                    ("failure_rate", SuggestedAction::InvestigateAgent)
-                }
+                AlertType::FailureRateSpike => ("failure_rate", SuggestedAction::InvestigateAgent),
                 AlertType::DurationAnomaly => ("duration_anomaly", SuggestedAction::ReviewConfig),
                 AlertType::BudgetBurnRate => ("budget_burn_rate", SuggestedAction::ReviewConfig),
                 AlertType::AgentDegradation => {
@@ -137,10 +152,13 @@ impl SuggestionService {
                 AlertSeverity::Info => SuggestionPriority::Medium,
             };
 
-            let dept_suffix = alert
-                .department_id
-                .as_deref()
-                .unwrap_or(project_id);
+            let confidence = match alert.severity {
+                AlertSeverity::Critical => 0.9,
+                AlertSeverity::Warning => 0.7,
+                AlertSeverity::Info => 0.4,
+            };
+
+            let dept_suffix = alert.department_id.as_deref().unwrap_or(project_id);
             let dedup_key = format!("anomaly_detection:{category}:{dept_suffix}");
 
             let suggestion = Suggestion {
@@ -165,6 +183,8 @@ impl SuggestionService {
                 executed_at: None,
                 execution_result: None,
                 auto_executed: false,
+                confidence: Some(confidence),
+                dismiss_reason: None,
             };
 
             if self.create_if_not_duplicate(suggestion).await? {
@@ -194,6 +214,10 @@ impl SuggestionService {
                 SuggestionPriority::Medium
             };
 
+            let confidence = clamp_confidence(
+                ((1.0 - weak.success_rate) * (weak.failure_count as f64 / 50.0).min(1.0)).max(0.3),
+            );
+
             let dedup_key = format!(
                 "performance_analysis:weak_spot:{}:{}",
                 weak.category, weak.model
@@ -204,10 +228,7 @@ impl SuggestionService {
                 project_id: project_id.to_string(),
                 source: SuggestionSource::PerformanceAnalysis,
                 category: "weak_spot".to_string(),
-                title: format!(
-                    "Low success rate for {} on {}",
-                    weak.category, weak.model
-                ),
+                title: format!("Low success rate for {} on {}", weak.category, weak.model),
                 description: format!(
                     "Category '{}' with model '{}' has {:.0}% success rate ({} failures). Top errors: {}",
                     weak.category,
@@ -232,6 +253,8 @@ impl SuggestionService {
                 executed_at: None,
                 execution_result: None,
                 auto_executed: false,
+                confidence: Some(confidence),
+                dismiss_reason: None,
             };
 
             if self.create_if_not_duplicate(suggestion).await? {
@@ -257,6 +280,16 @@ impl SuggestionService {
                     (SuggestedAction::ReviewConfig, SuggestionPriority::Medium)
                 }
                 _ => (SuggestedAction::ReviewConfig, SuggestionPriority::Low),
+            };
+
+            let confidence = if insight.evidence_count >= 20 {
+                0.9
+            } else if insight.evidence_count >= 10 {
+                0.7
+            } else if insight.evidence_count >= 5 {
+                0.5
+            } else {
+                0.3
             };
 
             let dedup_key = format!(
@@ -290,6 +323,8 @@ impl SuggestionService {
                 executed_at: None,
                 execution_result: None,
                 auto_executed: false,
+                confidence: Some(confidence),
+                dismiss_reason: None,
             };
 
             if self.create_if_not_duplicate(suggestion).await? {
@@ -300,11 +335,7 @@ impl SuggestionService {
     }
 
     /// Generate suggestions for tasks that have been pending too long.
-    pub async fn generate_from_stale_tasks(
-        &self,
-        project_id: &str,
-        tasks: &[Task],
-    ) -> Result<u32> {
+    pub async fn generate_from_stale_tasks(&self, project_id: &str, tasks: &[Task]) -> Result<u32> {
         let mut count = 0u32;
         let one_hour_ago = Utc::now() - Duration::hours(1);
 
@@ -315,6 +346,9 @@ impl SuggestionService {
             if task.created_at >= one_hour_ago {
                 continue;
             }
+
+            let hours_overdue = (Utc::now() - task.created_at).num_minutes() as f64 / 60.0 - 1.0;
+            let confidence = clamp_confidence((hours_overdue / 5.0).max(0.3));
 
             let dedup_key = format!("stale_task:pending:{}", task.id);
 
@@ -343,6 +377,8 @@ impl SuggestionService {
                 executed_at: None,
                 execution_result: None,
                 auto_executed: false,
+                confidence: Some(confidence),
+                dismiss_reason: None,
             };
 
             if self.create_if_not_duplicate(suggestion).await? {
@@ -377,8 +413,23 @@ impl SuggestionService {
     // Execution engine
     // -----------------------------------------------------------------------
 
+    /// Capture before-snapshot for impact tracking.
+    fn capture_before_snapshot(&self, suggestion: &Suggestion) -> serde_json::Value {
+        serde_json::json!({
+            "action": format!("{:?}", suggestion.suggested_action),
+            "category": suggestion.category,
+            "department_id": suggestion.department_id,
+            "captured_at": Utc::now().to_rfc3339(),
+        })
+    }
+
     /// Execute the action associated with a suggestion. Updates executed_at and execution_result.
-    async fn execute_suggestion_action(&self, suggestion: &mut Suggestion) -> Result<String> {
+    /// Returns (result_string, before_snapshot) for impact tracking.
+    async fn execute_suggestion_action(
+        &self,
+        suggestion: &mut Suggestion,
+    ) -> Result<(String, serde_json::Value)> {
+        let before_snapshot = self.capture_before_snapshot(suggestion);
         let result = match suggestion.suggested_action {
             SuggestedAction::CreateTask => self.execute_create_task(suggestion).await?,
             SuggestedAction::InvestigateAgent => self.execute_investigate_agent(suggestion).await?,
@@ -389,7 +440,7 @@ impl SuggestionService {
 
         suggestion.executed_at = Some(Utc::now());
         suggestion.execution_result = Some(result.clone());
-        Ok(result)
+        Ok((result, before_snapshot))
     }
 
     async fn execute_create_task(&self, suggestion: &Suggestion) -> Result<String> {
@@ -614,11 +665,7 @@ impl SuggestionService {
     }
 
     /// Auto-execute all eligible pending suggestions for a project.
-    pub async fn auto_execute_eligible(
-        &self,
-        project_id: &str,
-        autonomy_level: u8,
-    ) -> Result<u32> {
+    pub async fn auto_execute_eligible(&self, project_id: &str, autonomy_level: u8) -> Result<u32> {
         let pending = self.store.list_pending(project_id).await?;
         let mut count = 0u32;
 
@@ -631,14 +678,15 @@ impl SuggestionService {
             s.auto_executed = true;
             s.resolved_at = Some(Utc::now());
 
-            let exec_result = match self.execute_suggestion_action(&mut s).await {
-                Ok(result) => {
+            let (exec_result, before_snapshot) = match self.execute_suggestion_action(&mut s).await
+            {
+                Ok((result, snapshot)) => {
                     info!(
                         suggestion_id = %s.id,
                         %result,
                         "auto-executed suggestion"
                     );
-                    result
+                    (result, Some(snapshot))
                 }
                 Err(e) => {
                     warn!(
@@ -648,12 +696,14 @@ impl SuggestionService {
                     );
                     s.execution_result = Some(format!("execution_failed: {e}"));
                     s.executed_at = Some(Utc::now());
-                    format!("execution_failed: {e}")
+                    (format!("execution_failed: {e}"), None)
                 }
             };
 
             self.store.save_suggestion(&s).await?;
-            let _ = self.record_suggestion_outcome(&s, &exec_result).await;
+            let _ = self
+                .record_suggestion_outcome(&s, &exec_result, before_snapshot)
+                .await;
 
             // Record autonomy audit
             let decision = AutonomyDecision {
@@ -669,12 +719,8 @@ impl SuggestionService {
                 autonomy_level,
                 outcome: AutonomyOutcome::Success,
             };
-            let _ = autonomy_audit::record_decision(
-                self.store.base_dir(),
-                project_id,
-                &decision,
-            )
-            .await;
+            let _ =
+                autonomy_audit::record_decision(self.store.base_dir(), project_id, &decision).await;
 
             let ws_msg = serde_json::json!({
                 "type": "suggestion:auto_executed",
@@ -854,6 +900,7 @@ impl SuggestionService {
         &self,
         suggestion: &Suggestion,
         execution_result: &str,
+        before_snapshot: Option<serde_json::Value>,
     ) -> Result<()> {
         let outcome = SuggestionOutcome {
             suggestion_id: suggestion.id.clone(),
@@ -864,6 +911,8 @@ impl SuggestionService {
             execution_result: execution_result.to_string(),
             auto_executed: suggestion.auto_executed,
             resolved_at: suggestion.resolved_at.unwrap_or_else(Utc::now),
+            confidence: suggestion.confidence,
+            before_snapshot,
         };
 
         let base_dir = self.store.base_dir();
@@ -896,6 +945,8 @@ impl SuggestionService {
         let mut expired = 0u32;
         let mut by_source = std::collections::HashMap::<String, u32>::new();
         let mut by_priority = std::collections::HashMap::<String, u32>::new();
+        let mut confidence_sum = 0.0f64;
+        let mut confidence_count = 0u32;
 
         for s in &all {
             match s.status {
@@ -907,6 +958,10 @@ impl SuggestionService {
             }
             *by_source.entry(format!("{}", s.source)).or_default() += 1;
             *by_priority.entry(format!("{}", s.priority)).or_default() += 1;
+            if let Some(c) = s.confidence {
+                confidence_sum += c;
+                confidence_count += 1;
+            }
         }
 
         let total = all.len() as u32;
@@ -922,6 +977,20 @@ impl SuggestionService {
         } else {
             0.0
         };
+        let avg_confidence = if confidence_count > 0 {
+            confidence_sum / confidence_count as f64
+        } else {
+            0.0
+        };
+
+        // Read impacts for avg_improvement_pct
+        let impacts = self.read_impacts(project_id).await;
+        let impact_measured_count = impacts.len() as u32;
+        let avg_improvement_pct = if impacts.is_empty() {
+            0.0
+        } else {
+            impacts.iter().map(|i| i.improvement_pct).sum::<f64>() / impacts.len() as f64
+        };
 
         Ok(SuggestionStats {
             total,
@@ -934,7 +1003,33 @@ impl SuggestionService {
             auto_execution_rate,
             by_source,
             by_priority,
+            avg_confidence,
+            avg_improvement_pct,
+            impact_measured_count,
         })
+    }
+
+    /// Read impacts from JSONL file.
+    async fn read_impacts(&self, project_id: &str) -> Vec<SuggestionImpact> {
+        let path = self
+            .store
+            .base_dir()
+            .join("projects")
+            .join(project_id)
+            .join("suggestion-outcomes")
+            .join("impacts.jsonl");
+        let Ok(content) = tokio::fs::read_to_string(&path).await else {
+            return Vec::new();
+        };
+        content
+            .lines()
+            .filter_map(|line| serde_json::from_str::<SuggestionImpact>(line).ok())
+            .collect()
+    }
+
+    /// Public accessor for impacts (used by routes).
+    pub async fn list_impacts(&self, project_id: &str) -> Vec<SuggestionImpact> {
+        self.read_impacts(project_id).await
     }
 
     /// Create a suggestion only if no pending duplicate (by dedup_key) exists.

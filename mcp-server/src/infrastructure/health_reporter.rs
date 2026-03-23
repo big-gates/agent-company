@@ -140,9 +140,10 @@ pub async fn generate_report(
     // Top agents by success rate (min 3 tasks)
     let mut agent_stats: HashMap<String, (u32, u32, String)> = HashMap::new(); // (success, total, dept)
     for ep in episodes {
-        let entry = agent_stats
-            .entry(ep.agent_id.clone())
-            .or_insert((0, 0, ep.department_id.clone()));
+        let entry =
+            agent_stats
+                .entry(ep.agent_id.clone())
+                .or_insert((0, 0, ep.department_id.clone()));
         if ep.outcome.is_success() {
             entry.0 += 1;
         }
@@ -159,7 +160,11 @@ pub async fn generate_report(
             total_tasks: *total,
         })
         .collect();
-    top_agents.sort_by(|a, b| b.success_rate.partial_cmp(&a.success_rate).unwrap_or(std::cmp::Ordering::Equal));
+    top_agents.sort_by(|a, b| {
+        b.success_rate
+            .partial_cmp(&a.success_rate)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     top_agents.truncate(5);
 
     // Problematic categories
@@ -229,8 +234,10 @@ pub async fn generate_report(
         ));
     }
     if trends.duration_direction == "down" {
-        recommendations
-            .push("Task durations are increasing. Check for resource contention or complexity growth.".into());
+        recommendations.push(
+            "Task durations are increasing. Check for resource contention or complexity growth."
+                .into(),
+        );
     }
 
     let report = HealthReport {

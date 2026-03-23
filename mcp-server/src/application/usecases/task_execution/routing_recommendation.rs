@@ -86,10 +86,16 @@ pub fn generate_recommendations(
         let quality_delta = shadow_avg_quality - (1.0 - shadow_avg_quality);
 
         // Latency stats
-        let primary_avg_latency =
-            group.iter().map(|r| r.primary_duration_ms as f64).sum::<f64>() / sample_count as f64;
-        let shadow_avg_latency =
-            group.iter().map(|r| r.shadow_duration_ms as f64).sum::<f64>() / sample_count as f64;
+        let primary_avg_latency = group
+            .iter()
+            .map(|r| r.primary_duration_ms as f64)
+            .sum::<f64>()
+            / sample_count as f64;
+        let shadow_avg_latency = group
+            .iter()
+            .map(|r| r.shadow_duration_ms as f64)
+            .sum::<f64>()
+            / sample_count as f64;
 
         if win_rate < 0.6 || quality_delta < 0.05 {
             continue;
@@ -124,7 +130,11 @@ pub fn generate_recommendations(
         });
     }
 
-    recommendations.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap_or(std::cmp::Ordering::Equal));
+    recommendations.sort_by(|a, b| {
+        b.confidence
+            .partial_cmp(&a.confidence)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     recommendations
 }
 
@@ -427,7 +437,9 @@ mod tests {
             created_at: Utc::now(),
         }];
 
-        save_recommendations(base, project_id, &recs).await.expect("save");
+        save_recommendations(base, project_id, &recs)
+            .await
+            .expect("save");
         let loaded = read_recommendations(base, project_id).await.expect("load");
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].id, "rec-1");
@@ -458,16 +470,14 @@ mod tests {
             created_at: Utc::now(),
         }];
 
-        save_recommendations(base, project_id, &recs).await.expect("save");
+        save_recommendations(base, project_id, &recs)
+            .await
+            .expect("save");
 
-        let updated = update_recommendation_status(
-            base,
-            project_id,
-            "rec-1",
-            RecommendationStatus::Applied,
-        )
-        .await
-        .expect("update");
+        let updated =
+            update_recommendation_status(base, project_id, "rec-1", RecommendationStatus::Applied)
+                .await
+                .expect("update");
         assert!(updated.is_some());
         assert_eq!(updated.unwrap().status, RecommendationStatus::Applied);
 
@@ -491,13 +501,17 @@ mod tests {
             quality_before: 0.7,
         };
 
-        save_applied_record(base, project_id, &record).await.expect("save");
+        save_applied_record(base, project_id, &record)
+            .await
+            .expect("save");
         let records = read_applied_records(base, project_id).await.expect("read");
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].recommendation_id, "rec-1");
         assert!(records[0].reverted_at.is_none());
 
-        let reverted = mark_reverted(base, project_id, "rec-1").await.expect("revert");
+        let reverted = mark_reverted(base, project_id, "rec-1")
+            .await
+            .expect("revert");
         assert!(reverted.is_some());
         let records = read_applied_records(base, project_id).await.expect("read");
         assert!(records[0].reverted_at.is_some());

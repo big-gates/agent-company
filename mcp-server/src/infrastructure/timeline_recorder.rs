@@ -161,7 +161,9 @@ mod tests {
                 detail: format!("Event {i}"),
                 metadata: None,
             };
-            record_event(tmp.path(), "p", "d", "t", &event).await.unwrap();
+            record_event(tmp.path(), "p", "d", "t", &event)
+                .await
+                .unwrap();
         }
         let events = read_timeline(tmp.path(), "p", "d", "t", 3).await.unwrap();
         assert_eq!(events.len(), 3);

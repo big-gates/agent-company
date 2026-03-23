@@ -619,9 +619,7 @@ impl LearningService {
 
         // F-4: Auto-generate insights from rejection patterns
         if !patch_accepted {
-            let _ = self
-                .generate_feedback_insights(project_id, dept_id)
-                .await;
+            let _ = self.generate_feedback_insights(project_id, dept_id).await;
         }
 
         Ok(episode)
@@ -629,11 +627,7 @@ impl LearningService {
 
     /// Analyze rejected episodes and auto-generate FailurePattern insights
     /// when 3+ rejections share a common category.
-    async fn generate_feedback_insights(
-        &self,
-        project_id: &str,
-        dept_id: &str,
-    ) -> Result<()> {
+    async fn generate_feedback_insights(&self, project_id: &str, dept_id: &str) -> Result<()> {
         let episodes = self.store.list_episodes(project_id, dept_id).await?;
         let rejected: Vec<_> = episodes
             .iter()
@@ -735,7 +729,9 @@ impl LearningService {
             for conv in &memory.conventions {
                 // Check if any changed file matches a known failure pattern
                 for f in files_changed {
-                    if conv.description.contains("fail") && (conv.pattern == *f || f.contains(&conv.pattern)) {
+                    if conv.description.contains("fail")
+                        && (conv.pattern == *f || f.contains(&conv.pattern))
+                    {
                         approach_parts.push(format!(
                             "File '{}' has known issues: {}. Try a different approach.",
                             f, conv.description
@@ -762,9 +758,15 @@ impl LearningService {
                 let desc_lower = insight.description.to_lowercase();
                 let error_lower = previous_error.to_lowercase();
                 let task_lower = task_description.to_lowercase();
-                if files_changed.iter().any(|f| desc_lower.contains(&f.to_lowercase()))
-                    || error_lower.split_whitespace().any(|w| w.len() > 3 && desc_lower.contains(w))
-                    || task_lower.split_whitespace().any(|w| w.len() > 4 && desc_lower.contains(w))
+                if files_changed
+                    .iter()
+                    .any(|f| desc_lower.contains(&f.to_lowercase()))
+                    || error_lower
+                        .split_whitespace()
+                        .any(|w| w.len() > 3 && desc_lower.contains(w))
+                    || task_lower
+                        .split_whitespace()
+                        .any(|w| w.len() > 4 && desc_lower.contains(w))
                 {
                     relevant_insights.push(insight.description.clone());
                 }
@@ -772,12 +774,17 @@ impl LearningService {
         }
 
         // Check episodes for retry count pattern — if agent has failed before, suggest model change
-        if let Ok(episodes) = self.store.list_agent_episodes(project_id, dept_id, agent_id).await {
+        if let Ok(episodes) = self
+            .store
+            .list_agent_episodes(project_id, dept_id, agent_id)
+            .await
+        {
             let recent_failures = episodes.iter().filter(|e| !e.outcome.is_success()).count();
             if recent_failures >= 2 {
                 suggest_model_change = true;
                 approach_parts.push(
-                    "Multiple recent failures detected. Consider using a more capable model.".into(),
+                    "Multiple recent failures detected. Consider using a more capable model."
+                        .into(),
                 );
             }
         }
@@ -855,11 +862,19 @@ impl LearningService {
             .filter(|(cat, _)| total_tasks_by_category.get(*cat).copied().unwrap_or(0) >= 2)
             .collect();
         rate_sorted.sort_by(|a, b| b.1.partial_cmp(a.1).unwrap_or(std::cmp::Ordering::Equal));
-        let strengths: Vec<String> = rate_sorted.iter().take(3).map(|(c, _)| c.to_string()).collect();
+        let strengths: Vec<String> = rate_sorted
+            .iter()
+            .take(3)
+            .map(|(c, _)| c.to_string())
+            .collect();
 
         // Weaknesses: bottom 3 by success rate (min 2 tasks)
         rate_sorted.reverse();
-        let weaknesses: Vec<String> = rate_sorted.iter().take(3).map(|(c, _)| c.to_string()).collect();
+        let weaknesses: Vec<String> = rate_sorted
+            .iter()
+            .take(3)
+            .map(|(c, _)| c.to_string())
+            .collect();
 
         let total_success = episodes.iter().filter(|e| e.outcome.is_success()).count();
         let overall_success_rate = if episodes.is_empty() {
@@ -912,7 +927,10 @@ impl LearningService {
             .unwrap_or_default();
         let mut profiles = HashMap::new();
         for agent in &agents {
-            if let Ok(profile) = self.build_agent_profile(project_id, dept_id, &agent.id).await {
+            if let Ok(profile) = self
+                .build_agent_profile(project_id, dept_id, &agent.id)
+                .await
+            {
                 profiles.insert(agent.id.clone(), profile);
             }
         }
@@ -920,10 +938,7 @@ impl LearningService {
     }
 
     /// Compute routing feedback from episode data across a project.
-    pub async fn compute_routing_feedback(
-        &self,
-        project_id: &str,
-    ) -> Result<RoutingFeedback> {
+    pub async fn compute_routing_feedback(&self, project_id: &str) -> Result<RoutingFeedback> {
         let all_episodes = self
             .store
             .list_all_project_episodes(project_id)

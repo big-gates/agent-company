@@ -27,11 +27,7 @@ pub struct RoutingOptimizer;
 impl RoutingOptimizer {
     /// Compute a weighted score for a model profile.
     /// Higher is better. quality_weight = 1.0 - cost_weight - latency_weight.
-    pub fn score_model(
-        profile: &ModelProfile,
-        cost_weight: f64,
-        latency_weight: f64,
-    ) -> f64 {
+    pub fn score_model(profile: &ModelProfile, cost_weight: f64, latency_weight: f64) -> f64 {
         let quality_weight = (1.0 - cost_weight - latency_weight).max(0.0);
         // Normalize: cost and latency are "lower is better", quality is "higher is better"
         // Use inverse for cost/latency (avoid div-by-zero)
@@ -135,7 +131,10 @@ mod tests {
         // With high cost weight, cheap model should score higher
         let cheap_score = RoutingOptimizer::score_model(&cheap, 0.8, 0.1);
         let expensive_score = RoutingOptimizer::score_model(&expensive, 0.8, 0.1);
-        assert!(cheap_score > expensive_score, "cheap={cheap_score} should > expensive={expensive_score}");
+        assert!(
+            cheap_score > expensive_score,
+            "cheap={cheap_score} should > expensive={expensive_score}"
+        );
     }
 
     #[test]

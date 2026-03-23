@@ -62,9 +62,15 @@ mod tests {
             updated_at: Some(Utc::now()),
             ..Default::default()
         };
-        profile.success_rate_by_category.insert("backend".into(), 0.95);
-        profile.success_rate_by_category.insert("frontend".into(), 0.60);
-        profile.avg_duration_by_category.insert("backend".into(), 120);
+        profile
+            .success_rate_by_category
+            .insert("backend".into(), 0.95);
+        profile
+            .success_rate_by_category
+            .insert("frontend".into(), 0.60);
+        profile
+            .avg_duration_by_category
+            .insert("backend".into(), 120);
         profile.total_tasks_by_category.insert("backend".into(), 10);
 
         let json = serde_json::to_string(&profile).unwrap();
@@ -72,7 +78,10 @@ mod tests {
         assert_eq!(parsed.agent_id, "agent-1");
         assert_eq!(parsed.overall_success_rate, 0.85);
         assert_eq!(parsed.strengths.len(), 2);
-        assert_eq!(*parsed.success_rate_by_category.get("backend").unwrap(), 0.95);
+        assert_eq!(
+            *parsed.success_rate_by_category.get("backend").unwrap(),
+            0.95
+        );
     }
 
     #[test]

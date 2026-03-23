@@ -291,7 +291,12 @@ mod tests {
         let config = DomainConfig::finance();
         assert_eq!(config.domain_type, "finance");
         assert!(!config.tool_definitions.is_empty());
-        assert!(config.tool_definitions.iter().any(|t| t.name == "analyze_spreadsheet"));
+        assert!(
+            config
+                .tool_definitions
+                .iter()
+                .any(|t| t.name == "analyze_spreadsheet")
+        );
     }
 
     #[test]

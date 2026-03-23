@@ -342,6 +342,7 @@ fn suggestion_routes() -> Router<AppState> {
         .route("/", get(list_suggestions))
         .route("/history", get(list_suggestion_history))
         .route("/stats", get(suggestion_stats))
+        .route("/impacts", get(list_suggestion_impacts))
         .route("/{suggestion_id}/accept", post(accept_suggestion))
         .route("/{suggestion_id}/dismiss", post(dismiss_suggestion))
 }
@@ -1290,9 +1291,7 @@ async fn list_suggestions(
         .project_service
         .list_pending_suggestions(&project_id)
         .await?;
-    Ok(Json(
-        json!({ "suggestions": suggestions }),
-    ))
+    Ok(Json(json!({ "suggestions": suggestions })))
 }
 
 async fn accept_suggestion(
@@ -1336,13 +1335,21 @@ async fn list_suggestion_history(
     Ok(Json(json!({ "suggestions": suggestions })))
 }
 
+#[derive(Deserialize)]
+struct DismissBody {
+    #[serde(default)]
+    reason: Option<String>,
+}
+
 async fn dismiss_suggestion(
     State(state): State<AppState>,
     Path((project_id, suggestion_id)): Path<(String, String)>,
+    body: Option<Json<DismissBody>>,
 ) -> Result<impl IntoResponse, AppError> {
+    let reason = body.and_then(|b| b.0.reason);
     match state
         .project_service
-        .dismiss_suggestion(&project_id, &suggestion_id)
+        .dismiss_suggestion(&project_id, &suggestion_id, reason)
         .await
     {
         Ok(s) => Ok((
@@ -1361,14 +1368,22 @@ async fn dismiss_suggestion(
     }
 }
 
+async fn list_suggestion_impacts(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let impacts = state
+        .project_service
+        .list_suggestion_impacts(&project_id)
+        .await;
+    Ok(Json(json!({ "impacts": impacts })))
+}
+
 async fn suggestion_stats(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
 ) -> Result<impl IntoResponse, AppError> {
-    let stats = state
-        .project_service
-        .suggestion_stats(&project_id)
-        .await?;
+    let stats = state.project_service.suggestion_stats(&project_id).await?;
     Ok(Json(serde_json::to_value(stats).unwrap_or_default()))
 }
 

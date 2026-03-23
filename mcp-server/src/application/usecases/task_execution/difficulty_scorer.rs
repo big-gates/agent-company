@@ -198,7 +198,12 @@ mod tests {
 
     #[test]
     fn simple_test_task_is_low() {
-        let task = make_task("add unit test", "write a small test", Some("test"), TaskPriority::Normal);
+        let task = make_task(
+            "add unit test",
+            "write a small test",
+            Some("test"),
+            TaskPriority::Normal,
+        );
         let result = score(&task, false);
         assert_eq!(result.level, DifficultyLevel::Low);
         assert!(result.score < 0.25);
@@ -214,14 +219,17 @@ mod tests {
         );
         let result = score(&task, false);
         assert!(result.score >= 0.50, "score={}", result.score);
-        assert!(
-            result.level == DifficultyLevel::High || result.level == DifficultyLevel::Critical
-        );
+        assert!(result.level == DifficultyLevel::High || result.level == DifficultyLevel::Critical);
     }
 
     #[test]
     fn cross_dept_boosts_score() {
-        let task = make_task("simple fix", "fix a typo", Some("bug"), TaskPriority::Normal);
+        let task = make_task(
+            "simple fix",
+            "fix a typo",
+            Some("bug"),
+            TaskPriority::Normal,
+        );
         let without = score(&task, false);
         let with = score(&task, true);
         assert!(with.score > without.score);

@@ -166,8 +166,8 @@ pub fn integration_catalog() -> Vec<IntegrationCatalogEntry> {
         IntegrationCatalogEntry {
             kind: IntegrationKind::Slack,
             display_name: "Slack".into(),
-            description: "Post task updates to Slack channels. Receive commands via Slash commands."
-                .into(),
+            description:
+                "Post task updates to Slack channels. Receive commands via Slash commands.".into(),
             icon: "slack".into(),
             config_schema: serde_json::json!({
                 "type": "object",
@@ -195,7 +195,8 @@ pub fn integration_catalog() -> Vec<IntegrationCatalogEntry> {
         IntegrationCatalogEntry {
             kind: IntegrationKind::Jira,
             display_name: "Jira".into(),
-            description: "Sync Jira issues ↔ tasks. Update issue status when tasks complete.".into(),
+            description: "Sync Jira issues ↔ tasks. Update issue status when tasks complete."
+                .into(),
             icon: "jira".into(),
             config_schema: serde_json::json!({
                 "type": "object",

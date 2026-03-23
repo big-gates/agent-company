@@ -25,7 +25,10 @@ pub struct IntegrationService {
 }
 
 impl IntegrationService {
-    pub fn new(base_dir: PathBuf, github_processed: Arc<Mutex<HashMap<String, HashSet<u64>>>>) -> Self {
+    pub fn new(
+        base_dir: PathBuf,
+        github_processed: Arc<Mutex<HashMap<String, HashSet<u64>>>>,
+    ) -> Self {
         Self {
             base_dir,
             github_processed,
@@ -78,7 +81,8 @@ impl IntegrationService {
                 "Starting GitHub polling loop"
             );
 
-            let task_store = crate::adapters::outbound::persistence::task_store::TaskStore::new(task_store_base);
+            let task_store =
+                crate::adapters::outbound::persistence::task_store::TaskStore::new(task_store_base);
 
             loop {
                 match connector.fetch_open_issues().await {

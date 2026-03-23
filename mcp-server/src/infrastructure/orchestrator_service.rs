@@ -172,13 +172,19 @@ Rules:
             );
         }
 
-        let json_str = extract_json_from_response(&stdout)
-            .with_context(|| {
-                format!("No valid JSON found in orchestrator response: {}", stdout.chars().take(200).collect::<String>())
-            })?;
+        let json_str = extract_json_from_response(&stdout).with_context(|| {
+            format!(
+                "No valid JSON found in orchestrator response: {}",
+                stdout.chars().take(200).collect::<String>()
+            )
+        })?;
 
-        let result: OrchestratorResult = serde_json::from_str(&json_str)
-            .with_context(|| format!("Failed to parse orchestrator JSON: {}", json_str.chars().take(200).collect::<String>()))?;
+        let result: OrchestratorResult = serde_json::from_str(&json_str).with_context(|| {
+            format!(
+                "Failed to parse orchestrator JSON: {}",
+                json_str.chars().take(200).collect::<String>()
+            )
+        })?;
 
         Ok(result)
     }
@@ -226,19 +232,66 @@ Rules:
     pub fn infer_task_category(title: &str, description: &str) -> Option<String> {
         let text = format!("{} {}", title, description).to_ascii_lowercase();
         let categories = [
-            ("bug", &["bug", "fix", "error", "crash", "broken", "issue"][..]),
+            (
+                "bug",
+                &["bug", "fix", "error", "crash", "broken", "issue"][..],
+            ),
             ("feature", &["feature", "add", "implement", "create", "new"]),
-            ("refactor", &["refactor", "cleanup", "reorganize", "restructure"]),
+            (
+                "refactor",
+                &["refactor", "cleanup", "reorganize", "restructure"],
+            ),
             ("test", &["test", "spec", "coverage", "assert"]),
             ("docs", &["document", "readme", "doc", "guide", "comment"]),
-            ("devops", &["deploy", "ci", "cd", "pipeline", "docker", "kubernetes"]),
-            ("security", &["security", "auth", "permission", "vulnerability", "xss", "sql injection"]),
-            ("performance", &["performance", "optimize", "speed", "cache", "slow"]),
-            ("ui", &["ui", "ux", "design", "layout", "style", "css", "component"]),
+            (
+                "devops",
+                &["deploy", "ci", "cd", "pipeline", "docker", "kubernetes"],
+            ),
+            (
+                "security",
+                &[
+                    "security",
+                    "auth",
+                    "permission",
+                    "vulnerability",
+                    "xss",
+                    "sql injection",
+                ],
+            ),
+            (
+                "performance",
+                &["performance", "optimize", "speed", "cache", "slow"],
+            ),
+            (
+                "ui",
+                &["ui", "ux", "design", "layout", "style", "css", "component"],
+            ),
             ("api", &["api", "endpoint", "rest", "graphql", "webhook"]),
             // E-4: Finance domain categories
-            ("finance", &["budget", "accounting", "invoice", "revenue", "expense", "audit", "financial", "balance sheet"]),
-            ("legal", &["contract", "compliance", "regulation", "legal", "policy", "terms"]),
+            (
+                "finance",
+                &[
+                    "budget",
+                    "accounting",
+                    "invoice",
+                    "revenue",
+                    "expense",
+                    "audit",
+                    "financial",
+                    "balance sheet",
+                ],
+            ),
+            (
+                "legal",
+                &[
+                    "contract",
+                    "compliance",
+                    "regulation",
+                    "legal",
+                    "policy",
+                    "terms",
+                ],
+            ),
         ];
         for (cat, keywords) in &categories {
             if keywords.iter().any(|kw| text.contains(kw)) {
@@ -355,7 +408,10 @@ mod tests {
     #[test]
     fn infer_category_finance() {
         assert_eq!(
-            OrchestratorService::infer_task_category("Review budget", "Check the accounting numbers"),
+            OrchestratorService::infer_task_category(
+                "Review budget",
+                "Check the accounting numbers"
+            ),
             Some("finance".to_string())
         );
     }

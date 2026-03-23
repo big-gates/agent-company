@@ -10,18 +10,22 @@ use crate::adapters::outbound::persistence::{
 };
 use crate::domain::project::episode::InsightType;
 use crate::infrastructure::anomaly_detector;
+use crate::infrastructure::suggestion_impact::SuggestionImpactTracker;
 use crate::infrastructure::suggestion_service::SuggestionService;
 
 pub struct BackgroundAnalyzer {
     base_dir: PathBuf,
     suggestion_svc: SuggestionService,
+    impact_tracker: SuggestionImpactTracker,
 }
 
 impl BackgroundAnalyzer {
     pub fn new(base_dir: PathBuf, suggestion_svc: SuggestionService) -> Self {
+        let impact_tracker = SuggestionImpactTracker::new(base_dir.clone());
         Self {
             base_dir,
             suggestion_svc,
+            impact_tracker,
         }
     }
 
@@ -179,6 +183,21 @@ impl BackgroundAnalyzer {
         self.suggestion_svc
             .expire_old_suggestions(project_id)
             .await?;
+
+        // 6. Measure impact of previously executed suggestions
+        match self
+            .impact_tracker
+            .check_executed_suggestions(project_id)
+            .await
+        {
+            Ok(count) if count > 0 => {
+                info!(project_id, count, "measured suggestion impacts");
+            }
+            Err(e) => {
+                warn!(project_id, error = %e, "impact measurement failed");
+            }
+            _ => {}
+        }
 
         Ok(())
     }
