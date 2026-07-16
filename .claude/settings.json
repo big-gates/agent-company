@@ -1,0 +1,14 @@
+{
+  "extraKnownMarketplaces": {
+    "biggates": {
+      "source": {
+        "source": "github",
+        "repo": "big-gates/infra",
+        "ref": "biggates-platform-v0.3.0"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "biggates-platform@biggates": true
+  }
+}
